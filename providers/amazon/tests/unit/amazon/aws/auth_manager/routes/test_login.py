@@ -43,6 +43,7 @@ from tests_common.test_utils.mock_plugins import mock_plugin_manager
 OneLogin_Saml2_IdPMetadataParser = pytest.importorskip(
     "onelogin.saml2.idp_metadata_parser"
 ).OneLogin_Saml2_IdPMetadataParser
+OneLogin_Saml2_Auth = pytest.importorskip("onelogin.saml2.auth").OneLogin_Saml2_Auth
 
 # Imported after the importorskip above: this module raises ImportError when python3-saml
 # is absent, and the lowest-dependency check deliberately runs without it.
@@ -202,7 +203,7 @@ def get_login_callback_response(
             mock_is_policy_store_schema_up_to_date.return_value = True
             mock_parse_remote.return_value = SAML_METADATA_PARSED
 
-            auth = Mock()
+            auth = Mock(spec=OneLogin_Saml2_Auth)
             auth.is_authenticated.return_value = is_authenticated
             auth.get_nameid.return_value = "user_id"
             auth.get_last_response_in_response_to.return_value = in_response_to

@@ -24,17 +24,17 @@ from airflow.providers.arangodb.operators.arangodb import AQLOperator, ArangoDBC
 
 
 class TestAQLOperator:
-    @mock.patch("airflow.providers.arangodb.operators.arangodb.ArangoDBHook")
+    @mock.patch("airflow.providers.arangodb.operators.arangodb.ArangoDBHook", autospec=True)
     def test_arangodb_operator_test(self, mock_hook):
         arangodb_query = "FOR doc IN students RETURN doc"
         op = AQLOperator(task_id="basic_aql_task", query=arangodb_query)
-        op.execute(mock.MagicMock())
+        op.execute({})
         mock_hook.assert_called_once_with(arangodb_conn_id="arangodb_default")
         mock_hook.return_value.query.assert_called_once_with(arangodb_query)
 
 
 class TestArangoDBCollectionOperator:
-    @mock.patch("airflow.providers.arangodb.operators.arangodb.ArangoDBHook")
+    @mock.patch("airflow.providers.arangodb.operators.arangodb.ArangoDBHook", autospec=True)
     def test_insert_documents(self, mock_hook):
         documents_to_insert = [{"_key": "lola", "first": "Lola", "last": "Martin"}]
         op = ArangoDBCollectionOperator(
@@ -46,16 +46,16 @@ class TestArangoDBCollectionOperator:
             documents_to_delete=None,
             delete_collection=False,
         )
-        op.execute(mock.MagicMock())
+        op.execute({})
         mock_hook.assert_called_once_with(arangodb_conn_id="arangodb_default")
         mock_hook.return_value.insert_documents.assert_called_once_with("students", documents_to_insert)
 
-    @mock.patch("airflow.providers.arangodb.operators.arangodb.ArangoDBHook")
+    @mock.patch("airflow.providers.arangodb.operators.arangodb.ArangoDBHook", autospec=True)
     def test_no_operation_fails(self, mock_hook):
         op = ArangoDBCollectionOperator(
             task_id="noop_task",
             collection_name="students",
         )
         with pytest.raises(ValueError, match="At least one operation must be specified."):
-            op.execute(mock.MagicMock())
+            op.execute({})
         mock_hook.return_value.insert_documents.assert_not_called()

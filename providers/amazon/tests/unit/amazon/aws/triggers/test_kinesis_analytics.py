@@ -48,8 +48,8 @@ class TestKinesisAnalyticsV2ApplicationOperationCompleteTrigger:
     @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter", autospec=True)
     @mock.patch.object(KinesisAnalyticsV2Hook, "get_async_conn", autospec=True)
     async def test_run_success_with_application_start_complete_waiter(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = KinesisAnalyticsV2ApplicationOperationCompleteTrigger(
             application_name=self.APPLICATION_NAME, waiter_name="application_start_complete"
         )
@@ -65,8 +65,8 @@ class TestKinesisAnalyticsV2ApplicationOperationCompleteTrigger:
     @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter", autospec=True)
     @mock.patch.object(KinesisAnalyticsV2Hook, "get_async_conn", autospec=True)
     async def test_run_success_with_application_stop_complete_waiter(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = KinesisAnalyticsV2ApplicationOperationCompleteTrigger(
             application_name=self.APPLICATION_NAME, waiter_name="application_stop_waiter"
         )

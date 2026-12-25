@@ -64,7 +64,7 @@ class TestLivyTrigger:
         assert restored._endpoint_prefix == "/custom"
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.apache.livy.triggers.livy.LivyTrigger.poll_for_termination")
+    @mock.patch("airflow.providers.apache.livy.triggers.livy.LivyTrigger.poll_for_termination", autospec=True)
     async def test_livy_trigger_run_with_no_poll_interval(self, mock_poll_for_termination):
         """
         Test if the task ran in the triggerer successfully with poll interval=0.
@@ -84,7 +84,7 @@ class TestLivyTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.apache.livy.triggers.livy.LivyTrigger.poll_for_termination")
+    @mock.patch("airflow.providers.apache.livy.triggers.livy.LivyTrigger.poll_for_termination", autospec=True)
     async def test_livy_trigger_run_with_poll_interval_success(self, mock_poll_for_termination):
         """
         Test if the task ran in the triggerer successfully with poll interval>0. In the case when
@@ -100,7 +100,7 @@ class TestLivyTrigger:
         assert TriggerEvent({"status": "success"}) == actual
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.apache.livy.triggers.livy.LivyTrigger.poll_for_termination")
+    @mock.patch("airflow.providers.apache.livy.triggers.livy.LivyTrigger.poll_for_termination", autospec=True)
     async def test_livy_trigger_run_with_poll_interval_error(self, mock_poll_for_termination):
         """Test if the task in the trigger returned an error when poll_for_termination returned error."""
         mock_poll_for_termination.return_value = {"status": "error"}
@@ -143,8 +143,8 @@ class TestLivyTrigger:
             await trigger.poll_for_termination(1)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state")
-    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.dump_batch_logs")
+    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
+    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.dump_batch_logs", autospec=True)
     async def test_livy_trigger_poll_for_termination_success(
         self, mock_dump_batch_logs, mock_get_batch_state
     ):
@@ -168,8 +168,8 @@ class TestLivyTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state")
-    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.dump_batch_logs")
+    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
+    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.dump_batch_logs", autospec=True)
     async def test_livy_trigger_poll_for_termination_error(self, mock_dump_batch_logs, mock_get_batch_state):
         """
         Test if the poll_for_termination() in the trigger returned error response when get_batch_state()
@@ -191,8 +191,8 @@ class TestLivyTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state")
-    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.dump_batch_logs")
+    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
+    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.dump_batch_logs", autospec=True)
     async def test_livy_trigger_poll_for_termination_state(self, mock_dump_batch_logs, mock_get_batch_state):
         """
         Test if the poll_for_termination() in the trigger is still polling when get_batch_state() returned
@@ -212,8 +212,8 @@ class TestLivyTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state")
-    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.dump_batch_logs")
+    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
+    @mock.patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.dump_batch_logs", autospec=True)
     async def test_livy_trigger_poll_for_termination_timeout(
         self, mock_dump_batch_logs, mock_get_batch_state
     ):

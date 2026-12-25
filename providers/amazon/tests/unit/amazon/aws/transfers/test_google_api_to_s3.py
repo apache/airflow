@@ -71,7 +71,7 @@ class TestGoogleApiToS3:
     @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.S3Hook.load_string", autospec=True)
     @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.json.dumps", autospec=True)
     def test_execute(self, mock_json_dumps, mock_s3_hook_load_string, mock_google_api_hook_query):
-        context = {"task_instance": Mock()}
+        context = {"task_instance": Mock(spec=["xcom_pull", "xcom_push"])}
 
         GoogleApiToS3Operator(**self.kwargs).execute(context)
 
@@ -99,7 +99,7 @@ class TestGoogleApiToS3:
     @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.S3Hook.load_string", autospec=True)
     @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.json.dumps", autospec=True)
     def test_execute_with_xcom(self, mock_json_dumps, mock_s3_hook_load_string, mock_google_api_hook_query):
-        context = {"task_instance": Mock()}
+        context = {"task_instance": Mock(spec=["xcom_pull", "xcom_push"])}
         xcom_kwargs = {
             "google_api_response_via_xcom": "response",
             "google_api_endpoint_params_via_xcom": "params",
@@ -145,7 +145,7 @@ class TestGoogleApiToS3:
     def test_execute_with_xcom_exceeded_max_xcom_size(
         self, mock_sys_getsizeof, mock_json_dumps, mock_s3_hook_load_string, mock_google_api_hook_query
     ):
-        context = {"task_instance": Mock()}
+        context = {"task_instance": Mock(spec=["xcom_pull", "xcom_push"])}
         xcom_kwargs = {
             "google_api_response_via_xcom": "response",
             "google_api_endpoint_params_via_xcom": "params",

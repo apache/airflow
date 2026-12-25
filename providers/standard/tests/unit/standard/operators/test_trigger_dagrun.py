@@ -184,7 +184,7 @@ class TestDagRunOperator:
             assert task.trigger_run_id == expected_run_id  # run_id is saved as attribute
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Implementation is different for Airflow 2 & 3")
-    @mock.patch(f"{TRIGGER_OP_PATH}.XCom.get_one")
+    @mock.patch(f"{TRIGGER_OP_PATH}.XCom.get_one", autospec=True)
     def test_extra_operator_link(self, mock_xcom_get_one, dag_maker):
         with dag_maker(TEST_DAG_ID, default_args={"start_date": DEFAULT_DATE}, serialized=True):
             task = TriggerDagRunOperator(
@@ -224,7 +224,7 @@ class TestDagRunOperator:
             trigger_run_id="custom_run_id",
         )
 
-        ti_mock = mock.MagicMock()
+        ti_mock = mock.MagicMock(spec=["xcom_push"])
         with pytest.raises(DagRunTriggerException):
             task.execute(context={"task_instance": ti_mock})
 
@@ -403,7 +403,7 @@ class TestDagRunOperator:
             fail_when_dag_is_paused=True,
             openlineage_inject_parent_info=False,
         )
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=["get_dag", "stats_tags", "xcom_push"], stats_tags={})
         mock_ti.get_dag.return_value.is_paused = True
 
         with pytest.raises(DagIsPaused, match=f"Dag {TRIGGERED_DAG_ID} is paused"):
@@ -421,7 +421,7 @@ class TestDagRunOperator:
             fail_when_dag_is_paused=True,
             openlineage_inject_parent_info=False,
         )
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=["get_dag", "stats_tags", "xcom_push"], stats_tags={})
         mock_ti.get_dag.return_value.is_paused = False
 
         with pytest.raises(DagRunTriggerException) as exc_info:
@@ -466,7 +466,7 @@ class TestDagRunOperator:
 
     @pytest.mark.parametrize("original_conf", (None, {}, {"foo": "bar"}))
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Implementation is different for Airflow 2 & 3")
-    @mock.patch(f"{TRIGGER_OP_PATH}.safe_inject_openlineage_properties_into_dagrun_conf")
+    @mock.patch(f"{TRIGGER_OP_PATH}.safe_inject_openlineage_properties_into_dagrun_conf", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_disabled_with_explicit_false_arg(
         self, mock_inject, original_conf
     ):
@@ -480,7 +480,7 @@ class TestDagRunOperator:
             )
 
             with pytest.raises(DagRunTriggerException) as exc_info:
-                task.execute(context={"ti": mock.MagicMock()})
+                task.execute(context={"ti": mock.MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})})
 
             # Injection function should not be called
             mock_inject.assert_not_called()
@@ -488,7 +488,7 @@ class TestDagRunOperator:
             assert exc_info.value.conf == original_conf
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Implementation is different for Airflow 2 & 3")
-    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible")
+    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_disabled_when_ol_not_accessible(
         self, mock_is_accessible
     ):
@@ -505,7 +505,7 @@ class TestDagRunOperator:
                 conf=original_conf,
             )
 
-            ti = mock.MagicMock()
+            ti = mock.MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})
             with pytest.raises(DagRunTriggerException) as exc_info:
                 task.execute(context={"ti": ti})
 
@@ -522,8 +522,8 @@ class TestDagRunOperator:
             ("2.8.1", True),  # Above minimum - conf modified
         ],
     )
-    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible")
-    @mock.patch("importlib.metadata.version")
+    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", autospec=True)
+    @mock.patch("importlib.metadata.version", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_disabled_for_older_ol_providers(
         self, mock_version, mock_is_accessible, provider_version, should_modify
     ):
@@ -557,10 +557,14 @@ class TestDagRunOperator:
                 conf=original_conf,
             )
 
-            mock_ti = mock.MagicMock()
+            mock_ti = mock.MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})
             if should_modify:
                 # When version is sufficient, mock _get_openlineage_parent_info to return data
-                with mock.patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value=ol_parent_info):
+                with mock.patch(
+                    f"{OL_UTILS_PATH}._get_openlineage_parent_info",
+                    return_value=ol_parent_info,
+                    autospec=True,
+                ):
                     with pytest.raises(DagRunTriggerException) as exc_info:
                         task.execute(context={"ti": mock_ti})
                     # Conf should be modified
@@ -581,7 +585,7 @@ class TestDagRunOperator:
         ],
     )
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Implementation is different for Airflow 2 & 3")
-    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible")
+    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_preserves_conf_on_exception(
         self, mock_is_accessible, exception
     ):
@@ -591,9 +595,11 @@ class TestDagRunOperator:
 
         # Simulate any exception during injection (version check failure, runtime error, etc.)
         with (
+            mock.patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value={}, autospec=True),
             mock.patch(
                 f"{OL_UTILS_PATH}._inject_openlineage_parent_info_to_dagrun_conf",
                 side_effect=exception,
+                autospec=True,
             ),
             time_machine.travel("2025-02-18T08:04:46Z", tick=False),
         ):
@@ -603,7 +609,7 @@ class TestDagRunOperator:
                 conf=original_conf,
             )
 
-            mock_ti = mock.MagicMock()
+            mock_ti = mock.MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})
             with pytest.raises(DagRunTriggerException) as exc_info:
                 task.execute(context={"ti": mock_ti})
 
@@ -612,8 +618,8 @@ class TestDagRunOperator:
 
     @pytest.mark.parametrize("original_conf", (None, {}, {"foo": "bar"}))
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Implementation is different for Airflow 2 & 3")
-    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible")
-    @mock.patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info")
+    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", autospec=True)
+    @mock.patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_valid_data(
         self, mock_get_parent_info, mock_is_accessible, original_conf
     ):
@@ -640,7 +646,7 @@ class TestDagRunOperator:
                 conf=original_conf,
             )
 
-            mock_ti = mock.MagicMock()
+            mock_ti = mock.MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})
             with pytest.raises(DagRunTriggerException) as exc_info:
                 task.execute(context={"ti": mock_ti})
 
@@ -882,11 +888,11 @@ class TestDagRunOperatorAF2:
                 task = TriggerDagRunOperator(
                     task_id="test_task", trigger_dag_id=TRIGGERED_DAG_ID, note="Test note", run_after=None
                 )
-            mock_warning = mock.patch.object(task.log, "warning").start()
-            dag_maker.sync_dagbag_to_db()
-            parse_and_sync_to_db(self.f_name)
-            dag_maker.create_dagrun()
-            task.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)
+            with mock.patch.object(task.log, "warning", autospec=True) as mock_warning:
+                dag_maker.sync_dagbag_to_db()
+                parse_and_sync_to_db(self.f_name)
+                dag_maker.create_dagrun()
+                task.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)
 
             dagrun = dag_maker.session.scalar(select(DagRun).where(DagRun.dag_id == TRIGGERED_DAG_ID))
             unsupported_params = ["run_after", "note"]
@@ -906,11 +912,11 @@ class TestDagRunOperatorAF2:
         with time_machine.travel("2025-02-18T08:04:46Z", tick=False):
             with dag_maker(TEST_DAG_ID, default_args={"start_date": DEFAULT_DATE}, serialized=True):
                 task = TriggerDagRunOperator(task_id="test_task", trigger_dag_id=TRIGGERED_DAG_ID)
-            mock_warning = mock.patch.object(task.log, "warning").start()
-            dag_maker.sync_dagbag_to_db()
-            parse_and_sync_to_db(self.f_name)
-            dag_maker.create_dagrun()
-            task.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)
+            with mock.patch.object(task.log, "warning", autospec=True) as mock_warning:
+                dag_maker.sync_dagbag_to_db()
+                parse_and_sync_to_db(self.f_name)
+                dag_maker.create_dagrun()
+                task.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)
 
             mock_warning.assert_not_called()
 
@@ -940,7 +946,9 @@ class TestDagRunOperatorAF2:
             )
         )
 
-        with mock.patch("airflow.utils.helpers.build_airflow_url_with_query") as mock_build_url:
+        with mock.patch(
+            "airflow.utils.helpers.build_airflow_url_with_query", autospec=True
+        ) as mock_build_url:
             # This is equivalent of a task run calling this and pushing to xcom
             task.operator_extra_links[0].get_link(operator=task, ti_key=triggering_ti.key)
             assert mock_build_url.called
@@ -1329,9 +1337,9 @@ class TestDagRunOperatorAF2:
             )
         dag_maker.create_dagrun()
 
-        mock_task_defer = mock.MagicMock(side_effect=task.defer)
-        with mock.patch.object(TriggerDagRunOperator, "defer", mock_task_defer), pytest.raises(TaskDeferred):
-            task.execute({"task_instance": mock.MagicMock()})
+        mock_task_defer = mock.create_autospec(task.defer, side_effect=task.defer)
+        with mock.patch.object(task, "defer", mock_task_defer), pytest.raises(TaskDeferred):
+            task.execute({"task_instance": mock.MagicMock(spec=["xcom_push"])})
 
         with create_session() as session:
             dagruns = session.scalars(select(DagRun).where(DagRun.dag_id == TRIGGERED_DAG_ID)).all()
@@ -1356,9 +1364,9 @@ class TestDagRunOperatorAF2:
             )
         dag_maker.create_dagrun()
 
-        mock_task_defer = mock.MagicMock(side_effect=task.defer)
-        with mock.patch.object(TriggerDagRunOperator, "defer", mock_task_defer), pytest.raises(TaskDeferred):
-            task.execute({"task_instance": mock.MagicMock()})
+        mock_task_defer = mock.create_autospec(task.defer, side_effect=task.defer)
+        with mock.patch.object(task, "defer", mock_task_defer), pytest.raises(TaskDeferred):
+            task.execute({"task_instance": mock.MagicMock(spec=["xcom_push"])})
 
         with create_session() as session:
             dagruns = session.scalars(select(DagRun).where(DagRun.dag_id == TRIGGERED_DAG_ID)).all()
@@ -1370,10 +1378,10 @@ class TestDagRunOperatorAF2:
         # Simulate the TriggerDagRunOperator task being cleared (aka executed again). A DagRunAlreadyExists
         # exception should be raised because of the previous DAG run.
         with (
-            mock.patch.object(TriggerDagRunOperator, "defer", mock_task_defer),
+            mock.patch.object(task, "defer", mock_task_defer),
             pytest.raises((DagRunAlreadyExists, TaskDeferred)),
         ):
-            task.execute({"task_instance": mock.MagicMock()})
+            task.execute({"task_instance": mock.MagicMock(spec=["xcom_push"])})
 
         # Still only one DAG run should exist for the triggered DAG since the DAG will be cleared since the
         # TriggerDagRunOperator task is configured with `reset_dag_run=True`.
@@ -1406,7 +1414,7 @@ class TestDagRunOperatorAF2:
             task.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE)
 
     @pytest.mark.parametrize("original_conf", (None, {}, {"foo": "bar"}))
-    @mock.patch(f"{TRIGGER_OP_PATH}.safe_inject_openlineage_properties_into_dagrun_conf")
+    @mock.patch(f"{TRIGGER_OP_PATH}.safe_inject_openlineage_properties_into_dagrun_conf", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_disabled_with_explicit_false_arg(
         self, mock_inject, original_conf, dag_maker
     ):
@@ -1432,7 +1440,7 @@ class TestDagRunOperatorAF2:
             dagrun = session.scalar(select(DagRun).where(DagRun.dag_id == TRIGGERED_DAG_ID))
             assert dagrun.conf == (original_conf if original_conf is not None else {})
 
-    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible")
+    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_disabled_when_ol_not_accessible(
         self, mock_is_accessible, dag_maker
     ):
@@ -1468,8 +1476,8 @@ class TestDagRunOperatorAF2:
             ("2.8.1", True),  # Above minimum - conf modified
         ],
     )
-    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible")
-    @mock.patch("importlib.metadata.version")
+    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", autospec=True)
+    @mock.patch("importlib.metadata.version", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_disabled_for_older_ol_providers(
         self, mock_version, mock_is_accessible, provider_version, should_modify, dag_maker
     ):
@@ -1508,7 +1516,9 @@ class TestDagRunOperatorAF2:
 
         if should_modify:
             # When version is sufficient, mock _get_openlineage_parent_info to return data
-            with mock.patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value=ol_parent_info):
+            with mock.patch(
+                f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value=ol_parent_info, autospec=True
+            ):
                 task.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)
         else:
             # When version is insufficient, _get_openlineage_parent_info will raise
@@ -1531,7 +1541,7 @@ class TestDagRunOperatorAF2:
             RuntimeError("Runtime issue"),
         ],
     )
-    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible")
+    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_preserves_conf_on_exception(
         self, mock_is_accessible, exception, dag_maker
     ):
@@ -1543,6 +1553,7 @@ class TestDagRunOperatorAF2:
         with mock.patch(
             f"{OL_UTILS_PATH}._inject_openlineage_parent_info_to_dagrun_conf",
             side_effect=exception,
+            autospec=True,
         ):
             with dag_maker(TEST_DAG_ID, default_args={"start_date": DEFAULT_DATE}, serialized=True):
                 task = TriggerDagRunOperator(
@@ -1562,8 +1573,8 @@ class TestDagRunOperatorAF2:
                 assert dagrun.conf == original_conf
 
     @pytest.mark.parametrize("original_conf", (None, {}, {"foo": "bar"}))
-    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible")
-    @mock.patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info")
+    @mock.patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", autospec=True)
+    @mock.patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", autospec=True)
     def test_trigger_dagrun_conf_openlineage_injection_valid_data(
         self, mock_get_parent_info, mock_is_accessible, original_conf, dag_maker
     ):

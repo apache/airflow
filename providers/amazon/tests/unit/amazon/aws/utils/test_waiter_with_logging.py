@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from botocore.exceptions import NoCredentialsError, WaiterError
+from botocore.waiter import Waiter
 
 from airflow.providers.amazon.aws.exceptions import (
     WaiterMaxAttemptsError,
@@ -46,7 +47,7 @@ class TestWaiter:
     @mock.patch("time.sleep", autospec=True)
     def test_wait(self, mock_sleep):
         mock_sleep.return_value = True
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -74,14 +75,13 @@ class TestWaiter:
 
     @pytest.mark.asyncio
     async def test_async_wait(self):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
             last_response=generate_response("Pending"),
         )
-        mock_waiter.wait = AsyncMock()
-        mock_waiter.wait.side_effect = [error, error, True]
+        mock_waiter.wait = AsyncMock(spec=["__call__"], side_effect=[error, error, True])
 
         await async_wait(
             waiter=mock_waiter,
@@ -103,7 +103,7 @@ class TestWaiter:
 
     @pytest.mark.asyncio
     async def test_async_wait_with_unknown_failure(self):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         service_exception = WaiterError(
             name="test_waiter",
             reason="An error occurred",
@@ -114,8 +114,7 @@ class TestWaiter:
                 }
             },
         )
-        mock_waiter.wait = AsyncMock()
-        mock_waiter.wait.side_effect = [service_exception]
+        mock_waiter.wait = AsyncMock(spec=["__call__"], side_effect=[service_exception])
         with pytest.raises(AirflowException) as exc:
             await async_wait(
                 waiter=mock_waiter,
@@ -139,7 +138,7 @@ class TestWaiter:
     @mock.patch("time.sleep", autospec=True)
     def test_wait_max_attempts_exceeded(self, mock_sleep):
         mock_sleep.return_value = True
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -169,13 +168,13 @@ class TestWaiter:
 
     @pytest.mark.asyncio
     async def test_async_wait_max_attempts_exceeded(self):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
             last_response=generate_response("Pending"),
         )
-        mock_waiter.wait = AsyncMock(side_effect=error)
+        mock_waiter.wait = AsyncMock(spec=["__call__"], side_effect=error)
 
         with pytest.raises(WaiterMaxAttemptsError) as exc:
             await async_wait(
@@ -193,7 +192,7 @@ class TestWaiter:
 
     @mock.patch("time.sleep", autospec=True)
     def test_wait_all_attempts_no_credentials(self, mock_sleep):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = NoCredentialsError()
         mock_waiter.wait.side_effect = error
 
@@ -215,9 +214,9 @@ class TestWaiter:
 
     @pytest.mark.asyncio
     async def test_async_wait_all_attempts_no_credentials(self):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = NoCredentialsError()
-        mock_waiter.wait = AsyncMock(side_effect=error)
+        mock_waiter.wait = AsyncMock(spec=["__call__"], side_effect=error)
 
         with pytest.raises(WaiterNoCredentialsError) as exc:
             await async_wait(
@@ -236,7 +235,7 @@ class TestWaiter:
 
     @mock.patch("time.sleep", autospec=True)
     def test_wait_mixed_attempts_raise_max_attempts_error(self, mock_sleep):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -262,13 +261,13 @@ class TestWaiter:
 
     @pytest.mark.asyncio
     async def test_async_wait_mixed_attempts_raise_max_attempts_error(self):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
             last_response=generate_response("Pending"),
         )
-        mock_waiter.wait = AsyncMock(side_effect=[error, NoCredentialsError()])
+        mock_waiter.wait = AsyncMock(spec=["__call__"], side_effect=[error, NoCredentialsError()])
 
         with pytest.raises(WaiterMaxAttemptsError) as exc:
             await async_wait(
@@ -287,7 +286,7 @@ class TestWaiter:
 
     @mock.patch("time.sleep", autospec=True)
     def test_wait_zero_attempts_raise_max_attempts_error(self, mock_sleep):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
 
         with pytest.raises(WaiterMaxAttemptsError) as exc:
             wait(
@@ -306,8 +305,8 @@ class TestWaiter:
 
     @pytest.mark.asyncio
     async def test_async_wait_zero_attempts_raise_max_attempts_error(self):
-        mock_waiter = mock.MagicMock()
-        mock_waiter.wait = AsyncMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
+        mock_waiter.wait = AsyncMock(spec=["__call__"])
 
         with pytest.raises(WaiterMaxAttemptsError) as exc:
             await async_wait(
@@ -326,7 +325,7 @@ class TestWaiter:
     @mock.patch("time.sleep", autospec=True)
     def test_wait_with_failure(self, mock_sleep):
         mock_sleep.return_value = True
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -361,7 +360,7 @@ class TestWaiter:
 
     @pytest.mark.asyncio
     async def test_async_wait_with_failure(self):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -373,7 +372,7 @@ class TestWaiter:
             reason="terminal failure in waiter",
             last_response=last_response,
         )
-        mock_waiter.wait = AsyncMock(side_effect=[error, error, failure_error])
+        mock_waiter.wait = AsyncMock(spec=["__call__"], side_effect=[error, error, failure_error])
 
         with pytest.raises(WaiterTerminalFailure) as exc:
             await async_wait(
@@ -393,7 +392,7 @@ class TestWaiter:
     @mock.patch("time.sleep", autospec=True)
     def test_wait_with_unknown_failure(self, mock_sleep):
         mock_sleep.return_value = True
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         service_exception = WaiterError(
             name="test_waiter",
             reason="An error occurred",
@@ -429,7 +428,7 @@ class TestWaiter:
     @mock.patch("time.sleep", autospec=True)
     def test_wait_with_list_response(self, mock_sleep):
         mock_sleep.return_value = True
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -467,7 +466,7 @@ class TestWaiter:
     @mock.patch("time.sleep", autospec=True)
     def test_wait_with_incorrect_args(self, mock_sleep):
         mock_sleep.return_value = True
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -505,7 +504,7 @@ class TestWaiter:
     @mock.patch("time.sleep", autospec=True)
     def test_wait_with_multiple_args(self, mock_sleep):
         mock_sleep.return_value = True
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -535,7 +534,7 @@ class TestWaiter:
     @mock.patch.object(_LazyStatusFormatter, "__str__", autospec=True)
     def test_status_formatting_not_done_if_higher_log_level(self, status_format_mock: mock.MagicMock):
         status_format_mock.return_value = "test_status"
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         error = WaiterError(
             name="test_waiter",
             reason="test_reason",
@@ -563,7 +562,7 @@ class TestWaiter:
     @mock.patch("time.sleep", autospec=True)
     def test_wait_with_retriable_throttling_error(self, mock_sleep):
         mock_sleep.return_value = True
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         throttling_error = WaiterError(
             name="test_waiter",
             reason="An error occurred (ThrottlingException) when calling the GetJobRun operation: Rate exceeded",
@@ -589,7 +588,7 @@ class TestWaiter:
 
     @pytest.mark.asyncio
     async def test_async_wait_with_retriable_throttling_error(self):
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         throttling_error = WaiterError(
             name="test_waiter",
             reason="An error occurred (ThrottlingException) when calling the GetJobRun operation: Rate exceeded",
@@ -600,8 +599,9 @@ class TestWaiter:
                 }
             },
         )
-        mock_waiter.wait = AsyncMock()
-        mock_waiter.wait.side_effect = [throttling_error, throttling_error, True]
+        mock_waiter.wait = AsyncMock(
+            spec=["__call__"], side_effect=[throttling_error, throttling_error, True]
+        )
         await async_wait(
             waiter=mock_waiter,
             waiter_delay=0,

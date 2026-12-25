@@ -22,8 +22,10 @@ from unittest.mock import ANY
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.transfers.s3_to_ftp import S3ToFTPOperator
 from airflow.providers.amazon.aws.utils import validate_destination_path
+from airflow.providers.ftp.hooks.ftp import FTPHook
 
 TASK_ID = "test_s3_to_ftp"
 BUCKET = "test-s3-bucket"
@@ -148,15 +150,15 @@ class TestS3ToFTPOperatorInit:
             ftp_path=FTP_PATH,
             fail_on_file_not_exist=fail_on_file_not_exist,
         )
-        mock_s3_hook = MagicMock()
+        mock_s3_hook = MagicMock(spec=S3Hook)
         mock_s3_hook.check_for_key.return_value = False
 
         if fail_on_file_not_exist:
             with pytest.raises(FileNotFoundError):
-                op._download_from_s3(mock_s3_hook, MagicMock(), S3_KEY, FTP_PATH)
+                op._download_from_s3(mock_s3_hook, MagicMock(spec=FTPHook), S3_KEY, FTP_PATH)
         else:
             with patch.object(op.log, "info", autospec=True) as mock_log:
-                op._download_from_s3(mock_s3_hook, MagicMock(), S3_KEY, FTP_PATH)
+                op._download_from_s3(mock_s3_hook, MagicMock(spec=FTPHook), S3_KEY, FTP_PATH)
             mock_log.assert_called_once()
 
     @pytest.mark.parametrize(

@@ -25,6 +25,8 @@ from airflow.providers.amazon.aws.hooks.ssm import SsmHook
 from airflow.providers.amazon.aws.sensors.ssm import SsmRunCommandCompletedSensor
 from airflow.providers.common.compat.sdk import TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 COMMAND_ID = "123e4567-e89b-12d3-a456-426614174000"
 REGION_NAME = "eu-west-2"
 VERIFY = False
@@ -77,27 +79,27 @@ class TestSsmRunCommandCompletedSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(SsmHook, "conn")
+    @mock.patch.object(SsmHook, "conn", spec=get_client_class("ssm"))
     def test_poke_success_states(self, mock_conn, state, mock_ssm_list_invocations):
         mock_ssm_list_invocations(mock_conn, state)
         self.sensor.hook.conn = mock_conn
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(SsmHook, "conn")
+    @mock.patch.object(SsmHook, "conn", spec=get_client_class("ssm"))
     def test_poke_intermediate_states(self, mock_conn, state, mock_ssm_list_invocations):
         mock_ssm_list_invocations(mock_conn, state)
         self.sensor.hook.conn = mock_conn
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(SsmHook, "conn")
+    @mock.patch.object(SsmHook, "conn", spec=get_client_class("ssm"))
     def test_poke_failure_states(self, mock_conn, state, mock_ssm_list_invocations):
         mock_ssm_list_invocations(mock_conn, state)
         with pytest.raises(RuntimeError, match=self.SENSOR.FAILURE_MESSAGE):
             self.sensor.poke({})
 
-    @mock.patch.object(SsmHook, "conn")
+    @mock.patch.object(SsmHook, "conn", spec=get_client_class("ssm"))
     def test_sensor_default_fails_on_failed_status(self, mock_conn, mock_ssm_list_invocations):
         """Test that sensor fails on Failed status in traditional mode (fail_on_nonzero_exit=True)."""
         mock_ssm_list_invocations(mock_conn, "Failed")
@@ -105,7 +107,7 @@ class TestSsmRunCommandCompletedSensor:
         with pytest.raises(RuntimeError, match=self.SENSOR.FAILURE_MESSAGE):
             self.sensor.poke({})
 
-    @mock.patch.object(SsmHook, "conn")
+    @mock.patch.object(SsmHook, "conn", spec=get_client_class("ssm"))
     def test_sensor_enhanced_mode_tolerates_failed_status(self, mock_conn, mock_ssm_list_invocations):
         """Test that sensor tolerates Failed status in enhanced mode (fail_on_nonzero_exit=False)."""
         sensor = self.SENSOR(**self.default_op_kwarg, fail_on_nonzero_exit=False)
@@ -113,7 +115,7 @@ class TestSsmRunCommandCompletedSensor:
         sensor.hook.conn = mock_conn
         assert sensor.poke({}) is True
 
-    @mock.patch.object(SsmHook, "conn")
+    @mock.patch.object(SsmHook, "conn", spec=get_client_class("ssm"))
     def test_sensor_enhanced_mode_fails_on_timeout(self, mock_conn, mock_ssm_list_invocations):
         """Test that sensor still fails on TimedOut status in enhanced mode."""
         sensor = self.SENSOR(**self.default_op_kwarg, fail_on_nonzero_exit=False)
@@ -122,7 +124,7 @@ class TestSsmRunCommandCompletedSensor:
         with pytest.raises(RuntimeError, match=f"SSM command {COMMAND_ID} TimedOut"):
             sensor.poke({})
 
-    @mock.patch.object(SsmHook, "conn")
+    @mock.patch.object(SsmHook, "conn", spec=get_client_class("ssm"))
     def test_sensor_enhanced_mode_fails_on_cancelled(self, mock_conn, mock_ssm_list_invocations):
         """Test that sensor still fails on Cancelled status in enhanced mode."""
         sensor = self.SENSOR(**self.default_op_kwarg, fail_on_nonzero_exit=False)

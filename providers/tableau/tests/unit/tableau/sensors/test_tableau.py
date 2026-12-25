@@ -22,6 +22,7 @@ import pytest
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.tableau.sensors.tableau import (
+    TableauHook,
     TableauJobFailedException,
     TableauJobFinishCode,
     TableauJobStatusSensor,
@@ -36,12 +37,14 @@ class TestTableauJobStatusSensor:
     def setup_method(self):
         self.kwargs = {"job_id": "job_2", "site_id": "test_site", "task_id": "task", "dag": None}
 
-    @patch("airflow.providers.tableau.sensors.tableau.TableauHook")
-    def test_poke(self, mock_tableau_hook):
+    @patch("airflow.providers.tableau.sensors.tableau.TableauHook", autospec=True)
+    def test_poke(self, mock_tableau_hook_class):
         """
         Test poke
         """
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook = mock_tableau_hook_class.return_value.__enter__.return_value = Mock(
+            spec=TableauHook
+        )
         mock_tableau_hook.get_job_status.return_value = TableauJobFinishCode.SUCCESS
         sensor = TableauJobStatusSensor(**self.kwargs)
 
@@ -57,12 +60,14 @@ class TestTableauJobStatusSensor:
             pytest.param(TableauJobFinishCode.CANCELED, id="CANCELED"),
         ],
     )
-    @patch("airflow.providers.tableau.sensors.tableau.TableauHook")
-    def test_poke_failed(self, mock_tableau_hook, finish_code):
+    @patch("airflow.providers.tableau.sensors.tableau.TableauHook", autospec=True)
+    def test_poke_failed(self, mock_tableau_hook_class, finish_code):
         """
         Test poke failed
         """
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook = mock_tableau_hook_class.return_value.__enter__.return_value = Mock(
+            spec=TableauHook
+        )
         mock_tableau_hook.get_job_status.return_value = finish_code
         sensor = TableauJobStatusSensor(**self.kwargs)
 
@@ -70,9 +75,9 @@ class TestTableauJobStatusSensor:
             sensor.poke({})
         mock_tableau_hook.get_job_status.assert_called_once_with(job_id=sensor.job_id)
 
-    @patch("airflow.providers.tableau.sensors.tableau.TableauHook")
+    @patch("airflow.providers.tableau.sensors.tableau.TableauHook", autospec=True)
     def test_poke_succeeds_on_last_try(self, mock_tableau_hook_class):
-        mock_tableau_hook = Mock()
+        mock_tableau_hook = Mock(spec=TableauHook)
         mock_tableau_hook.get_job_status.side_effect = [
             TableauJobFinishCode.ERROR,
             TableauJobFinishCode.CANCELED,
@@ -86,9 +91,9 @@ class TestTableauJobStatusSensor:
         assert sensor.poke({})
         assert mock_tableau_hook.get_job_status.call_count == 3
 
-    @patch("airflow.providers.tableau.sensors.tableau.TableauHook")
+    @patch("airflow.providers.tableau.sensors.tableau.TableauHook", autospec=True)
     def test_poke_failed_on_last_try(self, mock_tableau_hook_class):
-        mock_tableau_hook = Mock()
+        mock_tableau_hook = Mock(spec=TableauHook)
         mock_tableau_hook.get_job_status.side_effect = [
             TableauJobFinishCode.ERROR,
             TableauJobFinishCode.CANCELED,

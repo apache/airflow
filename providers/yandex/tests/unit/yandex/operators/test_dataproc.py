@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import datetime
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 
@@ -82,9 +82,9 @@ class TestDataprocClusterCreateOperator:
             schedule="@daily",
         )
 
-    @patch("airflow.providers.yandex.utils.credentials.get_credentials")
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_cluster")
+    @patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_cluster", autospec=True)
     @patch("yandexcloud.__version__", "0.308.0")
     def test_create_cluster(self, mock_create_cluster, *_):
         operator = DataprocCreateClusterOperator(
@@ -98,9 +98,10 @@ class TestDataprocClusterCreateOperator:
             cluster_image_version=CLUSTER_IMAGE_VERSION,
             log_group_id=LOG_GROUP_ID,
         )
-        context = {"task_instance": MagicMock()}
+        context = {"task_instance": MagicMock(spec=["xcom_push"])}
         operator.execute(context)
         mock_create_cluster.assert_called_once_with(
+            ANY,
             cluster_description="",
             cluster_image_version="1.4",
             cluster_name=None,
@@ -142,13 +143,13 @@ class TestDataprocClusterCreateOperator:
         )
         context["task_instance"].xcom_push.assert_has_calls(
             [
-                call(key="cluster_id", value=mock_create_cluster().response.id),
+                call(key="cluster_id", value=mock_create_cluster.return_value.response.id),
                 call(key="yandexcloud_connection_id", value=CONNECTION_ID),
             ]
         )
 
-    @patch("airflow.providers.yandex.utils.credentials.get_credentials")
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     @patch("yandexcloud._wrappers.dataproc.Dataproc.create_cluster")
     @patch("yandexcloud.__version__", "0.350.0")
     def test_create_cluster_with_350_sdk(self, mock_create_cluster, *_):
@@ -163,7 +164,7 @@ class TestDataprocClusterCreateOperator:
             cluster_image_version=CLUSTER_IMAGE_VERSION,
             log_group_id=LOG_GROUP_ID,
         )
-        context = {"task_instance": MagicMock()}
+        context = {"task_instance": MagicMock(spec=["xcom_push"])}
         operator.execute(context)
         mock_create_cluster.assert_called_once_with(
             cluster_description="",
@@ -209,35 +210,35 @@ class TestDataprocClusterCreateOperator:
         )
         context["task_instance"].xcom_push.assert_has_calls(
             [
-                call(key="cluster_id", value=mock_create_cluster().response.id),
+                call(key="cluster_id", value=mock_create_cluster.return_value.response.id),
                 call(key="yandexcloud_connection_id", value=CONNECTION_ID),
             ]
         )
 
-    @patch("airflow.providers.yandex.utils.credentials.get_credentials")
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @patch("yandexcloud._wrappers.dataproc.Dataproc.delete_cluster")
+    @patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @patch("yandexcloud._wrappers.dataproc.Dataproc.delete_cluster", autospec=True)
     def test_delete_cluster_operator(self, mock_delete_cluster, *_):
         operator = DataprocDeleteClusterOperator(
             task_id="delete_cluster",
             connection_id=CONNECTION_ID,
         )
-        context = {"task_instance": MagicMock()}
+        context = {"task_instance": MagicMock(spec=["xcom_pull"])}
         context["task_instance"].xcom_pull.return_value = "my_cluster_id"
         operator.execute(context)
         context["task_instance"].xcom_pull.assert_called_once_with(key="cluster_id")
-        mock_delete_cluster.assert_called_once_with("my_cluster_id")
+        mock_delete_cluster.assert_called_once_with(ANY, "my_cluster_id")
 
-    @patch("airflow.providers.yandex.utils.credentials.get_credentials")
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_hive_job")
+    @patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_hive_job", autospec=True)
     def test_create_hive_job_operator(self, mock_create_hive_job, *_):
         operator = DataprocCreateHiveJobOperator(
             task_id="create_hive_job",
             query="SELECT 1;",
             connection_id=CONNECTION_ID,
         )
-        context = {"task_instance": MagicMock()}
+        context = {"task_instance": MagicMock(spec=["xcom_pull"])}
         context["task_instance"].xcom_pull.return_value = "my_cluster_id"
         operator.execute(context)
 
@@ -248,6 +249,7 @@ class TestDataprocClusterCreateOperator:
         )
 
         mock_create_hive_job.assert_called_once_with(
+            ANY,
             cluster_id="my_cluster_id",
             continue_on_failure=False,
             name="Hive job",
@@ -257,9 +259,9 @@ class TestDataprocClusterCreateOperator:
             script_variables=None,
         )
 
-    @patch("airflow.providers.yandex.utils.credentials.get_credentials")
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_mapreduce_job")
+    @patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_mapreduce_job", autospec=True)
     def test_create_mapreduce_job_operator(self, mock_create_mapreduce_job, *_):
         operator = DataprocCreateMapReduceJobOperator(
             task_id="run_mapreduce_job",
@@ -287,7 +289,7 @@ class TestDataprocClusterCreateOperator:
                 "mapreduce.job.maps": "6",
             },
         )
-        context = {"task_instance": MagicMock()}
+        context = {"task_instance": MagicMock(spec=["xcom_pull"])}
         context["task_instance"].xcom_pull.return_value = "my_cluster_id"
         operator.execute(context)
 
@@ -298,6 +300,7 @@ class TestDataprocClusterCreateOperator:
         )
 
         mock_create_mapreduce_job.assert_called_once_with(
+            ANY,
             archive_uris=None,
             args=[
                 "-mapper",
@@ -327,9 +330,9 @@ class TestDataprocClusterCreateOperator:
             },
         )
 
-    @patch("airflow.providers.yandex.utils.credentials.get_credentials")
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_spark_job")
+    @patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_spark_job", autospec=True)
     def test_create_spark_job_operator(self, mock_create_spark_job, *_):
         operator = DataprocCreateSparkJobOperator(
             task_id="create_spark_job",
@@ -356,7 +359,7 @@ class TestDataprocClusterCreateOperator:
                 "spark.submit.deployMode": "cluster",
             },
         )
-        context = {"task_instance": MagicMock()}
+        context = {"task_instance": MagicMock(spec=["xcom_pull"])}
         context["task_instance"].xcom_pull.return_value = "my_cluster_id"
         operator.execute(context)
 
@@ -367,6 +370,7 @@ class TestDataprocClusterCreateOperator:
         )
 
         mock_create_spark_job.assert_called_once_with(
+            ANY,
             archive_uris=["s3a://some-in-bucket/jobs/sources/data/country-codes.csv.zip"],
             args=[
                 "s3a://some-in-bucket/jobs/sources/data/cities500.txt.bz2",
@@ -389,9 +393,9 @@ class TestDataprocClusterCreateOperator:
             exclude_packages=None,
         )
 
-    @patch("airflow.providers.yandex.utils.credentials.get_credentials")
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_pyspark_job")
+    @patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @patch("yandexcloud._wrappers.dataproc.Dataproc.create_pyspark_job", autospec=True)
     def test_create_pyspark_job_operator(self, mock_create_pyspark_job, *_):
         operator = DataprocCreatePysparkJobOperator(
             task_id="create_pyspark_job",
@@ -419,7 +423,7 @@ class TestDataprocClusterCreateOperator:
                 "spark.submit.deployMode": "cluster",
             },
         )
-        context = {"task_instance": MagicMock()}
+        context = {"task_instance": MagicMock(spec=["xcom_pull"])}
         context["task_instance"].xcom_pull.return_value = "my_cluster_id"
         operator.execute(context)
 
@@ -430,6 +434,7 @@ class TestDataprocClusterCreateOperator:
         )
 
         mock_create_pyspark_job.assert_called_once_with(
+            ANY,
             archive_uris=["s3a://some-in-bucket/jobs/sources/data/country-codes.csv.zip"],
             args=[
                 "s3a://some-in-bucket/jobs/sources/data/cities500.txt.bz2",

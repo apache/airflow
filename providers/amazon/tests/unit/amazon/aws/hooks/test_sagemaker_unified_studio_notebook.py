@@ -17,13 +17,16 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.client import ClientMeta
 
 from airflow.providers.amazon.aws.hooks.sagemaker_unified_studio_notebook import (
     SageMakerUnifiedStudioNotebookHook,
 )
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 DOMAIN_ID = "dzd_example"
 PROJECT_ID = "proj_example"
@@ -36,9 +39,9 @@ HOOK_MODULE = "airflow.providers.amazon.aws.hooks.sagemaker_unified_studio_noteb
 class TestSageMakerUnifiedStudioNotebookHook:
     @pytest.fixture(autouse=True)
     def setup(self):
-        self.mock_client = MagicMock()
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = self.mock_client
+        self.mock_client = MagicMock(spec=get_client_class("datazone"))
+        self.mock_client.meta = MagicMock(spec=ClientMeta, region_name="us-east-1")
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", self.mock_client):
             self.hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             yield
 
@@ -238,8 +241,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
     def test_validate_api_availability_missing_start_notebook_run(self):
         """Raises RuntimeError when start_notebook_run is not available on the client."""
         mock_client = MagicMock(spec=[])  # no APIs available
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = mock_client
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", mock_client):
             hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             with pytest.raises(RuntimeError, match="start_notebook_run.*not available"):
                 hook._validate_api_availability()
@@ -247,8 +249,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
     def test_validate_api_availability_missing_get_notebook_run(self):
         """Raises RuntimeError when get_notebook_run is not available on the client."""
         mock_client = MagicMock(spec=["start_notebook_run"])
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = mock_client
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", mock_client):
             hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             with pytest.raises(RuntimeError, match="get_notebook_run.*not available"):
                 hook._validate_api_availability()
@@ -261,8 +262,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
     def test_start_notebook_run_raises_when_api_unavailable(self):
         """start_notebook_run fails fast when the API is not available on the client."""
         mock_client = MagicMock(spec=[])
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = mock_client
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", mock_client):
             hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             with pytest.raises(RuntimeError, match="not available"):
                 hook.start_notebook_run(
@@ -274,8 +274,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
     def test_get_notebook_run_raises_when_api_unavailable(self):
         """get_notebook_run fails fast when the API is not available on the client."""
         mock_client = MagicMock(spec=[])
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = mock_client
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", mock_client):
             hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             with pytest.raises(RuntimeError, match="not available"):
                 hook.get_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID)

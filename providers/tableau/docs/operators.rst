@@ -32,7 +32,7 @@ Using the Operator
 | **resource**: The name of the resource to use. **str**
 | **method**: The name of the resource's method to execute. **str**
 | **find**: The reference of resource that will receive the action. **str**
-| **match_with**: The resource field name to be matched with find parameter. **str** - Default: **id**
+| **match_with**: The resource field name to be matched with find parameter. If several resources match, ``delete`` and ``remove`` fail and the other methods use the first one. **str** - Default: **id**
 | **site_id**: The id of the site where the workbook belongs to. **str** - Default: **None**
 | **blocking_refresh**: By default the extract refresh will be blocking means it will wait until it has finished. **bool** - Default: **True**
 | **check_interval**: time in seconds that the job should wait in between each instance state checks until operation is completed. **float** - Default: **20**
@@ -58,9 +58,11 @@ Using the Operator
      - ``delete``
    * - **projects**
      - ``delete``
-   * - **schedule**
+   * - **schedules**
      - ``delete``
    * - **sites**
+     - ``delete``
+   * - **subscriptions**
      - ``delete``
    * - **tasks**
      - ``delete``, ``run``

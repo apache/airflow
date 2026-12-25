@@ -32,6 +32,7 @@ from airflow.providers.amazon.aws.operators.kinesis_analytics import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -45,7 +46,9 @@ class TestKinesisAnalyticsV2CreateApplicationOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(KinesisAnalyticsV2Hook, "conn") as _conn:
+        with mock.patch.object(
+            KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2")
+        ) as _conn:
             _conn.create_application.return_value = {
                 "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}
             }
@@ -92,7 +95,7 @@ class TestKinesisAnalyticsV2CreateApplicationOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_create_application(self, kinesis_analytics_mock_conn):
         self.op = KinesisAnalyticsV2CreateApplicationOperator(
             task_id="create_application_operator",
@@ -131,7 +134,7 @@ class TestKinesisAnalyticsV2CreateApplicationOperator:
             },
         )
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_create_application_throw_error_when_invalid_arguments_provided(
         self, kinesis_analytics_mock_conn
     ):
@@ -147,7 +150,7 @@ class TestKinesisAnalyticsV2CreateApplicationOperator:
             botocore_config={"read_timeout": 42},
         )
 
-        operator.defer = mock.MagicMock()
+        operator.defer = mock.create_autospec(operator.defer)
         error_message = "Invalid arguments provided"
 
         err_response = {"Error": {"Code": "InvalidArgumentException", "Message": error_message}}
@@ -180,7 +183,9 @@ class TestKinesisAnalyticsV2StartApplicationOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(KinesisAnalyticsV2Hook, "conn") as _conn:
+        with mock.patch.object(
+            KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2")
+        ) as _conn:
             _conn.start_application.return_value = {}
             _conn.describe_application.return_value = {
                 "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}
@@ -204,7 +209,7 @@ class TestKinesisAnalyticsV2StartApplicationOperator:
             botocore_config={"read_timeout": 42},
         )
 
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     def test_init(self):
         op = KinesisAnalyticsV2StartApplicationOperator(
@@ -238,7 +243,7 @@ class TestKinesisAnalyticsV2StartApplicationOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_start_application(self, kinesis_analytics_mock_conn):
         kinesis_analytics_mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}
@@ -281,7 +286,7 @@ class TestKinesisAnalyticsV2StartApplicationOperator:
         assert kinesis_analytics_v2_hook.get_waiter.call_count == wait_for_completion
         assert self.operator.defer.call_count == deferrable
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_start_application_throw_error_when_invalid_config_provided(self, kinesis_analytics_mock_conn):
         operator = KinesisAnalyticsV2StartApplicationOperator(
             task_id="start_application_operator",
@@ -297,7 +302,7 @@ class TestKinesisAnalyticsV2StartApplicationOperator:
             botocore_config={"read_timeout": 42},
         )
 
-        operator.defer = mock.MagicMock()
+        operator.defer = mock.create_autospec(operator.defer)
         error_message = "Invalid config provided"
 
         err_response = {
@@ -315,7 +320,7 @@ class TestKinesisAnalyticsV2StartApplicationOperator:
         with pytest.raises(AirflowException, match=error_message):
             operator.execute({})
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_execute_complete(self, kinesis_analytics_mock_conn):
         kinesis_analytics_mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}
@@ -327,7 +332,7 @@ class TestKinesisAnalyticsV2StartApplicationOperator:
 
         assert response == {"ApplicationARN": self.APPLICATION_ARN}
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_execute_complete_failure(self, kinesis_analytics_mock_conn):
         kinesis_analytics_mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}
@@ -351,7 +356,9 @@ class TestKinesisAnalyticsV2StopApplicationOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(KinesisAnalyticsV2Hook, "conn") as _conn:
+        with mock.patch.object(
+            KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2")
+        ) as _conn:
             _conn.stop_application.return_value = {}
             _conn.describe_application.return_value = {
                 "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}
@@ -375,7 +382,7 @@ class TestKinesisAnalyticsV2StopApplicationOperator:
             botocore_config={"read_timeout": 42},
         )
 
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     def test_init(self):
         op = KinesisAnalyticsV2StopApplicationOperator(
@@ -409,7 +416,7 @@ class TestKinesisAnalyticsV2StopApplicationOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_stop_application(self, kinesis_analytics_mock_conn):
         kinesis_analytics_mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}
@@ -450,7 +457,7 @@ class TestKinesisAnalyticsV2StopApplicationOperator:
         assert kinesis_analytics_v2_hook.get_waiter.call_count == wait_for_completion
         assert self.operator.defer.call_count == deferrable
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_stop_application_throw_error_when_invalid_config_provided(self, kinesis_analytics_mock_conn):
         operator = KinesisAnalyticsV2StopApplicationOperator(
             task_id="stop_application_operator",
@@ -462,7 +469,7 @@ class TestKinesisAnalyticsV2StopApplicationOperator:
             botocore_config={"read_timeout": 42},
         )
 
-        operator.defer = mock.MagicMock()
+        operator.defer = mock.create_autospec(operator.defer)
         error_message = "resource not found"
 
         err_response = {"Error": {"Code": "ResourceNotFoundException", "Message": error_message}}
@@ -478,7 +485,7 @@ class TestKinesisAnalyticsV2StopApplicationOperator:
         with pytest.raises(AirflowException, match=error_message):
             operator.execute({})
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_execute_complete(self, kinesis_analytics_mock_conn):
         kinesis_analytics_mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}
@@ -490,7 +497,7 @@ class TestKinesisAnalyticsV2StopApplicationOperator:
 
         assert response == {"ApplicationARN": self.APPLICATION_ARN}
 
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_execute_complete_failure(self, kinesis_analytics_mock_conn):
         kinesis_analytics_mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN}

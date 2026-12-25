@@ -48,7 +48,7 @@ INPUT = "{}"
 
 @pytest.fixture
 def mocked_context():
-    return mock.MagicMock(name="FakeContext")
+    return {}
 
 
 class TestStepFunctionGetExecutionOutputOperator:
@@ -57,7 +57,8 @@ class TestStepFunctionGetExecutionOutputOperator:
     @pytest.fixture(autouse=True)
     def _setup_test_cases(self):
         with mock.patch(
-            "airflow.providers.amazon.aws.links.step_function.StateMachineExecutionsDetailsLink.persist"
+            "airflow.providers.amazon.aws.links.step_function.StateMachineExecutionsDetailsLink.persist",
+            autospec=True,
         ) as executions_details_link:
             self.mocked_executions_details_link = executions_details_link
             yield
@@ -84,7 +85,7 @@ class TestStepFunctionGetExecutionOutputOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(StepFunctionGetExecutionOutputOperator, "hook")
+    @mock.patch.object(StepFunctionGetExecutionOutputOperator, "hook", spec=StepFunctionHook)
     @pytest.mark.parametrize(
         ("response", "expected_output"),
         [
@@ -171,10 +172,12 @@ class TestStepFunctionStartExecutionOperator:
     def _setup_test_cases(self):
         with (
             mock.patch(
-                "airflow.providers.amazon.aws.links.step_function.StateMachineExecutionsDetailsLink.persist"
+                "airflow.providers.amazon.aws.links.step_function.StateMachineExecutionsDetailsLink.persist",
+                autospec=True,
             ) as executions_details_link,
             mock.patch(
-                "airflow.providers.amazon.aws.links.step_function.StateMachineDetailsLink.persist"
+                "airflow.providers.amazon.aws.links.step_function.StateMachineDetailsLink.persist",
+                autospec=True,
             ) as details_link,
         ):
             self.mocked_executions_details_link = executions_details_link
@@ -208,7 +211,7 @@ class TestStepFunctionStartExecutionOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(StepFunctionStartExecutionOperator, "hook")
+    @mock.patch.object(StepFunctionStartExecutionOperator, "hook", spec=StepFunctionHook)
     def test_execute(self, mocked_hook, mocked_context):
         hook_response = (
             "arn:aws:states:us-east-1:123456789012:execution:"
@@ -239,7 +242,7 @@ class TestStepFunctionStartExecutionOperator:
             execution_arn=EXECUTION_ARN,
         )
 
-    @mock.patch.object(StepFunctionStartExecutionOperator, "hook")
+    @mock.patch.object(StepFunctionStartExecutionOperator, "hook", spec=StepFunctionHook)
     def test_step_function_start_execution_deferrable(self, mocked_hook):
         mocked_hook.start_execution.return_value = "test-execution-arn"
         operator = StepFunctionStartExecutionOperator(
@@ -255,7 +258,7 @@ class TestStepFunctionStartExecutionOperator:
             operator.execute(None)
         mocked_hook.start_execution.assert_called_once_with(STATE_MACHINE_ARN, NAME, INPUT, False)
 
-    @mock.patch.object(StepFunctionStartExecutionOperator, "hook")
+    @mock.patch.object(StepFunctionStartExecutionOperator, "hook", spec=StepFunctionHook)
     @pytest.mark.parametrize("execution_arn", [pytest.param(None, id="none"), pytest.param("", id="empty")])
     def test_step_function_no_execution_arn_returns(self, mocked_hook, execution_arn):
         mocked_hook.start_execution.return_value = execution_arn
@@ -265,7 +268,7 @@ class TestStepFunctionStartExecutionOperator:
         with pytest.raises(AirflowException, match="Failed to start State Machine execution"):
             op.execute({})
 
-    @mock.patch.object(StepFunctionStartExecutionOperator, "hook")
+    @mock.patch.object(StepFunctionStartExecutionOperator, "hook", spec=StepFunctionHook)
     def test_start_redrive_execution(self, mocked_hook, mocked_context):
         hook_response = (
             "arn:aws:states:us-east-1:123456789012:execution:"

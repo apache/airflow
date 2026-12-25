@@ -69,14 +69,14 @@ def create_orders_table(path: Path) -> None:
 
 
 @contextmanager
-def sqlite_connection(conn_id: str, path: Path) -> Iterator[None]:
-    """Resolve the Airflow connection ``conn_id`` to a fresh :class:`SQLiteFileHook` over ``path``."""
+def sqlite_connections(paths: dict[str, Path]) -> Iterator[None]:
+    """Resolve each Airflow connection id in ``paths`` to a fresh :class:`SQLiteFileHook` over its path."""
 
     def get_connection(requested: str) -> SimpleNamespace:
-        if requested != conn_id:
+        if requested not in paths:
             raise AirflowNotFoundException(f"The conn_id `{requested}` isn't defined")
         return SimpleNamespace(
-            get_hook=lambda *, hook_params=None: SQLiteFileHook(path, **(hook_params or {}))
+            get_hook=lambda *, hook_params=None: SQLiteFileHook(paths[requested], **(hook_params or {}))
         )
 
     with patch(
@@ -84,4 +84,11 @@ def sqlite_connection(conn_id: str, path: Path) -> Iterator[None]:
         autospec=True,
         side_effect=get_connection,
     ):
+        yield
+
+
+@contextmanager
+def sqlite_connection(conn_id: str, path: Path) -> Iterator[None]:
+    """Resolve the Airflow connection ``conn_id`` to a fresh :class:`SQLiteFileHook` over ``path``."""
+    with sqlite_connections({conn_id: path}):
         yield

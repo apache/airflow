@@ -65,7 +65,7 @@ HAS_CREDENTIALS = OAUTH_TOKEN != "my_oauth_token"
 
 class TestYandexCloudDataprocHook:
     def _init_hook(self):
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection") as mock_get_connection:
+        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True) as mock_get_connection:
             mock_get_connection.return_value = self.connection
             self.hook = DataprocHook()
 
@@ -73,7 +73,7 @@ class TestYandexCloudDataprocHook:
         self.connection = Connection(extra=json.dumps({"oauth": OAUTH_TOKEN}))
         self._init_hook()
 
-    @mock.patch("yandexcloud.SDK.create_operation_and_get_result")
+    @mock.patch("yandexcloud.SDK.create_operation_and_get_result", autospec=True)
     def test_create_dataproc_cluster_mocked(self, mock_create_operation):
         self._init_hook()
 
@@ -89,13 +89,13 @@ class TestYandexCloudDataprocHook:
         )
         assert mock_create_operation.called
 
-    @mock.patch("yandexcloud.SDK.create_operation_and_get_result")
+    @mock.patch("yandexcloud.SDK.create_operation_and_get_result", autospec=True)
     def test_delete_dataproc_cluster_mocked(self, mock_create_operation):
         self._init_hook()
         self.hook.dataproc_client.delete_cluster("my_cluster_id")
         assert mock_create_operation.called
 
-    @mock.patch("yandexcloud.SDK.create_operation_and_get_result")
+    @mock.patch("yandexcloud.SDK.create_operation_and_get_result", autospec=True)
     def test_create_hive_job_hook(self, mock_create_operation):
         self._init_hook()
 
@@ -109,7 +109,7 @@ class TestYandexCloudDataprocHook:
         )
         assert mock_create_operation.called
 
-    @mock.patch("yandexcloud.SDK.create_operation_and_get_result")
+    @mock.patch("yandexcloud.SDK.create_operation_and_get_result", autospec=True)
     def test_create_mapreduce_job_hook(self, mock_create_operation):
         self._init_hook()
 
@@ -144,7 +144,7 @@ class TestYandexCloudDataprocHook:
         )
         assert mock_create_operation.called
 
-    @mock.patch("yandexcloud.SDK.create_operation_and_get_result")
+    @mock.patch("yandexcloud.SDK.create_operation_and_get_result", autospec=True)
     def test_create_spark_job_hook(self, mock_create_operation):
         self._init_hook()
 
@@ -169,7 +169,7 @@ class TestYandexCloudDataprocHook:
         )
         assert mock_create_operation.called
 
-    @mock.patch("yandexcloud.SDK.create_operation_and_get_result")
+    @mock.patch("yandexcloud.SDK.create_operation_and_get_result", autospec=True)
     def test_create_pyspark_job_hook(self, mock_create_operation):
         self._init_hook()
 

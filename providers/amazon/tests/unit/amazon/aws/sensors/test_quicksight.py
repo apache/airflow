@@ -46,9 +46,8 @@ def mocked_get_error_info():
 
 @pytest.fixture
 def mocked_account_id():
-    with mock.patch.object(QuickSightHook, "account_id", new_callable=mock.PropertyMock) as m:
-        m.return_value = AWS_ACCOUNT_ID
-        yield m
+    with mock.patch.object(QuickSightHook, "account_id", AWS_ACCOUNT_ID):
+        yield
 
 
 class TestQuickSightSensor:

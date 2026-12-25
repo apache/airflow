@@ -644,9 +644,11 @@ by deleting the sandbox tells the model its earlier files are gone, and the next
 gets a new sandbox.
 
 Errors in the sandbox, such as a missing path, a permission error or a file over the
-read limit, go back to the model as a retry prompt. Errors the model cannot fix fail
-the task, and Airflow's task retries take over: rejected credentials, a sandbox that
-has passed its lifetime mid-run, and any error while creating the sandbox.
+read limit, go back to the model as a retry prompt. Each tool allows two such
+corrections in a row by default before the run fails; set ``max_retries`` on
+``SandboxToolset`` to change that (see :ref:`toolset-retry-budget`). Errors the model
+cannot fix fail the task, and Airflow's task retries take over: rejected credentials, a
+sandbox that has passed its lifetime mid-run, and any error while creating the sandbox.
 
 Retries, durable runs and review
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

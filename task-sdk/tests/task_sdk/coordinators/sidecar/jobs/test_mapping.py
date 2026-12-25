@@ -19,12 +19,13 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
 import fcntl
 import json
 import os
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -44,6 +45,7 @@ from airflow.sdk.coordinators._sidecar.jobs.mapping import (
     ArgResolutionError,
     BindingsMismatchError,
     ResolveTaskArgs,
+    encode_json,
     resolve,
     resolve_python_dag_bindings,
     resolve_task_args,
@@ -393,6 +395,16 @@ def test_a_value_that_is_not_json_fails(make_ti_context):
         _resolve(make_ti_context, operator, 0, [_PATH])
 
 
+@mock.patch(
+    "airflow.sdk.coordinators._sidecar.jobs.mapping.to_json",
+    autospec=True,
+    side_effect=ArgResolutionError("A map() callable runs in the runtime, not the sidecar"),
+)
+def test_a_resolution_error_while_encoding_keeps_its_message(mock_to_json):
+    with pytest.raises(ArgResolutionError, match="^A map\\(\\) callable runs in the runtime"):
+        encode_json("extra", object())
+
+
 def test_a_value_the_xcom_deserialized_gets_its_serde_encoding_back(make_ti_context):
     when = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
     with DAG("d"):
@@ -481,6 +493,113 @@ class TestResolveTaskArgs:
         )
 
 
+_DAG: dict[str, Any] = {
+    "tasks": [
+        {"__type": "operator", "__var": {"task_id": "rows"}},
+        {
+            "__type": "operator",
+            "__var": {
+                "task_id": "load",
+                "_is_mapped": True,
+                "_expand_input_attr": "op_kwargs_expand_input",
+                "op_kwargs_expand_input": {
+                    "type": "dict-of-lists",
+                    "value": {
+                        "__type": "dict",
+                        "__var": {"path": {"__type": "xcomref", "__var": {"task_id": "rows"}}},
+                    },
+                },
+                "_arg_bindings": [_PARAM],
+            },
+        },
+    ],
+    "task_group": {
+        "_group_id": None,
+        "children": {"rows": ["operator", "rows"], "load": ["operator", "load"]},
+    },
+}
+
+
+def _dag_definition_request(make_ti_context, entries: list[dict], map_index: int = 0) -> ResolveTaskArgs:
+    request = _request(make_ti_context, entries, map_index)
+    return ResolveTaskArgs(
+        ti=request.ti, ti_context=request.ti_context, dag={"__version": 3, "dag": copy.deepcopy(_DAG)}
+    )
+
+
+class TestResolveTaskArgsOfADagDefinition:
+    def test_comes_from_the_dag_or_from_the_dag_file(self, make_ti_context):
+        request = _request(make_ti_context, [_PARAM])
+
+        assert _dag_definition_request(make_ti_context, [_PARAM]).dag == {"__version": 3, "dag": _DAG}
+        with pytest.raises(ValueError, match="either the Dag file"):
+            ResolveTaskArgs(ti=request.ti, ti_context=request.ti_context)
+        with pytest.raises(ValueError, match="either the Dag file"):
+            ResolveTaskArgs(
+                ti=request.ti,
+                ti_context=request.ti_context,
+                bundle_info=request.bundle_info,
+                dag_rel_path=request.dag_rel_path,
+                dag=_DAG,
+            )
+
+    @pytest.mark.parametrize("given", ["bundle_info", "dag_rel_path"])
+    def test_names_the_bundle_and_the_dag_file_together(self, make_ti_context, given):
+        request = _request(make_ti_context, [_PARAM])
+
+        with pytest.raises(ValueError, match="come together"):
+            ResolveTaskArgs(ti=request.ti, ti_context=request.ti_context, **{given: getattr(request, given)})
+
+    def test_keeps_the_dag_on_the_wire_and_out_of_its_repr(self, make_ti_context):
+        request = _dag_definition_request(make_ti_context, [_PARAM])
+
+        received = ResolveTaskArgs.model_validate(request.model_dump(mode="json"))
+
+        assert received == request
+        assert "rows" not in repr(request)
+
+    @mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
+    def test_resolves_from_the_dag_without_importing_a_dag_file(self, mock_load, rows, make_ti_context):
+        reply = resolve_task_args(_dag_definition_request(make_ti_context, [_PARAM], 1))
+
+        assert reply == ArgBindingsResult.model_validate(
+            {"bindings": [{"name": "path", "kind": "literal", "value": "skip"}]}
+        )
+        mock_load.assert_not_called()
+
+    def test_fails_without_a_retry_when_the_dag_declares_other_bindings(self, rows, make_ti_context):
+        reply = resolve_task_args(
+            _dag_definition_request(make_ti_context, [{"name": "other", "kind": "param"}])
+        )
+
+        assert isinstance(reply, ArgBindingsFailed)
+        assert reply.outcome == "fail_without_retry"
+        assert "do not match" in reply.error
+
+    def test_fails_without_a_retry_when_the_dag_reads_a_task_it_lacks(self, make_ti_context):
+        request = _dag_definition_request(make_ti_context, [_PARAM])
+        request.dag["dag"]["tasks"][1]["__var"]["op_kwargs_expand_input"]["value"]["__var"]["path"][
+            "__var"
+        ] = {"task_id": "gone"}
+
+        reply = resolve_task_args(request)
+
+        assert reply == ArgBindingsFailed(outcome="fail_without_retry", error="Task 'gone' is not in the Dag")
+
+    def test_fails_without_a_retry_and_logs_why_the_dag_cannot_be_rebuilt(
+        self, make_ti_context, cap_structlog
+    ):
+        request = _dag_definition_request(make_ti_context, [_PARAM])
+        del request.dag["dag"]["tasks"][1]["__var"]["op_kwargs_expand_input"]
+
+        reply = resolve_task_args(request)
+
+        assert isinstance(reply, ArgBindingsFailed)
+        assert reply.outcome == "fail_without_retry"
+        assert {"event": "Failed to rebuild the task's arguments", "task_id": "load"} in cap_structlog
+        assert {"KeyError", "SerializedDagError"} <= {e["exc_type"] for e in cap_structlog[-1]["exception"]}
+
+
 @pytest.mark.parametrize(
     ("map_index", "entries", "reply"),
     [
@@ -533,12 +652,15 @@ def test_a_task_that_is_not_a_taskflow_task_fails_without_retries(mock_load, mak
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
-def test_an_airflow_fail_exception_fails_the_task_without_retries(mock_load, make_ti_context):
-    mock_load.side_effect = AirflowFailException("bad row")
+def test_an_airflow_fail_exception_fails_the_task_without_retries(mock_load, make_ti_context, cap_structlog):
+    error = AirflowFailException("bad row")
+    error.__cause__ = ValueError("row 3")
+    mock_load.side_effect = error
 
     reply = resolve_task_args(_request(make_ti_context, [_PARAM]))
 
     assert reply == ArgBindingsFailed(outcome="fail_without_retry", error="bad row")
+    assert "Failed to rebuild the task's arguments" not in cap_structlog
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)

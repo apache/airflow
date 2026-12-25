@@ -37,6 +37,7 @@ from airflow.providers.amazon.aws.operators.glue_crawler import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -262,16 +263,14 @@ class TestGlueCrawlerRunOperator:
 
 
 class TestGlueCrawlerDeleteOperator:
-    @mock.patch.object(GlueCrawlerHook, "glue_client", new_callable=mock.PropertyMock)
+    @mock.patch.object(GlueCrawlerHook, "glue_client", spec=get_client_class("glue"))
     def test_execute(self, mock_glue_client):
-        client = mock.MagicMock(spec=["delete_crawler"])
-        mock_glue_client.return_value = client
         op = GlueCrawlerDeleteOperator(task_id="delete_crawler", crawler_name=mock_crawler_name)
 
         result = op.execute({})
 
         assert result is None
-        client.delete_crawler.assert_called_once_with(Name=mock_crawler_name)
+        mock_glue_client.delete_crawler.assert_called_once_with(Name=mock_crawler_name)
 
     def test_template_fields(self):
         op = GlueCrawlerDeleteOperator(task_id="delete_crawler", crawler_name=mock_crawler_name)
@@ -323,7 +322,7 @@ class TestGlueCrawlerOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(GlueCrawlerHook, "glue_client")
+    @mock.patch.object(GlueCrawlerHook, "glue_client", spec=get_client_class("glue"))
     @mock.patch.object(StsHook, "get_account_number", autospec=True)
     def test_execute_update_and_start_crawler(self, sts_mock, mock_glue_client):
         sts_mock.return_value = 123456789012
@@ -331,13 +330,13 @@ class TestGlueCrawlerOperator:
         self.op.wait_for_completion = False
         crawler_name = self.op.execute({})
 
-        mock_glue_client.get_crawler.call_count = 2
-        mock_glue_client.update_crawler.call_count = 1
-        mock_glue_client.start_crawler.call_count = 1
+        assert mock_glue_client.get_crawler.call_count == 2
+        assert mock_glue_client.update_crawler.call_count == 1
+        assert mock_glue_client.start_crawler.call_count == 1
         assert crawler_name == mock_crawler_name
 
     @mock.patch.object(GlueCrawlerHook, "has_crawler", autospec=True)
-    @mock.patch.object(GlueCrawlerHook, "glue_client")
+    @mock.patch.object(GlueCrawlerHook, "glue_client", spec=get_client_class("glue"))
     def test_execute_create_and_start_crawler(self, mock_glue_client, mock_has_crawler):
         mock_has_crawler.return_value = False
         mock_glue_client.create_crawler.return_value = {}
@@ -358,7 +357,7 @@ class TestGlueCrawlerOperator:
     )
     @mock.patch.object(GlueCrawlerHook, "get_waiter", autospec=True)
     def test_crawler_wait_combinations(self, _, wait_for_completion, deferrable, mock_conn, crawler_hook):
-        self.op.defer = mock.MagicMock()
+        self.op.defer = mock.create_autospec(self.op.defer)
         self.op.wait_for_completion = wait_for_completion
         self.op.deferrable = deferrable
 
