@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 from unittest import mock
+from unittest.mock import ANY
 
 import botocore.exceptions
 import pytest
@@ -43,7 +44,7 @@ class TestBatchClient:
     @mock.patch.dict("os.environ", AWS_DEFAULT_REGION=AWS_REGION)
     @mock.patch.dict("os.environ", AWS_ACCESS_KEY_ID=AWS_ACCESS_KEY_ID)
     @mock.patch.dict("os.environ", AWS_SECRET_ACCESS_KEY=AWS_SECRET_ACCESS_KEY)
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def setup_method(self, method, get_client_type_mock):
         self.get_client_type_mock = get_client_type_mock
         self.batch_client = BatchClientHook(
@@ -59,9 +60,11 @@ class TestBatchClient:
         assert self.batch_client.client == self.client_mock  # setup client property
 
         # don't pause in these unit tests
-        self.mock_delay = mock.Mock(return_value=None)
+        self.mock_delay = mock.create_autospec(self.batch_client.delay, return_value=None)
         self.batch_client.delay = self.mock_delay
-        self.mock_exponential_delay = mock.Mock(return_value=0)
+        self.mock_exponential_delay = mock.create_autospec(
+            self.batch_client.exponential_delay, return_value=0
+        )
         self.batch_client.exponential_delay = self.mock_exponential_delay
 
     def test_init(self):
@@ -71,7 +74,7 @@ class TestBatchClient:
         assert self.batch_client.aws_conn_id == "airflow_test"
         assert self.batch_client.client == self.client_mock
 
-        self.get_client_type_mock.assert_called_once_with(region_name=AWS_REGION)
+        self.get_client_type_mock.assert_called_once_with(ANY, region_name=AWS_REGION)
 
     def test_wait_for_job_with_success(self):
         self.client_mock.describe_jobs.return_value = {"jobs": [{"jobId": JOB_ID, "status": "SUCCEEDED"}]}
@@ -80,6 +83,7 @@ class TestBatchClient:
             self.batch_client,
             "poll_for_job_running",
             wraps=self.batch_client.poll_for_job_running,
+            autospec=True,
         ) as job_running:
             self.batch_client.wait_for_job(JOB_ID)
             job_running.assert_called_once_with(JOB_ID, None)
@@ -88,6 +92,7 @@ class TestBatchClient:
             self.batch_client,
             "poll_for_job_complete",
             wraps=self.batch_client.poll_for_job_complete,
+            autospec=True,
         ) as job_complete:
             self.batch_client.wait_for_job(JOB_ID)
             job_complete.assert_called_once_with(JOB_ID, None)
@@ -101,6 +106,7 @@ class TestBatchClient:
             self.batch_client,
             "poll_for_job_running",
             wraps=self.batch_client.poll_for_job_running,
+            autospec=True,
         ) as job_running:
             self.batch_client.wait_for_job(JOB_ID)
             job_running.assert_called_once_with(JOB_ID, None)
@@ -109,6 +115,7 @@ class TestBatchClient:
             self.batch_client,
             "poll_for_job_complete",
             wraps=self.batch_client.poll_for_job_complete,
+            autospec=True,
         ) as job_complete:
             self.batch_client.wait_for_job(JOB_ID)
             job_complete.assert_called_once_with(JOB_ID, None)
@@ -119,22 +126,13 @@ class TestBatchClient:
         self.client_mock.describe_jobs.return_value = {"jobs": [{"jobId": JOB_ID, "status": "SUCCEEDED"}]}
 
         batch_log_fetcher = mock.Mock(spec=AwsTaskLogFetcher)
-        mock_get_batch_log_fetcher = mock.Mock(return_value=batch_log_fetcher)
+        mock_get_batch_log_fetcher = mock.Mock(spec=["__call__"], return_value=batch_log_fetcher)
 
-        thread_start = mock.Mock()
-        thread_stop = mock.Mock()
-        thread_join = mock.Mock()
-
-        with (
-            mock.patch.object(batch_log_fetcher, "start", thread_start) as mock_fetcher_start,
-            mock.patch.object(batch_log_fetcher, "stop", thread_stop) as mock_fetcher_stop,
-            mock.patch.object(batch_log_fetcher, "join", thread_join) as mock_fetcher_join,
-        ):
-            self.batch_client.wait_for_job(JOB_ID, get_batch_log_fetcher=mock_get_batch_log_fetcher)
-            mock_get_batch_log_fetcher.assert_called_with(JOB_ID)
-            mock_fetcher_start.assert_called_once()
-            mock_fetcher_stop.assert_called_once()
-            mock_fetcher_join.assert_called_once()
+        self.batch_client.wait_for_job(JOB_ID, get_batch_log_fetcher=mock_get_batch_log_fetcher)
+        mock_get_batch_log_fetcher.assert_called_with(JOB_ID)
+        batch_log_fetcher.start.assert_called_once()
+        batch_log_fetcher.stop.assert_called_once()
+        batch_log_fetcher.join.assert_called_once()
 
     def test_poll_job_running_for_status_running(self):
         self.client_mock.describe_jobs.return_value = {"jobs": [{"jobId": JOB_ID, "status": "RUNNING"}]}
@@ -502,8 +500,8 @@ class TestBatchClientDelays:
         assert result >= minima
         assert result <= width
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.random.uniform")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.time.sleep")
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.random.uniform", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.time.sleep", autospec=True)
     def test_delay_defaults(self, mock_sleep, mock_uniform):
         assert BatchClientHook.DEFAULT_DELAY_MIN == 1
         assert BatchClientHook.DEFAULT_DELAY_MAX == 10
@@ -514,22 +512,22 @@ class TestBatchClientDelays:
         )
         mock_sleep.assert_called_once_with(0)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.random.uniform")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.time.sleep")
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.random.uniform", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.time.sleep", autospec=True)
     def test_delay_with_zero(self, mock_sleep, mock_uniform):
         self.batch_client.delay(0)
         mock_uniform.assert_called_once_with(0, 1)  # in add_jitter
         mock_sleep.assert_called_once_with(mock_uniform.return_value)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.random.uniform")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.time.sleep")
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.random.uniform", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.time.sleep", autospec=True)
     def test_delay_with_int(self, mock_sleep, mock_uniform):
         self.batch_client.delay(5)
         mock_uniform.assert_called_once_with(4, 6)  # in add_jitter
         mock_sleep.assert_called_once_with(mock_uniform.return_value)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.random.uniform")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.time.sleep")
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.random.uniform", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.time.sleep", autospec=True)
     def test_delay_with_float(self, mock_sleep, mock_uniform):
         self.batch_client.delay(5.0)
         mock_uniform.assert_called_once_with(4.0, 6.0)  # in add_jitter

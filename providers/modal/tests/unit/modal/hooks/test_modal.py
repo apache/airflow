@@ -495,12 +495,20 @@ class TestResourceLookups:
         )
 
     def test_create_sandbox_resolves_app_in_environment(self, env_hook, modal_client_cls):
+        image = modal.Image.debian_slim()
         with (
             mock.patch("airflow.providers.modal.hooks.modal.modal.App", autospec=True) as app_cls,
             mock.patch("airflow.providers.modal.hooks.modal.modal.Sandbox", autospec=True) as sandbox_cls,
+            mock.patch.object(modal.Image, "build", spec=modal.Image.build),
         ):
             sandbox = env_hook.create_sandbox(
-                "python", "-c", "print(1)", app_name="airflow-tasks", create_app_if_missing=True, gpu="A10G"
+                "python",
+                "-c",
+                "print(1)",
+                app_name="airflow-tasks",
+                create_app_if_missing=True,
+                image=image,
+                gpu="A10G",
             )
 
         app_cls.lookup.assert_called_once_with(
@@ -515,11 +523,50 @@ class TestResourceLookups:
             "print(1)",
             app=app_cls.lookup.return_value,
             client=modal_client_cls.from_credentials.return_value,
+            image=image,
             gpu="A10G",
         )
         # environment_name is deliberately absent: Sandbox.create(environment_name=) is deprecated.
         assert "environment_name" not in sandbox_cls.create.call_args.kwargs
         assert sandbox is sandbox_cls.create.return_value
+
+    @pytest.mark.parametrize("pass_image", [True, False], ids=["given-image", "default-image"])
+    def test_create_sandbox_builds_image_under_app_before_create(self, env_hook, pass_image):
+        """
+        Sandbox.create resolves an unbuilt image in the SDK's default environment, whatever app it
+        is given, so the image has to be built under the app (which carries the environment) first.
+        """
+        default_image = modal.Image.debian_slim()
+        given_image = modal.Image.from_registry("python:3.12-slim")
+        sandbox_kwargs = {"image": given_image} if pass_image else {}
+        order: list[str] = []
+        with (
+            mock.patch("airflow.providers.modal.hooks.modal.modal.App", autospec=True) as app_cls,
+            mock.patch("airflow.providers.modal.hooks.modal.modal.Sandbox", autospec=True) as sandbox_cls,
+            mock.patch.object(modal.Image, "build", spec=modal.Image.build) as build,
+            mock.patch.object(
+                modal.Image, "debian_slim", spec=modal.Image.debian_slim, return_value=default_image
+            ),
+        ):
+            build.side_effect = lambda *args, **kwargs: order.append("build")
+            sandbox_cls.create.side_effect = lambda *args, **kwargs: order.append("create")
+            env_hook.create_sandbox(app_name="airflow-tasks", **sandbox_kwargs)
+
+        assert sandbox_cls.create.call_args.kwargs["image"] is (given_image if pass_image else default_image)
+        assert order == ["build", "create"]
+        build.assert_called_once_with(app_cls.lookup.return_value)
+
+    def test_create_sandbox_does_not_rebuild_a_built_image(self, env_hook):
+        """A built image (a filesystem snapshot, an earlier build) already belongs to an environment."""
+        image = mock.create_autospec(modal.Image, instance=True, object_id="im-123")
+        with (
+            mock.patch("airflow.providers.modal.hooks.modal.modal.App", autospec=True),
+            mock.patch("airflow.providers.modal.hooks.modal.modal.Sandbox", autospec=True) as sandbox_cls,
+        ):
+            env_hook.create_sandbox(app_name="airflow-tasks", image=image)
+
+        image.build.assert_not_called()
+        assert sandbox_cls.create.call_args.kwargs["image"] is image
 
     def test_get_sandbox(self, env_hook, modal_client_cls):
         with mock.patch("airflow.providers.modal.hooks.modal.modal.Sandbox", autospec=True) as sandbox_cls:

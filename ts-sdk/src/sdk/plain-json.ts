@@ -18,7 +18,7 @@
  */
 
 import type { JsonValue } from "./client-types.js";
-import { isPlainRecord } from "./dag.js";
+import { isPlainRecord } from "./plain-record.js";
 
 /**
  * Copy a value as plain JSON, without the `{__type, __var}` wrapper of Dag serialization.
@@ -28,19 +28,41 @@ import { isPlainRecord } from "./dag.js";
  * A value JSON cannot carry, such as a `Date` or a `Map`, is rejected with a `TypeError`
  * rather than reaching the other side as something else.
  */
-export function toPlainJson(value: unknown, label: string, path = ""): JsonValue {
+export function toPlainJson(
+  value: unknown,
+  label: string,
+  path = "",
+  ancestors: Set<object> = new Set(),
+): JsonValue {
   if (value === null || value === undefined) return null;
   if (typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (Array.isArray(value)) {
-    return value.map((item, index) => toPlainJson(item, label, `${path}[${index}]`));
-  }
-  if (isPlainRecord(value)) {
-    const copy: Record<string, JsonValue> = {};
-    for (const [key, item] of Object.entries(value)) {
-      copy[key] = toPlainJson(item, label, path ? `${path}.${key}` : key);
+  if (Array.isArray(value) || isPlainRecord(value)) {
+    // Only the containers above this one count, so a value shared in two places is fine.
+    if (ancestors.has(value)) {
+      throw new TypeError(
+        `${label} refers back to itself${path ? ` at ${path}` : ""}, so it cannot be recorded`,
+      );
     }
-    return copy;
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item, index) => toPlainJson(item, label, `${path}[${index}]`, ancestors));
+      }
+      const copy: Record<string, JsonValue> = {};
+      for (const [key, item] of Object.entries(value)) {
+        // defineProperty, not assignment: `copy["__proto__"] = x` sets the prototype and drops the key.
+        Object.defineProperty(copy, key, {
+          value: toPlainJson(item, label, path ? `${path}.${key}` : key, ancestors),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return copy;
+    } finally {
+      ancestors.delete(value);
+    }
   }
   const where = path ? ` at ${path}` : "";
   throw new TypeError(

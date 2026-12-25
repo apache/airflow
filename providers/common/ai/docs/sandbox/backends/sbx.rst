@@ -69,3 +69,8 @@ The ``sbx`` CLI has no way to pass environment variables at creation, so the bac
 writes ``SandboxSpec.env`` as ``export`` lines to ``/etc/profile`` inside the
 sandbox. Anything in the sandbox can read that file for as long as the sandbox
 exists.
+
+A sandbox on this backend cannot be attached to from another task, so a value that is
+only known when the task runs cannot be passed through ``attach_to``. Put a template in
+``SandboxSpec.env`` or pass a function as ``spec`` instead
+(:ref:`sandbox-callable-spec`).

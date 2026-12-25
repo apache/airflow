@@ -71,7 +71,7 @@ class TestKeycloakCliDefinition:
         "command",
         ["create-scopes", "create-resources", "create-roles", "create-permissions", "create-all"],
     )
-    @patch("getpass.getpass", return_value="stdin_password")
+    @patch("getpass.getpass", return_value="stdin_password", autospec=True)
     def test_password_from_stdin(self, mock_getpass, command):
         """Test commands are defined correctly to allow password prompting from stdin when --password has no value."""
         params = [
@@ -98,7 +98,7 @@ class TestPasswordAction:
         args = parser.parse_args(["--password", "my_password"])
         assert args.password == "my_password"
 
-    @patch("getpass.getpass", return_value="stdin_password")
+    @patch("getpass.getpass", return_value="stdin_password", autospec=True)
     def test_password_from_stdin(self, mock_getpass):
         """Test password prompted from stdin when --password has no value."""
 

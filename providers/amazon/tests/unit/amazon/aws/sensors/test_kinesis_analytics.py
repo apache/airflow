@@ -28,6 +28,8 @@ from airflow.providers.amazon.aws.sensors.kinesis_analytics import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 class TestKinesisAnalyticsV2StartApplicationCompletedSensor:
     SENSOR = KinesisAnalyticsV2StartApplicationCompletedSensor
@@ -63,7 +65,7 @@ class TestKinesisAnalyticsV2StartApplicationCompletedSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_poke_success_state(self, mock_conn, state):
         mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN, "ApplicationStatus": state}
@@ -72,7 +74,7 @@ class TestKinesisAnalyticsV2StartApplicationCompletedSensor:
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_intermediate_state(self, mock_conn, state):
         mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN, "ApplicationStatus": state}
@@ -80,7 +82,7 @@ class TestKinesisAnalyticsV2StartApplicationCompletedSensor:
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN, "ApplicationStatus": state}
@@ -151,7 +153,7 @@ class TestKinesisAnalyticsV2StopApplicationCompletedSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_poke_success_state(self, mock_conn, state):
         mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN, "ApplicationStatus": state}
@@ -160,7 +162,7 @@ class TestKinesisAnalyticsV2StopApplicationCompletedSensor:
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_intermediate_state(self, mock_conn, state):
         mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN, "ApplicationStatus": state}
@@ -168,7 +170,7 @@ class TestKinesisAnalyticsV2StopApplicationCompletedSensor:
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(KinesisAnalyticsV2Hook, "conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "conn", spec=get_client_class("kinesisanalyticsv2"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.describe_application.return_value = {
             "ApplicationDetail": {"ApplicationARN": self.APPLICATION_ARN, "ApplicationStatus": state}

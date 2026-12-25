@@ -18,15 +18,22 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
-from sqlalchemy import ForeignKeyConstraint, Integer
+from sqlalchemy import ForeignKeyConstraint, Integer, select, tuple_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from airflow._shared.timezones import timezone
 from airflow.models.base import Base, StringID
-from airflow.utils.sqlalchemy import UtcDateTime
+from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from sqlalchemy.engine import CursorResult, Row
+    from sqlalchemy.orm import Session
 
 
 class DagBundleManifest(Base):
@@ -69,3 +76,105 @@ class DagBundleManifestRef(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime, default=timezone.utcnow, onupdate=timezone.utcnow, nullable=False
     )
+
+
+class BundleManifestNotPublishedError(Exception):
+    """A release reference names a manifest that is not stored, for example because ``db clean`` removed it."""
+
+
+def get_bundle_manifests(keys: Iterable[tuple[str, str]], *, session: Session) -> dict[tuple[str, str], dict]:
+    """Return the stored manifest for each ``(bundle_name, bundle_version)`` that has one."""
+    unique_keys = set(keys)
+    if not unique_keys:
+        return {}
+    rows = session.execute(
+        select(
+            DagBundleManifest.bundle_name, DagBundleManifest.bundle_version, DagBundleManifest.manifest
+        ).where(tuple_(DagBundleManifest.bundle_name, DagBundleManifest.bundle_version).in_(unique_keys))
+    )
+    return {(bundle_name, bundle_version): manifest for bundle_name, bundle_version, manifest in rows}
+
+
+def insert_bundle_manifest(
+    bundle_name: str, manifest: dict[str, Any], *, session: Session
+) -> tuple[dict[str, Any], bool]:
+    """
+    Store ``manifest`` under its version unless that version is already stored.
+
+    Return the stored manifest and whether this call created it.
+    """
+    version = manifest["version"]
+    key = (bundle_name, version)
+    if (existing := get_bundle_manifests([key], session=session).get(key)) is not None:
+        return existing, False
+    try:
+        with session.begin_nested():
+            session.add(DagBundleManifest(bundle_name=bundle_name, bundle_version=version, manifest=manifest))
+    except IntegrityError:
+        if (existing := get_bundle_manifests([key], session=session).get(key)) is None:
+            raise
+        return existing, False
+    return manifest, True
+
+
+def get_bundle_manifest_ref(bundle_name: str, *, session: Session) -> Row[tuple[dict[str, Any], int]] | None:
+    """Return the ``(payload, revision)`` of a bundle's release reference, or ``None`` if it has none."""
+    return session.execute(
+        select(DagBundleManifestRef.payload, DagBundleManifestRef.revision).where(
+            DagBundleManifestRef.bundle_name == bundle_name
+        )
+    ).one_or_none()
+
+
+def replace_bundle_manifest_ref(
+    bundle_name: str, payload: dict[str, Any], *, expected_revision: int | None, session: Session
+) -> int | None:
+    """
+    Replace the reference if still at ``expected_revision``; return the new revision, else ``None``.
+
+    Raise ``BundleManifestNotPublishedError`` if the manifest the payload names is not stored, as when
+    a ``db clean`` deleted it first. The row is locked until the caller commits, and the foreign key of
+    the reference table makes a ``db clean`` that runs meanwhile fail instead of deleting it.
+    """
+    new_revision = 1 if expected_revision is None else expected_revision + 1
+    version = payload["version"]
+    if (
+        session.scalar(
+            with_row_locks(
+                select(DagBundleManifest.bundle_version).where(
+                    DagBundleManifest.bundle_name == bundle_name,
+                    DagBundleManifest.bundle_version == version,
+                ),
+                session=session,
+                key_share=False,
+            )
+        )
+        is None
+    ):
+        raise BundleManifestNotPublishedError(
+            f"Bundle {bundle_name!r} has no published version {version!r} for its release reference to name"
+        )
+    if expected_revision is None:
+        try:
+            with session.begin_nested():
+                session.add(
+                    DagBundleManifestRef(
+                        bundle_name=bundle_name,
+                        bundle_version=version,
+                        payload=payload,
+                        revision=new_revision,
+                    )
+                )
+        except IntegrityError:
+            return None
+        return new_revision
+    result = session.execute(
+        update(DagBundleManifestRef)
+        .where(
+            DagBundleManifestRef.bundle_name == bundle_name,
+            DagBundleManifestRef.revision == expected_revision,
+        )
+        .values(bundle_version=version, payload=payload, revision=new_revision)
+        .execution_options(synchronize_session=False)
+    )
+    return new_revision if cast("CursorResult", result).rowcount == 1 else None

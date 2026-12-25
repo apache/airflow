@@ -1448,7 +1448,8 @@ def requires_access_trigger_logs(
     Let in a caller who can see the trigger and read the task logs of a Dag it runs for.
 
     That is its task instance's or callback's Dag; for an asset watcher, a Dag of the trigger's team scheduled
-    on one of its readable assets.
+    on one of its readable assets. When no Dag of the trigger's team is scheduled on any of its assets, reading
+    one of its assets is enough.
     """
 
     def inner(
@@ -1460,28 +1461,43 @@ def requires_access_trigger_logs(
         # Imported here, as that module imports this one.
         from airflow.api_fastapi.common.parameters.trigger import select_scheduled_dag_ids
 
+        multi_team = conf.getboolean("core", "multi_team")
         if trigger.kind in (TriggerKind.TASK, TriggerKind.CALLBACK):
             dag_ids = {trigger.dag_id} if trigger.dag_id is not None else set()
-            same_team_only = False
+            dag_teams = DagModel.get_dag_id_to_team_name_mapping(list(dag_ids), session=session)
+            has_no_dag_left = False
         else:
             asset_ids = {w.asset_id for w in trigger.asset_watchers}
             recorded_asset_id = (trigger.used_by_ref or {}).get("asset_id")
             if trigger.finished_at is not None and isinstance(recorded_asset_id, int):
                 # A finished watcher trigger no longer has its watcher row; its recorded asset still names it.
                 asset_ids.add(recorded_asset_id)
-            asset_ids &= readable_triggers.asset_ids
-            dag_ids = {dag_id for _, dag_id in session.execute(select_scheduled_dag_ids(asset_ids=asset_ids))}
-            same_team_only = conf.getboolean("core", "multi_team")
-        dag_teams = DagModel.get_dag_id_to_team_name_mapping(list(dag_ids), session=session)
+            scheduled = [
+                (asset_id, dag_id)
+                for asset_id, dag_id in session.execute(select_scheduled_dag_ids(asset_ids=asset_ids))
+            ]
+            dag_teams = DagModel.get_dag_id_to_team_name_mapping(
+                list({dag_id for _, dag_id in scheduled}), session=session
+            )
+            if multi_team:
+                # Only Dags of the trigger's team count, both to grant access and to tell whether one is left.
+                scheduled = [
+                    (asset_id, dag_id)
+                    for asset_id, dag_id in scheduled
+                    if dag_teams.get(dag_id) == trigger.team_name
+                ]
+            dag_ids = {dag_id for asset_id, dag_id in scheduled if asset_id in readable_triggers.asset_ids}
+            has_no_dag_left = not scheduled
+        if has_no_dag_left:
+            # No Dag is left to check task log access on. get_readable_trigger already checked that the caller
+            # can read one of its assets, and that is enough here.
+            return
+        dags = [DagDetails(id=dag_id, team_name=dag_teams.get(dag_id)) for dag_id in sorted(dag_ids)]
         if not any(
             get_auth_manager().is_authorized_dag(
-                method=method,
-                access_entity=DagAccessEntity.TASK_LOGS,
-                details=DagDetails(id=dag_id, team_name=dag_teams.get(dag_id)),
-                user=user,
+                method=method, access_entity=DagAccessEntity.TASK_LOGS, details=details, user=user
             )
-            for dag_id in sorted(dag_ids)
-            if not same_team_only or dag_teams.get(dag_id) == trigger.team_name
+            for details in dags
         ):
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
@@ -1491,12 +1507,30 @@ def requires_access_trigger_logs(
     return inner
 
 
+# The type the asset and asset alias routes declare for their id path parameters. The id is
+# parsed with it so the authorization decision is about the row the handler acts on: pydantic's
+# lax mode reads "+1", "01", " 1 " and "1_0" as integers, which the raw path string would not match.
+_ASSET_PATH_ID_ADAPTER: TypeAdapter[int] = TypeAdapter(int)
+
+
+def _parse_asset_path_id(raw_id: str | None) -> int | None:
+    """Parse an id from the path as the route does, or return ``None`` when the route rejects it."""
+    if raw_id is None:
+        return None
+    try:
+        return _ASSET_PATH_ID_ADAPTER.validate_python(raw_id)
+    except ValidationError:
+        return None
+
+
 def _build_asset_details(asset_id: str | None) -> AssetDetails:
     """Resolve the name and uri of the asset so an auth manager can authorize on more than the id."""
-    if asset_id is None or not asset_id.isdigit():
+    parsed_id = _parse_asset_path_id(asset_id)
+    if parsed_id is None:
         # A non-numeric id fails the route's own path validation; there is nothing to look up.
         return AssetDetails(id=asset_id)
-    name_and_uri = AssetModel.get_name_and_uri(int(asset_id))
+    asset_id = str(parsed_id)
+    name_and_uri = AssetModel.get_name_and_uri(parsed_id)
     if name_and_uri is None:
         return AssetDetails(id=asset_id)
     name, uri = name_and_uri
@@ -1588,6 +1622,8 @@ def requires_access_asset_alias(method: ResourceMethod) -> Callable[[Request, Ba
         user: GetUserDep,
     ) -> None:
         asset_alias_id: str | None = request.path_params.get("asset_alias_id")
+        if (parsed_id := _parse_asset_path_id(asset_alias_id)) is not None:
+            asset_alias_id = str(parsed_id)
 
         _requires_access(
             is_authorized_callback=lambda: get_auth_manager().is_authorized_asset_alias(

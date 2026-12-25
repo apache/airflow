@@ -451,11 +451,11 @@ describe("TaskGroupRef.loop", () => {
     group.task("leaf", async () => 1);
     const loop = group.loop({ maxIterations: 2 });
     const decide = async () => true;
-    const then = dag.task("then", async () => undefined);
+    const next = dag.task("next", async () => undefined);
 
     // @ts-expect-error exercising the runtime guard against an untyped caller.
-    expect(() => dag.if(decide).then(loop)).toThrow(/has to be a task, not a task group/);
-    expect(loop.before(then)).toBe(loop);
+    expect(() => dag.if(decide).whenTrue(loop)).toThrow(/has to be a task, not a task group/);
+    expect(loop.before(next)).toBe(loop);
   });
 
   describe("a body task's reference", () => {
@@ -709,9 +709,14 @@ describe("TaskGroupRef.loop", () => {
     it.each([
       ["Label.of(...).on()", (_dag: Dag, every: TaskRef) => Label.of("x").on(every)],
       [
-        "then() or else()",
+        "whenTrue() or whenFalse()",
         (dag: Dag, every: TaskRef) =>
-          dag.if(async () => true, undefined, { taskId: "decide" }).then(every),
+          dag.if(async () => true, undefined, { taskId: "decide" }).whenTrue(every),
+      ],
+      [
+        "whenTrue() or whenFalse()",
+        (dag: Dag, every: TaskRef) =>
+          dag.if(async () => true, undefined, { taskId: "decide" }).whenFalse(every),
       ],
       [
         "case()",

@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -45,49 +45,16 @@ class TestKylinCubeOperator:
         "start_time": str(int(datetime(2012, 1, 2, 0, 0).timestamp() * 1000)),
         "end_time": str(int(datetime(2012, 1, 3, 0, 0).timestamp() * 1000)),
     }
-    cube_command = [
-        "fullbuild",
-        "build",
-        "merge",
-        "refresh",
-        "delete",
-        "build_streaming",
-        "merge_streaming",
-        "refresh_streaming",
-        "disable",
-        "enable",
-        "purge",
-        "clone",
-        "drop",
-    ]
-
     build_response = {"uuid": "c143e0e4-ac5f-434d-acf3-46b0d15e3dc6"}
 
     def setup_method(self):
         args = {"owner": "airflow", "start_date": DEFAULT_DATE}
         self.dag = DAG("test_dag_id", schedule=None, default_args=args)
 
-    @patch("airflow.providers.apache.kylin.operators.kylin_cube.KylinHook")
+    @patch("airflow.providers.apache.kylin.operators.kylin_cube.KylinHook", autospec=True)
     def test_execute(self, mock_hook):
         operator = KylinCubeOperator(task_id="kylin_task", dag=self.dag, **self._config)
-        hook = MagicMock()
-        hook.invoke_command = [
-            "fullbuild",
-            "build",
-            "merge",
-            "refresh",
-            "delete",
-            "build_streaming",
-            "merge_streaming",
-            "refresh_streaming",
-            "disable",
-            "enable",
-            "purge",
-            "clone",
-            "drop",
-        ]
-        mock_hook.return_value = hook
-        mock_hook.cube_run.return_value = {}
+        mock_hook.return_value.cube_run.return_value = {}
 
         assert operator is not None
         assert self._config["kylin_conn_id"] == operator.kylin_conn_id
@@ -111,44 +78,38 @@ class TestKylinCubeOperator:
             start=datetime(2012, 1, 2, 0, 0),
         )
 
-    @patch("airflow.providers.apache.kylin.operators.kylin_cube.KylinHook")
+    @patch("airflow.providers.apache.kylin.operators.kylin_cube.KylinHook", autospec=True)
     def test_execute_build(self, mock_hook):
         operator = KylinCubeOperator(
             is_track_job=True, timeout=5, interval=1, task_id="kylin_task", dag=self.dag, **self._config
         )
-        hook = MagicMock()
-        hook.invoke_command = self.cube_command
+        hook = mock_hook.return_value
         hook.cube_run.return_value = self.build_response
 
         hook.get_job_status.side_effect = ["RUNNING", "RUNNING", "FINISHED"]
-        mock_hook.return_value = hook
         assert operator.execute(None)["uuid"] == "c143e0e4-ac5f-434d-acf3-46b0d15e3dc6"
 
-    @patch("airflow.providers.apache.kylin.operators.kylin_cube.KylinHook")
+    @patch("airflow.providers.apache.kylin.operators.kylin_cube.KylinHook", autospec=True)
     def test_execute_build_status_error(self, mock_hook):
         operator = KylinCubeOperator(
             is_track_job=True, timeout=5, interval=1, task_id="kylin_task", dag=self.dag, **self._config
         )
-        hook = MagicMock()
-        hook.invoke_command = self.cube_command
+        hook = mock_hook.return_value
         hook.cube_run.return_value = self.build_response
 
         hook.get_job_status.return_value = "ERROR"
-        mock_hook.return_value = hook
         with pytest.raises(AirflowException):
             operator.execute(None)
 
-    @patch("airflow.providers.apache.kylin.operators.kylin_cube.KylinHook")
+    @patch("airflow.providers.apache.kylin.operators.kylin_cube.KylinHook", autospec=True)
     def test_execute_build_time_out_error(self, mock_hook):
         operator = KylinCubeOperator(
             is_track_job=True, timeout=5, interval=1, task_id="kylin_task", dag=self.dag, **self._config
         )
-        hook = MagicMock()
-        hook.invoke_command = self.cube_command
+        hook = mock_hook.return_value
         hook.cube_run.return_value = self.build_response
 
         hook.get_job_status.return_value = "RUNNING"
-        mock_hook.return_value = hook
         with pytest.raises(AirflowException):
             operator.execute(None)
 

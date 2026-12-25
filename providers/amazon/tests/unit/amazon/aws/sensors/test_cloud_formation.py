@@ -28,10 +28,15 @@ from airflow.providers.amazon.aws.sensors.cloud_formation import (
     CloudFormationDeleteStackSensor,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 @pytest.fixture
 def mocked_hook_client():
-    with patch("airflow.providers.amazon.aws.hooks.cloud_formation.CloudFormationHook.conn") as m:
+    with patch(
+        "airflow.providers.amazon.aws.hooks.cloud_formation.CloudFormationHook.conn",
+        spec=get_client_class("cloudformation"),
+    ) as m:
         yield m
 
 

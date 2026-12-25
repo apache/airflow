@@ -37,11 +37,11 @@ def query_text_problem(value: str) -> str | None:
     Say what in ``value`` a vector store could misread, or return ``None`` if nothing.
 
     Some stores write a filter's value into their query text as it is, such as SQL built with
-    SQLAlchemy's ``text()``, where a quote ends the value and a colon that starts a word is
+    SQLAlchemy's ``text()``, where a single quote ends the value and a colon that starts a word is
     read as a parameter.
     """
     if "'" in value or "\\" in value:
-        return "a quote or a backslash"
+        return "a single quote or a backslash"
     if _NAMED_PARAMETER.search(value):
         return "a colon that starts a word"
     return None

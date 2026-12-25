@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import uuid
 from unittest import mock
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -27,6 +27,7 @@ from airflow.providers.amazon.aws.operators.emr import EmrContainerOperator, Emr
 from airflow.providers.amazon.aws.triggers.emr import EmrContainerTrigger
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -43,7 +44,10 @@ GENERATED_UUID = "800647a9-adda-4237-94e6-f542c85fa55b"
 
 @pytest.fixture
 def mocked_hook_client():
-    with patch("airflow.providers.amazon.aws.hooks.emr.EmrContainerHook.conn") as m:
+    with patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrContainerHook.conn",
+        spec=get_client_class("emr-containers"),
+    ) as m:
         yield m
 
 
@@ -62,8 +66,8 @@ class TestEmrContainerOperator:
             tags={},
         )
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", autospec=True)
     def test_execute_without_failure(
         self,
         mock_check_query_status,
@@ -75,15 +79,16 @@ class TestEmrContainerOperator:
         self.emr_container.execute(None)
 
         mock_submit_job.assert_called_once_with(
-            "test_emr_job", "arn:aws:somerole", "6.3.0-latest", {}, {}, GENERATED_UUID, {}, None
+            ANY, "test_emr_job", "arn:aws:somerole", "6.3.0-latest", {}, {}, GENERATED_UUID, {}, None
         )
-        mock_check_query_status.assert_called_once_with("jobid_123456")
+        mock_check_query_status.assert_called_once_with(ANY, "jobid_123456")
         assert self.emr_container.release_label == "6.3.0-latest"
 
     @mock.patch.object(
         EmrContainerHook,
         "check_query_status",
         side_effect=["PENDING", "PENDING", "SUBMITTED", "RUNNING", "COMPLETED"],
+        autospec=True,
     )
     def test_execute_with_polling(self, mock_check_query_status, mocked_hook_client):
         # Mock out the emr_client creator
@@ -91,9 +96,9 @@ class TestEmrContainerOperator:
         assert self.emr_container.execute(None) == "job123456"
         assert mock_check_query_status.call_count == 5
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status")
-    @mock.patch.object(EmrContainerHook, "get_job_failure_reason")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", autospec=True)
+    @mock.patch.object(EmrContainerHook, "get_job_failure_reason", autospec=True)
     def test_execute_with_failure(
         self, mock_get_job_failure_reason, mock_check_query_status, mock_submit_job
     ):
@@ -111,6 +116,7 @@ class TestEmrContainerOperator:
         EmrContainerHook,
         "check_query_status",
         side_effect=["PENDING", "PENDING", "SUBMITTED", "RUNNING", "COMPLETED"],
+        autospec=True,
     )
     def test_execute_with_polling_timeout(self, mock_check_query_status, mocked_hook_client):
         # Mock out the emr_client creator
@@ -135,9 +141,12 @@ class TestEmrContainerOperator:
         assert mock_check_query_status.call_count == 3
 
     @pytest.mark.parametrize("wait_for_completion", [True, False], ids=["wait", "no_wait"])
-    @mock.patch.object(EmrContainerHook, "submit_job")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
     @mock.patch.object(
-        EmrContainerHook, "check_query_status", return_value=EmrContainerHook.INTERMEDIATE_STATES[0]
+        EmrContainerHook,
+        "check_query_status",
+        return_value=EmrContainerHook.INTERMEDIATE_STATES[0],
+        autospec=True,
     )
     def test_operator_defer(self, mock_submit_job, mock_check_query_status, wait_for_completion):
         """Test the execute method raise TaskDeferred if running operator in deferrable mode"""
@@ -152,9 +161,12 @@ class TestEmrContainerOperator:
             f"{exc.value.trigger} is not a EmrContainerTrigger"
         )
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
     @mock.patch.object(
-        EmrContainerHook, "check_query_status", return_value=EmrContainerHook.INTERMEDIATE_STATES[0]
+        EmrContainerHook,
+        "check_query_status",
+        return_value=EmrContainerHook.INTERMEDIATE_STATES[0],
+        autospec=True,
     )
     def test_operator_defer_with_timeout(self, mock_submit_job, mock_check_query_status):
         self.emr_container.deferrable = True
@@ -194,26 +206,26 @@ class TestEmrContainerOperator:
         operator = self._make_operator_without_token()
         assert operator.client_request_token is None
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED", autospec=True)
     def test_execute_generates_fresh_token_per_attempt(self, mock_check_query_status, mock_submit_job):
         operator = self._make_operator_without_token()
 
         operator.execute(None)
         operator.execute(None)
 
-        tokens = [call.args[5] for call in mock_submit_job.call_args_list]
+        tokens = [call.args[6] for call in mock_submit_job.call_args_list]
         assert tokens[0] != tokens[1]
         for token in tokens:
             assert uuid.UUID(token).version == 4
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED", autospec=True)
     def test_execute_honors_explicit_token_across_attempts(self, mock_check_query_status, mock_submit_job):
         self.emr_container.execute(None)
         self.emr_container.execute(None)
 
-        tokens = [call.args[5] for call in mock_submit_job.call_args_list]
+        tokens = [call.args[6] for call in mock_submit_job.call_args_list]
         assert tokens == [GENERATED_UUID, GENERATED_UUID]
 
     def test_client_request_token_not_templated(self):
@@ -230,18 +242,18 @@ class TestEmrEksCreateClusterOperator:
             tags={},
         )
 
-    @mock.patch.object(EmrContainerHook, "create_emr_on_eks_cluster")
+    @mock.patch.object(EmrContainerHook, "create_emr_on_eks_cluster", autospec=True)
     def test_emr_on_eks_execute_without_failure(self, mock_create_emr_on_eks_cluster):
         mock_create_emr_on_eks_cluster.return_value = "vc1234"
 
         self.emr_container.execute(None)
 
         mock_create_emr_on_eks_cluster.assert_called_once_with(
-            "test_virtual_cluster", "test_eks_cluster", "test_eks_namespace", {}
+            ANY, "test_virtual_cluster", "test_eks_cluster", "test_eks_namespace", {}
         )
         assert self.emr_container.virtual_cluster_name == "test_virtual_cluster"
 
-    @mock.patch.object(EmrContainerHook, "create_emr_on_eks_cluster")
+    @mock.patch.object(EmrContainerHook, "create_emr_on_eks_cluster", autospec=True)
     def test_emr_on_eks_execute_with_failure(self, mock_create_emr_on_eks_cluster):
         expected_exception_msg = (
             "An error occurred (ValidationException) when calling the "
@@ -261,11 +273,12 @@ class TestEmrEksCreateClusterOperator:
 class TestEmrContainerOperatorOpenLineageInjection:
     """Tests for OpenLineage parent job info and transport info injection in EmrContainerOperator."""
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED", autospec=True)
     @mock.patch(
         "airflow.providers.amazon.aws.operators.emr"
-        ".inject_parent_job_information_into_emr_serverless_properties"
+        ".inject_parent_job_information_into_emr_serverless_properties",
+        autospec=True,
     )
     def test_inject_parent_job_info_called_when_enabled(
         self, mock_inject_parent, mock_check_status, mock_submit_job
@@ -292,11 +305,11 @@ class TestEmrContainerOperatorOpenLineageInjection:
             client_request_token=GENERATED_UUID,
             openlineage_inject_parent_job_info=True,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         mock_inject_parent.assert_called_once()
         call_args = mock_submit_job.call_args.args
-        config_overrides = call_args[4]
+        config_overrides = call_args[5]
         assert (
             config_overrides["applicationConfiguration"][0]["properties"][
                 "spark.openlineage.parentJobNamespace"
@@ -304,11 +317,12 @@ class TestEmrContainerOperatorOpenLineageInjection:
             == "ns"
         )
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED", autospec=True)
     @mock.patch(
         "airflow.providers.amazon.aws.operators.emr"
-        ".inject_parent_job_information_into_emr_serverless_properties"
+        ".inject_parent_job_information_into_emr_serverless_properties",
+        autospec=True,
     )
     def test_inject_parent_job_info_not_called_when_disabled(
         self, mock_inject_parent, mock_check_status, mock_submit_job
@@ -327,15 +341,16 @@ class TestEmrContainerOperatorOpenLineageInjection:
             client_request_token=GENERATED_UUID,
             openlineage_inject_parent_job_info=False,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         mock_inject_parent.assert_not_called()
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED", autospec=True)
     @mock.patch(
         "airflow.providers.amazon.aws.operators.emr"
-        ".inject_transport_information_into_emr_serverless_properties"
+        ".inject_transport_information_into_emr_serverless_properties",
+        autospec=True,
     )
     def test_inject_transport_info_called_when_enabled(
         self, mock_inject_transport, mock_check_status, mock_submit_job
@@ -362,25 +377,27 @@ class TestEmrContainerOperatorOpenLineageInjection:
             client_request_token=GENERATED_UUID,
             openlineage_inject_transport_info=True,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         mock_inject_transport.assert_called_once()
         call_args = mock_submit_job.call_args.args
-        config_overrides = call_args[4]
+        config_overrides = call_args[5]
         assert (
             config_overrides["applicationConfiguration"][0]["properties"]["spark.openlineage.transport.type"]
             == "http"
         )
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED", autospec=True)
     @mock.patch(
         "airflow.providers.amazon.aws.operators.emr"
-        ".inject_parent_job_information_into_emr_serverless_properties"
+        ".inject_parent_job_information_into_emr_serverless_properties",
+        autospec=True,
     )
     @mock.patch(
         "airflow.providers.amazon.aws.operators.emr"
-        ".inject_transport_information_into_emr_serverless_properties"
+        ".inject_transport_information_into_emr_serverless_properties",
+        autospec=True,
     )
     def test_inject_both_parent_and_transport_info(
         self, mock_inject_transport, mock_inject_parent, mock_check_status, mock_submit_job
@@ -419,16 +436,17 @@ class TestEmrContainerOperatorOpenLineageInjection:
             openlineage_inject_parent_job_info=True,
             openlineage_inject_transport_info=True,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         mock_inject_parent.assert_called_once()
         mock_inject_transport.assert_called_once()
 
-    @mock.patch.object(EmrContainerHook, "submit_job")
-    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED")
+    @mock.patch.object(EmrContainerHook, "submit_job", autospec=True)
+    @mock.patch.object(EmrContainerHook, "check_query_status", return_value="COMPLETED", autospec=True)
     @mock.patch(
         "airflow.providers.amazon.aws.operators.emr"
-        ".inject_parent_job_information_into_emr_serverless_properties"
+        ".inject_parent_job_information_into_emr_serverless_properties",
+        autospec=True,
     )
     def test_inject_parent_job_info_preserves_existing_config(
         self, mock_inject_parent, mock_check_status, mock_submit_job
@@ -471,10 +489,10 @@ class TestEmrContainerOperatorOpenLineageInjection:
             client_request_token=GENERATED_UUID,
             openlineage_inject_parent_job_info=True,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         call_args = mock_submit_job.call_args.args
-        config_overrides = call_args[4]
+        config_overrides = call_args[5]
         # Monitoring config preserved
         assert (
             config_overrides["monitoringConfiguration"]["cloudWatchMonitoringConfiguration"]["logGroupName"]

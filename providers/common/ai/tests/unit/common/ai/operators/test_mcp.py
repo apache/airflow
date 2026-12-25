@@ -165,7 +165,12 @@ class TestMCPToolOperator:
             conn_id="test_mcp",
             conn_type="mcp",
             extra=json.dumps(
-                {"transport": "stdio", "command": sys.executable, "args": ["-I", str(_STDIO_SERVER)]}
+                {
+                    "transport": "stdio",
+                    "command": sys.executable,
+                    "args": ["-I", str(_STDIO_SERVER)],
+                    "timeout": 60,
+                }
             ),
         )
         add = MCPToolOperator(

@@ -155,7 +155,7 @@ export const Overview = () => {
       </HStack>
       <HStack alignItems="flex-start" flexWrap="wrap" order={3}>
         <Box
-          borderRadius={4}
+          borderRadius="sm"
           borderStyle="solid"
           borderWidth={1}
           flex="1 1 520px"
@@ -175,7 +175,7 @@ export const Overview = () => {
           )}
         </Box>
         <Box
-          borderRadius={4}
+          borderRadius="sm"
           borderStyle="solid"
           borderWidth={1}
           flex="1 1 520px"

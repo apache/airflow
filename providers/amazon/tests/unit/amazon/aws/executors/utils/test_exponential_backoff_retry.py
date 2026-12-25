@@ -30,7 +30,7 @@ from airflow.providers.amazon.aws.executors.utils.exponential_backoff_retry impo
 class TestExponentialBackoffRetry:
     def test_exponential_backoff_retry_base_case(self, time_machine):
         time_machine.move_to(datetime(2023, 1, 1, 12, 0, 5))
-        mock_callable_function = mock.Mock()
+        mock_callable_function = mock.Mock(spec=["__call__"])
         exponential_backoff_retry(
             last_attempt_time=datetime(2023, 1, 1, 12, 0, 0, tzinfo=UTC),
             attempts_since_last_successful=0,
@@ -112,7 +112,7 @@ class TestExponentialBackoffRetry:
         self, attempt_number, utcnow_value, expected_calls, time_machine
     ):
         time_machine.move_to(utcnow_value)
-        mock_callable_function = mock.Mock()
+        mock_callable_function = mock.Mock(spec=["__call__"])
         mock_callable_function.__name__ = "test_callable_function"
         mock_callable_function.side_effect = Exception()
 
@@ -124,7 +124,7 @@ class TestExponentialBackoffRetry:
         assert mock_callable_function.call_count == expected_calls
 
     def test_exponential_backoff_retry_fail_success(self, time_machine, caplog):
-        mock_callable_function = mock.Mock()
+        mock_callable_function = mock.Mock(spec=["__call__"])
         mock_callable_function.__name__ = "test_callable_function"
         mock_callable_function.side_effect = [Exception(), True]
         time_machine.move_to(datetime(2023, 1, 1, 12, 0, 2))
@@ -146,7 +146,7 @@ class TestExponentialBackoffRetry:
         assert all("Error calling" not in log for log in caplog.messages)
 
     def test_exponential_backoff_retry_max_delay(self, time_machine):
-        mock_callable_function = mock.Mock()
+        mock_callable_function = mock.Mock(spec=["__call__"])
         mock_callable_function.__name__ = "test_callable_function"
         mock_callable_function.return_value = Exception()
         time_machine.move_to(datetime(2023, 1, 1, 12, 4, 15))
@@ -177,7 +177,7 @@ class TestExponentialBackoffRetry:
         assert mock_callable_function.call_count == 2
 
     def test_exponential_backoff_retry_max_attempts(self, time_machine, caplog):
-        mock_callable_function = mock.Mock()
+        mock_callable_function = mock.Mock(spec=["__call__"])
         mock_callable_function.__name__ = "test_callable_function"
         mock_callable_function.return_value = Exception()
         time_machine.move_to(datetime(2023, 1, 1, 12, 55, 0))
@@ -264,7 +264,7 @@ class TestExponentialBackoffRetry:
     def test_exponential_backoff_retry_exponent_base_parameterized(
         self, time_machine, attempt_number, utcnow_value, expected_calls
     ):
-        mock_callable_function = mock.Mock()
+        mock_callable_function = mock.Mock(spec=["__call__"])
         mock_callable_function.__name__ = "test_callable_function"
         mock_callable_function.side_effect = Exception()
         time_machine.move_to(utcnow_value)

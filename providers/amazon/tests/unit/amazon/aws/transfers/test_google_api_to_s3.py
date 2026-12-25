@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 
@@ -65,15 +65,18 @@ class TestGoogleApiToS3:
             "dag": None,
         }
 
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.GoogleDiscoveryApiHook.query")
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.S3Hook.load_string")
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.json.dumps")
+    @patch(
+        "airflow.providers.amazon.aws.transfers.google_api_to_s3.GoogleDiscoveryApiHook.query", autospec=True
+    )
+    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.S3Hook.load_string", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.json.dumps", autospec=True)
     def test_execute(self, mock_json_dumps, mock_s3_hook_load_string, mock_google_api_hook_query):
-        context = {"task_instance": Mock()}
+        context = {"task_instance": Mock(spec=["xcom_pull", "xcom_push"])}
 
         GoogleApiToS3Operator(**self.kwargs).execute(context)
 
         mock_google_api_hook_query.assert_called_once_with(
+            ANY,
             endpoint=self.kwargs["google_api_endpoint_path"],
             data=self.kwargs["google_api_endpoint_params"],
             paginate=self.kwargs["google_api_pagination"],
@@ -81,6 +84,7 @@ class TestGoogleApiToS3:
         )
         mock_json_dumps.assert_called_once_with(mock_google_api_hook_query.return_value)
         mock_s3_hook_load_string.assert_called_once_with(
+            ANY,
             string_data=mock_json_dumps.return_value,
             bucket_name="test",
             key="google_api_to_s3_test.csv",
@@ -89,11 +93,13 @@ class TestGoogleApiToS3:
         context["task_instance"].xcom_pull.assert_not_called()
         context["task_instance"].xcom_push.assert_not_called()
 
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.GoogleDiscoveryApiHook.query")
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.S3Hook.load_string")
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.json.dumps")
+    @patch(
+        "airflow.providers.amazon.aws.transfers.google_api_to_s3.GoogleDiscoveryApiHook.query", autospec=True
+    )
+    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.S3Hook.load_string", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.json.dumps", autospec=True)
     def test_execute_with_xcom(self, mock_json_dumps, mock_s3_hook_load_string, mock_google_api_hook_query):
-        context = {"task_instance": Mock()}
+        context = {"task_instance": Mock(spec=["xcom_pull", "xcom_push"])}
         xcom_kwargs = {
             "google_api_response_via_xcom": "response",
             "google_api_endpoint_params_via_xcom": "params",
@@ -104,6 +110,7 @@ class TestGoogleApiToS3:
         GoogleApiToS3Operator(**self.kwargs, **xcom_kwargs).execute(context)
 
         mock_google_api_hook_query.assert_called_once_with(
+            ANY,
             endpoint=self.kwargs["google_api_endpoint_path"],
             data=self.kwargs["google_api_endpoint_params"],
             paginate=self.kwargs["google_api_pagination"],
@@ -111,6 +118,7 @@ class TestGoogleApiToS3:
         )
         mock_json_dumps.assert_called_once_with(mock_google_api_hook_query.return_value)
         mock_s3_hook_load_string.assert_called_once_with(
+            ANY,
             string_data=mock_json_dumps.return_value,
             bucket_name="test",
             key="google_api_to_s3_test.csv",
@@ -124,16 +132,20 @@ class TestGoogleApiToS3:
             key=xcom_kwargs["google_api_response_via_xcom"], value=mock_google_api_hook_query.return_value
         )
 
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.GoogleDiscoveryApiHook.query")
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.S3Hook.load_string")
-    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.json.dumps")
     @patch(
-        "airflow.providers.amazon.aws.transfers.google_api_to_s3.sys.getsizeof", return_value=MAX_XCOM_SIZE
+        "airflow.providers.amazon.aws.transfers.google_api_to_s3.GoogleDiscoveryApiHook.query", autospec=True
+    )
+    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.S3Hook.load_string", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.google_api_to_s3.json.dumps", autospec=True)
+    @patch(
+        "airflow.providers.amazon.aws.transfers.google_api_to_s3.sys.getsizeof",
+        return_value=MAX_XCOM_SIZE,
+        autospec=True,
     )
     def test_execute_with_xcom_exceeded_max_xcom_size(
         self, mock_sys_getsizeof, mock_json_dumps, mock_s3_hook_load_string, mock_google_api_hook_query
     ):
-        context = {"task_instance": Mock()}
+        context = {"task_instance": Mock(spec=["xcom_pull", "xcom_push"])}
         xcom_kwargs = {
             "google_api_response_via_xcom": "response",
             "google_api_endpoint_params_via_xcom": "params",
@@ -145,6 +157,7 @@ class TestGoogleApiToS3:
             GoogleApiToS3Operator(**self.kwargs, **xcom_kwargs).execute(context)
 
         mock_google_api_hook_query.assert_called_once_with(
+            ANY,
             endpoint=self.kwargs["google_api_endpoint_path"],
             data=self.kwargs["google_api_endpoint_params"],
             paginate=self.kwargs["google_api_pagination"],
@@ -152,6 +165,7 @@ class TestGoogleApiToS3:
         )
         mock_json_dumps.assert_called_once_with(mock_google_api_hook_query.return_value)
         mock_s3_hook_load_string.assert_called_once_with(
+            ANY,
             string_data=mock_json_dumps.return_value,
             bucket_name="test",
             key="google_api_to_s3_test.csv",

@@ -17,11 +17,12 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest import mock
 
 from airflow.providers.alibaba.cloud.hooks.base_alibaba import AccessKeyCredentials, AlibabaBaseHook
+from airflow.providers.common.compat.sdk import Connection
 
-BASE_ALIBABA_HOOK_MODULE = "airflow.providers.alibaba.cloud.hooks.base_alibaba.{}"
 MOCK_MAXCOMPUTE_CONN_ID = "mock_id"
 MOCK_ACCESS_KEY_ID = "mock_access_key_id"
 MOCK_ACCESS_KEY_SECRET = "mock_access_key_secret"
@@ -30,13 +31,18 @@ MOCK_ACCESS_KEY_SECRET = "mock_access_key_secret"
 class TestAlibabaBaseHook:
     def setup_method(self):
         with mock.patch(
-            BASE_ALIBABA_HOOK_MODULE.format("AlibabaBaseHook.get_connection"),
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True
         ) as mock_get_connection:
-            mock_conn = mock.MagicMock()
-            mock_conn.extra_dejson = {
-                "access_key_id": MOCK_ACCESS_KEY_ID,
-                "access_key_secret": MOCK_ACCESS_KEY_SECRET,
-            }
+            mock_conn = Connection(
+                conn_id=MOCK_MAXCOMPUTE_CONN_ID,
+                conn_type="maxcompute",
+                extra=json.dumps(
+                    {
+                        "access_key_id": MOCK_ACCESS_KEY_ID,
+                        "access_key_secret": MOCK_ACCESS_KEY_SECRET,
+                    }
+                ),
+            )
 
             mock_get_connection.return_value = mock_conn
             self.hook = AlibabaBaseHook(alibabacloud_conn_id=MOCK_MAXCOMPUTE_CONN_ID)

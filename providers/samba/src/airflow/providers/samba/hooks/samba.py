@@ -30,6 +30,19 @@ if TYPE_CHECKING:
     import smbprotocol.connection
 
 
+def _resolve_share_access(mode: str, share_access: str | None) -> str | None:
+    """
+    Return the share access to open a file with when the caller gave none.
+
+    A read shares the file with other readers and writers, as reads from local and object storage do.
+    smbclient's default opens it exclusively, so a file another program has open cannot be read, and the
+    read in turn blocks that program. Writes keep the exclusive default.
+    """
+    if share_access is None and not any(flag in mode for flag in "wax+"):
+        return "rw"
+    return share_access
+
+
 class SambaHook(BaseHook):
     """
     Allows for interaction with a Samba server.
@@ -192,6 +205,12 @@ class SambaHook(BaseHook):
         file_attributes=None,
         file_type="file",
     ):
+        """
+        Open a file on the share.
+
+        Without ``share_access``, a read lets other clients keep reading and writing the file, so a file that
+        is still being written can be read. Pass ``share_access=""`` to open it exclusively.
+        """
         return self._open_file(
             path,
             mode,
@@ -199,7 +218,7 @@ class SambaHook(BaseHook):
             encoding,
             errors,
             newline,
-            share_access,
+            _resolve_share_access(mode, share_access),
             desired_access,
             file_attributes,
             file_type,

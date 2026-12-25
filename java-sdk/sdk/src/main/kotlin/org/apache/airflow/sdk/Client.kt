@@ -23,6 +23,7 @@ import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Client
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.decodeArgBindings
+import org.apache.airflow.sdk.internal.ArgValues
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -183,6 +184,68 @@ class Client internal constructor(
         mapIndex = mapIndex,
         includePriorDates = includePriorDates,
       ).value
+
+  /**
+   * Reads an XCom value as the untyped [getXCom] does, decoded into [type] as a
+   * task argument is.
+   *
+   * @param type The class to decode the value into.
+   * @param key XCom key to read; defaults to [XCOM_RETURN_KEY].
+   * @param dagId Dag that owns the XCom; defaults to the current Dag.
+   * @param taskId Task that pushed the XCom.
+   * @param runId Run that produced the XCom; defaults to the current run.
+   * @param mapIndex Map index of the task instance to read, or `null` to read
+   *    the task's result, as the untyped [getXCom] reads it.
+   * @param includePriorDates If `true`, also search earlier Dag-run dates.
+   * @return The value, or `null` if none was pushed.
+   * @throws ApiError if the API call fails.
+   */
+  @JvmOverloads fun <T> getXCom(
+    type: Class<T>,
+    key: String = XCOM_RETURN_KEY,
+    dagId: String = details.ti.dagId,
+    taskId: String,
+    runId: String = details.ti.runId,
+    mapIndex: Int? = null,
+    includePriorDates: Boolean = false,
+  ): T? {
+    val value = getXCom(key, dagId, taskId, runId, mapIndex, includePriorDates)
+    @Suppress("UNCHECKED_CAST")
+    return ArgValues.decode(value, type) as T?
+  }
+
+  /**
+   * Every value that task [taskId] stored under [key] in a Dag run, each decoded
+   * into [elementType] when it is read: every iteration of a task in a loop's
+   * body, read from outside the loop. Nothing is fetched until the sequence is
+   * read.
+   *
+   * It takes [getXCom]'s parameters but `mapIndex` and `includePriorDates`: a
+   * sequence holds every value of one run, so it has neither one instance nor
+   * earlier runs to pick.
+   *
+   * @param elementType The class to decode each value into.
+   * @param key XCom key to read; defaults to [XCOM_RETURN_KEY].
+   * @param dagId Dag that owns the values; defaults to the current Dag.
+   * @param taskId Task that pushed the values.
+   * @param runId Run that produced the values; defaults to the current run.
+   */
+  @JvmOverloads fun <E> getXComSequence(
+    elementType: Class<E>,
+    key: String = XCOM_RETURN_KEY,
+    dagId: String = details.ti.dagId,
+    taskId: String,
+    runId: String = details.ti.runId,
+  ): XComSequence<E> =
+    LazyXComSequence(
+      impl,
+      dagId,
+      runId,
+      taskId,
+      key,
+      previousIteration = false,
+      elementType = elementType,
+    )
 
   /**
    * Pushes an XCom value for downstream tasks to read.
