@@ -185,7 +185,11 @@ var taskShape = authoringShape{
 		// 0 means "no timeout" and "no retries", while the defaults come from
 		// [core] default_task_execution_timeout and [core] default_task_retries, so an
 		// author has to be able to say 0 and be heard.
-		"execution_timeout":         {goType: "time.Duration", imports: []string{"time"}, pointer: true},
+		"execution_timeout": {
+			goType:  "time.Duration",
+			imports: []string{"time"},
+			pointer: true,
+		},
 		"retry_delay":               {goType: "time.Duration", imports: []string{"time"}},
 		"max_retry_delay":           {goType: "time.Duration", imports: []string{"time"}},
 		"retries":                   {goType: "int", pointer: true},
