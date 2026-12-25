@@ -383,6 +383,47 @@ class TestSFTPToS3OperatorInit:
     @mock.patch.object(SFTPToS3Operator, "_upload_to_s3", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.SSHHook", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.S3Hook", autospec=True)
+    def test_execute_prefix_does_not_stat_symlinks_outside_prefix(
+        self, mock_s3_hook_class, mock_ssh_hook_class, mock_upload_to_s3
+    ):
+        """A symlink the prefix does not select is ignored, even when its target is not readable."""
+        mock_s3_hook = mock_s3_hook_class.return_value
+        sftp_client = mock_ssh_hook_class.return_value.get_conn.return_value.open_sftp.return_value
+        sftp_client.listdir_attr.return_value = [
+            _sftp_attr("pre_a.csv", stat.S_IFREG | 0o644),
+            _sftp_attr("pre_link", stat.S_IFLNK | 0o777),
+            _sftp_attr("other_link", stat.S_IFLNK | 0o777),
+            _sftp_attr("other_pre_link", stat.S_IFLNK | 0o777),
+        ]
+
+        def fake_stat(path):
+            if path != "/source/pre_link":
+                raise PermissionError(path)
+            return _sftp_attr("pre_a.csv", stat.S_IFREG | 0o644)
+
+        sftp_client.stat.side_effect = fake_stat
+        operator = SFTPToS3Operator(
+            task_id="test_prefix_unreadable_symlink",
+            s3_bucket=BUCKET,
+            s3_key="destination/",
+            sftp_path="/source",
+            sftp_conn_id=SFTP_CONN_ID,
+            sftp_filenames="pre_",
+        )
+
+        with mock.patch.object(operator.log, "warning", autospec=True) as mock_log_warning:
+            operator.execute(None)
+
+        sftp_client.stat.assert_called_once_with("/source/pre_link")
+        assert mock_upload_to_s3.call_args_list == [
+            mock.call(operator, sftp_client, mock_s3_hook, f"/source/{name}", f"destination/{name}")
+            for name in ["pre_a.csv", "pre_link"]
+        ]
+        mock_log_warning.assert_called_once_with(mock.ANY, 1, "pre_", ["other_pre_link"], "")
+
+    @mock.patch.object(SFTPToS3Operator, "_upload_to_s3", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.SSHHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.S3Hook", autospec=True)
     def test_execute_logs_skipped_directories_sample(
         self, mock_s3_hook_class, mock_ssh_hook_class, mock_upload_to_s3
     ):

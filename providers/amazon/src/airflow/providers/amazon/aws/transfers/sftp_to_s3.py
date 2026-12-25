@@ -204,21 +204,21 @@ class SFTPToS3Operator(BaseOperator):
         if self.sftp_filenames:
             if isinstance(self.sftp_filenames, str):
                 self.log.info("Getting files in %s", self.sftp_path)
-                list_dir: list[str] = []
-                directories: list[str] = []
-                for entry in sftp_client.listdir_attr(self.sftp_path):
-                    if self._is_directory(sftp_client, entry):
-                        directories.append(entry.filename)
-                    else:
-                        list_dir.append(entry.filename)
+                entries = sftp_client.listdir_attr(self.sftp_path)
                 sftp_prefix: str = self.sftp_filenames
                 if sftp_prefix == "*":
-                    files = list_dir
-                    skipped = directories
+                    selected = entries
                 else:
-                    files = [f for f in list_dir if f.startswith(sftp_prefix)]
-                    skipped = [d for d in directories if d.startswith(sftp_prefix)]
-                    dropped = [f for f in list_dir if sftp_prefix in f and not f.startswith(sftp_prefix)]
+                    selected = [e for e in entries if e.filename.startswith(sftp_prefix)]
+                    # Entries outside the prefix are not stat-ed: an unreadable symlink target
+                    # among them must not fail the transfer.
+                    dropped = [
+                        e.filename
+                        for e in entries
+                        if sftp_prefix in e.filename
+                        and not e.filename.startswith(sftp_prefix)
+                        and not stat.S_ISDIR(e.st_mode or 0)
+                    ]
                     if dropped:
                         omitted = len(dropped) - SKIPPED_SAMPLE_SIZE
                         self.log.warning(
@@ -229,6 +229,13 @@ class SFTPToS3Operator(BaseOperator):
                             dropped[:SKIPPED_SAMPLE_SIZE],
                             f" and {omitted} more" if omitted > 0 else "",
                         )
+                files: list[str] = []
+                skipped: list[str] = []
+                for entry in selected:
+                    if self._is_directory(sftp_client, entry):
+                        skipped.append(entry.filename)
+                    else:
+                        files.append(entry.filename)
                 if skipped:
                     omitted = len(skipped) - SKIPPED_SAMPLE_SIZE
                     self.log.info(
