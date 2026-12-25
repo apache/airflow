@@ -310,7 +310,71 @@ class RunPipelineJobTrigger(BaseVertexAIJobTrigger):
         return job
 
 
-class CustomTrainingJobTrigger(BaseVertexAIJobTrigger):
+class _TrainingPipelineTrigger(BaseVertexAIJobTrigger):
+    """
+    Base class for triggers that wait for a Vertex AI training pipeline.
+
+    :param cancel_on_kill: If True (default), cancel the training pipeline when the user acts on the
+        deferred task (mark-failed, clear or mark-succeeded).
+    """
+
+    def __init__(
+        self,
+        conn_id: str,
+        project_id: str,
+        location: str,
+        job_id: str,
+        poll_interval: int,
+        impersonation_chain: str | Sequence[str] | None = None,
+        cancel_on_kill: bool = True,
+    ):
+        super().__init__(
+            conn_id=conn_id,
+            project_id=project_id,
+            location=location,
+            job_id=job_id,
+            poll_interval=poll_interval,
+            impersonation_chain=impersonation_chain,
+        )
+        self.cancel_on_kill = cancel_on_kill
+
+    def serialize(self) -> tuple[str, dict[str, Any]]:
+        classpath, kwargs = super().serialize()
+        return classpath, {**kwargs, "cancel_on_kill": self.cancel_on_kill}
+
+    @cached_property
+    def async_hook(self) -> CustomJobAsyncHook:
+        return CustomJobAsyncHook(
+            gcp_conn_id=self.conn_id,
+            impersonation_chain=self.impersonation_chain,
+        )
+
+    async def on_kill(self) -> None:
+        """Cancel the training pipeline when the user acts on the deferred task."""
+        if not self.cancel_on_kill or not self.job_id:
+            return
+        self.log.info(
+            "Cancelling %s. Project ID: %s, Location: %s, Pipeline ID: %s",
+            self.job_type_verbose_name,
+            self.project_id,
+            self.location,
+            self.job_id,
+        )
+        try:
+            await self.async_hook.cancel_training_pipeline(
+                project_id=self.project_id,
+                location=self.location,
+                pipeline_id=self.job_id,
+            )
+            self.log.info("Cancellation requested for training pipeline %s.", self.job_id)
+        except Exception:
+            self.log.exception(
+                "Failed to cancel training pipeline %s. The pipeline may still be running.",
+                self.job_id,
+            )
+
+
+class CustomTrainingJobTrigger(_TrainingPipelineTrigger):
     """
     Make async calls to Vertex AI to check the state of a running custom training job.
 
@@ -324,13 +388,6 @@ class CustomTrainingJobTrigger(BaseVertexAIJobTrigger):
         PipelineState.PIPELINE_STATE_SUCCEEDED,
     }
 
-    @cached_property
-    def async_hook(self) -> CustomJobAsyncHook:
-        return CustomJobAsyncHook(
-            gcp_conn_id=self.conn_id,
-            impersonation_chain=self.impersonation_chain,
-        )
-
     async def _wait_job(self) -> types.TrainingPipeline:
         pipeline: types.TrainingPipeline = await self.async_hook.wait_for_training_pipeline(
             project_id=self.project_id,
@@ -341,7 +398,7 @@ class CustomTrainingJobTrigger(BaseVertexAIJobTrigger):
         return pipeline
 
 
-class CustomContainerTrainingJobTrigger(BaseVertexAIJobTrigger):
+class CustomContainerTrainingJobTrigger(_TrainingPipelineTrigger):
     """
     Make async calls to Vertex AI to check the state of a running custom container training job.
 
@@ -355,13 +412,6 @@ class CustomContainerTrainingJobTrigger(BaseVertexAIJobTrigger):
         PipelineState.PIPELINE_STATE_SUCCEEDED,
     }
 
-    @cached_property
-    def async_hook(self) -> CustomJobAsyncHook:
-        return CustomJobAsyncHook(
-            gcp_conn_id=self.conn_id,
-            impersonation_chain=self.impersonation_chain,
-        )
-
     async def _wait_job(self) -> types.TrainingPipeline:
         pipeline: types.TrainingPipeline = await self.async_hook.wait_for_training_pipeline(
             project_id=self.project_id,
@@ -372,7 +422,7 @@ class CustomContainerTrainingJobTrigger(BaseVertexAIJobTrigger):
         return pipeline
 
 
-class CustomPythonPackageTrainingJobTrigger(BaseVertexAIJobTrigger):
+class CustomPythonPackageTrainingJobTrigger(_TrainingPipelineTrigger):
     """
     Make async calls to Vertex AI to check the state of a running custom python package training job.
 
@@ -385,13 +435,6 @@ class CustomPythonPackageTrainingJobTrigger(BaseVertexAIJobTrigger):
         PipelineState.PIPELINE_STATE_PAUSED,
         PipelineState.PIPELINE_STATE_SUCCEEDED,
     }
-
-    @cached_property
-    def async_hook(self) -> CustomJobAsyncHook:
-        return CustomJobAsyncHook(
-            gcp_conn_id=self.conn_id,
-            impersonation_chain=self.impersonation_chain,
-        )
 
     async def _wait_job(self) -> types.TrainingPipeline:
         pipeline: types.TrainingPipeline = await self.async_hook.wait_for_training_pipeline(

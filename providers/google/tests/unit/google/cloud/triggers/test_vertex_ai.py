@@ -565,6 +565,7 @@ class TestCustomTrainingJobTrigger:
                 "job_id": TEST_HPT_JOB_ID,
                 "poll_interval": TEST_POLL_INTERVAL,
                 "impersonation_chain": TEST_IMPERSONATION_CHAIN,
+                "cancel_on_kill": True,
             },
         )
         assert actual_data == expected_data
@@ -715,6 +716,7 @@ class TestCustomContainerTrainingJobTrigger:
                 "job_id": TEST_HPT_JOB_ID,
                 "poll_interval": TEST_POLL_INTERVAL,
                 "impersonation_chain": TEST_IMPERSONATION_CHAIN,
+                "cancel_on_kill": True,
             },
         )
         assert actual_data == expected_data
@@ -870,6 +872,7 @@ class TestCustomPythonPackageTrainingJobTrigger:
                 "job_id": TEST_HPT_JOB_ID,
                 "poll_interval": TEST_POLL_INTERVAL,
                 "impersonation_chain": TEST_IMPERSONATION_CHAIN,
+                "cancel_on_kill": True,
             },
         )
         assert actual_data == expected_data
@@ -1011,6 +1014,65 @@ class TestCustomPythonPackageTrainingJobTrigger:
             pipeline_id=custom_python_package_training_job_trigger.job_id,
             poll_interval=custom_python_package_training_job_trigger.poll_interval,
         )
+
+
+@pytest.mark.parametrize(
+    "trigger_class",
+    [CustomTrainingJobTrigger, CustomContainerTrainingJobTrigger, CustomPythonPackageTrainingJobTrigger],
+)
+class TestTrainingPipelineTriggerOnKill:
+    @staticmethod
+    def _trigger(trigger_class, **kwargs):
+        return trigger_class(
+            conn_id=TEST_CONN_ID,
+            project_id=TEST_PROJECT_ID,
+            location=TEST_LOCATION,
+            poll_interval=TEST_POLL_INTERVAL,
+            impersonation_chain=TEST_IMPERSONATION_CHAIN,
+            **kwargs,
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_training_pipeline"), autospec=True)
+    async def test_on_kill_cancels_the_pipeline(self, mock_cancel_training_pipeline, trigger_class):
+        trigger = self._trigger(trigger_class, job_id=TEST_HPT_JOB_ID)
+
+        await trigger.on_kill()
+
+        mock_cancel_training_pipeline.assert_awaited_once_with(
+            trigger.async_hook,
+            project_id=TEST_PROJECT_ID,
+            location=TEST_LOCATION,
+            pipeline_id=TEST_HPT_JOB_ID,
+        )
+
+    @pytest.mark.parametrize(
+        ("cancel_on_kill", "job_id"),
+        [
+            pytest.param(False, TEST_HPT_JOB_ID, id="cancel-on-kill-disabled"),
+            pytest.param(True, "", id="no-job-id"),
+        ],
+    )
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_training_pipeline"), autospec=True)
+    async def test_on_kill_does_not_cancel_the_pipeline(
+        self, mock_cancel_training_pipeline, trigger_class, cancel_on_kill, job_id
+    ):
+        trigger = self._trigger(trigger_class, job_id=job_id, cancel_on_kill=cancel_on_kill)
+
+        await trigger.on_kill()
+
+        mock_cancel_training_pipeline.assert_not_called()
+
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_training_pipeline"), autospec=True)
+    async def test_on_kill_swallows_cancel_errors(self, mock_cancel_training_pipeline, trigger_class):
+        mock_cancel_training_pipeline.side_effect = RuntimeError("api down")
+        trigger = self._trigger(trigger_class, job_id=TEST_HPT_JOB_ID)
+
+        await trigger.on_kill()
+
+        mock_cancel_training_pipeline.assert_awaited_once()
 
 
 class TestCustomJobTrigger:

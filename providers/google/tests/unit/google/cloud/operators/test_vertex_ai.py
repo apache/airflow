@@ -585,6 +585,74 @@ class TestVertexAICreateCustomContainerTrainingJobOperator:
         assert actual_result == expected_result
 
 
+TRAINING_OPERATOR_CASES = [
+    pytest.param(
+        CreateCustomContainerTrainingJobOperator,
+        {"command": COMMAND_2},
+        CustomContainerTrainingJobTrigger,
+        id="container",
+    ),
+    pytest.param(
+        CreateCustomPythonPackageTrainingJobOperator,
+        {"python_package_gcs_uri": PYTHON_PACKAGE_GCS_URI, "python_module_name": PYTHON_MODULE_NAME},
+        CustomPythonPackageTrainingJobTrigger,
+        id="python-package",
+    ),
+    pytest.param(
+        CreateCustomTrainingJobOperator,
+        {"script_path": PYTHON_PACKAGE, "requirements": []},
+        CustomTrainingJobTrigger,
+        id="script",
+    ),
+]
+
+
+@pytest.mark.parametrize(("operator_class", "operator_kwargs", "trigger_class"), TRAINING_OPERATOR_CASES)
+class TestCustomTrainingJobOperatorCancelOnKill:
+    @staticmethod
+    def _operator(operator_class, operator_kwargs, **kwargs):
+        return operator_class(
+            task_id=TASK_ID,
+            display_name=DISPLAY_NAME,
+            container_uri=CONTAINER_URI,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            **operator_kwargs,
+            **kwargs,
+        )
+
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
+    def test_deferrable_threads_cancel_on_kill_into_trigger(
+        self, mock_hook, operator_class, operator_kwargs, trigger_class, cancel_on_kill
+    ):
+        op = self._operator(operator_class, operator_kwargs, deferrable=True, cancel_on_kill=cancel_on_kill)
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(context=mock.MagicMock(spec=dict))
+
+        assert isinstance(exc.value.trigger, trigger_class)
+        assert exc.value.trigger.cancel_on_kill is cancel_on_kill
+
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
+    def test_on_kill_cancels_the_job(self, mock_hook, operator_class, operator_kwargs, trigger_class):
+        op = self._operator(operator_class, operator_kwargs)
+
+        op.on_kill()
+
+        mock_hook.return_value.cancel_job.assert_called_once_with()
+
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
+    def test_on_kill_respects_cancel_on_kill_false(
+        self, mock_hook, operator_class, operator_kwargs, trigger_class
+    ):
+        op = self._operator(operator_class, operator_kwargs, cancel_on_kill=False)
+
+        op.on_kill()
+
+        mock_hook.return_value.cancel_job.assert_not_called()
+
+
 class TestVertexAICreateCustomPythonPackageTrainingJobOperator:
     @mock.patch(VERTEX_AI_PATH.format("custom_job.Dataset"))
     @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))

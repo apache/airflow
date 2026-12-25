@@ -3306,6 +3306,44 @@ class CustomJobAsyncHook(GoogleBaseAsyncHook):
         )
         return response
 
+    async def cancel_training_pipeline(
+        self,
+        project_id: str,
+        location: str,
+        pipeline_id: str,
+        retry: AsyncRetry | _MethodDefault = DEFAULT,
+        timeout: float | _MethodDefault | None = DEFAULT,
+        metadata: Sequence[tuple[str, str]] = (),
+        client: PipelineServiceAsyncClient | None = None,
+    ) -> None:
+        """
+        Request cancellation of a TrainingPipeline through PipelineServiceAsyncClient.
+
+        Cancellation is asynchronous on the server side; this does not wait for the pipeline to reach
+        a terminal state.
+
+        :param project_id: Required. The ID of the Google Cloud project that the service belongs to.
+        :param location: Required. The ID of the Google Cloud region that the service belongs to.
+        :param pipeline_id: Required. The ID of the TrainingPipeline resource.
+        :param retry: Designation of what errors, if any, should be retried.
+        :param timeout: The timeout for this request.
+        :param metadata: Strings which should be sent along with the request as metadata.
+        :param client: The async pipeline service client.
+        """
+        if not client:
+            client = await self.get_pipeline_service_client(region=location)
+        pipeline_name = client.training_pipeline_path(
+            project=project_id,
+            location=location,
+            training_pipeline=pipeline_id,
+        )
+        await client.cancel_training_pipeline(
+            request={"name": pipeline_name},
+            retry=retry,
+            timeout=timeout,
+            metadata=metadata,
+        )
+
     async def wait_for_custom_job(
         self,
         project_id: str,
