@@ -112,8 +112,9 @@ class LLMSQLQueryOperator(LLMOperator):
         Entries are ``table`` or ``schema.table``. A value the check cannot use, including one that
         is empty once rendered, is logged as a warning too; the check itself does not fail the task.
         With ``datasource_config`` set, its table is still compared when ``table_names`` is empty.
-    :param schema_context: Manual schema context string. When provided,
-        this is used instead of ``db_conn_id`` introspection.
+    :param schema_context: Manual schema context string. When provided, it replaces schema
+        introspection for every table, including ``datasource_config``'s, so it must cover
+        every table the query needs.
     :param validate_sql: Whether to validate generated SQL via AST parsing.
         Default ``True`` (safe by default).
     :param allowed_sql_types: SQL statement types to allow.

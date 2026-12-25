@@ -225,7 +225,8 @@ too. With ``datasource_config`` set, its table is still compared.
 With ``db_conn_id``, each ``table_names`` entry is passed unchanged to the hook to introspect its
 schema, and most databases do not accept ``schema.table`` there. Describe such tables with
 ``schema_context`` instead. Without ``db_conn_id``, adding a table that a warning names to
-``table_names`` also needs ``schema_context``.
+``table_names`` also needs ``schema_context``. ``schema_context`` replaces schema introspection
+for every table, so it must cover every table the query needs.
 
 Refusing with ``allowed_tables``
 """"""""""""""""""""""""""""""""
