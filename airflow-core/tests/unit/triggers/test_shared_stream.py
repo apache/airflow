@@ -3501,14 +3501,14 @@ async def test_trickle_resolution_yields_singleton_batches():
 
 
 @asynccontextmanager
-async def _filtered_events(watcher, manager=None):
+async def _filtered_events(watcher, manager=None, *, trigger_id=1):
     manager = manager or SharedStreamManager()
     key = watcher.shared_stream_key()
-    events = manager.subscribe_events(trigger_id=1, trigger=watcher, key=key)
+    events = manager.subscribe_events(trigger_id=trigger_id, trigger=watcher, key=key)
     try:
         yield events
     finally:
-        await manager.unsubscribe(1, key)
+        await manager.unsubscribe(trigger_id, key)
 
 
 @pytest.mark.asyncio
@@ -3596,6 +3596,31 @@ async def test_filter_stops_on_consecutive_bad_messages_and_holds_offset_on_rest
         messages[:] = messages[-2:]
         seen.clear()
         Watcher.outcomes.clear()
+
+
+@pytest.mark.asyncio
+async def test_filter_failure_does_not_force_redelivery_for_other_watchers():
+    Watcher = _make_ack_required_trigger_class([("a", 1), ("b", 2), ("c", 3)])
+
+    class NumericWatcher(Watcher):
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                yield TriggerEvent(int(raw))
+
+    manager = SharedStreamManager()
+    watcher = Watcher()
+    key = watcher.shared_stream_key()
+    async with (
+        _filtered_events(watcher, manager) as healthy,
+        _filtered_events(NumericWatcher(), manager, trigger_id=2) as failing,
+    ):
+        for raw in ("a", "b", "c"):
+            assert (await anext(healthy)).payload == raw
+            manager.confirm_persisted([manager.bind_pending_event(trigger_id=1, key=key)])
+        with pytest.raises(ValueError, match="'c'"):
+            await anext(failing)
+
+    assert Watcher.outcomes[-1] == AdvanceOutcome(acked=2, failed=0, rejected=0)
 
 
 @pytest.mark.asyncio

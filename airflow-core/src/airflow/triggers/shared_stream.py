@@ -1358,8 +1358,11 @@ class SharedStreamManager:
                 consecutive = self._filter_failures.get(trigger_id, 0) + 1
                 self._filter_failures[trigger_id] = consecutive
                 if consecutive >= _MAX_CONSECUTIVE_FILTER_FAILURES:
-                    # Unsubscribe would otherwise acknowledge the open input.
-                    group._resolve_subscriber(event_id=event_id, trigger_id=trigger_id, resolution="failed")
+                    # Holding the input would replay it for every remaining watcher.
+                    if len(group._subscribers) == 1:
+                        group._resolve_subscriber(
+                            event_id=event_id, trigger_id=trigger_id, resolution="failed"
+                        )
                     raise
                 self.log.warning(
                     "Rejecting event after repeated filter errors",

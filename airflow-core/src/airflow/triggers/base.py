@@ -440,7 +440,8 @@ class BaseEventTrigger(BaseTrigger):
         first output restarts the filter on that input (three attempts total).
         Exhausting the attempts rejects the event for the producer to drop or
         dead-letter. On the third consecutive such failure, the watcher fails
-        instead, leaving that event for redelivery. A successfully processed
+        instead. The stream holds that input for redelivery only if the
+        failing watcher is the last subscriber. A successfully processed
         input resets the count even if it produced no output. Cancellation
         and exceptions after output or explicit rejection propagate directly.
 
