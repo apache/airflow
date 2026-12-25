@@ -111,7 +111,9 @@ class NotPreviouslySkippedDep(BaseTIDep):
                 if (decision := _skip_decision(prev_result, parent.task_id)) is None:
                     continue
 
-                if _should_skip(decision, ti.task_id, is_direct_parent=True):
+                if _should_skip(decision, ti.task_id, is_direct_parent=True) or (
+                    ti.map_index < 0 and _not_chosen_and_rest_skipped(ti, parent.task_id, decision, finished_tis)
+                ):
                     yield from self._skip(ti, dep_context, parent.task_id, session=session)
                     return
 
@@ -181,7 +183,7 @@ def _skip_decision(prev_result: object, parent_task_id: str) -> dict[str, list[s
         problem = f"expected a mapping, got {type(prev_result).__name__}"
     else:
         decision = {}
-        for field in (XCOM_SKIPMIXIN_FOLLOWED, XCOM_SKIPMIXIN_SKIPPED):
+        for field in (XCOM_SKIPMIXIN_FOLLOWED, XCOM_SKIPMIXIN_SKIPPED, "chosen"):
             if field not in prev_result:
                 continue
             if (task_ids := _task_id_list(prev_result[field])) is None:
@@ -200,6 +202,18 @@ def _should_skip(prev_result: dict, task_id: str, *, is_direct_parent: bool) -> 
     if is_direct_parent and XCOM_SKIPMIXIN_FOLLOWED in prev_result:
         return task_id not in prev_result[XCOM_SKIPMIXIN_FOLLOWED]
     return XCOM_SKIPMIXIN_SKIPPED in prev_result and task_id in prev_result[XCOM_SKIPMIXIN_SKIPPED]
+
+
+def _not_chosen_and_rest_skipped(ti, parent_task_id: str, decision: dict, finished_tis) -> bool:
+    if ti.task.trigger_rule != "none_failed_min_one_success":
+        return False
+    if "chosen" not in decision or ti.task_id in decision["chosen"]:
+        return False
+    others = ti.task.upstream_task_ids - {parent_task_id}
+    states = {t.task_id: t.state for t in finished_tis if t.task_id in others}
+    return bool(others) and len(states) == len(others) and all(
+        state == TaskInstanceState.SKIPPED for state in states.values()
+    )
 
 
 def _shares_map_indexes(task, mapped_group: SerializedMappedTaskGroup) -> bool:

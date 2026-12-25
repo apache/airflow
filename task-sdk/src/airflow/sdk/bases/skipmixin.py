@@ -152,6 +152,7 @@ class SkipMixin(LoggingMixin):
             #     v        /
             #       task1
             #
+            chosen_task_ids = set(branch_task_id_set)
             for branch_task_id in list(branch_task_id_set):
                 branch_task_id_set.update(dag.get_task(branch_task_id).get_flat_relative_ids(upstream=False))
 
@@ -161,8 +162,11 @@ class SkipMixin(LoggingMixin):
 
             follow_task_ids = [t.task_id for t in downstream_tasks if t.task_id in branch_task_id_set]
             log.info("Skipping tasks %s", skip_tasks)
+            decision = {XCOM_SKIPMIXIN_FOLLOWED: follow_task_ids}
+            if not chosen_task_ids.issuperset(follow_task_ids):
+                decision["chosen"] = [t for t in follow_task_ids if t in chosen_task_ids]
             ti.xcom_push(
                 key=XCOM_SKIPMIXIN_KEY,
-                value={XCOM_SKIPMIXIN_FOLLOWED: follow_task_ids},
+                value=decision,
             )
             self._set_state_to_skipped(skip_tasks, ti.map_index)  # type: ignore[arg-type]
