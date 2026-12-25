@@ -226,6 +226,7 @@ class CloudStorageTransferServiceCheckJobStatusTrigger(BaseTrigger):
                             "status": "success",
                             "message": "Transfer operation completed successfully",
                             "operations": operations,
+                            "job_name": self.job_name,
                         }
                     )
                     return
