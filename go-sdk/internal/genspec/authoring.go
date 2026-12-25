@@ -87,7 +87,6 @@ var dagShape = authoringShape{
 		"_concurrency":              "the pre-2.2 spelling of MaxActiveTasks",
 		"has_on_success_callback":   "derived from whether a callback is registered",
 		"has_on_failure_callback":   "derived from whether a callback is registered",
-		"params":                    "no Go authoring type yet: a param carries a schema of its own",
 		"default_args":              "no Go authoring type yet: the values are arbitrary and untyped",
 		"access_control":            "no Go authoring type yet, and it is deprecated in Airflow 3",
 		"owner_links":               "no Go authoring type yet: an object of arbitrary link targets",
@@ -109,6 +108,12 @@ var dagShape = authoringShape{
 		// above 0, so an author has to be able to say 0 and be heard.
 		"max_consecutive_failed_dag_runs": {goType: "int", pointer: true},
 		"tags":                            {goType: "[]string"},
+		// Param is hand-written in the airflow package: the serialized params are a list of
+		// [name, param] pairs, and a param holds a JSON Schema of its own.
+		"params": {
+			goType: "[]Param",
+			doc:    "Params are the params of the Dag. A run's conf is validated against them, and the trigger form is built from them. A Dag with a Schedule cannot have a Param with Required set, as in Python, because the scheduler creates runs without a conf.",
+		},
 	},
 	inject: map[string]map[string]any{
 		// The schema carries the serialized timetable this resolves to, never the
@@ -149,6 +154,7 @@ var taskShape = authoringShape{
 		"_disallow_kwargs_override":     "a mapped-task serialization detail",
 		"_expand_input_attr":            "a mapped-task serialization detail",
 		"_arg_bindings":                 "the bindings airflow.Inputs records",
+		"expand_input":                  "a mapped-task serialization detail",
 		"has_on_execute_callback":       "derived from whether a callback is registered",
 		"has_on_failure_callback":       "derived from whether a callback is registered",
 		"has_on_skipped_callback":       "derived from whether a callback is registered",
@@ -157,7 +163,6 @@ var taskShape = authoringShape{
 		"start_from_trigger":            "deferral is Python's, per decision 11 of ADR 8",
 		"start_trigger_args":            "deferral is Python's, per decision 11 of ADR 8",
 		"multiple_outputs":              "derived from the Go function's return type",
-		"params":                        "no Go authoring type yet: a param carries a schema of its own",
 		"executor_config":               "no Go authoring type yet: the keys are executor-specific",
 		"inlets":                        "no Go authoring type yet: an asset needs its own spec",
 		"outlets":                       "no Go authoring type yet: an asset needs its own spec",
@@ -190,6 +195,12 @@ var taskShape = authoringShape{
 		// strings and does not list their values.
 		"trigger_rule": {goType: "TriggerRule"},
 		"weight_rule":  {goType: "WeightRule"},
+		// Param is hand-written in the airflow package, as for the Dag. The serializer writes the
+		// params of the Dag first, with these added on top, as Python builds a task's params.
+		"params": {
+			goType: "[]Param",
+			doc:    "Params are the params of the task, added on top of the params of the Dag. A Param with the name of a Dag param replaces it for this task.",
+		},
 		// A multiplier, not a switch: 0 keeps the delay constant, 2.0 doubles it each
 		// retry. The schema's number is right, and the float is what carries the 2.0.
 		"retry_exponential_backoff": {goType: "float64"},

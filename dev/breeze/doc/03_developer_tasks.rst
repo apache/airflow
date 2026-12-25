@@ -316,7 +316,7 @@ easily identify the location the problems with documentation originated from.
 These are all available flags of ``build-docs`` command:
 
 .. image:: ./images/output_build-docs.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_build-docs.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_build-docs.svg
   :width: 100%
   :alt: Breeze build documentation
 
@@ -392,7 +392,7 @@ own repository) are not listed.
 These are all available flags of ``verify`` command:
 
 .. image:: ./images/output_verify.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_verify.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_verify.svg
   :width: 100%
   :alt: Breeze verify
 
@@ -539,7 +539,7 @@ in Airflow 2.7.0+ you need to add ``celery`` extra.
 These are all available flags of ``start-airflow`` command:
 
 .. image:: ./images/output_start-airflow.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_start-airflow.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_start-airflow.svg
   :width: 100%
   :alt: Breeze start-airflow
 
@@ -605,7 +605,7 @@ standard output holds only the output of the command.
 These are all available flags of ``exec`` command:
 
 .. image:: ./images/output_exec.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_exec.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_exec.svg
   :width: 100%
   :alt: Breeze exec
 
@@ -645,7 +645,7 @@ Breeze will ask you to confirm each step, unless you specify ``--answer yes`` fl
 These are all available flags of ``cleanup`` command:
 
 .. image:: ./images/output_cleanup.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_cleanup.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_cleanup.svg
   :width: 100%
   :alt: Breeze cleanup
 
@@ -660,7 +660,7 @@ it will have the data pre-populated.
 These are all available flags of ``down`` command:
 
 .. image:: ./images/output_down.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_down.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_down.svg
   :width: 100%
   :alt: Breeze down
 
@@ -677,7 +677,7 @@ and you can also use it to execute arbitrary commands inside the container.
 Those are all available flags of ``shell`` command:
 
 .. image:: ./images/output_shell.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_shell.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_shell.svg
   :width: 100%
   :alt: Breeze shell
 
@@ -727,7 +727,7 @@ Running with PostgreSQL backend:
 Those are all available flags of ``run`` command:
 
 .. image:: ./images/output_run.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_run.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_run.svg
   :width: 100%
   :alt: Breeze run
 
@@ -885,7 +885,7 @@ or the build caches of existing worktrees unless an explicit cache-cleanup flag 
 These are all available flags of ``down`` command:
 
 .. image:: ./images/output_down.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_down.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_down.svg
   :width: 100%
   :alt: Breeze down
 
@@ -940,7 +940,7 @@ This command will generate a migration file in the ``airflow/migrations/versions
 These are all available flags of ``generate-migration-file`` command:
 
 .. image:: ./images/output_generate-migration-file.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_generate-migration-file.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_generate-migration-file.svg
   :width: 100%
   :alt: Breeze generate-migration-file
 

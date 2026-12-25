@@ -487,6 +487,10 @@ func TestTaskOptionRejectsForeignTypes(t *testing.T) {
 // withStorage returns a value of type t that points at something, which is what makes a
 // copy observable: a copy points at storage of its own to compare against.
 func withStorage(t reflect.Type) reflect.Value {
+	if t == reflect.TypeFor[[]Param]() {
+		// A Param must have a Name, or Dag and Task panic.
+		return reflect.ValueOf([]Param{{Name: "name"}})
+	}
 	switch t.Kind() {
 	case reflect.Pointer:
 		return reflect.New(t.Elem())

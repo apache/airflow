@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import Mock, patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 
@@ -33,7 +33,7 @@ class MockPineconeHook:
 
     @staticmethod
     def upsert(*args, **kwargs):
-        return Mock()
+        return None
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ class TestPineconeVectorIngestOperator:
             "airflow.providers.pinecone.operators.pinecone.PineconeIngestOperator.hook",
             new_callable=MockPineconeHook,
         ) as mock_hook_instance:
-            mock_hook_instance.upsert = Mock()
+            mock_hook_instance.upsert = create_autospec(MockPineconeHook.upsert)
 
             task.execute(context={})
             mock_hook_instance.upsert.assert_called_once_with(
@@ -91,7 +91,7 @@ class TestPineconeVectorIngestOperator:
             "airflow.providers.pinecone.operators.pinecone.PineconeIngestOperator.hook",
             new_callable=MockPineconeHook,
         ) as mock_hook_instance:
-            mock_hook_instance.upsert = Mock()
+            mock_hook_instance.upsert = create_autospec(MockPineconeHook.upsert)
 
             task.execute(context={})
 
