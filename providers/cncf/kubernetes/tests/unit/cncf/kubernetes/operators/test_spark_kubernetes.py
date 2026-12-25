@@ -30,7 +30,8 @@ import pendulum
 import pytest
 import pytest_asyncio
 import yaml
-from kubernetes.client import models as k8s
+from kubernetes.client import CoreV1Api, models as k8s
+from kubernetes.client.exceptions import ApiException
 
 from airflow import DAG
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -1480,6 +1481,24 @@ def test_create_job_name_should_truncate_long_names():
 
 
 class TestSparkKubernetesLifecycle:
+    @pytest.mark.parametrize("error", [None, ApiException(status=409)], ids=["success", "conflict"])
+    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.API_RETRIES", 1)
+    def test_patch_already_checked_only_updates_driver_label(self, error):
+        op = SparkKubernetesOperator(task_id="spark")
+        op.client = mock.Mock(spec=CoreV1Api)
+        op.client.patch_namespaced_pod.side_effect = error
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="app-driver", namespace="default", labels={"spark-role": "driver"}, resource_version="1"
+            )
+        )
+
+        op.patch_already_checked(pod, reraise=False)
+
+        op.client.patch_namespaced_pod.assert_called_once_with(
+            name="app-driver", namespace="default", body={"metadata": {"labels": {"already_checked": "True"}}}
+        )
+
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
     def test_launcher_access_without_execute(self, mock_hook, mock_launcher_cls):

@@ -31,7 +31,7 @@ from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook, _
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import add_unique_suffix
 from airflow.providers.cncf.kubernetes.operators.custom_object_launcher import CustomObjectLauncher
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
-from airflow.providers.cncf.kubernetes.pod_generator import MAX_LABEL_LEN, PodGenerator
+from airflow.providers.cncf.kubernetes.pod_generator import MAX_LABEL_LEN
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodManager, PodPhase
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.utils.helpers import prune_dict
@@ -445,15 +445,6 @@ class SparkKubernetesOperator(KubernetesPodOperator):
             if self.pod.metadata.name.endswith("-driver"):
                 job_name = self.pod.metadata.name.removesuffix("-driver")
         self.launcher.delete_spark_job(spark_job_name=job_name)
-
-    def patch_already_checked(self, pod: k8s.V1Pod, *, reraise=True):
-        """Add an "already checked" annotation to ensure we don't reattach on retries."""
-        pod_metadata = cast("k8s.V1ObjectMeta", pod.metadata)
-        cast("dict[str, str]", pod_metadata.labels)["already_checked"] = "True"
-        body = PodGenerator.serialize_pod(pod)
-        self.client.patch_namespaced_pod(
-            cast("str", pod_metadata.name), cast("str", pod_metadata.namespace), body
-        )
 
     def dry_run(self) -> None:
         """Print out the spark job that would be created by this operator."""
