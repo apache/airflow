@@ -143,6 +143,7 @@ class SFTPClientPool(LoggingMixin):
                 )
                 state.idle = asyncio.LifoQueue()
                 state.in_use.clear()
+                state.semaphore = asyncio.Semaphore(self.pool_size)
                 state.closed = False
                 state.initialized = True
 
@@ -198,20 +199,26 @@ class SFTPClientPool(LoggingMixin):
         if state.semaphore is None:
             raise RuntimeError("SFTPClientPool is not initialized")
 
+        semaphore = state.semaphore
         self.log.debug("Acquiring SFTP connection for '%s'", self.sftp_conn_id)
 
-        await state.semaphore.acquire()
+        await semaphore.acquire()
 
         try:
+            if state.closed or state.semaphore is not semaphore:
+                raise RuntimeError("Cannot acquire from a closed SFTPClientPool")
             try:
                 pair = state.idle.get_nowait()
             except asyncio.QueueEmpty:
                 pair = await self._create_connection_with_retry()
+                if state.closed or state.semaphore is not semaphore:
+                    self._close_connection_pair(pair)
+                    raise RuntimeError("Cannot acquire from a closed SFTPClientPool")
 
             state.in_use.add(pair)
             return pair
         except Exception:
-            state.semaphore.release()
+            semaphore.release()
             raise
 
     def _close_connection_pair(self, pair) -> None:
