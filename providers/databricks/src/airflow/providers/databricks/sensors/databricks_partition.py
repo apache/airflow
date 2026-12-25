@@ -205,7 +205,9 @@ class DatabricksPartitionSensor(BaseSensorOperator):
                 )
                 if partition_col in partition_columns:
                     if isinstance(partition_value, list):
-                        output_list.append(f"""{partition_col} in {tuple(partition_value)}""")
+                        # Not ``tuple()``: its trailing comma for a single item is invalid SQL.
+                        values = ", ".join(str(self.escaper.escape_item(value)) for value in partition_value)
+                        output_list.append(f"""{partition_col} in ({values})""")
                         self.log.debug("List formatting for partitions: %s", output_list)
                     if isinstance(partition_value, (int, float, complex)):
                         output_list.append(
