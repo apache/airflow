@@ -252,6 +252,78 @@ class TestSFTPClientPool:
         assert ssh.closed is True
         assert sftp.exited is True
 
+    @pytest.mark.asyncio
+    async def test_close_with_active_connection_resets_semaphore_on_reopen(self, sftp_hook_mocked):
+        pool = SFTPClientPool("reopen_conn", pool_size=1)
+
+        async with pool.get_sftp_client() as sftp:
+            assert sftp is not None
+            await pool.close()
+
+        state = pool._get_loop_state()
+        assert state.closed is True
+
+        pair = await asyncio.wait_for(pool.acquire(), timeout=1)
+        assert state.semaphore is not None
+        assert state.semaphore._value == 0
+        await pool.release(pair)
+        assert state.semaphore._value == pool.pool_size
+
+    @pytest.mark.asyncio
+    async def test_pending_acquire_rejected_after_close_and_reopen(self, sftp_hook_mocked, monkeypatch):
+        class DummySSH:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        class DummySFTP:
+            def __init__(self):
+                self.exited = False
+
+            def exit(self):
+                self.exited = True
+
+        pool = SFTPClientPool("stale_acquire_conn", pool_size=1)
+        started = asyncio.Event()
+        release_connect = asyncio.Event()
+        created: list[tuple[DummySSH, DummySFTP]] = []
+
+        async def controlled_create_connection():
+            pair = (DummySSH(), DummySFTP())
+            created.append(pair)
+            if len(created) == 1:
+                started.set()
+                await release_connect.wait()
+            return pair
+
+        monkeypatch.setattr(pool, "_create_connection", controlled_create_connection)
+
+        task_a = asyncio.create_task(pool.acquire())
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        await pool.close()
+
+        # Reopen the pool with a fresh connection while task_a is still connecting.
+        pair_b = await asyncio.wait_for(pool.acquire(), timeout=1)
+        state = pool._get_loop_state()
+        assert state.semaphore is not None
+        assert state.semaphore._value == 0
+
+        release_connect.set()
+        with pytest.raises(RuntimeError, match="Cannot acquire from a closed SFTPClientPool"):
+            await asyncio.wait_for(task_a, timeout=1)
+
+        stale_ssh, stale_sftp = created[0]
+        assert stale_ssh.closed is True
+        assert stale_sftp.exited is True
+        assert state.in_use == {pair_b}
+        assert state.semaphore._value == 0
+
+        await pool.release(pair_b)
+        assert state.semaphore._value == pool.pool_size
+
     def test_pool_size_consistency_validation(self, sftp_hook_mocked):
         """Second construction with a different pool_size keeps the original singleton configuration."""
         pool1 = SFTPClientPool("consistent_conn", pool_size=2)
