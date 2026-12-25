@@ -107,6 +107,21 @@ To query vectors by similarity in an Amazon S3 Vectors index, use
     :start-after: [START howto_operator_s3vectors_query_vectors]
     :end-before: [END howto_operator_s3vectors_query_vectors]
 
+Hybrid Search
+"""""""""""""
+
+To combine vector similarity search with full-text (BM25) search in a single query, pass both
+``query_vector`` and ``query_texts``. Amazon S3 Vectors fuses the two rankings with Reciprocal Rank
+Fusion (RRF). Pass only ``query_texts`` to run a full-text-only search. Full-text search requires an index in
+``ENHANCED`` mode with ``textSearchConfigurations`` set in ``metadata_configuration`` for the queried
+metadata keys, and the searchable text stored as vector metadata.
+
+.. exampleinclude:: /../../amazon/tests/system/amazon/aws/example_s3_vectors.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_s3vectors_hybrid_search]
+    :end-before: [END howto_operator_s3vectors_hybrid_search]
+
 Reference
 ---------
 
