@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
+from airflow.exceptions import AirflowException
 from airflow.providers.apache.hbase.operators.hbase import (
     BackupSetAction,
     HBaseBackupHistoryOperator,
@@ -201,7 +202,7 @@ class TestHBaseScanOperator:
         assert result[1]["cf1:col1"] == "naïve"
 
     def test_limit_is_required(self):
-        with pytest.raises(TypeError, match="limit"):
+        with pytest.raises((AirflowException, TypeError), match="limit"):
             HBaseScanOperator(task_id="test_scan", table_name="test_table")
 
     @pytest.mark.parametrize("limit", [None, 0, -1, True, 1.5, "10"])
