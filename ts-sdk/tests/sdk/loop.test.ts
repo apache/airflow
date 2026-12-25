@@ -407,15 +407,18 @@ describe("TaskGroupRef.loop", () => {
     );
   });
 
-  it("rejects returnsDagResult on the gate, which cannot return the Dag result", () => {
-    const group = new Dag("ts_gate_result").taskGroup("g");
-    group.task("leaf", async () => 1);
+  it.each([true, "yes"])(
+    "rejects returnsDagResult %j on the gate, which cannot return the Dag result",
+    (value) => {
+      const group = new Dag("ts_gate_result").taskGroup("g");
+      group.task("leaf", async () => 1);
 
-    expect(() => group.loop({ maxIterations: 2, ["returnsDagResult" as string]: true })).toThrow(
-      'The options of Loop "g" of Dag "ts_gate_result" cannot set returnsDagResult: only a task, ' +
-        "a setup or a teardown can return the Dag result",
-    );
-  });
+      expect(() => group.loop({ maxIterations: 2, ["returnsDagResult" as string]: value })).toThrow(
+        'The options of Loop "g" of Dag "ts_gate_result" cannot set returnsDagResult: only a task, ' +
+          "a setup or a teardown can return the Dag result",
+      );
+    },
+  );
 
   it("falls back to Python's gate name for a handler with no usable name", () => {
     const dag = new Dag("ts_anonymous_gate");

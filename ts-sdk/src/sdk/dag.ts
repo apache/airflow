@@ -1535,7 +1535,11 @@ export class Dag {
     const { rest: ownOptions, onFailureFailDagrun } = this.#splitRoleOptions(taskId, options, role);
     const spec = this.#taskSpecOf(taskId, ownOptions);
     // TypeScript already says so through DeciderOptions, but plain JavaScript and a cast reach here.
-    if (decider !== undefined && spec.returnsDagResult === true) {
+    if (
+      decider !== undefined &&
+      spec.returnsDagResult !== undefined &&
+      spec.returnsDagResult !== false
+    ) {
       throw new Error(
         `${decider} "${taskId}" of Dag "${this.dagId}" sets returnsDagResult, which ${method} ` +
           "does not take: only a task, a setup or a teardown can return the Dag result",
@@ -1837,7 +1841,8 @@ export class Dag {
         );
       }
     }
-    if (gateSpec["returnsDagResult"] === true) {
+    const gateResult = gateSpec["returnsDagResult"];
+    if (gateResult !== undefined && gateResult !== false) {
       throw new Error(
         `The options of ${label} cannot set returnsDagResult: only a task, a setup or a teardown ` +
           "can return the Dag result",

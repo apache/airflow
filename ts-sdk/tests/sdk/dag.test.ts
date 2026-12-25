@@ -1527,8 +1527,8 @@ describe("an operator that does not enforce executionTimeout", () => {
   });
 });
 
-describe("returnsDagResult on a deciding task", () => {
-  const spec = untyped<TaskOptions>({ returnsDagResult: true });
+describe.each([true, "yes"])("returnsDagResult %j on a deciding task", (value) => {
+  const spec = untyped<TaskOptions>({ returnsDagResult: value });
 
   it.each([
     [
