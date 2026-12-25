@@ -169,7 +169,7 @@ class CappedBytesLogger(structlog.BytesLogger):
         with self._lock:
             if not self._phase_set:
                 # Else the files of watchers loaded together rotate in the same loop, every interval.
-                self._rotated_at -= _first_rotation_lead(interval)
+                self._rotated_at -= _get_first_rotation_lead(interval)
                 self._phase_set = True
             if time.monotonic() - self._rotated_at < interval or self._torn_at is not None:
                 return False  # The next line cuts a torn one first, and the following check rotates.
@@ -226,7 +226,7 @@ def get_log_permissions() -> tuple[int, int]:
     )
 
 
-def _first_rotation_lead(interval: float) -> float:
+def _get_first_rotation_lead(interval: float) -> float:
     """Return how much less than ``interval`` a file waits for its first rotation by time, at random."""
     return random.uniform(0, interval)
 
