@@ -86,6 +86,42 @@ def _boolify(value):
     return value
 
 
+class _TrinoConnection(trino.dbapi.Connection):
+    """Install query URL logging on every cursor, including common SQL hook cursors."""
+
+    def __init__(self, *args, log_query: Callable[..., None] | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._log_query = log_query
+
+    def cursor(
+        self,
+        cursor_style: str = "row",
+        legacy_primitive_types: bool | None = None,
+        stats_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> trino.dbapi.Cursor:
+        if legacy_primitive_types is None:
+            legacy_primitive_types = self.legacy_primitive_types
+        log_query = self._log_query
+        if log_query is None:
+            return super().cursor(cursor_style, legacy_primitive_types, stats_callback)
+
+        last_query_id: str | None = None
+
+        def log_query_url(stats: dict[str, Any]) -> None:
+            nonlocal last_query_id
+            query_id = stats.get("queryId")
+            if query_id and query_id != last_query_id:
+                last_query_id = query_id
+                if cursor.info_uri:
+                    log_query("Trino query URL: %s", cursor.info_uri)
+            if stats_callback is not None:
+                stats_callback(stats)
+
+        # The client invokes the callback during execute/fetch, after setting info_uri.
+        cursor = super().cursor(cursor_style, legacy_primitive_types, log_query_url)
+        return cursor
+
+
 class TrinoHook(DbApiHook):
     """
     Interact with Trino through trino package.
@@ -94,6 +130,8 @@ class TrinoHook(DbApiHook):
     >>> sql = "SELECT count(1) AS num FROM airflow.static_babynames"
     >>> ph.get_records(sql)
     [[340698]]
+
+    Query URLs are logged at INFO level on submission when ``log_sql`` is enabled (the default).
     """
 
     conn_name_attr = "trino_conn_id"
@@ -142,7 +180,7 @@ class TrinoHook(DbApiHook):
         super().__init__(*args, **kwargs)
         self._placeholder: str = "?"
 
-    def get_conn(self) -> Connection:
+    def get_conn(self) -> trino.dbapi.Connection:
         """Return a connection object."""
         db = self.get_connection(self.get_conn_id())
         extra = db.extra_dejson
@@ -204,7 +242,8 @@ class TrinoHook(DbApiHook):
             if user is None:
                 user = db.login
         http_headers = {"X-Trino-Client-Info": generate_trino_client_info()}
-        trino_conn = trino.dbapi.connect(
+        trino_conn = _TrinoConnection(
+            log_query=self.log.info if self.log_sql else None,
             host=db.host,
             port=db.port,
             user=user,

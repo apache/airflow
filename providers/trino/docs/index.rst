@@ -106,7 +106,7 @@ PIP package                                 Version required
 ``pandas``                                  ``>=2.1.2; python_version < "3.13"``
 ``pandas``                                  ``>=2.2.3; python_version >= "3.13" and python_version < "3.14"``
 ``pandas``                                  ``>=2.3.3; python_version >= "3.14"``
-``trino``                                   ``>=0.319.0``
+``trino``                                   ``>=0.339.0``
 ==========================================  =================================================================
 
 Optional cross provider package dependencies

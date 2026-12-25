@@ -43,3 +43,23 @@ An example usage of the SQLExecuteQueryOperator to connect to Trino is as follow
 
   This Operator can be used to run any syntactically correct Trino query, and multiple queries can be
   passed either using a ``list`` or a ``string``
+
+Tracking running queries
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+The Trino hook logs ``Trino query URL: <URL>`` at INFO level as soon as Trino accepts a
+query, before waiting for results. This includes ``SELECT``, ``INSERT`` and
+``CREATE TABLE AS SELECT`` statements, including parameterized statements. Each query
+URL is logged once; polling and client-generated helper statements do not add entries.
+The URL remains in the task log if a later response reports a query failure.
+
+This behavior is enabled by default and also applies to existing subclasses of
+``TrinoHook`` that use its connections. To disable SQL and query URL logging, pass
+``hook_params={"log_sql": False}`` to ``SQLExecuteQueryOperator`` or ``log_sql=False``
+when constructing the hook.
+
+The URL comes from the server's ``infoUri`` response field, exposed as
+``cursor.info_uri`` by the Trino client. If no URL is available, execution continues
+without a query URL log entry. Whether the URL is reachable and which authentication
+it requires depend on your Trino deployment. Logging the URL does not change when
+execution returns or how results are fetched or queries are cancelled.

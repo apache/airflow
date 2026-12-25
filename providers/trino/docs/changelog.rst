@@ -26,6 +26,14 @@
 Changelog
 ---------
 
+.. warning::
+
+   This provider now requires ``trino>=0.339.0`` for early query URL logging.
+   Starting with that client version, authentication over plain HTTP raises an
+   error. If your connection uses authentication, configure the connection extra
+   ``{"protocol": "https"}`` or use an ``https://`` host URL, and set the appropriate
+   TLS port. Unauthenticated HTTP connections remain supported.
+
 7.0.1
 .....
 
