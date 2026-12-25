@@ -30,9 +30,9 @@ try:
         canonical_allowed_functions,
         canonical_allowed_tables,
         find_allowed_tables_violations,
-        resolve_sqlglot_dialect,
         validate_sql as _validate_sql,
     )
+    from airflow.providers.common.sql.sql_validation import resolve_sqlglot_dialect
 except ImportError as e:
     from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 

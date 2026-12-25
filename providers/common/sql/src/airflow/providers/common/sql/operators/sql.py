@@ -503,6 +503,9 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
     :param requires_result_fetch: (optional) if True, ensures that query results are fetched before
         completing execution. If `do_xcom_push` is True, results are fetched automatically,
         making this parameter redundant.  (default: False).
+    :param validate_sql: (optional) if True, validates SQL syntax locally before execution (default: False).
+    :param dialect: (optional) SQL dialect override passed to ``sqlglot``. By default, detected from
+        the hook ``conn_type``, falling back to ``dialect_name``.
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
@@ -534,6 +537,8 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         return_last: bool = True,
         show_return_value_in_logs: bool = False,
         requires_result_fetch: bool = False,
+        validate_sql: bool = False,
+        dialect: str | None = None,
         **kwargs,
     ) -> None:
         super().__init__(conn_id=conn_id, database=database, **kwargs)
@@ -546,6 +551,8 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         self.return_last = return_last
         self.show_return_value_in_logs = show_return_value_in_logs
         self.requires_result_fetch = requires_result_fetch
+        self.validate_sql = validate_sql
+        self.dialect = dialect
 
     def _process_output(
         self, results: list[Any], descriptions: list[Sequence[Sequence] | None]
@@ -573,8 +580,25 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
     def _should_run_output_processing(self) -> bool:
         return self.do_xcom_push
 
+    def _validate_sql_query(self) -> None:
+        from airflow.providers.common.sql.sql_validation import resolve_sqlglot_dialect, validate_query
+
+        dialect = self.dialect
+        if dialect is None:
+            hook = self.get_db_hook()
+            dialect = getattr(hook, "conn_type", None)
+            if resolve_sqlglot_dialect(dialect) is None:
+                try:
+                    dialect = hook.dialect_name
+                except Exception:
+                    dialect = None
+
+        validate_query(sql=self.sql, dialect=dialect)
+
     def execute(self, context):
         self.log.info("Executing: %s", self.sql)
+        if self.validate_sql:
+            self._validate_sql_query()
         hook = self.get_db_hook()
         if self.split_statements is not None:
             extra_kwargs = {"split_statements": self.split_statements}
