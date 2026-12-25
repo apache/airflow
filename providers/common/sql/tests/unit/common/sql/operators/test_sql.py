@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import inspect
+import sqlite3
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -620,6 +621,56 @@ class TestTableCheckOperator:
         operator.accept_none = False  # This is default, technically
         with pytest.raises(AirflowException):
             operator.execute(context=MagicMock())
+
+    @staticmethod
+    def _sqlite_operator(rows, **kwargs):
+        class SqliteHook(DbApiHook):
+            conn_name_attr = "conn_id"
+
+            def get_conn(self):
+                conn = sqlite3.connect(":memory:")
+                conn.execute("CREATE TABLE orders (day TEXT, amount INTEGER)")
+                conn.executemany("INSERT INTO orders VALUES (?, ?)", rows)
+                return conn
+
+        operator = SQLTableCheckOperator(task_id="test_task", table="orders", **kwargs)
+        operator.get_db_hook = SqliteHook
+        return operator
+
+    @pytest.mark.parametrize(
+        ("rows", "partition_clause"),
+        [
+            pytest.param([], None, id="empty-table"),
+            pytest.param([("mon", 5)], "day = 'tue'", id="empty-partition"),
+        ],
+    )
+    def test_check_without_rows(self, rows, partition_clause):
+        """The query returns NULL, not zero records, for a row-level check on an empty table."""
+        checks = {"positive": {"check_statement": "amount > 0"}}
+
+        operator = self._sqlite_operator(
+            rows, checks=checks, partition_clause=partition_clause, accept_none=True
+        )
+        operator.execute({})
+        assert [result.success for result in operator.check_results] == [True]
+
+        operator = self._sqlite_operator(rows, checks=checks, partition_clause=partition_clause)
+        with pytest.raises(AirflowException, match="The following tests have failed:\n\tCheck: positive"):
+            operator.execute({})
+        assert [result.success for result in operator.check_results] == [False]
+
+    def test_accept_none_does_not_hide_a_failed_check(self):
+        checks = {
+            "positive": {"check_statement": "amount > 0"},
+            "tuesday": {"check_statement": "amount > 0", "partition_clause": "day = 'tue'"},
+        }
+        operator = self._sqlite_operator([("mon", -5)], checks=checks, accept_none=True)
+        with pytest.raises(AirflowException, match="Check: positive"):
+            operator.execute({})
+        assert {result.name: result.success for result in operator.check_results} == {
+            "positive": False,
+            "tuesday": True,
+        }
 
     def test_pass_all_checks_check(self, monkeypatch):
         records = [("row_count_check", 1), ("column_sum_check", "y")]
