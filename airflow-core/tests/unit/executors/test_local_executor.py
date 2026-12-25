@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import contextvars
 import gc
 import multiprocessing
 import os
@@ -25,10 +26,13 @@ import threading
 import time
 from multiprocessing.queues import SimpleQueue as SimpleQueueType
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 from kgb import spy_on
+from opentelemetry import context as otel_context, trace
+from opentelemetry.trace import INVALID_SPAN, NonRecordingSpan, SpanContext
 from uuid6 import uuid7
 
 import airflow.executors.local_executor as local_executor_module
@@ -149,6 +153,50 @@ def _hold_workload(workload, **kwargs):
 def _run_blocking_worker(**kwargs):
     with mock.patch.object(BaseExecutor, "run_workload", autospec=True, side_effect=_hold_workload):
         _run_worker(**kwargs)
+
+
+class _StopSignalInput:
+    """A worker input that records the current span when read and then tells the worker to stop."""
+
+    def __init__(self):
+        self.spans_seen = []
+
+    def get(self):
+        self.spans_seen.append(trace.get_current_span())
+        return None
+
+
+_INHERITED_SPAN = NonRecordingSpan(SpanContext(trace_id=1, span_id=1, is_remote=False))
+
+
+def _run_worker_under_span(worker_input):
+    otel_context.attach(trace.set_span_in_context(_INHERITED_SPAN))
+    _run_worker(
+        logger_name="test",
+        input=worker_input,
+        output=None,
+        unread_messages=None,
+        team_conf=SimpleNamespace(team_name=None),
+    )
+
+
+@pytest.mark.parametrize(
+    ("otel_on", "expected_span"),
+    [
+        pytest.param("True", INVALID_SPAN, id="otel_on"),
+        pytest.param("False", _INHERITED_SPAN, id="otel_off"),
+    ],
+)
+@mock.patch.object(local_executor_module, "setproctitle", autospec=True)
+@mock.patch("signal.signal", autospec=True)
+def test_run_worker_drops_inherited_trace_context(mock_signal, mock_setproctitle, otel_on, expected_span):
+    worker_input = _StopSignalInput()
+
+    with conf_vars({("traces", "otel_on"): otel_on}):
+        # The worker attaches a context without detaching it, so keep that out of the test's own context.
+        contextvars.copy_context().run(_run_worker_under_span, worker_input)
+
+    assert worker_input.spans_seen == [expected_span]
 
 
 def _add_mock_worker(executor, mocker, pid):

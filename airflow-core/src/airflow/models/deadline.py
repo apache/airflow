@@ -31,6 +31,7 @@ from sqlalchemy import Boolean, ForeignKey, Index, Integer, Uuid, and_, false, f
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from airflow._shared.observability.metrics import stats
+from airflow._shared.observability.traces import set_debug_span_attributes, start_debug_span
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
 from airflow.exceptions import RemovedInAirflow4Warning
@@ -295,9 +296,23 @@ class Deadline(Base):
         for deadline in session.scalars(stmt).all():
             session.delete(deadline)
 
+    @start_debug_span("deadline.handle_miss")
     def handle_miss(self, session: Session):
         """Handle a missed deadline by queueing the callback."""
         from airflow.models.dag import DagModel  # Avoids circular import
+
+        # Duplication here is simpler than reusing the ``data`` dict from below or part of it.
+        #   1. the attributes can be prefixed.
+        #   2. the dict carries the user's callback kwargs
+        #   3. OTel drops nested dictionaries
+        set_debug_span_attributes(
+            {
+                "airflow.deadline.id": str(self.id),
+                "airflow.deadline.deadline_time": self.deadline_time.isoformat(),
+                "airflow.dag_id": self.dagrun.dag_id,
+                "airflow.dag_run.run_id": self.dagrun.run_id,
+            }
+        )
 
         # Store only the ids needed to load the Dag run; the context is built where the callback runs.
         data = self.callback.data.copy()

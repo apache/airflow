@@ -40,9 +40,12 @@ from tests_common.test_utils.integration_setup import (
     wait_for_dag_runs,
     wait_for_otel_collector,
 )
-from tests_common.test_utils.otel_utils import (
-    dump_airflow_metadata_db,
-    extract_metrics_from_output,
+from tests_common.test_utils.otel_console_utils import extract_metrics_from_output
+from tests_common.test_utils.otel_jaeger_utils import (
+    get_dag_run_traces,
+    get_span_hierarchy,
+    get_span_tags,
+    provided_child_spans_found_under_span,
 )
 
 if TYPE_CHECKING:
@@ -73,6 +76,20 @@ def print_ti_output_for_dag_run(dag_id: str, run_id: str):
                     log.error("Could not read %s: %s", full_path, e)
 
                 print("\n===== END =====\n")
+
+
+def get_non_idle_loop_trace(all_traces: list[dict]) -> dict | None:
+    for trace in all_traces:
+        scheduler_loop_span = next(
+            (s for s in trace["spans"] if s["operationName"] == "scheduler.scheduler_loop"),
+            None,
+        )
+        if scheduler_loop_span is None:
+            continue
+        # A non-idle scheduler_loop span means this iteration actually scheduled something.
+        if get_span_tags(scheduler_loop_span).get("airflow.scheduler.loop_iteration.idle") is False:
+            return trace
+    return None
 
 
 @pytest.mark.integration("otel")
@@ -144,7 +161,7 @@ class TestOtelIntegration:
         migrate_command = ["airflow", "db", "migrate"]
         subprocess.run(migrate_command, check=True, env=os.environ.copy())
 
-        cls.dags = serialize_and_get_dags(dag_folder=cls.dag_folder)
+        cls.dags = serialize_and_get_dags(dag_folder=cls.dag_folder, num_of_dags=2)
 
     def dag_execution_for_testing_metrics(self, capfd):
         # Metrics.
@@ -349,10 +366,6 @@ class TestOtelIntegration:
 
             print_ti_output_for_dag_run(dag_id=dag_id, run_id=run_id)
         finally:
-            if self.log_level == "debug":
-                with create_session() as session:
-                    dump_airflow_metadata_db(session)
-
             # Terminate the processes.
             terminate_process(scheduler_process)
             scheduler_status = scheduler_process.poll()
@@ -371,33 +384,109 @@ class TestOtelIntegration:
         host = "jaeger"
         service_name = os.environ.get("OTEL_SERVICE_NAME", "test")
         r = requests.get(f"http://{host}:16686/api/traces?service={service_name}")
-        data = r.json()
         # Find the trace for *this* dag run; selecting by position in the
         # response is flaky because earlier-test traces accumulate in Jaeger.
-        matching = [
-            t
-            for t in data["data"]
-            if any(
-                tag.get("key") == "airflow.dag_run.run_id" and tag.get("value") == run_id
-                for span in t["spans"]
-                for tag in span.get("tags", [])
-            )
-        ]
+        matching = get_dag_run_traces(r.json()["data"], dag_id, run_id)
         assert len(matching) == 1, f"expected exactly one trace for run_id={run_id}, got {len(matching)}"
-        trace = matching[0]
-        spans = trace["spans"]
 
-        def get_span_hierarchy():
-            spans_dict = {x["spanID"]: x for x in spans}
+        assert get_span_hierarchy(matching[0]) == expected_hierarchy
 
-            def get_parent_span_id(span):
-                parents = [x["spanID"] for x in span["references"] if x["refType"] == "CHILD_OF"]
-                if parents:
-                    parent_id = parents[0]
-                    return spans_dict[parent_id]["operationName"]
+    @pytest.mark.execution_timeout(160)
+    def test_scheduler_debug_traces(self, capfd, monkeypatch):
+        monkeypatch.setenv("AIRFLOW__TRACES__OTEL_DEBUG_TRACES_ON", "True")
 
-            nested = {x["operationName"]: get_parent_span_id(x) for x in spans}
-            return nested
+        scheduler_process = None
+        apiserver_process = None
+        try:
+            # Start the processes here and not as fixtures or in a common setup,
+            # so that the test can capture their output.
+            scheduler_process, apiserver_process = start_scheduler()
 
-        nested = get_span_hierarchy()
-        assert nested == expected_hierarchy
+            dag_id = "demo_dag"
+
+            assert len(self.dags) > 0
+            dag = self.dags[dag_id]
+
+            assert dag is not None
+
+            conf = None
+
+            run_id_1 = unpause_trigger_dag_and_get_run_id(dag_id=dag_id, conf=conf)
+            run_id_2 = unpause_trigger_dag_and_get_run_id(dag_id=dag_id, conf=conf)
+
+            states = wait_for_dag_runs([(dag_id, run_id_1), (dag_id, run_id_2)], max_wait_time=120)
+            state_1 = states[(dag_id, run_id_1)]
+            assert state_1 == State.SUCCESS, (
+                f"Dag run 1 did not complete successfully. Final state: {state_1}."
+            )
+            state_2 = states[(dag_id, run_id_2)]
+            assert state_2 == State.SUCCESS, (
+                f"Dag run 2 did not complete successfully. Final state: {state_2}."
+            )
+
+            time.sleep(10)
+
+            print_ti_output_for_dag_run(dag_id=dag_id, run_id=run_id_1)
+            print_ti_output_for_dag_run(dag_id=dag_id, run_id=run_id_2)
+        finally:
+            # Terminate the processes.
+            terminate_process(scheduler_process)
+            scheduler_status = scheduler_process.poll()
+            assert scheduler_status is not None, (
+                "The scheduler_1 process status is None, which means that it hasn't terminated as expected."
+            )
+
+            terminate_process(apiserver_process)
+            apiserver_status = apiserver_process.poll()
+            assert apiserver_status is not None, (
+                "The apiserver process status is None, which means that it hasn't terminated as expected."
+            )
+
+        capfd.readouterr()
+
+        host = "jaeger"
+        service_name = os.environ.get("OTEL_SERVICE_NAME", "test")
+        r = requests.get(f"http://{host}:16686/api/traces?service={service_name}")
+        traces = r.json()["data"]
+
+        # There are spans that don't get exported on every loop iteration. The ones below
+        # reliably re-appear every time that the loop does some work.
+        expected_children_spans = [
+            "scheduler._do_scheduling",
+            "scheduler.critical_section",
+            "scheduler._process_executor_events",
+        ]
+
+        non_idle_trace = get_non_idle_loop_trace(traces)
+        assert non_idle_trace is not None, "expected at least one non-idle scheduler_loop span"
+
+        assert provided_child_spans_found_under_span(
+            non_idle_trace, "scheduler.scheduler_loop", expected_children_spans
+        ), f"expected {expected_children_spans} as descendants of scheduler.scheduler_loop"
+
+        # With the debug spans on, each Dag run must still have its own trace with the usual hierarchy.
+        expected_dag_run_hierarchy = {
+            "dag_run.demo_dag": None,
+            "task_run.task1": "dag_run.demo_dag",
+            "task_run.task2": "dag_run.demo_dag",
+            "task_run.task3": "dag_run.demo_dag",
+            "task_run.task4": "dag_run.demo_dag",
+            "task_run.task5": "dag_run.demo_dag",
+            "worker.task1": "task_run.task1",
+            "worker.task2": "task_run.task2",
+            "worker.task3": "task_run.task3",
+            "worker.task4": "task_run.task4",
+            "worker.task5": "task_run.task5",
+        }
+
+        # Get only the Dag run traces, so that the many scheduler loop traces can't push them out of the response.
+        r = requests.get(f"http://{host}:16686/api/traces?service={service_name}&operation=dag_run.demo_dag")
+        dag_run_traces = r.json()["data"]
+
+        run_1_traces = get_dag_run_traces(dag_run_traces, dag_id, run_id_1)
+        assert len(run_1_traces) == 1, f"expected exactly one trace for run 1, got {len(run_1_traces)}"
+        assert get_span_hierarchy(run_1_traces[0]) == expected_dag_run_hierarchy
+
+        run_2_traces = get_dag_run_traces(dag_run_traces, dag_id, run_id_2)
+        assert len(run_2_traces) == 1, f"expected exactly one trace for run 2, got {len(run_2_traces)}"
+        assert get_span_hierarchy(run_2_traces[0]) == expected_dag_run_hierarchy

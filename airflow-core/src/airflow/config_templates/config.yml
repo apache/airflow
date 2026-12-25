@@ -1584,12 +1584,11 @@ traces:
       default: "False"
     otel_debug_traces_on:
       description: |
-        If ``True``, then traces from Airflow internal methods are exported. Defaults to ``False``.
+        If ``True``, then debug spans from Airflow internal methods are exported, for example a trace
+        for every iteration of the scheduler loop. It is meant for debugging performance and it requires
+        ``otel_on`` enabled. Defaults to ``False``.
       version_added: 3.1.0
-      version_deprecated: 3.2.0
-      deprecation_reason: |
-        This parameter is no longer used.
-      type: string
+      type: boolean
       example: ~
       default: "False"
     task_runner_flush_timeout_milliseconds:

@@ -1,0 +1,7 @@
+The ``[traces] otel_debug_traces_on`` option is no longer deprecated and it's in use again
+
+While reworking the OTel traces implementation, all debug traces were removed and the option was deprecated in 3.2.0
+as nothing was reading it. It is no longer deprecated: when it is ``True`` and ``[traces] otel_on`` is also enabled,
+Airflow exports debug traces from its internal methods, for example a trace for every iteration of the scheduler loop.
+
+Users who had this set to ``True`` will start getting debug traces after upgrading. Set it to ``False`` to avoid that.
