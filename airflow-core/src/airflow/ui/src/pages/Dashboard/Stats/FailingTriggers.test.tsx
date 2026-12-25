@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
@@ -68,5 +69,29 @@ describe("FailingTriggers", () => {
 
     await waitFor(() => expect(requested).toHaveLength(1));
     expect(screen.queryByTestId("stats-card")).not.toBeInTheDocument();
+  });
+
+  it("keeps counting failing triggers after a request fails on the network", async () => {
+    let requests = 0;
+
+    server.use(
+      http.get("/ui/config", () => HttpResponse.json({ auto_refresh_interval: 0.05 })),
+      http.get("/api/v2/triggers", () => {
+        requests += 1;
+
+        return requests === 2
+          ? HttpResponse.error()
+          : HttpResponse.json({ total_entries: requests > 2 ? 3 : 0, triggers: [] });
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <FailingTriggers />
+      </QueryClientProvider>,
+      { wrapper: Wrapper },
+    );
+
+    expect(await screen.findByTestId("stats-card")).toHaveTextContent("3stats.failingTriggers");
   });
 });

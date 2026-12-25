@@ -236,4 +236,26 @@ describe("Triggers list", () => {
     ).toBeInTheDocument();
     expect(requests.at(-1)).toEqual([]);
   });
+
+  it("keeps refreshing the list after a request fails on the network", async () => {
+    let requests = 0;
+
+    server.use(
+      http.get("/ui/config", () => HttpResponse.json({ auto_refresh_interval: 0.05, page_size: 15 })),
+      http.get("/api/v2/triggers", () => {
+        requests += 1;
+        const listed = requests > 2 ? triggers : triggers.slice(0, 1);
+
+        return requests === 2
+          ? HttpResponse.error()
+          : HttpResponse.json({ total_entries: listed.length, triggers: listed });
+      }),
+    );
+
+    renderAt("/triggers");
+
+    expect(
+      await screen.findByRole("link", { name: "deadline_dag / scheduled_run" }, { timeout: 4000 }),
+    ).toBeInTheDocument();
+  });
 });

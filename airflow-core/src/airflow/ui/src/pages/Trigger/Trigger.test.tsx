@@ -219,4 +219,49 @@ describe("Trigger details", () => {
     expect(await screen.findByRole("row", { name: /^state/u })).toHaveTextContent("states.pending");
     expect(screen.getByTestId("state-badge")).toBeInTheDocument();
   });
+
+  it("keeps refreshing a trigger after a request fails on the network", async () => {
+    const running = triggers.find(({ id }) => id === 1) as TriggerDetailResponse;
+    let requests = 0;
+
+    server.use(
+      http.get("/ui/config", () => HttpResponse.json({ auto_refresh_interval: 0.05 })),
+      http.get("/api/v2/triggers/:triggerId", () => {
+        requests += 1;
+
+        return requests === 2
+          ? HttpResponse.error()
+          : HttpResponse.json({ ...running, consecutive_failures: requests > 2 ? 2 : 0 });
+      }),
+    );
+
+    renderAt("/triggers/1");
+
+    expect(
+      await screen.findByRole("row", { name: /triggers\.columns\.failures\s*2/u }, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("error-alert")).not.toBeInTheDocument();
+  });
+
+  it("stops refreshing a trigger whose address the API rejects", async () => {
+    let requests = 0;
+
+    server.use(
+      http.get("/ui/config", () => HttpResponse.json({ auto_refresh_interval: 0.05 })),
+      http.get("/api/v2/triggers/:triggerId", () => {
+        requests += 1;
+
+        return HttpResponse.json({ detail: "Input should be a valid integer" }, { status: 422 });
+      }),
+    );
+
+    renderAt("/triggers/abc");
+
+    expect(await screen.findByTestId("error-alert", undefined, { timeout: 4000 })).toBeInTheDocument();
+    // Ten polling intervals: a page that kept polling would have asked again by now.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
+    expect(requests).toBe(1);
+  });
 });
