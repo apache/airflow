@@ -28,6 +28,8 @@ import pytest
 from openlineage.client.event_v2 import Dataset as OpenLineageDataset
 from openlineage.client.facet_v2 import (
     documentation_dataset,
+    documentation_job,
+    error_message_run,
     ownership_dataset,
     schema_dataset,
 )
@@ -362,6 +364,56 @@ def test_extract_metadata_extractor_empty_result_uses_hook_lineage_when_enabled(
         assert hook_input in metadata.inputs
     else:
         assert hook_input not in metadata.inputs
+
+
+@pytest.mark.parametrize("hook_result", ["error", "none", "filtered"])
+@patch("airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets", autospec=True)
+@patch("airflow.providers.openlineage.extractors.manager.translate_airflow_asset", autospec=True)
+@patch.object(ExtractorManager, "get_hook_lineage", autospec=True)
+def test_extract_metadata_inherited_empty_hook_preserves_assets_and_facets(
+    mock_get_hook_lineage, mock_translate_asset, mock_runtime_assets, hook_result
+):
+    run_facet = error_message_run.ErrorMessageRunFacet(message="native facet", programmingLanguage="python")
+    job_facet = documentation_job.DocumentationJobFacet(description="native job")
+
+    class NativeOperator(BaseOperator):
+        def get_openlineage_facets_on_complete(self, task_instance):
+            return OperatorLineage(
+                run_facets={"errorMessage": run_facet}, job_facets={"documentation": job_facet}
+            )
+
+    class InheritedOperator(NativeOperator):
+        pass
+
+    inlet = OpenLineageDataset(namespace="s3://bucket", name="inlet")
+    outlet = OpenLineageDataset(namespace="s3://bucket", name="outlet")
+    runtime_outlet = OpenLineageDataset(namespace="s3://bucket", name="runtime")
+    task = InheritedOperator(task_id="inherited_hook", inlets=[inlet], outlets=[outlet])
+    mock_runtime_assets.return_value = [(Asset(uri="s3://bucket/runtime"), None)]
+    mock_translate_asset.return_value = runtime_outlet
+    if hook_result == "error":
+        mock_get_hook_lineage.side_effect = RuntimeError("hook transport failed")
+    else:
+        mock_get_hook_lineage.return_value = None if hook_result == "none" else OperatorLineage()
+
+    metadata = ExtractorManager().extract_metadata(
+        dagrun=MagicMock(),
+        task=task,
+        task_instance_state=TaskInstanceState.SUCCESS,
+        task_instance=MagicMock(spec=TaskInstance),
+        controls=EmissionPolicy(
+            emit=True,
+            extract_operator_metadata=True,
+            include_source_code=False,
+            hook_lineage=True,
+            include_full_task_info=False,
+        ),
+    )
+
+    assert metadata.inputs == ([] if hook_result == "filtered" else [inlet])
+    assert metadata.outputs == ([] if hook_result == "filtered" else [outlet, runtime_outlet])
+    assert metadata.run_facets["errorMessage"] is run_facet
+    assert metadata.job_facets["documentation"] is job_facet
 
 
 @pytest.mark.parametrize("hook_lineage", [True, False])

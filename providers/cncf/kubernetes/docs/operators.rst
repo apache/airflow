@@ -52,6 +52,27 @@ dependencies that are not available through the public PyPI repository. It also 
 YAML file using the ``pod_template_file`` parameter.
 Ultimately, it allows Airflow to act a job orchestrator - no matter the language those jobs are written in.
 
+OpenLineage pod identities
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With the optional OpenLineage provider and client installed, ``KubernetesPodOperator`` and its
+pod-launching subclasses (excluding ``KubernetesJobOperator`` and ``SparkKubernetesOperator``)
+report workload pod identity in the standard ``tags`` run facet on normal worker-side
+``COMPLETE`` and ``FAIL`` events, not the initial ``START`` event.
+
+Pod-launching subclasses may supply ``self.pod`` before calling ``execute_sync`` or ``execute_async``.
+They must supply the current workload pod, not a request manifest or a pod from a previous attempt;
+that pod's metadata is used for the tags.
+
+- ``airflow.workload.pod.name``
+- ``airflow.workload.pod.namespace``
+
+These tags identify the workload pod, not the Airflow worker. To collect worker identity separately
+in ``environmentVariables``, opt in to ``POD_NAME`` and ``POD_NAMESPACE`` through the
+`OpenLineage client configuration <https://openlineage.io/docs/client/python/configuration#attaching-environment-variables>`_
+and populate them on task-running workers using the
+`Kubernetes Downward API <https://kubernetes.io/docs/concepts/workloads/pods/downward-api/>`_.
+
 Debugging KubernetesPodOperator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

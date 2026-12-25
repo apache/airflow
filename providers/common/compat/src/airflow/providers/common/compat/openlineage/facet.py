@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from openlineage.client.generated.schema_dataset import SchemaDatasetFacet, SchemaDatasetFacetFields
     from openlineage.client.generated.sql_job import SQLJobFacet
     from openlineage.client.generated.symlinks_dataset import Identifier, SymlinksDatasetFacet
+    from openlineage.client.generated.tags_run import TagsRunFacet, TagsRunFacetFields
 else:
     try:
         try:
@@ -134,6 +135,11 @@ else:
             DatasetVersionDatasetFacet
         ) = SQLJobFacet = Identifier = SymlinksDatasetFacet = create_no_op
 
+    try:
+        from openlineage.client.generated.tags_run import TagsRunFacet, TagsRunFacetFields
+    except ImportError:
+        TagsRunFacet = TagsRunFacetFields = create_no_op
+
 __all__ = [
     "BaseFacet",
     "Dataset",
@@ -159,4 +165,6 @@ __all__ = [
     "SQLJobFacet",
     "Identifier",
     "SymlinksDatasetFacet",
+    "TagsRunFacet",
+    "TagsRunFacetFields",
 ]

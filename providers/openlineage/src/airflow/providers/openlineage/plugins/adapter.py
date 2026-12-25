@@ -51,6 +51,7 @@ from airflow.providers.openlineage.utils.utils import (
     get_airflow_state_run_facet,
     get_dag_job_dependency_facet,
     get_processing_engine_facet,
+    merge_run_facets,
 )
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
@@ -252,9 +253,7 @@ class OpenLineageAdapter(LoggingMixin):
         :param task: metadata container with information extracted from operator
         :param run_facets: custom run facets
         """
-        run_facets = run_facets or {}
-        if task:
-            run_facets = {**task.run_facets, **run_facets}
+        run_facets = merge_run_facets(task.run_facets if task else {}, run_facets or {})
         event = RunEvent(
             eventType=RunState.START,
             eventTime=event_time,
@@ -308,9 +307,7 @@ class OpenLineageAdapter(LoggingMixin):
         :param owners: list of owners
         :param run_facets: additional run facets
         """
-        run_facets = run_facets or {}
-        if task:
-            run_facets = {**task.run_facets, **run_facets}
+        run_facets = merge_run_facets(task.run_facets, run_facets or {})
         event = RunEvent(
             eventType=RunState.COMPLETE,
             eventTime=end_time,
@@ -367,9 +364,7 @@ class OpenLineageAdapter(LoggingMixin):
         :param error: error
         :param run_facets: additional run facets
         """
-        run_facets = run_facets or {}
-        if task:
-            run_facets = {**task.run_facets, **run_facets}
+        run_facets = merge_run_facets(task.run_facets, run_facets or {})
 
         if error:
             stack_trace = None

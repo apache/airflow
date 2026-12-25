@@ -38,6 +38,7 @@ from openlineage.client.facet_v2 import (
     processing_engine_run,
     sql_job,
     tags_job,
+    tags_run,
 )
 
 from airflow import DAG
@@ -46,7 +47,7 @@ from airflow.models.taskinstance import TaskInstance, TaskInstanceState
 from airflow.providers.common.compat.sdk import BaseHook, Connection, Stats
 from airflow.providers.openlineage.conf import namespace
 from airflow.providers.openlineage.extractors import OperatorLineage
-from airflow.providers.openlineage.plugins.adapter import _PRODUCER, OpenLineageAdapter
+from airflow.providers.openlineage.plugins.adapter import _PRODUCER, OpenLineageAdapter, SecretsMasker
 from airflow.providers.openlineage.plugins.facets import (
     AirflowDagRunFacet,
     AirflowDebugRunFacet,
@@ -1818,6 +1819,75 @@ def test_configuration_precedence_when_creating_ol_client():
             assert client.transport.kind == "console"
 
 
+@pytest.mark.enable_redact
+@pytest.mark.parametrize("event_type", [RunState.START, RunState.COMPLETE, RunState.FAIL])
+@patch.dict(os.environ, {}, clear=True)
+def test_task_events_preserve_run_tags(event_type, create_file_transport_client):
+    masker = SecretsMasker()
+    masker.add_mask("isolated-task-secret")
+    workload_tags = [
+        tags_run.TagsRunFacetFields("airflow.workload.pod.namespace", "namespace", "KubernetesPodOperator"),
+        tags_run.TagsRunFacetFields("airflow.workload.pod.name", "pod", "KubernetesPodOperator"),
+    ]
+    custom_tags = [
+        tags_run.TagsRunFacetFields("airflow.workload.pod.name", "custom-pod", "CUSTOM"),
+        tags_run.TagsRunFacetFields("custom_tag", "isolated-task-secret", "CUSTOM"),
+    ]
+    task = OperatorLineage(
+        run_facets={
+            "tags": tags_run.TagsRunFacet(tags=workload_tags),
+            "externalQuery": external_query_run.ExternalQueryRunFacet(
+                externalQueryId="operator", source="op"
+            ),
+        }
+    )
+    custom_facets = {
+        "tags": tags_run.TagsRunFacet(tags=custom_tags, producer="https://custom.example/producer"),
+        "externalQuery": external_query_run.ExternalQueryRunFacet(externalQueryId="custom", source="custom"),
+    }
+    with create_file_transport_client({"tags": {"run": {"client_tag": "configured"}}}) as (
+        client,
+        read_events,
+    ):
+        adapter = OpenLineageAdapter(client, secrets_masker=masker)
+        for _ in range(2):
+            kwargs = dict(
+                run_id=str(uuid.uuid4()),
+                job_name="job",
+                job_description=None,
+                nominal_start_time=None,
+                nominal_end_time=None,
+                owners=None,
+                tags=None,
+                task=task,
+                run_facets=custom_facets,
+            )
+            if event_type == RunState.START:
+                adapter.start_task(event_time="2024-01-01T00:00:00+00:00", **kwargs)
+            elif event_type == RunState.COMPLETE:
+                adapter.complete_task(end_time="2024-01-01T00:00:01+00:00", **kwargs)
+            else:
+                adapter.fail_task(end_time="2024-01-01T00:00:01+00:00", error="task failed", **kwargs)
+
+    events = read_events()
+    assert len(events) == 2
+    expected_tags = [
+        {"key": tag.key, "value": "***" if tag.key == "custom_tag" else tag.value, "source": tag.source}
+        for tag in workload_tags + custom_tags
+    ]
+    for event in events:
+        assert event["eventType"] == event_type.value
+        assert event["run"]["facets"]["tags"]["tags"][:4] == expected_tags
+        assert {"key": "client_tag", "value": "configured", "source": "USER"} in event["run"]["facets"][
+            "tags"
+        ]["tags"]
+        assert any(
+            tag["key"] == "openlineage_client_version" for tag in event["run"]["facets"]["tags"]["tags"]
+        )
+        assert event["run"]["facets"]["tags"]["_producer"] == "https://custom.example/producer"
+        assert event["run"]["facets"]["externalQuery"]["externalQueryId"] == "custom"
+
+
 def test_adapter_build_run():
     run_id = str(uuid.uuid4())
     result = OpenLineageAdapter._build_run(
@@ -1879,3 +1949,67 @@ def test_adapter_build_job():
             processingType="BATCH", integration="AIRFLOW", jobType="TASK"
         ),
     }
+
+
+@pytest.mark.parametrize("failed", [False, True], ids=["complete", "fail"])
+@pytest.mark.parametrize("none_side", ["operator", "custom", "both"])
+@patch.dict(os.environ, {}, clear=True)
+def test_task_events_preserve_tags_beside_none(create_file_transport_client, failed, none_side):
+    workload_tag = tags_run.TagsRunFacetFields("airflow.workload.pod.name", "pod", "KPO")
+    facet = tags_run.TagsRunFacet(tags=[workload_tag])
+    task = OperatorLineage(run_facets={"tags": None if none_side in ("operator", "both") else facet})
+    custom_facets = {"tags": None if none_side in ("custom", "both") else facet}
+    kwargs = dict(
+        run_id=str(uuid.uuid4()),
+        job_name="job",
+        job_description=None,
+        nominal_start_time=None,
+        nominal_end_time=None,
+        owners=None,
+        tags=None,
+        task=task,
+        run_facets=custom_facets,
+    )
+    with create_file_transport_client({"tags": {"run": {"configured": "present"}}}) as (client, read_events):
+        adapter = OpenLineageAdapter(client)
+        if failed:
+            adapter.fail_task(end_time="2024-01-01T00:00:01+00:00", error="failed", **kwargs)
+        else:
+            adapter.complete_task(end_time="2024-01-01T00:00:01+00:00", **kwargs)
+
+    events = read_events()
+    assert len(events) == 1
+    assert events[0]["eventType"] == ("FAIL" if failed else "COMPLETE")
+    emitted_tags = events[0]["run"]["facets"]["tags"]["tags"]
+    assert {"key": "configured", "value": "present", "source": "USER"} in emitted_tags
+    assert any(tag["key"] == "openlineage_client_version" for tag in emitted_tags)
+    emitted_workload = [tag for tag in emitted_tags if tag["key"] == "airflow.workload.pod.name"]
+    assert emitted_workload == (
+        []
+        if none_side == "both"
+        else [{"key": workload_tag.key, "value": workload_tag.value, "source": workload_tag.source}]
+    )
+
+
+@patch.dict(os.environ, {}, clear=True)
+def test_emit_start_event_without_task_preserves_tags_beside_none(create_file_transport_client):
+    run_facets = {"tags": None}
+    with create_file_transport_client({"tags": {"run": {"configured": "present"}}}) as (client, read_events):
+        OpenLineageAdapter(client).start_task(
+            run_id=str(uuid.uuid4()),
+            job_name="job",
+            event_time="2024-01-01T00:00:00+00:00",
+            nominal_start_time=None,
+            nominal_end_time=None,
+            owners=None,
+            tags=None,
+            task=None,
+            job_description=None,
+            run_facets=run_facets,
+        )
+
+    events = read_events()
+    assert [event["eventType"] for event in events] == ["START"]
+    emitted_tags = events[0]["run"]["facets"]["tags"]["tags"]
+    assert {"key": "configured", "value": "present", "source": "USER"} in emitted_tags
+    assert run_facets == {"tags": None}
