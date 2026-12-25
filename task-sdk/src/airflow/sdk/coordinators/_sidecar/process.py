@@ -205,6 +205,28 @@ def read_reply(call: SidecarCall[ReplyT], done: SidecarCallDone) -> ReplyT | Sid
         )
 
 
+# TODO: Other process watchers that fork while another process's channels are open may need this too. If so,
+#  move it to a module every WatchedSubprocess can use.
+def close_inherited_sockets(
+    selector: selectors.BaseSelector, target: Callable[[], None]
+) -> Callable[[], None]:
+    """
+    Return a ``target`` that first closes the sockets that a forked process inherits from ``selector``.
+
+    They are the supervisor's ends of the task's channels. A copy kept in the sidecar stops the kernel from
+    closing one when the supervisor does, so the runtime would never see the end of its stream. Only the
+    copies are closed: unregistering them would change the epoll set that the supervisor shares.
+    """
+
+    def run() -> None:
+        for key in list((selector.get_map() or {}).values()):
+            with contextlib.suppress(Exception):
+                cast("socket", key.fileobj).close()
+        target()
+
+    return run
+
+
 @attrs.frozen
 class PendingCall(Generic[ReplyT]):
     """A call that has not been answered, and what to do with its outcome."""
@@ -256,14 +278,16 @@ class PythonSidecar(WatchedSubprocess):
         on_ready: Callable[[PythonSidecar], None],
         on_exit: Callable[[PythonSidecar], None],
     ) -> Self:
+        use_exec = task_process_uses_exec()
         return super().start(
             id=id,
             client=client,
             # The selector of the task this process serves, so that the task's request loop services both.
             selector=selector,
             logger=logger,
-            target=target,
-            use_exec=task_process_uses_exec(),
+            # A fresh interpreter inherits no socket, but a forked process does.
+            target=target if use_exec else close_inherited_sockets(selector, target),
+            use_exec=use_exec,
             # Its own process group, as a task process has, so stopping it also stops what a map() callable
             # started.
             new_process_group=True,
