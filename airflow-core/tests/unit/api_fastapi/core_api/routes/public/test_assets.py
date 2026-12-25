@@ -3237,6 +3237,29 @@ class TestPostAssetEventsForConsumer(TestAssets):
         current_fingerprint = compute_rollup_fingerprint(current_dag.timetable)
         assert old_fingerprint != current_fingerprint
 
+        asset_a_id = session.scalar(
+            select(AssetModel.id).where(AssetModel.name == asset_a.name, AssetModel.uri == asset_a.uri)
+        )
+        response = test_client.post(
+            "/assets/events",
+            json={"asset_id": asset_a_id, "partition_key": self.KEY, "consumer_dag_id": self.TARGET},
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == (
+            "Dag `scoped-event-consumer` still has pending inputs for partition `2026-11-12` from an "
+            "earlier partition definition, and the scheduler will discard them. Clear every queued asset "
+            "event that feeds that partition, passing the key each event was sent with as "
+            "`partition_key`, or wait until the scheduler has discarded them, then send every input of "
+            "the partition again."
+        )
+        session.expire_all()
+        assert set(session.scalars(select(AssetEvent.id))) == set(original_fields)
+        assert session.scalars(
+            select(PartitionedAssetKeyLog.asset_event_id).where(
+                PartitionedAssetKeyLog.asset_partition_dag_run_id == stale_apdr_id
+            )
+        ).all() == [original_a_id]
+
         response = test_client.delete(
             f"/dags/{self.TARGET}/assets/queuedEvents", params={"partition_key": self.KEY}
         )
