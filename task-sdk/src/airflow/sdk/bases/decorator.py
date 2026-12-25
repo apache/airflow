@@ -514,6 +514,11 @@ class DecoratedOperator(BaseOperator):
 
 def _strip_comment_lines_and_dedent(source: str) -> str:
     """Remove standalone comment lines and dedent without touching multiline string contents."""
+    # Python 3.12+ (PEP 701) tokenizes f-strings into FSTRING_START / FSTRING_MIDDLE /
+    # expression tokens / FSTRING_END rather than a single STRING token, and Python 3.14+
+    # (PEP 750) does the same for t-strings with TSTRING_*. Tracking the active
+    # interpolation stack lets us mark all continuation lines inside multiline or nested
+    # f-strings/t-strings so they are neither dedented nor allowed to block dedenting.
     raw_lines = io.StringIO(source).readlines()
     lines = [
         line[:-1].removesuffix("\r") if line.endswith("\n") else line.removesuffix("\r")
