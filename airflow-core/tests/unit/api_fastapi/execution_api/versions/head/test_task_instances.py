@@ -50,6 +50,7 @@ from airflow._shared.observability.traces import OverrideableRandomIdGenerator
 from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.tokens import JWTGenerator, JWTValidator
+from airflow.api_fastapi.common.dagbag import create_dag_bag
 from airflow.api_fastapi.execution_api.app import lifespan
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
     LoopDecisionPayload,
@@ -80,6 +81,7 @@ from airflow.sdk import Asset, Param, TaskGroup, TriggerRule, result, task, task
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
 from airflow.state.metastore import MetastoreBackend
+from airflow.utils.session import create_session_async
 from airflow.utils.state import DagRunState, State, TaskInstanceState, TerminalTIState
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
@@ -7698,6 +7700,46 @@ class TestInvactiveInletsAndOutlets:
         response = client.get(f"/execution/task-instances/{task1_ti.id}/validate-inlets-and-outlets")
         assert response.status_code == 200
         assert response.json() == {"inactive_assets": []}
+
+    @pytest.mark.asyncio
+    async def test_ti_validate_assets_with_async_session(self, dag_maker):
+        with dag_maker("test_async_asset_validation"):
+            EmptyOperator(
+                task_id="task1",
+                inlets=[
+                    Asset(name="inlet-name"),
+                    Asset(name="inlet-name", uri="but-different-uri"),
+                ],
+                outlets=[Asset(name="outlet-name", uri="uri")],
+            )
+
+        dr = dag_maker.create_dagrun()
+        ti_id = dr.get_task_instance("task1").id
+        dag_bag = create_dag_bag()
+
+        async with create_session_async() as session:
+            with assert_queries_count(4, session=session.sync_session):
+                first_response = await task_instances_route.validate_inlets_and_outlets(
+                    task_instance_id=ti_id,
+                    session=session,
+                    dag_bag=dag_bag,
+                )
+
+        async with create_session_async() as session:
+            with assert_queries_count(3, session=session.sync_session):
+                second_response = await task_instances_route.validate_inlets_and_outlets(
+                    task_instance_id=ti_id,
+                    session=session,
+                    dag_bag=dag_bag,
+                )
+
+        assert first_response.model_dump(mode="json") == {
+            "inactive_assets": [
+                {"name": "inlet-name", "type": "Asset", "uri": "but-different-uri"},
+            ]
+        }
+        assert second_response == first_response
+        assert dag_bag.clear_cache() == 1
 
     def test_ti_run_with_null_conf(self, client, session, create_task_instance):
         """Test that task instances can start when dag_run.conf is NULL."""

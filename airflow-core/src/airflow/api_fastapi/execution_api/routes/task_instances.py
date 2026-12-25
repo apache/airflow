@@ -1998,15 +1998,15 @@ def _get_group_tasks(
         ]
     ),
 )
-def validate_inlets_and_outlets(
+async def validate_inlets_and_outlets(
     task_instance_id: UUID,
-    session: SessionDep,
+    session: AsyncSessionDep,
     dag_bag: DagBagDep,
 ) -> InactiveAssetsResponse:
     """Validate whether there're inactive assets in inlets and outlets of a given task instance."""
     bind_contextvars(ti_id=str(task_instance_id))
 
-    ti = session.scalar(select(TI).where(TI.id == task_instance_id))
+    ti = await session.scalar(select(TI).where(TI.id == task_instance_id))
     if not ti:
         log.error("Task Instance not found")
         raise HTTPException(
@@ -2019,7 +2019,9 @@ def validate_inlets_and_outlets(
 
     if not ti.task:
         dr = ti.dag_run
-        dag = dag_bag.get_dag_for_run(dag_run=dr, session=session)
+        dag = await session.run_sync(
+            lambda sync_session: dag_bag.get_dag_for_run(dag_run=dr, session=sync_session)
+        )
         if dag:
             with contextlib.suppress(TaskNotFound):
                 ti.task = dag.get_task(ti.task_id)
@@ -2041,16 +2043,13 @@ def validate_inlets_and_outlets(
         SerializedAssetUniqueKey.from_asset(inlet_or_outlet)  # type: ignore
         for inlet_or_outlet in itertools.chain(inlets, outlets)
     }
-    active_asset_unique_keys = {
-        SerializedAssetUniqueKey(name, uri)
-        for name, uri in session.execute(
-            select(AssetActive.name, AssetActive.uri).where(
-                tuple_(AssetActive.name, AssetActive.uri).in_(
-                    attrs.astuple(key) for key in all_asset_unique_keys
-                )
-            )
+    result = await session.execute(
+        select(AssetActive.name, AssetActive.uri).where(
+            tuple_(AssetActive.name, AssetActive.uri).in_(attrs.astuple(key) for key in all_asset_unique_keys)
         )
-    }
+    )
+
+    active_asset_unique_keys = {SerializedAssetUniqueKey(name, uri) for name, uri in result}
     different = all_asset_unique_keys - active_asset_unique_keys
 
     return InactiveAssetsResponse(
