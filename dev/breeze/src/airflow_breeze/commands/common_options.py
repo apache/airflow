@@ -84,6 +84,18 @@ def _set_default_from_parent(ctx: click.core.Context, option: click.core.Option,
     return value
 
 
+def _keep_parent_command_line_value(ctx: click.core.Context, option: click.core.Option, value):
+    """Keep an option passed to a parent command unless the subcommand line sets it again."""
+    key = f"{__name__}.{option.name}"
+    if ctx.get_parameter_source(option.name) is click.core.ParameterSource.COMMANDLINE:
+        ctx.meta[key] = value
+    elif key in ctx.meta:
+        # These options store their value on conversion, so an environment variable read by
+        # the subcommand has already replaced the value from the parent command line.
+        value = option.type.convert(ctx.meta[key], option, ctx)
+    return value
+
+
 argument_doc_packages = click.argument(
     "doc_packages",
     nargs=-1,
@@ -111,7 +123,7 @@ option_answer = click.option(
     help="Force answer to questions.",
     envvar="ANSWER",
     expose_value=False,
-    callback=_set_default_from_parent,
+    callback=_keep_parent_command_line_value,
 )
 option_backend = click.option(
     "-b",
@@ -198,7 +210,7 @@ option_dry_run = click.option(
     metavar="BOOLEAN",
     expose_value=False,
     type=DryRunOption(),
-    callback=_set_default_from_parent,
+    callback=_keep_parent_command_line_value,
 )
 option_forward_credentials = click.option(
     "-f", "--forward-credentials", help="Forward local credentials to container when running.", is_flag=True
@@ -528,7 +540,7 @@ option_verbose = click.option(
     metavar="BOOLEAN",
     expose_value=False,
     type=VerboseOption(),
-    callback=_set_default_from_parent,
+    callback=_keep_parent_command_line_value,
 )
 option_install_airflow_with_constraints = click.option(
     "--install-airflow-with-constraints/--no-install-airflow-with-constraints",
