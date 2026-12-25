@@ -30,7 +30,8 @@ from tests_common.test_utils.config import conf_vars
 
 XCOM_ROUTE = "/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}"
 COUNT_ROUTE = "GET /task-instances/count"
-MORE_DIGITS_THAN_PYTHON_CONVERTS = "9" * (sys.get_int_max_str_digits() + 1)
+PYTHON_DIGIT_LIMIT = sys.int_info.default_max_str_digits
+MORE_DIGITS_THAN_PYTHON_CONVERTS = "9" * (PYTHON_DIGIT_LIMIT + 1)
 
 
 def build_api(own_task: str = "mapped", map_index: int | None = None, **run_context) -> InMemoryExecutionAPI:
@@ -47,6 +48,15 @@ def build_api(own_task: str = "mapped", map_index: int | None = None, **run_cont
 
 def send(api: InMemoryExecutionAPI, method: str, path: str, **kwargs) -> httpx2.Response:
     return api(httpx2.Request(method, f"http://in-memory.invalid{path}", **kwargs))
+
+
+@pytest.fixture
+def python_digit_limit():
+    """Set the limit that Python has by default, whatever ``PYTHONINTMAXSTRDIGITS`` says."""
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(PYTHON_DIGIT_LIMIT)
+    yield
+    sys.set_int_max_str_digits(previous)
 
 
 @pytest.mark.parametrize(
@@ -223,7 +233,8 @@ def test_start_sends_the_fields_that_are_set_and_those_the_server_always_sends(r
 
     started = send(api, "PATCH", "/task-instances/ti/run", json=body).json()
 
-    assert (started["task_reschedule_count"], started["should_retry"]) == (0, False)
+    assert started["task_reschedule_count"] == 0
+    assert started["should_retry"] is False
     assert started.keys() == {
         "dag_run",
         "task_reschedule_count",
@@ -382,7 +393,7 @@ def test_query_parameter_that_is_not_an_integer_is_rejected(method, path):
         pytest.param(f"/xcoms/d/r/mapped/k/item/{MORE_DIGITS_THAN_PYTHON_CONVERTS}", id="xcom-position"),
     ],
 )
-@pytest.mark.skipif(sys.get_int_max_str_digits() == 0, reason="Python converts any number of digits")
+@pytest.mark.usefixtures("python_digit_limit")
 def test_integer_of_more_digits_than_python_converts_is_rejected(path):
     api = build_api()
 
