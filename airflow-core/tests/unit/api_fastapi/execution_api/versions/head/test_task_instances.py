@@ -5710,6 +5710,7 @@ class TestTISkipDownstream:
         session.flush()
         tis = {ti.task_id: ti for ti in dr.task_instances}
         caller, target = tis["body.branch"], tis["body.target"]
+        caller.state = State.RUNNING
         caller.region_id, caller.region_index = region.id, 2
         target.region_id, target.region_index = region.id, 2
         previous = TaskInstance(
@@ -5744,6 +5745,7 @@ class TestTISkipDownstream:
         session.flush()
         tis = {ti.task_id: ti for ti in dr.task_instances}
         caller, target = tis["branch"], tis["body.target"]
+        caller.state = State.RUNNING
         other_pass = TaskInstance(
             task=dag.get_task(target.task_id), run_id=dr.run_id, dag_version_id=target.dag_version_id
         )
@@ -5773,7 +5775,7 @@ class TestTISkipDownstream:
                 head >> EmptyOperator(task_id=f"t{index}")
         dr = dag_maker.create_dagrun(run_id="run")
         head_ti = dr.get_task_instance("head")
-        head_ti.set_state(State.SUCCESS)
+        head_ti.set_state(State.RUNNING)
         session.commit()
 
         with capture_orm_selects("task_instance") as statements:
@@ -5795,7 +5797,7 @@ class TestTISkipDownstream:
                 head >> EmptyOperator(task_id=f"t{index}")
         dr = dag_maker.create_dagrun(run_id="run")
         head_ti = dr.get_task_instance("head")
-        head_ti.set_state(State.SUCCESS)
+        head_ti.set_state(State.RUNNING)
         session.commit()
 
         with capture_orm_selects("task_instance") as statements:
@@ -5818,7 +5820,7 @@ class TestTISkipDownstream:
         dr = dag_maker.create_dagrun(run_id="run")
 
         ti0 = dr.get_task_instance("t0")
-        ti0.set_state(State.SUCCESS)
+        ti0.set_state(State.RUNNING)
 
         response = client.patch(
             f"/execution/task-instances/{ti0.id}/skip-downstream",
@@ -5849,7 +5851,7 @@ class TestTISkipDownstream:
             EmptyOperator(task_id="t0") >> mapped.expand(x=[1, 2, 3])
         dr = dag_maker.create_dagrun(run_id="run")
         ti0 = dr.get_task_instance("t0")
-        ti0.set_state(State.SUCCESS)
+        ti0.set_state(State.RUNNING)
         session.commit()
 
         response = client.patch(
@@ -5894,7 +5896,7 @@ class TestTISkipDownstreamRaceCondition:
         dr = dag_maker.create_dagrun(run_id="run")
 
         ti_branch = dr.get_task_instance("branch")
-        ti_branch.set_state(State.SUCCESS)
+        ti_branch.set_state(State.RUNNING)
 
         ti_downstream = dr.get_task_instance("downstream")
         ti_downstream.set_state(initial_state)
@@ -5918,7 +5920,7 @@ class TestTISkipDownstreamRaceCondition:
         dr = dag_maker.create_dagrun(run_id="run")
 
         ti_branch = dr.get_task_instance("branch")
-        ti_branch.set_state(State.SUCCESS)
+        ti_branch.set_state(State.RUNNING)
 
         ti_downstream = dr.get_task_instance("downstream")
         ti_downstream.set_state(TaskInstanceState.QUEUED)
@@ -5942,7 +5944,7 @@ class TestTISkipDownstreamRaceCondition:
         dr = dag_maker.create_dagrun(run_id="run")
 
         ti_branch = dr.get_task_instance("branch")
-        ti_branch.set_state(State.SUCCESS)
+        ti_branch.set_state(State.RUNNING)
         session.commit()
 
         response = client.patch(
@@ -5954,6 +5956,45 @@ class TestTISkipDownstreamRaceCondition:
         session.expire_all()
         ti_downstream = dr.get_task_instance("downstream")
         assert ti_downstream.state == State.SKIPPED
+
+    @pytest.mark.parametrize(
+        ("interruption", "caller_state"),
+        [("clear", State.RESTARTING), ("failed", State.FAILED)],
+    )
+    def test_skip_downstream_rejects_caller_that_is_not_running(
+        self, client, session, dag_maker, interruption, caller_state
+    ):
+        with dag_maker("skip_race_dag_stale_caller", session=session):
+            EmptyOperator(task_id="branch") >> EmptyOperator(task_id="downstream")
+        dr = dag_maker.create_dagrun(run_id="run")
+
+        ti_branch = dr.get_task_instance("branch")
+        ti_branch.set_state(State.RUNNING)
+        session.commit()
+        old_id = ti_branch.id
+
+        if interruption == "clear":
+            clear_task_instances(dr.get_task_instances(), session=session)
+        else:
+            ti_branch.set_state(State.FAILED)
+        session.commit()
+
+        with capture_orm_selects("task_instance") as statements:
+            response = client.patch(
+                f"/execution/task-instances/{old_id}/skip-downstream",
+                json={"tasks": ["downstream"]},
+            )
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == {
+            "reason": "invalid_state",
+            "message": "TI was not in the running state so it cannot skip downstream tasks",
+            "previous_state": caller_state,
+        }
+        assert "FOR UPDATE" in statements[0]
+        session.expire_all()
+        assert dr.get_task_instance("branch").state == caller_state
+        assert dr.get_task_instance("downstream").state is None
 
 
 class TestTIHealthEndpoint:

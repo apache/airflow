@@ -1205,7 +1205,10 @@ def _create_ti_state_update_query_and_update_state(
         [
             (status.HTTP_400_BAD_REQUEST, "Invalid task coordinates"),
             (status.HTTP_404_NOT_FOUND, "Task Instance not found"),
-            (status.HTTP_409_CONFLICT, "Multiple live task instances match a task coordinate"),
+            (
+                status.HTTP_409_CONFLICT,
+                "The TI is not in the running state, or multiple live task instances match a task coordinate",
+            ),
             (HTTP_422_UNPROCESSABLE_CONTENT, "Invalid payload for the state transition"),
         ]
     ),
@@ -1222,11 +1225,24 @@ def ti_skip_downstream(
     now = timezone.utcnow()
     tasks = ti_patch_payload.tasks
 
-    caller = session.get(TI, task_instance_id)
+    caller = session.get(TI, task_instance_id, with_for_update={"of": TI})
     if caller is None or caller.working_set is not True:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"reason": "not_found", "message": "Task Instance not found"},
+        )
+    if caller.state != TaskInstanceState.RUNNING:
+        log.warning(
+            "Cannot skip downstream tasks of a Task Instance in invalid state",
+            previous_state=caller.state,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "reason": "invalid_state",
+                "message": "TI was not in the running state so it cannot skip downstream tasks",
+                "previous_state": caller.state,
+            },
         )
     dag_id, run_id = caller.dag_id, caller.run_id
     log.debug("Retrieved DAG and run info", dag_id=dag_id, run_id=run_id)
