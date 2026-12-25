@@ -56,6 +56,18 @@ see the `Sample Dag <https://github.com/apache/airflow/blob/|version|/providers/
     :dedent: 4
     :end-before: [END howto_operator_athena]
 
+.. _howto/operator:AthenaOperator:cancel-on-kill:
+
+Stop the query when the task is killed
+======================================
+
+By default, the operator stops the Athena query when its ``on_kill()`` callback runs, for
+example on an execution timeout. In deferrable mode, the triggerer stops the query when a user
+marks the deferred task as failed or success, or clears it; this requires Airflow 3.4 or later,
+and the triggerer's AWS credentials need the ``athena:StopQueryExecution`` permission. A timeout
+of the deferred task does not stop the query. Set ``cancel_on_kill=False`` to leave the query
+running in both modes.
+
 .. _howto/operator:AthenaOperator:managed-query-results:
 
 Run a query in a workgroup that uses managed query results

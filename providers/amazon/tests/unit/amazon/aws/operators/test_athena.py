@@ -370,6 +370,35 @@ class TestAthenaOperator:
             query_execution_id=ATHENA_QUERY_ID,
         )
 
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    def test_deferred_trigger_gets_cancel_on_kill(self, mock_run_query, cancel_on_kill):
+        op = AthenaOperator(
+            **self.default_op_kwargs, aws_conn_id=None, deferrable=True, cancel_on_kill=cancel_on_kill
+        )
+
+        with pytest.raises(TaskDeferred) as deferred:
+            op.execute(None)
+
+        assert deferred.value.trigger.cancel_on_kill is cancel_on_kill
+
+    @mock.patch.object(AthenaHook, "stop_query", autospec=True)
+    def test_on_kill_stops_query(self, mock_stop_query):
+        self.athena.query_execution_id = ATHENA_QUERY_ID
+
+        self.athena.on_kill()
+
+        mock_stop_query.assert_called_once_with(mock.ANY, ATHENA_QUERY_ID)
+
+    @mock.patch.object(AthenaHook, "stop_query", autospec=True)
+    def test_on_kill_leaves_query_running_when_cancel_on_kill_is_false(self, mock_stop_query):
+        op = AthenaOperator(**self.default_op_kwargs, aws_conn_id=None, cancel_on_kill=False)
+        op.query_execution_id = ATHENA_QUERY_ID
+
+        op.on_kill()
+
+        mock_stop_query.assert_not_called()
+
     def test_execute_complete_reassigns_query_execution_id_after_deferring(self):
         """Assert that we use query_execution_id from event after deferral."""
 
