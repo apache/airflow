@@ -7640,6 +7640,7 @@ class TestTriggerFailureRecording:
 
     @pytest.fixture
     def supervisor(self, jobless_supervisor, mocker, triggerer_clock):
+        triggerer_clock.return_value = 1000.0
         jobless_supervisor.clock = triggerer_clock
         mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
         return jobless_supervisor
@@ -7738,12 +7739,12 @@ class TestTriggerFailureRecording:
         supervisor.handle_failed_triggers()
         self._start(supervisor, 1, req_id=2)
 
-        triggerer_clock.return_value = TRIGGER_RECOVERY_UPTIME - 1
+        triggerer_clock.return_value += TRIGGER_RECOVERY_UPTIME - 1
         supervisor.handle_recovered_triggers()
         clear.assert_not_called()
         assert supervisor.failure_tracker.consecutive(1) == 1
 
-        triggerer_clock.return_value = TRIGGER_RECOVERY_UPTIME
+        triggerer_clock.return_value += 1
         supervisor.handle_recovered_triggers()
         clear.assert_called_once_with({1}, triggerer_id=None)
         assert supervisor.failure_tracker.consecutive(1) == 0
@@ -7751,7 +7752,7 @@ class TestTriggerFailureRecording:
 
     def test_a_trigger_that_has_not_been_restarted_yet_does_not_recover(self, supervisor, triggerer_clock):
         self._fail(supervisor, 1)
-        triggerer_clock.return_value = 10 * TRIGGER_RECOVERY_UPTIME
+        triggerer_clock.return_value += 10 * TRIGGER_RECOVERY_UPTIME
 
         assert supervisor.failure_tracker.pop_recovered(triggerer_clock.return_value) == {}
 
@@ -7761,7 +7762,7 @@ class TestTriggerFailureRecording:
         self._start(supervisor, 1)
 
         # Fails before the loop got to notice it had recovered.
-        triggerer_clock.return_value = TRIGGER_RECOVERY_UPTIME + 1
+        triggerer_clock.return_value += TRIGGER_RECOVERY_UPTIME + 1
         self._fail(supervisor, 1, req_id=2)
         supervisor.handle_failed_triggers()
 
