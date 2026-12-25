@@ -104,6 +104,25 @@ class TestSsmRunCommandTrigger:
     @pytest.mark.asyncio
     @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
     @mock.patch.object(SsmHook, "get_waiter", autospec=True)
+    async def test_run_waits_for_instances_on_every_page(
+        self, mock_get_waiter, mock_get_async_conn, mock_ssm_list_invocations
+    ):
+        mock_client = mock_ssm_list_invocations(mock_get_async_conn)
+        mock_client.list_command_invocations.side_effect = [
+            {"CommandInvocations": [{"InstanceId": INSTANCE_ID_1}], "NextToken": "token"},
+            {"CommandInvocations": [{"InstanceId": INSTANCE_ID_2}]},
+        ]
+        mock_get_waiter.return_value.wait = mock.AsyncMock(name="wait")
+
+        trigger = SsmRunCommandTrigger(command_id=COMMAND_ID)
+        await trigger.run().asend(None)
+
+        assert mock_get_waiter.return_value.wait.call_count == 2
+        mock_client.list_command_invocations.assert_called_with(CommandId=COMMAND_ID, NextToken="token")
+
+    @pytest.mark.asyncio
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_run_fails(self, mock_get_waiter, mock_get_async_conn, mock_ssm_list_invocations):
         mock_client = mock_ssm_list_invocations(mock_get_async_conn)
         mock_get_waiter.return_value.wait.side_effect = WaiterError(

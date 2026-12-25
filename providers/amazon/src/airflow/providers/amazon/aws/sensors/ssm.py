@@ -104,7 +104,7 @@ class SsmRunCommandCompletedSensor(AwsBaseSensor[SsmHook]):
         self.max_retries = max_retries
 
     def poke(self, context: Context):
-        response = self.hook.conn.list_command_invocations(CommandId=self.command_id)
+        response = self.hook.list_command_invocations(self.command_id)
         command_invocations = response.get("CommandInvocations", [])
 
         if not command_invocations:

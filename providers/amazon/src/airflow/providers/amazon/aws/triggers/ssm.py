@@ -90,6 +90,13 @@ class SsmRunCommandTrigger(AwsBaseWaiterTrigger):
         async with await hook.get_async_conn() as client:
             response = await client.list_command_invocations(CommandId=self.command_id)
             instance_ids = [invocation["InstanceId"] for invocation in response.get("CommandInvocations", [])]
+            while next_token := response.get("NextToken"):
+                response = await client.list_command_invocations(
+                    CommandId=self.command_id, NextToken=next_token
+                )
+                instance_ids.extend(
+                    invocation["InstanceId"] for invocation in response.get("CommandInvocations", [])
+                )
             waiter = hook.get_waiter(self.waiter_name, deferrable=True, client=client)
 
             for instance_id in instance_ids:
