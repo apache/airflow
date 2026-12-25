@@ -218,8 +218,6 @@ dev/registry/tests/test_extract_metadata.py::36
 dev/registry/tests/test_extract_parameters.py::35
 devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
-providers/amazon/tests/unit/amazon/aws/operators/test_comprehend.py::1
-providers/amazon/tests/unit/amazon/aws/operators/test_ecs.py::1
 providers/amazon/tests/unit/amazon/aws/sensors/test_sagemaker_unified_studio.py::3
 providers/apache/spark/tests/unit/apache/spark/operators/test_spark_submit.py::1
 providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py::1
