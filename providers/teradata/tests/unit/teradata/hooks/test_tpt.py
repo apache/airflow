@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import io
 import logging
 import shlex
 from unittest.mock import MagicMock, patch
@@ -28,24 +29,24 @@ from airflow.providers.teradata.hooks.tpt import TptHook
 
 
 class TestTptHook:
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.models.Connection")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.models.Connection", autospec=True)
     def test_init_with_ssh(self, mock_conn, mock_ssh_hook):
         hook = TptHook(ssh_conn_id="ssh_default")
         assert hook.ssh_conn_id == "ssh_default"
         assert hook.ssh_hook is not None
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.models.Connection")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.models.Connection", autospec=True)
     def test_init_without_ssh(self, mock_conn, mock_ssh_hook):
         hook = TptHook()
         assert hook.ssh_conn_id is None
         assert hook.ssh_hook is None
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.models.Connection")
-    @patch("airflow.providers.teradata.hooks.tpt.TptHook._execute_tbuild_via_ssh")
-    @patch("airflow.providers.teradata.hooks.tpt.TptHook._execute_tbuild_locally")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.models.Connection", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.TptHook._execute_tbuild_via_ssh", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.TptHook._execute_tbuild_locally", autospec=True)
     def test_execute_ddl_dispatch(self, mock_local, mock_ssh, mock_conn, mock_ssh_hook):
         # Local execution
         hook = TptHook()
@@ -55,7 +56,7 @@ class TestTptHook:
 
         # SSH execution
         hook = TptHook(ssh_conn_id="ssh_default")
-        hook.ssh_hook = MagicMock()
+        hook.ssh_hook = MagicMock(spec=SSHHook)
         mock_ssh.return_value = 0
         assert hook.execute_ddl("SOME DDL", "/tmp") == 0
         mock_ssh.assert_called_once()
@@ -70,49 +71,49 @@ class TestTptHook:
         with pytest.raises(ValueError, match="TPT script content must not be empty after processing"):
             hook.execute_ddl("   ", "/tmp")  # Only whitespace
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.terminate_subprocess")
-    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.set_local_file_permissions")
-    @patch("airflow.providers.teradata.hooks.tpt.subprocess.Popen")
-    @patch("airflow.providers.teradata.hooks.tpt.shutil.which", return_value="/usr/bin/tbuild")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.terminate_subprocess", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.set_local_file_permissions", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.subprocess.Popen", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.shutil.which", return_value="/usr/bin/tbuild", autospec=True)
     def test_execute_tbuild_locally_success(
         self, mock_which, mock_popen, mock_set_permissions, mock_secure_delete, mock_terminate, mock_ssh_hook
     ):
         hook = TptHook()
-        process = MagicMock()
+        process = mock_popen.return_value
+        process.stdout = MagicMock(spec=io.BufferedReader)
         process.stdout.readline.side_effect = [b"All good\n", b""]
         process.wait.return_value = None
         process.returncode = 0
-        mock_popen.return_value = process
 
         result = hook._execute_tbuild_locally("CREATE TABLE test (id INT);")
         assert result == 0
         mock_set_permissions.assert_called_once()
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.terminate_subprocess")
-    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.set_local_file_permissions")
-    @patch("airflow.providers.teradata.hooks.tpt.subprocess.Popen")
-    @patch("airflow.providers.teradata.hooks.tpt.shutil.which", return_value="/usr/bin/tbuild")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.terminate_subprocess", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.set_local_file_permissions", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.subprocess.Popen", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.shutil.which", return_value="/usr/bin/tbuild", autospec=True)
     def test_execute_tbuild_locally_failure(
         self, mock_which, mock_popen, mock_set_permissions, mock_secure_delete, mock_terminate, mock_ssh_hook
     ):
         hook = TptHook()
-        process = MagicMock()
+        process = mock_popen.return_value
+        process.stdout = MagicMock(spec=io.BufferedReader)
         process.stdout.readline.side_effect = [b"error: failed\n", b""]
         process.wait.return_value = None
         process.returncode = 1
-        mock_popen.return_value = process
 
         with pytest.raises(RuntimeError):
             hook._execute_tbuild_locally("CREATE TABLE test (id INT);")
         mock_set_permissions.assert_called_once()
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.TptHook._execute_tdload_via_ssh")
-    @patch("airflow.providers.teradata.hooks.tpt.TptHook._execute_tdload_locally")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.TptHook._execute_tdload_via_ssh", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.TptHook._execute_tdload_locally", autospec=True)
     def test_execute_tdload_dispatch(self, mock_local, mock_ssh, mock_ssh_hook):
         # Local execution
         hook = TptHook()
@@ -122,22 +123,22 @@ class TestTptHook:
 
         # SSH execution
         hook = TptHook(ssh_conn_id="ssh_default")
-        hook.ssh_hook = MagicMock()
+        hook.ssh_hook = MagicMock(spec=SSHHook)
         mock_ssh.return_value = 0
         assert hook.execute_tdload("/tmp", "jobvar") == 0
         mock_ssh.assert_called_once()
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command")
-    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions")
-    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file")
-    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password")
-    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host")
-    @patch("airflow.providers.teradata.hooks.tpt.write_file")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.write_file", autospec=True)
     def test_execute_tbuild_via_ssh_success(
         self,
         mock_write_file,
@@ -155,10 +156,10 @@ class TestTptHook:
         """Test successful execution of tbuild via SSH"""
         # Setup hook with SSH
         hook = TptHook(ssh_conn_id="ssh_default")
-        hook.ssh_hook = MagicMock()
+        hook.ssh_hook = MagicMock(spec=SSHHook)
 
         # Mock SSH client
-        mock_ssh_client = MagicMock()
+        mock_ssh_client = MagicMock(spec=SSHClient)
         hook.ssh_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
 
         # Mock execute_remote_command
@@ -185,17 +186,17 @@ class TestTptHook:
         mock_remote_secure_delete.assert_called_once()
         mock_secure_delete.assert_called()
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command")
-    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions")
-    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file")
-    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password")
-    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host")
-    @patch("airflow.providers.teradata.hooks.tpt.write_file")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.write_file", autospec=True)
     def test_execute_tbuild_via_ssh_failure(
         self,
         mock_write_file,
@@ -213,10 +214,10 @@ class TestTptHook:
         """Test failed execution of tbuild via SSH"""
         # Setup hook with SSH
         hook = TptHook(ssh_conn_id="ssh_default")
-        hook.ssh_hook = MagicMock()
+        hook.ssh_hook = MagicMock(spec=SSHHook)
 
         # Mock SSH client
-        mock_ssh_client = MagicMock()
+        mock_ssh_client = MagicMock(spec=SSHClient)
         hook.ssh_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
 
         # Mock execute_remote_command with failure
@@ -233,7 +234,7 @@ class TestTptHook:
         mock_remote_secure_delete.assert_called_once()
         mock_secure_delete.assert_called()
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
     def test_execute_tbuild_via_ssh_no_ssh_hook(self, mock_ssh_hook):
         """Test tbuild via SSH when SSH hook is not initialized"""
         hook = TptHook(ssh_conn_id="ssh_default")
@@ -242,16 +243,16 @@ class TestTptHook:
         with pytest.raises(ConnectionError, match="SSH connection is not established"):
             hook._execute_tbuild_via_ssh("CREATE TABLE test (id INT);", "/tmp")
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command")
-    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions")
-    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file")
-    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password")
-    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host", autospec=True)
     def test_transfer_to_and_execute_tdload_on_remote_success(
         self,
         mock_verify_tpt,
@@ -268,10 +269,10 @@ class TestTptHook:
         """Test successful transfer and execution of tdload on remote host"""
         # Setup hook with SSH
         hook = TptHook(ssh_conn_id="ssh_default")
-        hook.ssh_hook = MagicMock()
+        hook.ssh_hook = MagicMock(spec=SSHHook)
 
         # Mock SSH client
-        mock_ssh_client = MagicMock()
+        mock_ssh_client = MagicMock(spec=SSHClient)
         hook.ssh_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
 
         # Mock execute_remote_command
@@ -307,16 +308,16 @@ class TestTptHook:
         assert "-u" in call_args
         assert "test_job" in call_args
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command")
-    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions")
-    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file")
-    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password")
-    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host", autospec=True)
     def test_transfer_to_and_execute_tdload_on_remote_failure(
         self,
         mock_verify_tpt,
@@ -333,10 +334,10 @@ class TestTptHook:
         """Test failed transfer and execution of tdload on remote host"""
         # Setup hook with SSH
         hook = TptHook(ssh_conn_id="ssh_default")
-        hook.ssh_hook = MagicMock()
+        hook.ssh_hook = MagicMock(spec=SSHHook)
 
         # Mock SSH client
-        mock_ssh_client = MagicMock()
+        mock_ssh_client = MagicMock(spec=SSHClient)
         hook.ssh_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
 
         # Mock execute_remote_command with failure
@@ -355,16 +356,16 @@ class TestTptHook:
         mock_remote_secure_delete.assert_called_once()
         mock_secure_delete.assert_called()
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command")
-    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions")
-    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file")
-    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password")
-    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host", autospec=True)
     def test_transfer_to_and_execute_tdload_on_remote_no_options(
         self,
         mock_verify_tpt,
@@ -381,10 +382,10 @@ class TestTptHook:
         """Test transfer and execution of tdload on remote host with no options"""
         # Setup hook with SSH
         hook = TptHook(ssh_conn_id="ssh_default")
-        hook.ssh_hook = MagicMock()
+        hook.ssh_hook = MagicMock(spec=SSHHook)
 
         # Mock SSH client
-        mock_ssh_client = MagicMock()
+        mock_ssh_client = MagicMock(spec=SSHClient)
         hook.ssh_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
 
         # Mock execute_remote_command
@@ -541,7 +542,7 @@ class TestTptHook:
         mock_transfer_file.assert_not_called()
         mock_execute_remote_command.assert_not_called()
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
     def test_transfer_to_and_execute_tdload_on_remote_no_ssh_hook(self, mock_ssh_hook):
         """Test transfer and execution when SSH hook is not initialized"""
         hook = TptHook(ssh_conn_id="ssh_default")
@@ -552,17 +553,18 @@ class TestTptHook:
                 "/tmp/job_var_file.txt", "/remote/tmp", "-v", "test_job"
             )
 
-    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
-    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
-    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions")
-    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file")
-    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
-    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl", autospec=True)
+    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password", autospec=True)
     @patch(
         "airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host",
         side_effect=Exception("TPT utility not found"),
+        autospec=True,
     )
     def test_transfer_to_and_execute_tdload_on_remote_utility_check_fail(
         self,
@@ -579,10 +581,10 @@ class TestTptHook:
         """Test transfer and execution when TPT utility verification fails"""
         # Setup hook with SSH
         hook = TptHook(ssh_conn_id="ssh_default")
-        hook.ssh_hook = MagicMock()
+        hook.ssh_hook = MagicMock(spec=SSHHook)
 
         # Mock SSH client
-        mock_ssh_client = MagicMock()
+        mock_ssh_client = MagicMock(spec=SSHClient)
         hook.ssh_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
 
         # Execute the method and expect failure
@@ -632,7 +634,7 @@ class TestTptHook:
 
         assert cmd == ["tdload", "-j", "/tmp/job.txt", "-v"]
 
-    @patch("shlex.split", side_effect=ValueError("Invalid quote"))
+    @patch("shlex.split", side_effect=ValueError("Invalid quote"), autospec=True)
     def test_build_tdload_command_invalid_options(self, mock_shlex_split):
         """Test building tdload command with invalid quoted options"""
         hook = TptHook()

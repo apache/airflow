@@ -27,7 +27,7 @@
  *   -> airflowMetadata
  *   -> airflowSource region, one block per source file, in the order they
  *      appear in `entrypointSources`
- *   -> executable JavaScript
+ *   -> executable JavaScript, ending with its inline source map when one is given
  *
  * The header records each region's byte range and digest, and each source
  * region also carries the path it was compiled from. Metadata describes what
@@ -46,6 +46,8 @@ const AIRFLOW_BUNDLE_METADATA_VERSION = "1.0";
 const EMBEDDED_METADATA_MAX_BYTES = 1024 * 1024;
 const EMBEDDED_SOURCE_MAX_BYTES = 1024 * 1024;
 const OFFSET_HEX_WIDTH = 16;
+// What V8 counts as a line break when it numbers the lines of a stack frame.
+const LINE_TERMINATORS = /\r\n?|[\n\u2028\u2029]/g;
 
 export const EMBEDDED_METADATA_PREFIX = "//# airflowMetadata=";
 export const EMBEDDED_LAYOUT_PREFIX = "//# airflowBundle=";
@@ -64,6 +66,8 @@ export interface BundleEncoderInput {
    *  `BundleManifest.dag_source_paths`, plus the entrypoint. */
   sourceFiles: Record<string, string>;
   executable: Uint8Array;
+  /** esbuild's source map of `executable`, as JSON. */
+  sourceMap?: string;
 }
 
 interface BundleMetadata {
@@ -112,7 +116,19 @@ export function encodeBundle(input: BundleEncoderInput): Buffer {
   }
   const metadata = encodeMetadata(input);
   const sources = encodeSources(input.sourceFiles);
-  const executable = encodeExecutable(input.executable);
+  let executable = encodeExecutable(input.executable);
+  if (input.sourceMap !== undefined) {
+    // The map numbers lines from the top of the code, but Node runs the whole file. Only the
+    // header's digests and offsets depend on the code, and none of them holds a line break.
+    const linesAbove = countLines(
+      Buffer.concat([encodeHeader({ metadata, sources, executable }), metadata, sources.buffer]),
+    );
+    const droppedLines = executable.length < input.executable.length ? 1 : 0;
+    executable = Buffer.concat([
+      executable,
+      encodeSourceMapComment(input.sourceMap, linesAbove, droppedLines),
+    ]);
+  }
   const header = encodeHeader({ metadata, sources, executable });
 
   return Buffer.concat([header, metadata, sources.buffer, executable]);
@@ -286,6 +302,33 @@ function formatOffset(offset: number): string {
     throw new Error(`Bundle offset ${offset} exceeds the 16-digit hexadecimal layout limit`);
   }
   return value.padStart(OFFSET_HEX_WIDTH, "0");
+}
+
+function countLines(contents: Buffer): number {
+  return contents.toString("utf-8").match(LINE_TERMINATORS)?.length ?? 0;
+}
+
+/**
+ * Render the map as the inline comment Node reads with `--enable-source-maps`, shifted to where the
+ * code sits in the bundle.
+ *
+ * Each `;` in `mappings` starts the next generated line, so `linesAbove` of them map the lines
+ * above the code to nothing. `droppedLines` is the shebang line `encodeExecutable` strips, which
+ * esbuild never maps.
+ */
+function encodeSourceMapComment(
+  sourceMap: string,
+  linesAbove: number,
+  droppedLines: number,
+): Buffer {
+  const map = JSON.parse(sourceMap) as { mappings: string };
+  const lines = map.mappings.split(";");
+  if (lines.slice(0, droppedLines).some((line) => line !== "")) {
+    throw new Error("The source map maps the shebang line the bundle drops");
+  }
+  map.mappings = ";".repeat(linesAbove) + lines.slice(droppedLines).join(";");
+  const encoded = Buffer.from(JSON.stringify(map), "utf-8").toString("base64");
+  return Buffer.from(`\n//# sourceMappingURL=data:application/json;base64,${encoded}\n`, "ascii");
 }
 
 function computeSha256(contents: Uint8Array): string {

@@ -282,7 +282,7 @@ const AUTHOR_SOURCE_FILTER = /\.[cm]?[jt]sx?$/;
 const DEPENDENCY_PATH = /[\\/]node_modules[\\/]/;
 
 /**
- * esbuild plugin: prepend a single line to each author-owned source file that
+ * esbuild plugin: prepend a statement to each author-owned source file that
  * writes the file's path into the SDK's module-source slot. `Dag`'s
  * constructor reads that slot, so a Dag declared in `src/dags/reports.ts`
  * carries that path even though esbuild will soon inline every module into
@@ -314,7 +314,9 @@ function moduleSourceTagPlugin(cwd: string): import("esbuild").Plugin {
         // file — not whichever was imported last.
         const slot = `globalThis[Symbol.for(${slotKey})]`;
         const localVar = `__airflow_prev_source_${randomLocalSuffix()}`;
-        const openTag = `const ${localVar}=${slot};${slot}=${JSON.stringify(relative)};\n`;
+        // On the file's first line rather than a line of its own, so the source map numbers the
+        // author's lines as written.
+        const openTag = `const ${localVar}=${slot};${slot}=${JSON.stringify(relative)};`;
         const closeTag = `\n;${slot}=${localVar};`;
         return {
           contents: withOpenAndCloseTags(source, openTag, closeTag),
@@ -378,6 +380,10 @@ export async function runPack(argv: readonly string[]): Promise<void> {
       // that two modules both declare, so the name the SDK reads is pinned to
       // the one the author wrote.
       keepNames: true,
+      // Lets a stack trace point at the author's files rather than the minified line. Rewriting a
+      // trace needs only the positions, so the sources stay out of the map.
+      sourcemap: "external",
+      sourcesContent: false,
       // esbuild's require shim in an ESM bundle throws `Dynamic require of "process" is not
       // supported` for a CommonJS dependency's Node built-in unless a `require` is in scope.
       banner: { js: ESM_REQUIRE_BANNER },
@@ -409,6 +415,21 @@ export async function runPack(argv: readonly string[]): Promise<void> {
     // the entry through its real path, so realpath here too or a symlinked entry (e.g. a macOS
     // tmpdir) would not coincide with its own Dag region and would duplicate it.
     const entrypointPath = path.relative(cwd, realpathSync(path.resolve(cwd, args.entry)));
+    // esbuild writes `sources` relative to the staged bundle, and Node resolves them against wherever
+    // the bundle runs, so a bundle copied to the Dags folder would name files that are not there.
+    // Project-relative under a non-file root, Node prints them as is; the opaque `ts-project:` keeps
+    // the `../` of a file outside the project, which `ts-project:///` would drop.
+    const sourceMap = JSON.parse(readFileSync(`${stagingPath}.map`, "utf-8")) as {
+      sources: string[];
+      sourceRoot?: string;
+    };
+    sourceMap.sources = sourceMap.sources.map((source) =>
+      path
+        .relative(cwd, path.resolve(path.dirname(stagingPath), source))
+        .split(path.sep)
+        .join("/"),
+    );
+    sourceMap.sourceRoot = "ts-project:";
     const bundle = encodeBundle({
       bundleManifest: manifest,
       sdkVersion: readSdkVersion(),
@@ -420,10 +441,12 @@ export async function runPack(argv: readonly string[]): Promise<void> {
         cwd,
       ),
       executable: readFileSync(stagingPath),
+      sourceMap: JSON.stringify(sourceMap),
     });
     writeFileSync(bundlePath, bundle);
   } finally {
     rmSync(stagingPath, { force: true });
+    rmSync(`${stagingPath}.map`, { force: true });
   }
 
   const written = `Wrote ${bundlePath} (airflow metadata, source, and integrity embedded)`;
