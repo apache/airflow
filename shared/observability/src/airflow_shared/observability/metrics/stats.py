@@ -321,7 +321,7 @@ class _DualTimer:
     and stopped together on exit. Supports both context-manager and stopwatch usage.
     """
 
-    def __init__(self, regular_timer: Timer, legacy_timer: Timer) -> None:
+    def __init__(self, regular_timer: Timer, legacy_timer: Timer | None) -> None:
         self._regular = regular_timer
         self._legacy = legacy_timer
         self.duration: float | None = None
@@ -333,13 +333,15 @@ class _DualTimer:
         self.stop()
 
     def start(self):
-        self._legacy.start()
+        if self._legacy is not None:
+            self._legacy.start()
         self._regular.start()
         return self
 
     def stop(self, send: bool = True) -> None:
         self._regular.stop(send=send)
-        self._legacy.stop(send=send)
+        if self._legacy is not None:
+            self._legacy.stop(send=send)
         self.duration = self._regular.duration
 
 
