@@ -23,6 +23,7 @@ adbc
 additionalProperties
 adelete
 adf
+adfs
 adhoc
 adls
 adobjects
@@ -1252,6 +1253,7 @@ OData
 odbc
 odps
 OIDC
+oidc
 ok
 oklch
 Okta
