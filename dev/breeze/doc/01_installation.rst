@@ -364,7 +364,7 @@ to ``uvx``; the legacy global install puts a fully-installed binary at the same 
 Those are all available commands for Breeze and details about the commands are described below:
 
 .. image:: ./images/output-commands.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output-commands.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output-commands.svg
   :width: 100%
   :alt: Breeze commands
 
@@ -491,7 +491,7 @@ host operating system for Breeze autocompletion.
 These are all available flags of ``setup`` command:
 
 .. image:: ./images/output_setup.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_setup.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup.svg
   :width: 100%
   :alt: Breeze setup
 
@@ -509,7 +509,7 @@ also force reinstalling the autocomplete via:
 These are all available flags of ``setup autocomplete`` command:
 
 .. image:: ./images/output_setup_autocomplete.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_setup_autocomplete.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup_autocomplete.svg
   :width: 100%
   :alt: Breeze setup autocomplete
 
@@ -521,7 +521,7 @@ should generally happen automatically, but sometimes when your installation is b
 to force the upgrade. These are all available flags of ``self-upgrade`` command:
 
 .. image:: ./images/output_setup_self-upgrade.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_setup_self-upgrade.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup_self-upgrade.svg
   :width: 100%
   :alt: Breeze setup self-upgrade
 
@@ -535,7 +535,7 @@ Breeze is installed from and details about setup hashes.
 These are all available flags of ``version`` command:
 
 .. image:: ./images/output_setup_version.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_setup_version.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup_version.svg
   :width: 100%
   :alt: Breeze version
 
@@ -572,7 +572,7 @@ The setting applies to every worktree of the checkout.
 These are all available flags of ``setup config`` command:
 
 .. image:: ./images/output_setup_config.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_setup_config.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup_config.svg
   :width: 100%
   :alt: Breeze setup config
 
