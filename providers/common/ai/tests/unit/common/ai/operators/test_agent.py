@@ -134,6 +134,7 @@ from airflow.providers.common.ai.utils.usage_budget import (
 from airflow.providers.common.compat.sdk import (
     DAG,
     AirflowException,
+    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseHook,
     task,
@@ -4124,6 +4125,126 @@ _BEFORE_3_3 = (
     "it is on by default only from Airflow 3.3. Before that, pass durable=True and set "
     "[common.ai] durable_cache_path."
 )
+
+
+_OWN_DURABILITY_REFUSED = "an AirflowDurability capability passed in capabilities cannot be used with "
+
+
+def _own_durability_over_sandbox(capabilities=(), toolsets=(), **kwargs: Any) -> AgentOperator:
+    """An ``AgentOperator`` that was given ``AirflowDurability`` alongside the sandbox passed here."""
+    return AgentOperator(
+        task_id="t",
+        prompt="p",
+        llm_conn_id="c",
+        capabilities=[AirflowDurability(), *capabilities],
+        toolsets=list(toolsets),
+        **kwargs,
+    )
+
+
+class TestAgentOperatorOwnDurabilityOverSandbox:
+    @pytest.mark.parametrize("durable", [None, False])
+    @pytest.mark.parametrize(
+        ("kwargs", "subject", "can_attach_capability"),
+        [
+            pytest.param({"toolsets": [_sandbox_toolset()]}, "a SandboxToolset", False, id="sandbox-toolset"),
+            pytest.param(
+                {"toolsets": [_attached_sandbox_toolset()]},
+                "a SandboxToolset",
+                False,
+                id="attached-sandbox-toolset",
+            ),
+            pytest.param(
+                {"capabilities": [OpenSandbox(image="python:3.12-slim")]},
+                "the OpenSandbox capability",
+                True,
+                id="sandbox-capability",
+            ),
+            pytest.param(
+                {"capabilities": [CombinedCapability([OpenSandbox(image="python:3.12-slim")])]},
+                "the OpenSandbox capability",
+                True,
+                id="combined-sandbox-capability",
+            ),
+        ],
+    )
+    def test_it_is_refused_on_a_task_that_can_retry(self, kwargs, subject, can_attach_capability, durable):
+        with pytest.raises(ValueError, match=_OWN_DURABILITY_REFUSED + subject) as ctx:
+            _own_durability_over_sandbox(retries=2, durable=durable, **kwargs)
+
+        assert ("attach that capability to an existing sandbox" in str(ctx.value)) is can_attach_capability
+
+    @pytest.mark.parametrize("sandbox", [_sandbox_toolset(), _attached_sandbox_toolset()])
+    def test_durable_true_reports_that_it_attaches_the_capability_itself(self, sandbox):
+        with pytest.raises(ValueError, match="durable=True attaches AirflowDurability itself"):
+            _own_durability_over_sandbox(toolsets=[sandbox], retries=2, durable=True)
+
+    @pytest.mark.parametrize("set_on", ["dag", "operator"])
+    def test_retries_from_default_args_count(self, set_on):
+        default_args = {"retries": 2}
+        dag = DAG("d", schedule=None, default_args=default_args if set_on == "dag" else {})
+        operator_kwargs = {"default_args": default_args} if set_on == "operator" else {}
+
+        with dag, pytest.raises(ValueError, match=_OWN_DURABILITY_REFUSED):
+            _own_durability_over_sandbox(toolsets=[_sandbox_toolset()], **operator_kwargs)
+
+    @pytest.mark.parametrize("durable", [None, False])
+    def test_a_task_without_retries_is_accepted(self, durable):
+        op = _own_durability_over_sandbox(toolsets=[_sandbox_toolset()], retries=0, durable=durable)
+
+        op._decide_durable(_durable_context(None))
+
+        assert op._is_durable_run is False
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_4_PLUS, reason="a retry policy retries a task without retries from 3.4"
+    )
+    def test_a_retry_policy_counts_as_retries(self):
+        with pytest.raises(ValueError, match=_OWN_DURABILITY_REFUSED):
+            _own_durability_over_sandbox(
+                toolsets=[_sandbox_toolset()], retries=0, retry_policy=ExceptionRetryPolicy(rules=[])
+            )
+
+    def test_a_templated_agent_params_is_checked_when_the_task_runs(self):
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="c",
+            retries=2,
+            durable=False,
+            agent_params="{{ params.agent }}",
+        )
+        op.agent_params = {"capabilities": [AirflowDurability(), OpenSandbox(image="python:3.12-slim")]}
+
+        with pytest.raises(
+            AirflowFailException, match=_OWN_DURABILITY_REFUSED + "the OpenSandbox capability"
+        ):
+            op._decide_durable(_durable_context(None))
+
+    @pytest.mark.parametrize(
+        ("history", "refused"),
+        [
+            pytest.param(_BOX_HISTORY, False, id="last-response-names-a-sandbox"),
+            pytest.param([*_BOX_HISTORY, ModelResponse(parts=[TextPart("ok")])], True, id="it-names-none"),
+        ],
+    )
+    def test_a_message_history_is_checked_when_the_task_runs(self, history, refused):
+        op = _own_durability_over_sandbox(
+            capabilities=[_BoxSandbox({})],
+            retries=2,
+            durable=False,
+            message_history=ModelMessagesTypeAdapter.dump_json(history).decode(),
+        )
+
+        with pytest.raises(AirflowFailException, match=_OWN_DURABILITY_REFUSED) if refused else nullcontext():
+            op._decide_durable(_durable_context(None))
+
+    def test_a_workspace_that_is_not_recreated_each_run_is_accepted(self):
+        op = _own_durability_over_sandbox(capabilities=[LocalWorkspace("/")], retries=2)
+
+        op._decide_durable(_durable_context(None))
+
+        assert op._is_durable_run is False
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="durable execution is on by default only from Airflow 3.3")

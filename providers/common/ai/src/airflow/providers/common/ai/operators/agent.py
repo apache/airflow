@@ -119,6 +119,7 @@ from airflow.providers.common.ai.utils.usage_budget import (
     subtract_run_usage,
 )
 from airflow.providers.common.compat.sdk import (
+    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
     BaseOperatorLink,
@@ -762,6 +763,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         toolset without an ``id`` among them), a ``ModelFallback`` or a capability that selects
         the model for each request (``SelectModel``), or a context with no task state store; and
         it leaves the journal to an ``AirflowDurability`` capability passed in ``capabilities``.
+        That capability journals whatever ``durable`` is, so the operator refuses it together
+        with a ``SandboxToolset`` or a capability that creates a sandbox for each run on a task
+        that can retry.
         If the Dag changed between attempts so that the default now turns it off, and an
         earlier attempt started an agent run, the task fails instead of running the agent live,
         since its journal may hold steps, such as tool calls, that a live run would repeat; pass
@@ -1079,6 +1083,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             problem = self._durable_problem(check_workspace=self.message_history is None)
             if problem is not None:
                 raise ValueError(f"{problem} Or drop durable=True.")
+        # After the durable=True check, which has its own message for the capability being passed too.
+        self._reject_own_durability_over_sandbox(check_workspace=self.message_history is None)
 
         if enable_hitl_review:
             self._reject_sandbox_without_review_continuity()
@@ -1145,6 +1151,41 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             )
         return self._durable_toolset_id_problem() or _capability_toolset_without_id(
             self._declared_capabilities
+        )
+
+    def _reject_own_durability_over_sandbox(self, *, check_workspace: bool = True) -> None:
+        """
+        Refuse an ``AirflowDurability`` capability over a sandbox on a task that can retry.
+
+        The capability journals whatever ``durable`` is, so a retry replays the sandbox tool calls
+        without running them. The sandboxes counted are the ones ``_durable_problem`` refuses:
+        every ``SandboxToolset``, and a capability that creates a sandbox for each run.
+        """
+        if not _contains_capability(self._declared_capabilities, AirflowDurability) or not self._can_retry():
+            return
+        fix = ""
+        if self._durable_sandbox_toolsets():
+            subject = "a SandboxToolset"
+        elif (
+            check_workspace
+            and (
+                sandbox := _find_fresh_sandbox_capability(
+                    self._declared_capabilities,
+                    log=self.log,
+                    ref=_get_history_workspace_ref(self._resolve_message_history()),
+                )
+            )
+            is not None
+        ):
+            subject = f"the {type(sandbox).__name__} capability, which creates a new sandbox for each run,"
+            fix = " attach that capability to an existing sandbox,"
+        else:
+            return
+        raise ValueError(
+            f"an AirflowDurability capability passed in capabilities cannot be used with {subject} on a "
+            "task that can retry: a retry would replay the recorded tool calls without running them, so "
+            "the sandbox would not match the transcript. Remove the AirflowDurability capability,"
+            f"{fix} or set retries=0 with no retry_policy."
         )
 
     def _durable_toolset_id_problem(self) -> str | None:
@@ -1773,6 +1814,12 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         where a retry can replay the journal and every step can be recorded, and off, with the
         reason in the task log, everywhere else.
         """
+        # A templated agent_params and a message_history were not known when the Dag loaded.
+        try:
+            self._reject_own_durability_over_sandbox()
+        except ValueError as e:
+            # Another attempt would be refused the same way, so do not spend the retries on it.
+            raise AirflowFailException(str(e)) from e
         if self.durable is not None:
             # A templated ``agent_params`` hid its toolsets and capabilities from the check made
             # when the Dag loaded; it is rendered by now. With message_history set, the sandbox
@@ -1820,11 +1867,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "(clearing it does so on Airflow 3.4+, unless the clear keeps task state)."
             )
 
-    def _why_not_durable_by_default(self, context: Context) -> str | None:
-        """Say why durable execution cannot be on by default for this task, or return ``None``."""
+    def _can_retry(self) -> bool:
+        """Whether another attempt of this task instance can run."""
         # From 3.4 a retry policy can run a task with no retries again (RetryAction.RESCHEDULE);
         # before that it cannot, and before 3.3 BaseOperator has no retry_policy.
-        if not self.retries and (not AIRFLOW_V_3_4_PLUS or self.retry_policy is None):
+        return bool(self.retries) or (AIRFLOW_V_3_4_PLUS and self.retry_policy is not None)
+
+    def _why_not_durable_by_default(self, context: Context) -> str | None:
+        """Say why durable execution cannot be on by default for this task, or return ``None``."""
+        if not self._can_retry():
             return "the task has no retries, so no attempt would replay this one."
         if not AIRFLOW_V_3_3_PLUS:
             return (
