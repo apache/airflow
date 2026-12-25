@@ -278,7 +278,7 @@ class CeleryExecutor(BaseExecutor):
 
         self.log.debug("Inquiries completed.")
         for key, async_result in list(self.workloads.items()):
-            state, info = state_and_info_by_celery_task_id.get(async_result.task_id)
+            state, info = state_and_info_by_celery_task_id.get(async_result.task_id, (None, None))
             if state:
                 self.update_task_state(key, state, info)
 
@@ -358,8 +358,8 @@ class CeleryExecutor(BaseExecutor):
         adopted = []
         cached_celery_backend = next(iter(celery_tasks.values()))[0].backend
 
-        for celery_task_id, (state, info) in states_by_celery_task_id.items():
-            result, ti = celery_tasks[celery_task_id]
+        for celery_task_id, (result, ti) in celery_tasks.items():
+            state, info = states_by_celery_task_id.get(celery_task_id, (celery_states.PENDING, None))
             result.backend = cached_celery_backend
 
             # Set the correct elements of the state dicts, then update this
