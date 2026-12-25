@@ -244,6 +244,35 @@ DATABASE_ERRORS = [
     pytest.param(TimeoutError("connection timed out"), id="driver-timeout"),
 ]
 
+API_FAILURES = [
+    # How the supervisor reports a failed API call: an error frame that comms raises.
+    pytest.param(ErrorType.API_SERVER_ERROR, "frame", id="api-server-error-frame"),
+    pytest.param(ErrorType.GENERIC_ERROR, "frame", id="generic-error-frame"),
+    pytest.param(ErrorType.API_SERVER_ERROR, "response", id="api-server-error-response"),
+    pytest.param(ErrorType.GENERIC_ERROR, "response", id="generic-error-response"),
+    # The in-process supervisor behind dag.test() lets the client's error through unchanged.
+    pytest.param(ErrorType.API_SERVER_ERROR, "in-process", id="in-process-server-error"),
+]
+
+
+def fail_api_calls(comms: mock.Mock, error_type: ErrorType, delivery: str) -> ErrorResponse:
+    """Make every request the task sends to the supervisor fail the way ``delivery`` describes."""
+    response = ErrorResponse(error=error_type, detail={"status_code": 500})
+    for method in (comms.send, comms.asend):
+        if delivery == "frame":
+            method.side_effect = AirflowRuntimeError(response)
+        elif delivery == "in-process":
+            method.side_effect = ServerResponseError.from_response(
+                httpx2.Response(
+                    500,
+                    json={"detail": {"reason": "Database error"}},
+                    request=httpx2.Request("GET", "http://in-process.invalid./variables/target"),
+                )
+            )
+        else:
+            method.return_value = response
+    return response
+
 
 class TestDispatcherBackendErrors:
     """An Execution API failure is not an answer about whether the secret exists."""
@@ -271,18 +300,7 @@ class TestDispatcherBackendErrors:
     @pytest.mark.parametrize("kind", ["connection", "variable"])
     @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
     @pytest.mark.parametrize("found_later", [False, True], ids=["missing-later", "found-later"])
-    @pytest.mark.parametrize(
-        ("error_type", "delivery"),
-        [
-            # How the supervisor reports a failed API call: an error frame that comms raises.
-            pytest.param(ErrorType.API_SERVER_ERROR, "frame", id="api-server-error-frame"),
-            pytest.param(ErrorType.GENERIC_ERROR, "frame", id="generic-error-frame"),
-            pytest.param(ErrorType.API_SERVER_ERROR, "response", id="api-server-error-response"),
-            pytest.param(ErrorType.GENERIC_ERROR, "response", id="generic-error-response"),
-            # The in-process supervisor behind dag.test() lets the client's error through unchanged.
-            pytest.param(ErrorType.API_SERVER_ERROR, "in-process", id="in-process-server-error"),
-        ],
-    )
+    @pytest.mark.parametrize(("error_type", "delivery"), API_FAILURES)
     @pytest.mark.asyncio
     async def test_api_failure_is_not_reported_as_missing(
         self,
@@ -294,20 +312,7 @@ class TestDispatcherBackendErrors:
         error_type: ErrorType,
         delivery: str,
     ) -> None:
-        response = ErrorResponse(error=error_type, detail={"status_code": 500})
-        for method in (mock_supervisor_comms.send, mock_supervisor_comms.asend):
-            if delivery == "frame":
-                method.side_effect = AirflowRuntimeError(response)
-            elif delivery == "in-process":
-                method.side_effect = ServerResponseError.from_response(
-                    httpx2.Response(
-                        500,
-                        json={"detail": {"reason": "Database error"}},
-                        request=httpx2.Request("GET", "http://in-process.invalid./variables/target"),
-                    )
-                )
-            else:
-                method.return_value = response
+        response = fail_api_calls(mock_supervisor_comms, error_type, delivery)
         value = (
             Connection(conn_id="target", conn_type="http", host="fallback") if kind == "connection" else "v"
         )
@@ -409,6 +414,24 @@ class TestDispatcherBackendErrors:
 
         with pytest.raises(EOFError):
             await self.read_variable_with_default(is_async)
+
+    @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize(("error_type", "delivery"), API_FAILURES)
+    @pytest.mark.asyncio
+    async def test_variable_default_is_not_returned_when_the_api_fails(
+        self,
+        mock_supervisor_comms: mock.Mock,
+        monkeypatch: pytest.MonkeyPatch,
+        is_async: bool,
+        error_type: ErrorType,
+        delivery: str,
+    ) -> None:
+        fail_api_calls(mock_supervisor_comms, error_type, delivery)
+        self.use_backends(monkeypatch, ExecutionAPISecretsBackend())
+
+        with pytest.raises(AirflowRuntimeError) as error:
+            await self.read_variable_with_default(is_async)
+        assert error.value.error.error == error_type
 
     @pytest.mark.parametrize("kind", ["connection", "variable"])
     @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
