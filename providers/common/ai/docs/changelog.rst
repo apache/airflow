@@ -26,6 +26,32 @@ Changelog
 ---------
 
 .. warning::
+  **Durable execution is refused or turned off for an agent with a sandbox a retry would find empty**
+
+  A capability such as ``DockerContainer`` or ``E2BSandbox`` from ``pydantic-ai-harness``
+  gives every attempt a new sandbox, so replaying the failed attempt's tool calls would leave
+  out the files they wrote. For ``AgentOperator`` and ``@task.agent``, unless the last
+  response in ``message_history`` names an existing sandbox:
+
+  * ``durable=True`` with such a capability loaded in 1.3.0; now the Dag fails to import. When
+    ``message_history`` is set, or a templated ``agent_params`` carries the capability, the
+    task fails when it runs instead.
+  * The default now leaves durable execution off for the task. A task instance that started
+    an agent run under durable execution before the upgrade and has not succeeded since, such
+    as one waiting to retry or waiting for tool approval, fails with ``DurableJournalError``
+    when its agent next runs from the start or resumes from tool approval, even after the
+    reviewer approves. A task waiting for a HITL review is not affected when it resumes. To
+    run a failing one, pass ``durable=False`` or delete the task instance's task state
+    (:ref:`durable-clear` lists which clears do that); either way the
+    agent starts over, repeating the tool calls it had made (:ref:`durable-not-journaled`).
+
+  ``AgentOperator`` and ``@task.agent`` now also refuse an ``AirflowDurability`` capability
+  you pass in ``capabilities`` when the agent has a ``SandboxToolset`` or a capability that
+  creates a sandbox for each run and the task can retry, ``durable=False`` included. Remove
+  the ``AirflowDurability`` capability, move the sandbox work into its own task, or set
+  ``retries=0`` with no ``retry_policy``.
+
+.. warning::
   ``approval_notifiers`` **change how they render, send and time out**
 
   For ``LLMOperator``, its subclasses and ``@task.llm``:
