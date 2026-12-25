@@ -29,12 +29,15 @@ from airflow.models.asset import (
     DagScheduleAssetNameReference,
     DagScheduleAssetReference,
     DagScheduleAssetUriReference,
+    TaskInletAssetReference,
     TaskOutletAssetReference,
     expand_alias_to_assets,
     remove_references_to_deleted_dags,
 )
 from airflow.models.dag import DagModel
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.errors import ParseImportError
 from airflow.models.taskinstance import TaskInstance, clear_task_instances
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import Asset, AssetAlias
@@ -233,6 +236,12 @@ class TestAssetAliasModel:
             {("a", "test2", "t1")},
             id="outlet",
         ),
+        pytest.param(
+            select(AssetModel.name, TaskInletAssetReference.dag_id, TaskInletAssetReference.task_id),
+            {("a", "test1", "t1"), ("a", "test2", "t1")},
+            {("a", "test2", "t1")},
+            id="inlet",
+        ),
     ],
 )
 @pytest.mark.usefixtures("testing_dag_bundle")
@@ -250,10 +259,14 @@ def test_remove_reference_for_inactive_dag(
         AssetAlias("x"),
     ]
     with dag_maker(dag_id="test1", schedule=schedule, session=session) as dag1:
-        EmptyOperator(task_id="t1", outlets=Asset(name="a", uri="b://b/"))
+        EmptyOperator(
+            task_id="t1", inlets=Asset(name="a", uri="b://b/"), outlets=Asset(name="a", uri="b://b/")
+        )
         EmptyOperator(task_id="t2", outlets=Asset(name="a", uri="b://b/"))
     with dag_maker(dag_id="test2", schedule=schedule, session=session) as dag2:
-        EmptyOperator(task_id="t1", outlets=Asset(name="a", uri="b://b/"))
+        EmptyOperator(
+            task_id="t1", inlets=Asset(name="a", uri="b://b/"), outlets=Asset(name="a", uri="b://b/")
+        )
     assert set(session.execute(select_stmt)) == expected_before_clear_1
 
     sync_dags_to_db([dag1, dag2])
@@ -268,3 +281,50 @@ def test_remove_reference_for_inactive_dag(
     _simulate_soft_dag_deletion("test2")
     remove_references_to_deleted_dags(session=session)
     assert set(session.execute(select_stmt)) == set()
+
+
+@pytest.mark.parametrize(
+    ("dag_bundle", "relative_fileloc", "error_filename", "expected_referencing"),
+    [
+        pytest.param("testing", "broken.py", "broken.py", {"live", "stale"}, id="own-file-error"),
+        pytest.param(
+            "testing", "archive.zip/sub/dag.py", "archive.zip", {"live", "stale"}, id="container-error"
+        ),
+        pytest.param("testing", "broken_2.py", "broken.py", {"live"}, id="error-in-sibling-file"),
+        pytest.param("other", "broken.py", "broken.py", {"live"}, id="error-in-disabled-bundle"),
+    ],
+)
+@pytest.mark.usefixtures("testing_dag_bundle")
+def test_remove_reference_keeps_dags_whose_source_has_import_error(
+    session, dag_bundle, relative_fileloc, error_filename, expected_referencing
+):
+    disabled = DagBundleModel(name="other")
+    disabled.active = False
+    session.add(disabled)
+    session.flush()
+    session.add_all(
+        [
+            DagModel(dag_id="live", bundle_name="testing", is_stale=False),
+            DagModel(
+                dag_id="stale", bundle_name=dag_bundle, relative_fileloc=relative_fileloc, is_stale=True
+            ),
+            # Already cleaned on an earlier pass: not reported again.
+            DagModel(dag_id="stale_without_references", bundle_name="testing", is_stale=True),
+            ParseImportError(bundle_name=dag_bundle, filename=error_filename, stacktrace="SyntaxError"),
+            # Same path in another bundle: must not protect the stale Dag.
+            ParseImportError(bundle_name="unrelated", filename=relative_fileloc, stacktrace="SyntaxError"),
+        ]
+    )
+    asset = AssetModel(name="s://x/", uri="s://x/")
+    session.add_all(
+        [
+            DagScheduleAssetReference(dag_id="live", asset=asset),
+            DagScheduleAssetReference(dag_id="stale", asset=asset),
+        ]
+    )
+    session.flush()
+
+    removed = remove_references_to_deleted_dags(session=session)
+
+    assert removed == ([] if "stale" in expected_referencing else ["stale"])
+    assert set(session.scalars(select(DagScheduleAssetReference.dag_id))) == expected_referencing
