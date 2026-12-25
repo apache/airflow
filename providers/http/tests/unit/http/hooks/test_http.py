@@ -23,6 +23,7 @@ import importlib
 import json
 import logging
 import os
+import ssl
 import sys
 from http import HTTPStatus
 from types import SimpleNamespace
@@ -1080,6 +1081,103 @@ class TestHttpAsyncHook:
 
         assert "[Try 3 of 3] Request to http://httpbin.org/non_existent_endpoint failed" in caplog.text
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                aiohttp.ClientConnectorError(CONNECTION_KEY, OSError("refused")), id="connection-refused"
+            ),
+            pytest.param(aiohttp.ServerDisconnectedError(), id="server-disconnected"),
+            pytest.param(aiohttp.ConnectionTimeoutError("timed out"), id="connection-timeout"),
+            pytest.param(TimeoutError(), id="timeout"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_do_api_call_async_retries_connection_errors_and_timeouts(self, error, caplog):
+        caplog.set_level(logging.WARNING, logger="airflow.providers.http.hooks.http")
+        hook = HttpAsyncHook(method="GET", retry_delay=0)
+        response = MockAiohttpClientResponse(
+            status=200, payload={}, method="GET", url="http://httpbin.org/endpoint"
+        )
+
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
+            mocked_get.side_effect = [error, error, response]
+            with mock.patch.dict("os.environ", AIRFLOW_CONN_HTTP_DEFAULT="http://httpbin.org/"):
+                async with aiohttp.ClientSession() as session:
+                    assert await hook.run(session=session, endpoint="endpoint") is response
+
+        assert mocked_get.call_count == 3
+        assert "[Try 2 of 3] Request to http://httpbin.org/endpoint failed" in caplog.text
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                aiohttp.ClientConnectorError(CONNECTION_KEY, OSError("refused")), id="connection-refused"
+            ),
+            pytest.param(aiohttp.ConnectionTimeoutError("timed out"), id="connection-timeout"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_do_api_call_async_retries_post_when_connection_cannot_be_opened(self, error):
+        hook = HttpAsyncHook(method="POST", retry_delay=0)
+        response = MockAiohttpClientResponse(
+            status=200, payload={}, method="POST", url="http://httpbin.org/endpoint"
+        )
+
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_post:
+            mocked_post.side_effect = [error, error, response]
+            with mock.patch.dict("os.environ", AIRFLOW_CONN_HTTP_DEFAULT="http://httpbin.org/"):
+                async with aiohttp.ClientSession() as session:
+                    assert await hook.run(session=session, endpoint="endpoint") is response
+
+        assert mocked_post.call_count == 3
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(aiohttp.ServerDisconnectedError(), id="server-disconnected"),
+            pytest.param(aiohttp.SocketTimeoutError("timed out"), id="read-timeout"),
+            pytest.param(TimeoutError(), id="timeout"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_do_api_call_async_does_not_retry_post_once_request_may_be_sent(self, error):
+        hook = HttpAsyncHook(method="POST", retry_delay=0)
+
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_post:
+            mocked_post.side_effect = error
+            with mock.patch.dict("os.environ", AIRFLOW_CONN_HTTP_DEFAULT="http://httpbin.org/"):
+                async with aiohttp.ClientSession() as session:
+                    with pytest.raises(type(error)):
+                        await hook.run(session=session, endpoint="endpoint")
+
+        assert mocked_post.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_do_api_call_async_does_not_retry_certificate_error(self):
+        hook = HttpAsyncHook(method="GET", retry_delay=0)
+        error = aiohttp.ClientConnectorCertificateError(
+            CONNECTION_KEY, ssl.SSLCertVerificationError("certificate verify failed")
+        )
+
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
+            mocked_get.side_effect = error
+            with mock.patch.dict("os.environ", AIRFLOW_CONN_HTTP_DEFAULT="http://httpbin.org/"):
+                async with aiohttp.ClientSession() as session:
+                    with pytest.raises(aiohttp.ClientConnectorCertificateError):
+                        await hook.run(session=session, endpoint="endpoint")
+
+        assert mocked_get.call_count == 1
+
     @pytest.mark.asyncio
     async def test_do_api_call_async_unknown_method(self):
         """Test api call asynchronously for unknown http method."""
@@ -1813,12 +1911,12 @@ class TestHttpAsyncHookSrvLookup:
         ("errors", "expected_error"),
         [
             pytest.param(
-                [aiohttp.ClientConnectorError(CONNECTION_KEY, OSError("refused"))] * 2,
+                [aiohttp.ClientConnectorError(CONNECTION_KEY, OSError("refused"))] * 4,
                 aiohttp.ClientConnectorError,
                 id="all-targets-unreachable",
             ),
             pytest.param(
-                [aiohttp.ServerDisconnectedError()],
+                [aiohttp.ServerDisconnectedError()] * 3,
                 aiohttp.ServerDisconnectedError,
                 id="failure-after-connect-does-not-fail-over",
             ),
@@ -1831,7 +1929,7 @@ class TestHttpAsyncHookSrvLookup:
             self._make_srv_answer(10, 8443, "primary.example.com."),
             self._make_srv_answer(20, 8443, "backup.example.com."),
         ]
-        hook = HttpAsyncHook(http_conn_id="http_async_srv_conn", method="GET")
+        hook = HttpAsyncHook(http_conn_id="http_async_srv_conn", method="GET", retry_delay=0)
 
         with mock.patch(
             "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
