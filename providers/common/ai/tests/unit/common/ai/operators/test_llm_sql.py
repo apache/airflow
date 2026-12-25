@@ -949,6 +949,36 @@ class TestLLMSQLQueryOperatorTableScope:
         agent.output_validator.assert_not_called()
 
     @pytest.mark.parametrize(
+        ("dialect", "sql"),
+        [
+            pytest.param("postgres", "SELECT age(created_at) FROM salaries", id="unrecognized-function"),
+            pytest.param(
+                "snowflake",
+                "SELECT * FROM salaries, TABLE(FLATTEN(input => salaries.tags))",
+                id="table-row-source",
+            ),
+            pytest.param("sqlite", "SELECT * FROM salaries WHERE id IN payroll", id="in-table-name"),
+        ],
+    )
+    def test_uncheckable_construct_does_not_hide_an_outside_table(self, caplog, dialect, sql):
+        op = _make_scoped_operator(table_names=["orders"], dialect=dialect)
+
+        op._check_sql(sql)
+
+        warnings = _get_scope_warnings(caplog)
+        assert any(_UNVERIFIABLE in message for message in warnings)
+        assert any(f"{_OUTSIDE}salaries." in message for message in warnings)
+
+    def test_outside_table_warning_explains_a_cte_spelled_in_another_case(self, caplog):
+        op = _make_scoped_operator(table_names=["orders"])
+
+        op._check_sql("WITH Recent AS (SELECT * FROM orders) SELECT * FROM recent")
+
+        [message] = _get_scope_warnings(caplog)
+        assert f"{_OUTSIDE}recent." in message
+        assert "To read the CTE, write Recent." in message
+
+    @pytest.mark.parametrize(
         ("sql", "match"),
         [
             pytest.param("SELECT * FROM salaries", "not in allowed_tables: salaries\\.", id="other-table"),

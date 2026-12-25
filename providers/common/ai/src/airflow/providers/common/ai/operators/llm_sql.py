@@ -27,6 +27,7 @@ try:
         DATAFUSION_DIALECT_READINGS,
         DEFAULT_ALLOWED_TYPES,
         SQLSafetyError,
+        _build_cte_case_hint,
         canonical_allowed_functions,
         canonical_allowed_tables,
         find_allowed_tables_violations,
@@ -381,13 +382,15 @@ class LLMSQLQueryOperator(LLMOperator):
                 "; ".join(violations.unverifiable_sources),
             )
         if violations.disallowed_tables:
+            hint = _build_cte_case_hint(violations.near_miss_ctes, violations.disallowed_tables)
             self.log.warning(
                 "The generated SQL references tables that are not in table_names or datasource_config: %s. "
                 "The SQL is returned unchanged. Set default_schema if a name differs only by its schema, "
                 "otherwise add the table to table_names, or set allowed_tables to reject such SQL. Adding "
                 "to table_names needs schema_context when there is no db_conn_id, and for most databases "
-                "when the name is schema.table.",
+                "when the name is schema.table.%s",
                 ", ".join(violations.disallowed_tables),
+                f" {hint}" if hint else "",
             )
 
     def _find_table_violations(

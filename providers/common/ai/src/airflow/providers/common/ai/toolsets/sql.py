@@ -30,6 +30,7 @@ try:
 
     from airflow.providers.common.ai.utils.sql_validation import (
         SQLSafetyError,
+        _build_cte_case_hint,
         _reject_comments_and_unicode_escapes,
         build_table_key,
         canonical_allowed_functions,
@@ -70,7 +71,7 @@ from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, valid
 from airflow.providers.common.compat.sdk import BaseHook
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     from pydantic_ai._run_context import RunContext
     from sqlalchemy.engine.reflection import Inspector
@@ -151,24 +152,6 @@ class _NarrowedQueryError(Exception):
 
 def _build_connection_error(conn_id: str, error: Exception) -> SQLToolsetConnectionError:
     return SQLToolsetConnectionError(f"Could not reach the database of connection {conn_id!r}: {error}")
-
-
-def _build_cte_case_hint(near_miss_ctes: Mapping[str, tuple[str, ...]], disallowed: Collection[str]) -> str:
-    """
-    Return a note for each refused table name that matches, up to case, a CTE in scope.
-
-    Names are written without quotes: both are unquoted, and a quoted name is refused while
-    ``allowed_tables`` is set. Empty when no refused table has such a CTE.
-    """
-    notes = []
-    for name in sorted(set(disallowed)):
-        if name in near_miss_ctes:
-            spellings = " or ".join(near_miss_ctes[name])
-            notes.append(
-                f"Note: {name} was read as a table, not as the CTE {spellings} that is in scope, "
-                f"because a CTE is matched by its exact spelling. To read the CTE, write {spellings}."
-            )
-    return " ".join(notes)
 
 
 def _raise_connection_failures(get_conn: Callable[[], Any], conn_id: str) -> Callable[[], Any]:

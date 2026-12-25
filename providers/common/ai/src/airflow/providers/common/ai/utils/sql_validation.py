@@ -376,6 +376,24 @@ def _find_cte_spellings_in_other_case(table: exp.Table) -> list[str]:
     )
 
 
+def _build_cte_case_hint(near_miss_ctes: Mapping[str, tuple[str, ...]], disallowed: Collection[str]) -> str:
+    """
+    Return a note for each name in ``disallowed`` that matches, up to case, a CTE in scope.
+
+    Names are written without quotes: both are unquoted, and a quoted name cannot be checked
+    against a table list. Empty when no name has such a CTE.
+    """
+    notes = []
+    for name in sorted(set(disallowed)):
+        if name in near_miss_ctes:
+            spellings = " or ".join(near_miss_ctes[name])
+            notes.append(
+                f"Note: {name} was read as a table, not as the CTE {spellings} that is in scope, "
+                f"because a CTE is matched by its exact spelling. To read the CTE, write {spellings}."
+            )
+    return " ".join(notes)
+
+
 def _is_dialect_generator(source: exp.Expr, dialect: str | None) -> bool:
     """Report whether ``source`` is a generator of ``_DIALECT_GENERATORS`` that ``dialect`` has."""
     for name, (class_name, dialects) in _DIALECT_GENERATORS.items():
@@ -422,6 +440,8 @@ def collect_table_references(
       normal CTE scoping -- a CTE used as an INSERT/UPDATE source is not flagged.
     - **Catalog-qualified references are reported with their catalog**, so the caller
       rejects ``otherdb.public.orders`` instead of matching it to ``public.orders``.
+    - **An unrecognized function, ``TABLE(...)`` or ``IN <name>`` does not end the scan**, so a
+      caller that only logs can still name the tables the statement reaches.
     - **Unverifiable constructs are listed, not silently dropped:** nameless
       table-valued functions (``dblink``), including one under ``LATERAL``,
       ``TABLE('name')`` row sources
@@ -513,7 +533,6 @@ def collect_table_references(
                 f"function(s) the parser cannot verify ({', '.join(unknown)}); "
                 "if these functions are trusted, permit them via allowed_functions"
             )
-            continue
 
         # A comment is a parser-vs-engine differential vector: sqlglot drops it, but the
         # engine may execute it (MySQL `/*! ... */`) or tokenize it differently (`--`
@@ -527,7 +546,6 @@ def collect_table_references(
         # cannot resolve; sqlglot models them as TableFromRows, not exp.Table.
         if any(True for _ in stmt.find_all(exp.TableFromRows)):
             unverifiable.append("a TABLE(...) row source")
-            continue
 
         # A function under LATERAL (DuckDB `LATERAL read_parquet('...')`, Postgres
         # `LATERAL generate_series(...)`) has no exp.Table node, so the table-valued
@@ -558,7 +576,6 @@ def collect_table_references(
         # allowed_functions.
         if any(node.args.get("field") for node in stmt.find_all(exp.In)):
             unverifiable.append("an IN <table name> form")
-            continue
 
         target_ids = _find_write_target_ids(stmt)
         for table in stmt.find_all(exp.Table):

@@ -1216,6 +1216,24 @@ class TestCollectTableReferences:
         scan = collect_table_references(parse_sql(sql, dialect="sqlite"))
         assert scan.unverifiable_sources == []
 
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param("SELECT age(created_at) FROM salaries", "postgres", id="unrecognized-function"),
+            pytest.param(
+                "SELECT * FROM salaries, TABLE(FLATTEN(input => salaries.tags))",
+                "snowflake",
+                id="table-row-source",
+            ),
+            pytest.param("SELECT * FROM salaries WHERE id IN payroll", "sqlite", id="in-table-name"),
+        ],
+    )
+    def test_tables_are_reported_next_to_an_unverifiable_construct(self, sql, dialect):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect), dialect=dialect)
+
+        assert len(scan.unverifiable_sources) == 1
+        assert scan.tables == [("", "", "salaries")]
+
     @pytest.mark.parametrize("sql", ["LIST @mystage", "LS @mystage"], ids=["list", "ls"])
     def test_flags_snowflake_stage_listing_as_unverifiable(self, sql):
         """Snowflake LIST/LS @stage mis-parse to a bare aliased expression (Column AS
