@@ -104,7 +104,11 @@ class CloudNaturalLanguageAnalyzeEntitiesOperator(GoogleCloudBaseOperator):
 
         self.log.info("Start analyzing entities")
         response = hook.analyze_entities(
-            document=self.document, retry=self.retry, timeout=self.timeout, metadata=self.metadata
+            document=self.document,
+            encoding_type=self.encoding_type,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
         self.log.info("Finished analyzing entities")
 
@@ -252,7 +256,11 @@ class CloudNaturalLanguageAnalyzeSentimentOperator(GoogleCloudBaseOperator):
 
         self.log.info("Start sentiment analyze")
         response = hook.analyze_sentiment(
-            document=self.document, retry=self.retry, timeout=self.timeout, metadata=self.metadata
+            document=self.document,
+            encoding_type=self.encoding_type,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
         self.log.info("Finished sentiment analyze")
 
