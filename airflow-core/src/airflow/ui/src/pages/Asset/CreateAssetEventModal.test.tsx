@@ -21,6 +21,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
@@ -37,6 +38,7 @@ import type * as SystemComponents from "src/system-components";
 
 import type { DagRunTriggerParams } from "src/components/TriggerDag/types";
 
+import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { CreateAssetEventModal } from "./CreateAssetEventModal";
@@ -293,21 +295,31 @@ describe("CreateAssetEventModal", () => {
     invalidateSpy.mockRestore();
   });
 
-  it("does not invalidate the asset groups list cache when event creation fails", () => {
-    const invalidateSpy = vi.spyOn(QueryClient.prototype, "invalidateQueries").mockResolvedValue();
+  it("keeps the group cache fresh and the modal open when event creation fails", async () => {
+    const actual = await vi.importActual<typeof OpenapiQueries>("openapi/queries");
+    const queryClient = new QueryClient();
+    const groupKey = actual.UseAssetServiceGetAssetGroupsUiKeyFn({ limit: 10 });
+    const onClose = vi.fn();
 
-    vi.mocked(useAssetServiceCreateAssetEvent).mockReturnValue({
-      error: { status: 500 },
-      isPending: false,
-      mutate: createAssetEvent,
-    } as unknown as ReturnType<typeof useAssetServiceCreateAssetEvent>);
+    queryClient.setQueryData(groupKey, { asset_groups: [], total_entries: 0 });
+    vi.mocked(useAssetServiceCreateAssetEvent).mockImplementation(actual.useAssetServiceCreateAssetEvent);
+    server.use(
+      http.post("/api/v2/assets/events", () =>
+        HttpResponse.json({ detail: "Event creation failed" }, { status: 500 }),
+      ),
+    );
 
-    render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CreateAssetEventModal asset={asset} onClose={onClose} open />
+      </QueryClientProvider>,
+      { wrapper: Wrapper },
+    );
     fireEvent.click(screen.getByText("createEvent.button"));
 
-    expect(createAssetEvent).toHaveBeenCalledOnce();
-    expect(invalidateSpy).not.toHaveBeenCalled();
-    invalidateSpy.mockRestore();
+    expect(await screen.findByTestId("error-alert")).toHaveTextContent("Event creation failed");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(queryClient.getQueryState(groupKey)?.isInvalidated).toBe(false);
   });
 
   it("sends the entered manual partition key as-is", () => {

@@ -669,6 +669,7 @@ export const useFilterConfigs = () => {
       icon: <FiLink />,
       label: translate("assets:uri"),
       placeholder: translate("assets:filters.uriPlaceholder"),
+      resetOffsetOnToggle: true,
       supportsAdvancedSearch: true,
       type: FilterTypes.TEXT,
     },

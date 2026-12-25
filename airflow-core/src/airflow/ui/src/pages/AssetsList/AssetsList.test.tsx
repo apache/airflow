@@ -261,6 +261,42 @@ describe("AssetsList filtering", () => {
     expect(screen.getByTestId("uri_pattern-pill")).toBeInTheDocument();
   });
 
+  it("resets the page when narrowing a URI filter to prefix matches", async () => {
+    const requests: Array<Record<string, string>> = [];
+
+    server.use(
+      http.get("/ui/assets", ({ request }) => {
+        const params = Object.fromEntries(new URL(request.url).searchParams);
+        const prefix = params.uri_prefix_pattern === "s3://";
+
+        requests.push(params);
+
+        return HttpResponse.json({
+          assets: prefix
+            ? [assetWithDependencies].slice(Number(params.offset))
+            : [{ ...assetWithDependencies, name: "other_asset", uri: "archive/s3://bucket/asset" }],
+          total_entries: prefix ? 1 : 11,
+        });
+      }),
+    );
+
+    render(
+      <AppWrapper
+        initialEntries={["/assets?uri_pattern=s3://&advanced_search=uri_pattern&offset=1&limit=10"]}
+      />,
+    );
+
+    expect(await screen.findByRole("link", { name: "other_asset" })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("uri_pattern-pill"));
+    fireEvent.click(screen.getByRole("button", { name: "search.advanced.toggleLabel", pressed: true }));
+
+    expect(await screen.findByRole("link", { name: "asset_with_dependencies" })).toBeInTheDocument();
+    expect(requests).toMatchObject([
+      { limit: "10", offset: "10", uri_pattern: "s3://" },
+      { limit: "10", offset: "0", uri_prefix_pattern: "s3://" },
+    ]);
+  });
+
   it("renders Asset Groups tab and links group names to the group detail page", async () => {
     render(<AppWrapper initialEntries={["/assets"]} />);
 

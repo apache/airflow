@@ -29,7 +29,7 @@ import { useDefaultMatchAnywhere } from "src/hooks/useUserSettings";
 // the recipient's own preferences; otherwise the user's per-searchbar localStorage choice; otherwise
 // the global "match anywhere by default" setting. Toggling writes the explicit on/off entry and
 // localStorage.
-export const useAdvancedSearch = (key: string) => {
+export const useAdvancedSearch = (key: string, { resetOffset = false } = {}) => {
   const [defaultEnabled] = useDefaultMatchAnywhere();
   const [enabled, onToggle] = useUrlOrStoredState<boolean>({
     defaultValue: defaultEnabled,
@@ -47,6 +47,10 @@ export const useAdvancedSearch = (key: string) => {
       params.delete(SearchParamsKeys.ADVANCED_SEARCH);
       retained.forEach((value) => params.append(SearchParamsKeys.ADVANCED_SEARCH, value));
       params.append(SearchParamsKeys.ADVANCED_SEARCH, nextEnabled ? key : `-${key}`);
+      if (resetOffset && params.has(SearchParamsKeys.OFFSET)) {
+        // The table reads an explicit limit only when offset is also present.
+        params.set(SearchParamsKeys.OFFSET, "0");
+      }
     },
   });
 

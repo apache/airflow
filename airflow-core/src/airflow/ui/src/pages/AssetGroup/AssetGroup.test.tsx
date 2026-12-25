@@ -16,10 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type * as ReactFlowModule from "@xyflow/react";
 import { http, HttpResponse } from "msw";
+import { RouterProvider } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const capturedGraphNodes = vi.hoisted(() => ({
@@ -73,9 +75,12 @@ vi.mock("src/components/Graph/useGraphLayout", () => ({
   ),
 }));
 
+import { TimezoneProvider } from "src/context/timezone";
 import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
+import { BaseWrapper } from "src/utils/Wrapper";
 import { getAssetGroupPath } from "src/utils/assetGroup";
+import { createAppRouter } from "src/utils/createAppRouter";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 beforeAll(() => preloadAppRoutes(["/assets", "/asset_groups", "/asset_groups/:groupName"]));
@@ -229,14 +234,25 @@ describe("AssetGroup", () => {
       }),
     );
 
-    render(<AppWrapper initialEntries={[`${getAssetGroupPath("sized_group")}?offset=0&limit=10`]} />);
+    const router = createAppRouter([`${getAssetGroupPath("sized_group")}?offset=0&limit=10`]);
+
+    render(<AppWrapper router={router} />);
 
     expect(await screen.findByRole("link", { name: "asset_1" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "asset_25" })).not.toBeInTheDocument();
-    expect(requestedLimits.at(-1)).toBe("10");
     await waitFor(() =>
-      expect(capturedGraphNodes.nodes.map((node) => node.id)).toEqual(["dag:producer_tail", "asset:25"]),
+      expect(capturedGraphNodes.nodes).toMatchObject([
+        { id: "dag:producer_tail" },
+        { data: { isSelected: true }, id: "asset:25" },
+      ]),
     );
+    const initialNodes = capturedGraphNodes.nodes;
+
+    await act(() => router.navigate("?offset=0&limit=25"));
+
+    expect(await screen.findByRole("link", { name: "asset_25" })).toBeInTheDocument();
+    expect(requestedLimits).toEqual(["10", "25"]);
+    expect(capturedGraphNodes.nodes).toEqual(initialNodes);
     expect(graphGroups).toEqual(["sized_group"]);
   });
 
@@ -276,6 +292,31 @@ describe("AssetGroup", () => {
     expect(screen.getByTestId("asset-group-breadcrumb")).toHaveTextContent(expectedLabel);
   });
 
+  it("shows a graph permission error while keeping the asset table usable", async () => {
+    server.use(
+      http.get("/ui/assets", () => HttpResponse.json({ assets: [makeAsset(1, "sales")], total_entries: 1 })),
+      http.get("/ui/asset_groups/dependencies", () =>
+        HttpResponse.json({ detail: "Cannot read dependencies" }, { status: 403 }),
+      ),
+    );
+
+    const router = createAppRouter([getAssetGroupPath("sales")]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={client}>
+        <TimezoneProvider>
+          <RouterProvider router={router} />
+        </TimezoneProvider>
+      </QueryClientProvider>,
+      { wrapper: BaseWrapper },
+    );
+
+    expect(await screen.findByTestId("error-alert")).toHaveTextContent("Cannot read dependencies");
+    expect(screen.queryByTestId("mock-react-flow")).not.toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "asset_1" })).toHaveAttribute("href", "/assets/1");
+  });
+
   it("renders an empty graph for nonexistent groups", async () => {
     server.use(
       http.get("/ui/assets", () => HttpResponse.json({ assets: [], total_entries: 0 })),
@@ -287,6 +328,8 @@ describe("AssetGroup", () => {
     render(<AppWrapper initialEntries={[getAssetGroupPath("does_not_exist")]} />);
 
     expect(await screen.findByRole("heading", { name: "does_not_exist" })).toBeInTheDocument();
+    expect(await screen.findByTestId("mock-react-flow")).toBeInTheDocument();
+    expect(screen.queryByTestId("error-alert")).not.toBeInTheDocument();
     expect(capturedGraphNodes.nodes).toEqual([]);
     expect(capturedGraphNodes.edges).toEqual([]);
   });

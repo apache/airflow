@@ -93,20 +93,72 @@ describe("AssetGroupsList", () => {
     );
   });
 
-  it("passes group_prefix_pattern when initialized with a search query", async () => {
-    const requestedPrefixes: Array<string | null> = [];
+  it("preserves the page size and sort when editing and clearing a group search", async () => {
+    const requests: Array<Record<string, string>> = [];
 
     server.use(
+      http.get("/ui/config", () => HttpResponse.json({ fallback_page_limit: 50 })),
       http.get("/ui/asset_groups", ({ request }) => {
-        requestedPrefixes.push(new URL(request.url).searchParams.get("group_prefix_pattern"));
+        requests.push(Object.fromEntries(new URL(request.url).searchParams));
 
-        return HttpResponse.json({ asset_groups: [], total_entries: 0 });
+        return HttpResponse.json({ asset_groups: [], total_entries: 21 });
       }),
     );
 
-    render(<AppWrapper initialEntries={["/asset_groups?group_pattern=gitlab"]} />);
+    render(
+      <AppWrapper initialEntries={["/asset_groups?group_pattern=gitlab&limit=10&offset=1&sort=group"]} />,
+    );
 
-    await waitFor(() => expect(requestedPrefixes.at(-1)).toBe("gitlab"));
+    const firstPage = { limit: "10", offset: "0", order_by: "group" };
+
+    await waitFor(() =>
+      expect(requests.at(-1)).toMatchObject({ ...firstPage, group_prefix_pattern: "gitlab", offset: "10" }),
+    );
+    fireEvent.change(screen.getByTestId("search-dags"), { target: { value: "sales" } });
+    await waitFor(() =>
+      expect(requests.at(-1)).toMatchObject({ ...firstPage, group_prefix_pattern: "sales" }),
+    );
+    fireEvent.click(screen.getByTestId("clear-search"));
+    await waitFor(() => expect(requests.at(-1)).not.toHaveProperty("group_prefix_pattern"));
+    expect(requests.at(-1)).toMatchObject(firstPage);
+  });
+
+  it("returns to the first page and retains the page size when switching to prefix search", async () => {
+    const requests: Array<Record<string, string>> = [];
+
+    server.use(
+      http.get("/ui/asset_groups", ({ request }) => {
+        const params = Object.fromEntries(new URL(request.url).searchParams);
+        const prefix = params.group_prefix_pattern === "sales";
+        const total = prefix ? 1 : 11;
+        const group = prefix ? "sales_eu" : "team_sales";
+
+        requests.push(params);
+
+        return HttpResponse.json({
+          asset_groups:
+            Number(params.offset) < total
+              ? [{ asset_count: 1, group, last_asset_event_timestamp: null }]
+              : [],
+          total_entries: total,
+        });
+      }),
+    );
+
+    render(
+      <AppWrapper
+        initialEntries={["/asset_groups?group_pattern=sales&advanced_search=asset_groups&limit=10&offset=1"]}
+      />,
+    );
+
+    expect(await screen.findByRole("link", { name: "team_sales" })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("advanced-search-toggle"));
+
+    expect(await screen.findByRole("link", { name: "sales_eu" })).toBeInTheDocument();
+    expect(requests).toMatchObject([
+      { group_pattern: "sales", limit: "10", offset: "10" },
+      { group_prefix_pattern: "sales", limit: "10", offset: "0" },
+    ]);
   });
 
   it("refreshes group timestamps and ordering after creating an asset event and returning via breadcrumb", async () => {
@@ -203,7 +255,7 @@ describe("AssetGroupsList", () => {
     fireEvent.click(screen.getByRole("button", { name: "createEvent.button" }));
     fireEvent.click(await screen.findByRole("button", { name: "createEvent.button" }));
 
-    await waitFor(() => expect(eventCreated).toBe(true));
+    expect(await screen.findAllByText("createEvent.success.manualTitle")).toHaveLength(1);
 
     // Return via breadcrumb: because staleTime is Infinity in BaseWrapper, only cache invalidation triggers a refetch.
     fireEvent.click(screen.getByRole("link", { name: /assetGroup_other/iu }));

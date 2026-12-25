@@ -22,6 +22,7 @@ import "@xyflow/react/dist/style.css";
 
 import { useDependenciesServiceGetAssetGroupDependencies } from "openapi/queries";
 
+import { ErrorAlert } from "src/components/ErrorAlert";
 import { DownloadButton } from "src/components/Graph/DownloadButton";
 import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
 import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
@@ -38,34 +39,42 @@ type AssetGroupGraphProps = {
 export const AssetGroupGraph = ({ groupName }: AssetGroupGraphProps) => {
   const { colorMode = "light" } = useColorMode();
 
-  const { data: graphData = { asset_node_ids: [], edges: [], nodes: [] } } =
-    useDependenciesServiceGetAssetGroupDependencies({ group: groupName });
-
-  const nodeIdSet = new Set(graphData.asset_node_ids);
+  const { data: graphData, error: graphError } = useDependenciesServiceGetAssetGroupDependencies({
+    group: groupName,
+  });
 
   const [direction] = useDefaultGraphDirection();
 
-  const { data: layoutData } = useGraphLayout({
+  const { data: layoutData, error: layoutError } = useGraphLayout({
     direction,
-    edges: graphData.edges,
-    nodes: graphData.nodes,
+    edges: graphData?.edges ?? [],
+    nodes: graphData?.nodes ?? [],
     openGroupIds: [],
   });
 
   const [selectedDarkColor, selectedLightColor] = useToken("colors", ["bg.muted", "bg.emphasized"]);
+  const error = graphError ?? layoutError;
+
+  if (error) {
+    return <ErrorAlert error={error} />;
+  }
+
+  if (!graphData || !layoutData) {
+    return undefined;
+  }
+
+  const nodeIdSet = new Set(graphData.asset_node_ids);
   const selectedColor = colorMode === "dark" ? selectedDarkColor : selectedLightColor;
 
   const isNodeSelected = (nodeId: string) => nodeIdSet.has(nodeId);
 
-  const nodes = layoutData?.nodes.map((node) =>
+  const nodes = layoutData.nodes.map((node) =>
     isNodeSelected(node.id) ? { ...node, data: { ...node.data, isSelected: true } } : node,
   );
 
-  const gatePathEdgeIds = layoutData
-    ? getGatePathEdgeIdsForSelection(layoutData.nodes, layoutData.edges, isNodeSelected)
-    : new Set<string>();
+  const gatePathEdgeIds = getGatePathEdgeIdsForSelection(layoutData.nodes, layoutData.edges, isNodeSelected);
 
-  const edges = (layoutData?.edges ?? []).map((edge) => ({
+  const edges = layoutData.edges.map((edge) => ({
     ...edge,
     data: {
       ...edge.data,

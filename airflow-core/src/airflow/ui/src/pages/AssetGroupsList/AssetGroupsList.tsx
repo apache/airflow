@@ -67,7 +67,7 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
   },
 ];
 
-const { GROUP_PATTERN, OFFSET }: SearchParamsKeysType = SearchParamsKeys;
+const { GROUP_PATTERN, LIMIT, OFFSET }: SearchParamsKeysType = SearchParamsKeys;
 
 export const AssetGroupsList = () => {
   const { t: translate } = useTranslation(["assets", "common"]);
@@ -77,7 +77,7 @@ export const AssetGroupsList = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const groupPattern = searchParams.get(GROUP_PATTERN) ?? "";
-  const advancedSearch = useAdvancedSearch("asset_groups");
+  const advancedSearch = useAdvancedSearch("asset_groups", { resetOffset: groupPattern !== "" });
 
   const { setTableURLState, tableURLState } = useTableURLState();
   const { pagination, sorting } = tableURLState;
@@ -101,17 +101,19 @@ export const AssetGroupsList = () => {
   const totalEntries = data?.total_entries ?? 0;
 
   const handleSearchChange = (value: string) => {
-    setTableURLState({
-      pagination: { ...pagination, pageIndex: 0 },
-      sorting,
-    });
+    const next = new URLSearchParams(searchParams);
+
     if (value) {
-      searchParams.set(GROUP_PATTERN, value);
+      next.set(GROUP_PATTERN, value);
     } else {
-      searchParams.delete(GROUP_PATTERN);
+      next.delete(GROUP_PATTERN);
     }
-    searchParams.delete(OFFSET);
-    setSearchParams(searchParams);
+    if (next.has(LIMIT)) {
+      next.set(OFFSET, "0");
+    } else {
+      next.delete(OFFSET);
+    }
+    setSearchParams(next);
   };
 
   return (

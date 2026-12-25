@@ -18,13 +18,10 @@
  */
 import { ReactFlowProvider } from "@xyflow/react";
 
-import { Toaster } from "src/system-components";
-
 import { AssetGroupLayout } from "./AssetGroupLayout";
 
 export const AssetGroup = () => (
   <ReactFlowProvider>
-    <Toaster />
     <AssetGroupLayout />
   </ReactFlowProvider>
 );
