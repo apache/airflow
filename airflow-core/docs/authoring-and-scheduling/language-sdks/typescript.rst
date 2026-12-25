@@ -949,6 +949,11 @@ runtime install of ``@apache-airflow/ts-sdk`` does not need it.
 The bundle's code is minified, with license banners of bundled dependencies kept. The Airflow UI's **Code**
 view shows the file each Dag is declared in, as you wrote it.
 
+The bundle also carries a source map, so a stack trace in a task log or in the Dag processor log points at the
+file and line you wrote rather than at the minified code. A frame names the file relative to the directory you
+ran ``airflow-ts-pack`` from, such as ``ts-project:src/main.ts:6:10``, wherever the bundle is deployed. Run
+``node --enable-source-maps`` to get the same when you run a bundle yourself.
+
 Deploying
 ---------
 

@@ -87,7 +87,7 @@ class TestNodeCoordinatorAttributes:
         coordinator = NodeCoordinator()
         with coordinator._set_scan_roots([tmp_path]):
             command, schema_version = coordinator._build_execute_task_command(what=_make_ti())
-        assert command == ["node", str(bundle)]
+        assert command == ["node", "--enable-source-maps", str(bundle)]
         assert schema_version == SCHEMA_VERSION
 
 
@@ -99,7 +99,7 @@ class TestNodeCoordinatorExecuteTaskCommand:
         with coordinator._set_scan_roots([tmp_path]):
             command, schema_version = coordinator._build_execute_task_command(what=_make_ti(dag_id="sales"))
 
-        assert command == ["/opt/node/bin/node", str(selected)]
+        assert command == ["/opt/node/bin/node", "--enable-source-maps", str(selected)]
         assert schema_version == SCHEMA_VERSION
 
     def test_build_execute_task_command_returns_node_bundle_and_schema_version(self, tmp_path):
@@ -109,7 +109,7 @@ class TestNodeCoordinatorExecuteTaskCommand:
         with coordinator._set_scan_roots([tmp_path]):
             command, schema_version = coordinator._build_execute_task_command(what=_make_ti())
 
-        assert command == ["/opt/node/bin/node", str(bundle)]
+        assert command == ["/opt/node/bin/node", "--enable-source-maps", str(bundle)]
         assert schema_version == SCHEMA_VERSION
 
 
@@ -159,7 +159,11 @@ class TestNodeCoordinatorExecuteNativeDag:
     ):
         self._execute("b.min.mjs", mock_client)
 
-        assert mock_start.call_args.kwargs["command"] == ["node", str(tmp_path / "b.min.mjs")]
+        assert mock_start.call_args.kwargs["command"] == [
+            "node",
+            "--enable-source-maps",
+            str(tmp_path / "b.min.mjs"),
+        ]
         assert mock_start.call_args.kwargs["subprocess_schema_version"] == "2026-10-30"
 
     def test_fails_without_starting_node_for_a_bundle_that_fails_its_integrity_check(
@@ -182,7 +186,7 @@ class TestNodeCoordinatorDagFileCommand:
             what=_make_ti(dag_id="sales"), path=bundle
         )
 
-        assert command == ["/opt/node/bin/node", str(bundle)]
+        assert command == ["/opt/node/bin/node", "--enable-source-maps", str(bundle)]
         assert schema_version == "2026-10-30"
 
     def test_leaves_it_to_the_runtime_to_report_a_dag_the_bundle_does_not_declare(self, tmp_path):
@@ -190,7 +194,7 @@ class TestNodeCoordinatorDagFileCommand:
 
         command, _ = NodeCoordinator()._build_dag_file_command(what=_make_ti(dag_id="sales"), path=bundle)
 
-        assert command == ["node", str(bundle)]
+        assert command == ["node", "--enable-source-maps", str(bundle)]
 
     def test_tampered_bundle_raises(self, tmp_path):
         bundle = write_bundle(tmp_path, "sales")
@@ -207,7 +211,7 @@ class TestNodeCoordinatorParseDagCommand:
 
         command, schema_version = coordinator._build_parse_dag_command(path=bundle)
 
-        assert command == ["/opt/node/bin/node", str(bundle)]
+        assert command == ["/opt/node/bin/node", "--enable-source-maps", str(bundle)]
         assert schema_version == SCHEMA_VERSION
 
     def test_tampered_bundle_raises(self, tmp_path):
