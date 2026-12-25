@@ -89,10 +89,21 @@ def test_invalid_names(sql_conn_value, name, should_raise, monkeypatch):
         Asset(name=name)
 
 
-def test_asset_watcher_name_too_long():
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [
+        pytest.param("w" * 1500, None, id="at-limit"),
+        pytest.param("w" * 1501, "AssetWatcher name cannot exceed 1500 characters", id="too-long"),
+        pytest.param("\n\t", "AssetWatcher name cannot be just whitespace", id="whitespace"),
+    ],
+)
+def test_asset_watcher_name(name, error):
     trigger = mock.create_autospec(BaseEventTrigger, instance=True)
-    with pytest.raises(ValueError, match="AssetWatcher name cannot exceed 1500 characters"):
-        AssetWatcher(name="a" * 1501, trigger=trigger)
+    if error is None:
+        assert AssetWatcher(name=name, trigger=trigger).name == name
+    else:
+        with pytest.raises(ValueError, match=error):
+            AssetWatcher(name=name, trigger=trigger)
 
 
 @pytest.mark.parametrize(
