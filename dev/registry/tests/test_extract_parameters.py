@@ -32,6 +32,7 @@ from extract_parameters import (
     Module,
     _find_provider_id,
     _get_source_line,
+    _main_discover,
     _parse_requested_providers,
     _resolve_dotted_path,
     _should_skip_class,
@@ -1963,6 +1964,53 @@ class TestParseRequestedProviders:
 
     def test_duplicate_providers_collapsed(self):
         assert _parse_requested_providers("amazon amazon google") == {"amazon", "google"}
+
+
+class TestMainDiscoverSkipsUnreleasedProviders:
+    """Only providers listed in providers.json may end up in modules.json."""
+
+    @pytest.fixture
+    def discovered(self, tmp_path):
+        """Run ``_main_discover`` over a released and an unreleased provider; return the scanned IDs."""
+        providers_dir = tmp_path / "providers"
+        for pid in ("amazon", "brandnew"):
+            (providers_dir / pid).mkdir(parents=True)
+            (providers_dir / pid / "provider.yaml").write_text(
+                yaml.safe_dump({"package-name": f"apache-airflow-providers-{pid}", "name": pid.title()})
+            )
+        script_dir = tmp_path / "dev" / "registry"
+        script_dir.mkdir(parents=True)
+
+        def run(provider_versions, requested_providers=None):
+            with (
+                patch("extract_parameters.PROVIDERS_DIR", providers_dir),
+                patch("extract_parameters.AIRFLOW_ROOT", tmp_path),
+                patch("extract_parameters.SCRIPT_DIR", script_dir),
+                patch("extract_parameters.OUTPUT_DIRS", [script_dir / "output"]),
+                patch("extract_parameters.load_base_classes", autospec=True, return_value={}),
+                patch("extract_parameters.load_resumable_job_mixin", autospec=True, return_value=None),
+                patch("extract_parameters._fetch_inventories", autospec=True, return_value={}) as fetch,
+                patch(
+                    "extract_parameters.discover_classes_from_provider", autospec=True, return_value=[]
+                ) as discover,
+            ):
+                _main_discover(provider_versions, "2026-01-01T00:00:00", requested_providers)
+            scanned = {call.args[0].parent.name for call in discover.call_args_list}
+            assert fetch.call_args.args[0] == scanned
+            return scanned
+
+        return run
+
+    def test_full_build_skips_provider_missing_from_providers_json(self, discovered, capsys):
+        assert discovered({"amazon": "9.0.0"}) == {"amazon"}
+        assert "Skipping brandnew: not in providers.json" in capsys.readouterr().out
+
+    def test_requested_unreleased_provider_is_skipped(self, discovered):
+        assert discovered({"amazon": "9.0.0"}, {"amazon", "brandnew"}) == {"amazon"}
+
+    def test_provider_listed_in_providers_json_is_kept(self, discovered):
+        """With --allow-unreleased, extract_metadata.py lists the unreleased providers too."""
+        assert discovered({"amazon": "9.0.0", "brandnew": "0.1.0"}) == {"amazon", "brandnew"}
 
 
 class TestResolveDottedPath:

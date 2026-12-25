@@ -536,3 +536,25 @@ def test_a_group_arg_of_a_mapped_task_is_rejected():
 
     with pytest.raises(ValueError, match="reads an argument of a mapped task group the task is not inside"):
         check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
+def test_a_group_member_that_does_not_read_a_map_built_argument_is_rejected():
+    data = _serialize_group_reader(lambda tg: tg.expand(country=nums().map(inc), city=["a", "b"]))
+    _set_arg_bindings(data, "tg.show", _read_group_arg("tg", "city"))
+
+    with pytest.raises(ValueError, match="'tg.show' must also read 'country' of the mapped task group 'tg'"):
+        check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        pytest.param(_read_group_arg("tg", "country"), id="reads-the-map-built-argument"),
+        pytest.param([], id="reads-no-group-argument"),
+    ],
+)
+def test_a_group_member_that_reads_every_map_built_argument_or_none_passes(entries):
+    data = _serialize_group_reader(lambda tg: tg.expand(country=nums().map(inc), city=["a", "b"]))
+    _set_arg_bindings(data, "tg.show", entries)
+
+    check_mapped_tasks(data, DagSerialization.from_dict(data))

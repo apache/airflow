@@ -3380,9 +3380,10 @@ def supervise_task(
                 duration=end - start,
                 final_state=result.final_state,
             )
-            if result.final_state == TaskInstanceState.AWAITING_INPUT:
-                # A parked task did not fail, even when its process was stopped in overtime.
-                # Executors that read this exit code must not report the task as failed.
+            if result.final_state in (TaskInstanceState.AWAITING_INPUT, TaskInstanceState.SKIPPED):
+                # A parked or skipped task did not fail, even when its process was stopped, as a
+                # language SDK runtime is for an instance a map() callable skips. Executors that read
+                # this exit code must not report the task as failed.
                 return 0
             return result.exit_code
         except TaskLaunchError as e:
