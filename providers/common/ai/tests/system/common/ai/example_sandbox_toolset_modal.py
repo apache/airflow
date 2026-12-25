@@ -26,7 +26,7 @@ hitting its deadline leaves the sandbox and its files intact (which is where Mod
 differs from ``sbx``), that the default spec really does deny egress, that none of
 Airflow's own environment crosses the boundary, and that teardown terminates the
 sandbox. A second task checks the address allowlist: a listed address connects on
-any port, an unlisted one is dropped, and hostnames still resolve. A third
+any port, an unlisted one does not, and hostnames do not resolve. A third
 provisions a sandbox itself, attaches two agent runs to it in turn, refuses a run
 presenting the wrong owner, reads the agent's file out after the runs, and
 destroys it.
@@ -257,8 +257,7 @@ def example_sandbox_toolset_modal():
         The address allowlist does what the docs say, on a live sandbox.
 
         A listed address connects on a port the hostname list could never cover, an
-        unlisted one is dropped rather than refused (so the client times out), and a
-        hostname still resolves while its addresses stay unreachable.
+        unlisted one does not connect, and no hostname resolves.
         """
         from pydantic_ai import Agent
         from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
@@ -276,8 +275,8 @@ def example_sandbox_toolset_modal():
             "        return type(e).__name__\n"
             "print('listed-443', tcp('1.1.1.1', 443))\n"
             "print('listed-53', tcp('1.1.1.1', 53))\n"
-            "print('unlisted-443', tcp('8.8.8.8', 443))\n"
-            "print('resolves', bool(socket.getaddrinfo('pypi.org', 443)))\""
+            "print('unlisted-443-blocked', tcp('8.8.8.8', 443) != 'open')\n"
+            "print('lookup', tcp('one.one.one.one', 443))\""
         )
 
         def model_function(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
@@ -294,7 +293,7 @@ def example_sandbox_toolset_modal():
                     ]
                 )
             out = returns[0]
-            expected = ("listed-443 open", "listed-53 open", "unlisted-443 TimeoutError", "resolves True")
+            expected = ("listed-443 open", "listed-53 open", "unlisted-443-blocked True", "lookup gaierror")
             missing = [line for line in expected if line not in out]
             if missing:
                 raise RuntimeError(

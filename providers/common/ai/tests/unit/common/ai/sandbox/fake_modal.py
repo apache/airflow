@@ -33,6 +33,8 @@ replaces a symlink, and that ``terminate`` is not synchronous.
 from __future__ import annotations
 
 import types
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -357,6 +359,41 @@ class FakeImageFactory:
         return FakeImage(tag)
 
 
+@dataclass(frozen=True)
+class FakeOutboundRoute:
+    """Mirrors ``modal.OutboundRoute``'s factories, keeping what each was given."""
+
+    kind: str
+    matches: tuple[str, ...] = ()
+    blocked: bool = False
+
+    @classmethod
+    def tls(cls, *, domains: Sequence[str]) -> FakeOutboundRoute:
+        return cls("tls", tuple(domains))
+
+    @classmethod
+    def ip(cls, *, cidrs: Sequence[str]) -> FakeOutboundRoute:
+        return cls("ip", tuple(cidrs))
+
+    @classmethod
+    def any(cls) -> FakeOutboundRoute:
+        return cls("any")
+
+    def block(self) -> FakeOutboundRoute:
+        if self.kind != "any":
+            raise InvalidError(f"{self.kind} routes don't support `block()`")
+        return FakeOutboundRoute("any", blocked=True)
+
+
+class FakeOutboundPolicy:
+    """Refuses a policy whose last route is not the ``any`` one, which Modal does at create."""
+
+    def __init__(self, *, routes: Sequence[FakeOutboundRoute]) -> None:
+        if not routes or routes[-1].kind != "any":
+            raise InvalidError("The last route must be `OutboundRoute.any()`")
+        self.routes = list(routes)
+
+
 def build_fake_modal() -> types.ModuleType:
     """Assemble a module object shaped like ``modal``, with its exception hierarchy."""
     exception = types.ModuleType("modal.exception")
@@ -387,6 +424,8 @@ def build_fake_modal() -> types.ModuleType:
         ("App", FakeAppFactory()),
         ("Image", FakeImageFactory()),
         ("Client", FakeClientFactory()),
+        ("OutboundRoute", FakeOutboundRoute),
+        ("OutboundPolicy", FakeOutboundPolicy),
     ):
         setattr(module, name, attr)
     return module

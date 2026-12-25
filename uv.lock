@@ -4966,7 +4966,7 @@ requires-dist = [
     { name = "llama-index-embeddings-openai", marker = "extra == 'llamaindex'", specifier = ">=0.7.0" },
     { name = "llama-index-llms-openai", marker = "extra == 'llamaindex'", specifier = ">=0.8.4" },
     { name = "mcp", marker = "extra == 'openai-codex'", specifier = ">=2.2.0" },
-    { name = "modal", marker = "extra == 'modal'", specifier = ">=1.5.2" },
+    { name = "modal", marker = "extra == 'modal'", specifier = ">=1.7.0" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=3.31.0" },
     { name = "openai-codex", marker = "extra == 'openai-codex'", specifier = ">=0.163.0" },
     { name = "opensandbox", marker = "extra == 'opensandbox'", specifier = ">=1.1.0" },

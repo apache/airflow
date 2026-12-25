@@ -204,7 +204,7 @@ No single layer is sufficient on its own. They work together.
        CPU allocation defaults to every host CPU; the Modal backend reclaims its
        sandboxes on a server-side timeout, and if you opt into
        ``egress_enforcement="sni"`` its hostname allowlist is enforced at the TLS
-       layer and leaves DNS resolution open.
+       layer, so a host that shares a TLS endpoint with a listed one can be reached.
    * - **pydantic-ai: tool call budget**
      - pydantic-ai's ``max_result_retries`` and ``model_settings`` control
        how many tool-call rounds the agent can make before stopping.

@@ -109,9 +109,7 @@ _SDK_SYNTHETIC_EXIT_CODES = frozenset({_SANDBOX_TIMEOUT_EXIT, _SIGKILL_EXIT})
 _LIVENESS_TIMEOUT = 10
 
 # A plain hostname, optionally with a single leading "*." wildcard label, which is what
-# Modal matches an SNI value against. Modal itself sends the strings on without
-# validating them, so anything else -- a URL, a host:port, a bare "*" -- would be
-# accepted here and then silently match nothing (or, for "*", everything).
+# Modal matches an SNI value against.
 _ALLOWED_HOSTNAME = re.compile(
     r"^(?:\*\.)?(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$"
 )
@@ -184,8 +182,7 @@ class _NetworkKwargs(TypedDict, total=False):
     """The subset of ``modal.Sandbox.create`` arguments that a network policy maps onto."""
 
     block_network: bool
-    outbound_cidr_allowlist: list[str]
-    outbound_domain_allowlist: list[str]
+    outbound_policy: modal.OutboundPolicy
 
 
 class ModalSandboxBackend(AttachableSandboxBackend):
@@ -227,21 +224,19 @@ class ModalSandboxBackend(AttachableSandboxBackend):
     **What the network policy can and cannot promise.** ``SandboxSpec(block_network=True)``
     maps to Modal's own ``block_network``, which drops all outbound traffic including DNS.
     A :class:`~airflow.providers.common.ai.sandbox.SandboxSpec` that also names
-    ``allow_egress_to`` is **refused by default**, because Modal cannot combine an
-    allowlist with ``block_network`` and its hostname allowlist is enforced by matching
-    the TLS SNI: it permits TLS on port 443 to the listed hosts, blocks other hosts, and
-    leaves DNS resolution open for every hostname. Sandbox code can therefore still reach
-    a non-listed host that shares a TLS endpoint with a listed one, and can still carry
-    data out through DNS queries. Pass ``egress_enforcement="sni"`` to accept that and
-    have the allowlist applied.
+    ``allow_egress_to`` is **refused by default**, because the list becomes a Modal TLS
+    route, which is enforced by matching the TLS SNI: it permits TLS on port 443 to the listed hosts, blocks other hosts, and
+    answers DNS queries for the listed names only. Sandbox code can therefore still reach
+    a non-listed host that shares a TLS endpoint with a listed one. Pass
+    ``egress_enforcement="sni"`` to accept that and have the allowlist applied. Modal's
+    HTTPS routes also check the ``Host`` header, but they decrypt the sandbox's traffic, so
+    this backend does not use them.
 
-    ``allow_egress_to_cidrs`` needs no opt-in. It maps onto Modal's
-    ``outbound_cidr_allowlist``, which is enforced at the address layer for any port and
-    protocol: a listed address connects, anything else is dropped (measured: a
-    connection to an unlisted address times out rather than being refused). Name
-    resolution still works through Modal's own resolver, so hostnames resolve but only
-    listed addresses are reachable; DNS itself therefore remains a channel, as under the
-    hostname list. It is IPv4 only, since Modal rejects IPv6 ranges. Private ranges
+    ``allow_egress_to_cidrs`` needs no opt-in. It maps onto a Modal IP route, which is
+    enforced at the address layer for any port and protocol: a listed address connects,
+    anything else fails. No hostname resolves under an address list alone, including one
+    that points at a listed address, so sandbox code has to connect by address. It is
+    IPv4 only, since Modal rejects IPv6 ranges. Private ranges
     (RFC 1918, link-local) are unreachable from a Modal sandbox whatever the allowlist
     says, so the destination has to have a public address. The two lists apply
     together, traffic matching either passes, and adding hostnames reopens TCP on port
@@ -308,8 +303,8 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         finds what a Dag left behind. Keys starting with ``airflow_`` are set by this
         backend and overwrite a tag of the same name.
     :param egress_enforcement: ``"strict"`` (default) refuses a ``SandboxSpec`` that
-        names ``allow_egress_to``, because Modal cannot enforce a hostname allowlist
-        below TLS. ``"sni"`` accepts it and applies Modal's SNI-matched allowlist, with
+        names ``allow_egress_to``, because this backend can enforce a hostname allowlist
+        only by the name in the TLS handshake. ``"sni"`` accepts it and applies Modal's SNI-matched allowlist, with
         the limits described above. ``allow_egress_to_cidrs`` is accepted under either
         setting.
     """
@@ -885,50 +880,53 @@ class ModalSandboxBackend(AttachableSandboxBackend):
                 "allowlist to leave the network open."
             )
         # block_network is deliberately not set alongside either list: Modal rejects the
-        # combination outright, and an allowlist on its own already blocks every
-        # destination that is not on it.
-        kwargs: _NetworkKwargs = {}
+        # combination outright, and the policy's last route already blocks every
+        # destination that no other route matches.
+        routes: list[modal.OutboundRoute] = []
+        cidrs: list[str] = []
         if spec.allow_egress_to_cidrs:
             # Enforced at the address layer for any port and protocol, so there is
             # nothing here for the author to accept; no opt-in is required.
-            kwargs["outbound_cidr_allowlist"] = self._cidrs(spec.allow_egress_to_cidrs)
+            cidrs = self._cidrs(spec.allow_egress_to_cidrs)
+            routes.append(modal.OutboundRoute.ip(cidrs=cidrs))
         if spec.allow_egress_to:
             if self._egress_enforcement != "sni":
                 raise SandboxTerminalError(
-                    "SandboxSpec names a hostname allowlist, which Modal can only enforce by "
+                    "SandboxSpec names a hostname allowlist, which this backend enforces by "
                     "matching the TLS SNI: it allows TLS on port 443 to those hosts, but "
-                    "leaves DNS open for every hostname and cannot stop a host that shares a "
-                    "TLS endpoint with an allowed one from being reached. Pass "
+                    "cannot stop a host that shares a TLS endpoint with an allowed one from "
+                    "being reached. Pass "
                     "ModalSandboxBackend(egress_enforcement='sni') to accept that, use "
                     "allow_egress_to_cidrs for a destination with a fixed address, which Modal "
                     "enforces at the address layer, or use SandboxSpec(block_network=True) with "
-                    "no allowlist, which Modal enforces exactly and which also blocks DNS."
+                    "no allowlist, which Modal enforces exactly."
                 )
-            kwargs["outbound_domain_allowlist"] = self._hostnames(spec.allow_egress_to)
-            if spec.allow_egress_to_cidrs:
-                # Modal passes traffic that matches either list, and the hostname list
+            hostnames = self._hostnames(spec.allow_egress_to)
+            routes.append(modal.OutboundRoute.tls(domains=hostnames))
+            if cidrs:
+                # Modal passes traffic that matches either route, and the hostname route
                 # admits TLS on 443 to every address as long as the handshake names a
                 # listed host. So the address list's guarantee holds on every port except
                 # 443 the moment a hostname is added. Measured: with 1.1.1.1/32 alone,
-                # 8.8.8.8:443 timed out; with pypi.org beside it, 8.8.8.8:443 connected.
+                # 8.8.8.8:443 was refused; with pypi.org beside it, 8.8.8.8:443 connected.
                 log.warning(
                     "SandboxSpec combines allow_egress_to_cidrs with allow_egress_to. Modal applies "
                     "the two together, so TCP on port 443 is admitted to ANY address whenever the "
                     "TLS handshake names one of %s; the address allowlist %s is only enforced on "
                     "the other ports. Drop the hostnames if the address list is meant to be exact.",
-                    kwargs["outbound_domain_allowlist"],
-                    kwargs["outbound_cidr_allowlist"],
+                    hostnames,
+                    cidrs,
                 )
-        return kwargs
+        routes.append(modal.OutboundRoute.any().block())
+        return {"outbound_policy": modal.OutboundPolicy(routes=routes)}
 
     @staticmethod
     def _cidrs(allow_egress_to_cidrs: Sequence[str]) -> list[str]:
         """
         Check that every entry is an address range Modal can match, or refuse the spec.
 
-        Modal passes these strings to its API without validating them. A hostname or a
-        URL would be accepted and match nothing, so the author would be told egress is
-        restricted to an address that nothing can ever match. Entries are normalised to
+        Modal rejects a malformed range only once the sandbox is being created, so checking
+        here fails earlier and names every bad entry. Entries are normalised to
         canonical CIDR form: a bare address becomes a ``/32``, and a range with host bits
         set, such as ``10.0.0.1/8``, is refused rather than silently widened to the network
         it sits in, since that is not what was written. IPv6 is refused because Modal's
@@ -942,8 +940,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
                 network = ipaddress.ip_network(entry.strip(), strict=True) if isinstance(entry, str) else None
             except ValueError:
                 network = None
-            # Modal refuses IPv6 at create ("Network access allowlist does not support IPv6
-            # CIDRs", measured 2026-09-22) and its sandboxes have no IPv6 route, so an IPv6
+            # Modal refuses IPv6 at create and its sandboxes have no IPv6 route, so an IPv6
             # entry could only ever fail the task later and less legibly.
             if network is None or network.version == 6:
                 rejected.append(entry)
@@ -961,7 +958,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
             raise SandboxTerminalError(
                 "SandboxSpec.allow_egress_to_cidrs must contain IPv4 address ranges in CIDR "
                 "notation, such as '203.0.113.0/24' or '203.0.113.7/32', because Modal matches them "
-                f"against the destination address without checking them. These entries are not: "
+                f"against the destination address. These entries are not: "
                 f"{rejected}. A hostname belongs in allow_egress_to; a range with host bits set, "
                 "such as '203.0.113.1/24', must be written as the network it means; and Modal's "
                 "allowlist does not support IPv6."
@@ -973,10 +970,9 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         """
         Check that every entry is a hostname Modal can actually match, or refuse the spec.
 
-        Modal passes these strings to its API without validating them, and matches them
-        against the hostname in the TLS handshake. So a URL, a ``host:port``, or a path
-        would be accepted and then match nothing at all, and a bare ``"*"`` is a wildcard
-        that matches everything. Either way the Dag author would be told egress is
+        Modal matches these strings against the hostname in the TLS handshake. It accepts
+        an address, which matches nothing because a client sends no name for one, and a
+        bare ``"*"``, which matches everything. Either way the Dag author would be told egress is
         restricted while it is not restricted the way they wrote it, which is the belief
         the contract exists to protect.
         """
@@ -986,8 +982,8 @@ class ModalSandboxBackend(AttachableSandboxBackend):
             raise SandboxTerminalError(
                 f"SandboxSpec.allow_egress_to must contain bare hostnames, optionally with a "
                 f"leading '*.' wildcard label, because Modal matches them against the hostname "
-                f"in the TLS handshake. These entries are not hostnames and would silently match "
-                f"nothing, or everything: {rejected}. Write 'pypi.org' or '*.pythonhosted.org', "
+                f"in the TLS handshake. These entries are not hostnames it can match: "
+                f"{rejected}. Write 'pypi.org' or '*.pythonhosted.org', "
                 f"not a URL, a host:port, a bare '*', or a single label such as 'localhost'."
             )
         return list(allow_egress_to)

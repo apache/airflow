@@ -127,20 +127,19 @@ see, fails without ``host_network_policy="deny-all"``:
     acknowledge that egress is open.
 
 Modal checks a hostname list against the name in the TLS handshake. That lets TLS on
-port 443 through to listed hosts, but DNS stays open for every name, and a host that
-shares a TLS endpoint with a listed one can be reached. Without
-``egress_enforcement="sni"`` the backend refuses the list and says so:
+port 443 through to listed hosts, but a host that shares a TLS endpoint with a listed one
+can be reached. Without ``egress_enforcement="sni"`` the backend refuses the list and
+says so:
 
 .. code-block:: text
 
-    SandboxTerminalError: SandboxSpec names a hostname allowlist, which Modal can only
-    enforce by matching the TLS SNI: it allows TLS on port 443 to those hosts, but
-    leaves DNS open for every hostname and cannot stop a host that shares a TLS
-    endpoint with an allowed one from being reached. Pass
-    ModalSandboxBackend(egress_enforcement='sni') to accept that, use
+    SandboxTerminalError: SandboxSpec names a hostname allowlist, which this backend
+    enforces by matching the TLS SNI: it allows TLS on port 443 to those hosts, but
+    cannot stop a host that shares a TLS endpoint with an allowed one from being
+    reached. Pass ModalSandboxBackend(egress_enforcement='sni') to accept that, use
     allow_egress_to_cidrs for a destination with a fixed address, which Modal
     enforces at the address layer, or use SandboxSpec(block_network=True) with no
-    allowlist, which Modal enforces exactly and which also blocks DNS.
+    allowlist, which Modal enforces exactly.
 
 What each backend enforces, and how, is under
 :ref:`Modal <sandbox-backend-modal>`, :ref:`OpenSandbox <sandbox-backend-opensandbox>`,

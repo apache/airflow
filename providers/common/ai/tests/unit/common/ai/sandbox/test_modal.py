@@ -104,6 +104,14 @@ def backend(backend_class):
     return backend_class(app_name="test-app", sandbox_timeout=600, idle_timeout=60)
 
 
+def _get_allowed_routes(sandbox):
+    """What a sandbox's outbound policy allows, once its last route is known to block the rest."""
+    *allowed, last = sandbox.create_kwargs["outbound_policy"].routes
+    assert last.kind == "any"
+    assert last.blocked
+    return [(route.kind, route.matches) for route in allowed]
+
+
 def _created(backend, fake, spec=None):
     """Create one sandbox and return ``(handle, fake_sandbox)``."""
     handle = backend.create(spec=spec)
@@ -147,10 +155,23 @@ class TestVendorContract:
             "region",
             "cloud",
             "block_network",
-            "outbound_domain_allowlist",
-            "outbound_cidr_allowlist",
+            "outbound_policy",
         ):
             assert name in parameters, f"Sandbox.create no longer takes {name!r}"
+
+    def test_the_outbound_policy_the_backend_builds_is_valid(self, real_modal):
+        """The SDK validates a policy inside ``Sandbox.create``, which would need a live account."""
+        pytest.importorskip("airflow.providers.modal.exceptions")
+        # Optional dependency: importable only with the 'modal' extra installed.
+        from airflow.providers.common.ai.sandbox.modal import ModalSandboxBackend
+
+        kwargs = ModalSandboxBackend(egress_enforcement="sni")._network_kwargs(
+            SandboxSpec(
+                allow_egress_to=["pypi.org", "*.pythonhosted.org"], allow_egress_to_cidrs=["203.0.113.7/32"]
+            )
+        )
+
+        kwargs["outbound_policy"]._validate()
 
     def test_the_calls_behind_the_tools_still_exist(self, real_modal):
         # Not imported: the private module path changed in modal 1.6.2.
@@ -308,13 +329,13 @@ class TestSpecEnforcement:
         _, sandbox = _created(backend, fake, SandboxSpec())
 
         assert sandbox.create_kwargs["block_network"] is True
-        assert "outbound_domain_allowlist" not in sandbox.create_kwargs
+        assert "outbound_policy" not in sandbox.create_kwargs
 
     def test_open_network_sets_neither_flag(self, backend, fake):
         _, sandbox = _created(backend, fake, SandboxSpec(block_network=False))
 
         assert "block_network" not in sandbox.create_kwargs
-        assert "outbound_domain_allowlist" not in sandbox.create_kwargs
+        assert "outbound_policy" not in sandbox.create_kwargs
 
     def test_allowlist_is_refused_by_default(self, backend, fake):
         spec = SandboxSpec(block_network=True, allow_egress_to=["pypi.org"])
@@ -324,19 +345,19 @@ class TestSpecEnforcement:
         assert fake.Sandbox.created == [], "refused before anything was provisioned"
 
     def test_allowlist_message_names_what_is_not_enforced(self, backend):
-        """The Dag author has to learn that DNS stays open, not just that this is approximate."""
-        with pytest.raises(SandboxTerminalError, match="DNS"):
+        """The Dag author has to learn which hosts still get through, not just that this is approximate."""
+        with pytest.raises(SandboxTerminalError, match="shares a TLS endpoint"):
             backend.create(spec=SandboxSpec(block_network=True, allow_egress_to=["pypi.org"]))
 
-    def test_allowlist_under_sni_becomes_a_domain_allowlist(self, backend_class, fake):
+    def test_allowlist_under_sni_becomes_a_tls_route(self, backend_class, fake):
         backend = backend_class(egress_enforcement="sni")
 
         _, sandbox = _created(
             backend, fake, SandboxSpec(block_network=True, allow_egress_to=["a.example", "b.example"])
         )
 
-        assert sandbox.create_kwargs["outbound_domain_allowlist"] == ["a.example", "b.example"]
-        # Modal rejects the two together, and an allowlist alone already denies the rest.
+        assert _get_allowed_routes(sandbox) == [("tls", ("a.example", "b.example"))]
+        # Modal rejects the two together, and the policy's last route already denies the rest.
         assert "block_network" not in sandbox.create_kwargs
 
     def test_allowlist_without_block_network_is_contradictory(self, backend_class, fake):
@@ -366,11 +387,11 @@ class TestSpecEnforcement:
     )
     def test_refuses_an_allowlist_entry_that_is_not_a_hostname(self, backend_class, fake, host):
         """
-        Modal sends these strings on unvalidated and matches them against the TLS hostname.
+        Modal matches these against the TLS hostname, and accepts some that mislead.
 
-        A URL or a ``host:port`` would match nothing and a bare ``*`` would match
-        everything, either way telling the author egress is restricted when it is not
-        restricted the way they wrote it.
+        An address would match nothing and a bare ``*`` would match everything, either way
+        telling the author egress is restricted when it is not restricted the way they
+        wrote it. The rest Modal refuses only at create.
         """
         backend = backend_class(egress_enforcement="sni")
 
@@ -420,7 +441,7 @@ class TestSpecEnforcement:
 
         _, sandbox = _created(backend, fake, SandboxSpec(block_network=True, allow_egress_to=[host]))
 
-        assert sandbox.create_kwargs["outbound_domain_allowlist"] == [host]
+        assert _get_allowed_routes(sandbox) == [("tls", (host,))]
 
     def test_no_spec_states_no_requirements(self, backend, fake):
         _, sandbox = _created(backend, fake, None)
@@ -431,21 +452,19 @@ class TestSpecEnforcement:
 
 class TestAddressAllowlist:
     """
-    ``allow_egress_to_cidrs`` maps onto Modal's address-layer allowlist.
+    ``allow_egress_to_cidrs`` maps onto a Modal IP route, enforced at the address layer.
 
-    Measured live on 2026-09-22 with ``outbound_cidr_allowlist=["1.1.1.1/32"]``: the listed
-    address connected on 443 and 53, an unlisted one timed out on both, and hostnames still
-    resolved through Modal's own resolver. That enforcement has no caveat for the author
-    to accept, so unlike the hostname list it needs no opt-in.
+    Measured live on 2026-12-25 with ``1.1.1.1/32``: the listed address connected on 443 and
+    53, an unlisted one failed on both, and no hostname resolved. That enforcement has no
+    caveat for the author to accept, so unlike the hostname list it needs no opt-in.
     """
 
-    def test_maps_to_the_cidr_allowlist_without_an_opt_in(self, backend, fake):
+    def test_maps_to_an_ip_route_without_an_opt_in(self, backend, fake):
         _, sandbox = _created(backend, fake, SandboxSpec(allow_egress_to_cidrs=["10.20.0.0/16"]))
 
-        assert sandbox.create_kwargs["outbound_cidr_allowlist"] == ["10.20.0.0/16"]
-        # Modal rejects the two together, and an allowlist alone already denies the rest.
+        assert _get_allowed_routes(sandbox) == [("ip", ("10.20.0.0/16",))]
+        # Modal rejects the two together, and the policy's last route already denies the rest.
         assert "block_network" not in sandbox.create_kwargs
-        assert "outbound_domain_allowlist" not in sandbox.create_kwargs
 
     def test_combines_with_a_hostname_allowlist_under_sni(self, backend_class, fake):
         """Modal applies the two lists additively, so both are passed when both are given."""
@@ -457,8 +476,10 @@ class TestAddressAllowlist:
             SandboxSpec(allow_egress_to=["pypi.org"], allow_egress_to_cidrs=["203.0.113.7/32"]),
         )
 
-        assert sandbox.create_kwargs["outbound_cidr_allowlist"] == ["203.0.113.7/32"]
-        assert sandbox.create_kwargs["outbound_domain_allowlist"] == ["pypi.org"]
+        assert _get_allowed_routes(sandbox) == [
+            ("ip", ("203.0.113.7/32",)),
+            ("tls", ("pypi.org",)),
+        ]
 
     def test_the_hostname_half_still_needs_the_opt_in(self, backend, fake):
         """Adding an address list does not launder the hostname list past its opt-in."""
@@ -489,7 +510,7 @@ class TestAddressAllowlist:
         """A bare address means that one address, and is written as such for Modal."""
         _, sandbox = _created(backend, fake, SandboxSpec(allow_egress_to_cidrs=[entry]))
 
-        assert sandbox.create_kwargs["outbound_cidr_allowlist"] == [canonical]
+        assert _get_allowed_routes(sandbox) == [("ip", (canonical,))]
 
     @pytest.mark.parametrize(
         "entry",
@@ -502,8 +523,7 @@ class TestAddressAllowlist:
             "",
             "*",
             443,
-            # Modal's allowlist rejects IPv6 at create ("does not support IPv6 CIDRs",
-            # measured 2026-09-22) and the sandbox has no IPv6 route, so refuse it here
+            # Modal rejects IPv6 at create and the sandbox has no IPv6 route, so refuse it here
             # with the reason rather than letting the task fail on the vendor's message.
             "2001:db8::",
             "2001:db8::/32",
@@ -513,10 +533,9 @@ class TestAddressAllowlist:
     )
     def test_refuses_an_entry_that_is_not_an_ipv4_cidr(self, backend, fake, entry):
         """
-        Modal sends these strings on unvalidated and matches them against the address.
+        Refused here, with every bad entry named, rather than by Modal at create.
 
-        A hostname or URL would match nothing while reading as a restriction, and a range
-        with host bits set names a different network from the one written.
+        A range with host bits set names a different network from the one written.
         """
         with pytest.raises(SandboxTerminalError, match="IPv4 address ranges"):
             backend.create(spec=SandboxSpec(allow_egress_to_cidrs=[entry]))
@@ -538,8 +557,8 @@ class TestAddressAllowlist:
     ):
         """
         Modal admits traffic matching either list, and the hostname list admits TLS on 443
-        to every address whose handshake names a listed host. Measured: 8.8.8.8:443 timed
-        out under 1.1.1.1/32 alone and connected once pypi.org was added beside it.
+        to every address whose handshake names a listed host. Measured: 8.8.8.8:443 was
+        refused under 1.1.1.1/32 alone and connected once pypi.org was added beside it.
         """
         caplog.set_level(logging.WARNING, logger="airflow.providers.common.ai.sandbox.modal")
         backend = backend_class(egress_enforcement="sni")
@@ -566,7 +585,7 @@ class TestAddressAllowlist:
     def test_surrounding_whitespace_is_tolerated(self, backend, fake):
         _, sandbox = _created(backend, fake, SandboxSpec(allow_egress_to_cidrs=[" 10.20.0.0/16 "]))
 
-        assert sandbox.create_kwargs["outbound_cidr_allowlist"] == ["10.20.0.0/16"]
+        assert _get_allowed_routes(sandbox) == [("ip", ("10.20.0.0/16",))]
 
     def test_an_empty_list_means_no_egress(self, backend, fake):
         _, sandbox = _created(backend, fake, SandboxSpec(allow_egress_to_cidrs=[]))
