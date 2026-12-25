@@ -59,6 +59,14 @@ Changelog
   (:ref:`sandbox-backend-modal`).
 
 .. warning::
+  ``ModalSandboxBackend`` **runs commands in bash when the image has it**
+
+  Commands used to run in ``sh``, which is dash on Debian-based images, so the bash syntax
+  models often write failed. They now run in bash, and in ``sh`` only when the image has no
+  bash. A command that relied on dash can behave differently: ``echo 'a\nb'``, for example,
+  prints a line break in dash and a literal ``\n`` in bash. Use ``sh -c`` for such a command.
+
+.. warning::
   ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
 
   A ``parser`` or file type with no parser ("No parser found for backend", "No parser

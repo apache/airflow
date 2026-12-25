@@ -273,6 +273,15 @@ class TestGetTools:
         with pytest.raises(ValueError, match="max_retries"):
             SandboxToolset(_RecordingBackend(), max_retries=-1)
 
+    @pytest.mark.asyncio
+    async def test_run_command_tells_the_model_the_shell_may_not_be_bash(self):
+        """Some backends run ``sh``, which is dash on Debian images and rejects ``<(...)`` and ``<<<``."""
+        tools = await SandboxToolset(_RecordingBackend()).get_tools(_ctx())
+
+        description = tools["run_command"].tool_def.description
+        assert "not bash" in description
+        assert "bash -c" in description
+
 
 class TestNetworkNote:
     """

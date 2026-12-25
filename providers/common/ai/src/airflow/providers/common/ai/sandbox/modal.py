@@ -92,6 +92,11 @@ _FILE_OP_TIMEOUT = 120.0
 # raising: modal/container_process.py's poll/wait catch ExecTimeoutError and set it.
 # No exit status a guest command can return collides with it.
 _DEADLINE_RETURNCODE = -1
+
+# Models write bash, and ``sh`` is dash on Debian images, which rejects ``<(...)`` and
+# ``<<<`` and passes brace expansion through as a literal. So a command runs in bash when
+# the image has it. ``exec`` replaces the launcher, so no extra process is left running.
+_RUN_IN_BASH_OR_SH = 'if command -v bash >/dev/null 2>&1; then exec bash -c "$1"; fi; exec sh -c "$1"'
 # Modal maps a signal death to 128 + signal, and a sandbox dying under a command surfaces
 # as one of these too, which is why they are worth a liveness question.
 _SIGNAL_EXIT_BASE = 128
@@ -621,7 +626,9 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         handle = self._handle(sandbox)
         started = time.monotonic()
         try:
-            process = handle.exec("sh", "-c", command, timeout=seconds, text=False)
+            process = handle.exec(
+                "sh", "-c", _RUN_IN_BASH_OR_SH, "airflow-sandbox", command, timeout=seconds, text=False
+            )
         except modal.exception.Error as e:
             raise self._as_sandbox_error(e, sandbox=sandbox) from e
 
