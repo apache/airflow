@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import boto3
 import pytest
@@ -80,6 +81,6 @@ class TestBaseWaiter:
         monkeypatch.setattr(AwsBaseHook, "conn", fake_client)
 
         hook = AwsBaseHook(**kw)
-        with mock.patch("botocore.client.BaseClient.get_waiter") as m:
+        with mock.patch("botocore.client.BaseClient.get_waiter", autospec=True) as m:
             hook.get_waiter(waiter_name="FooBar")
-            m.assert_called_once_with("FooBar")
+            m.assert_called_once_with(ANY, "FooBar")

@@ -190,7 +190,7 @@ both under the document's ID, adds the chunks again and deletes the rest. The ta
 documents.
 
 Replacing needs a store that can list and delete chunks by ID (``get_nodes`` and
-``delete_nodes``), as ``PGVectorStore`` can. A ``document_id`` can't contain a quote, a
+``delete_nodes``), as ``PGVectorStore`` can. A ``document_id`` can't contain a single quote, a
 backslash, or a colon that starts a word (as in ``doc :1``; ``s3://`` and ``urn:sec:1`` are
 fine), since some stores write it into their query text as it is when they list its chunks.
 A store that can't replace chunks, or such an ID, fails the task without retrying, before

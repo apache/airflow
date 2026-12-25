@@ -27,9 +27,9 @@ BASE_PATH = "airflow.providers.amazon.aws.transfers.exasol_to_s3.{}"
 
 
 class TestExasolToS3Operator:
-    @mock.patch(BASE_PATH.format("NamedTemporaryFile"))
-    @mock.patch(BASE_PATH.format("ExasolHook"))
-    @mock.patch(BASE_PATH.format("S3Hook"))
+    @mock.patch(BASE_PATH.format("NamedTemporaryFile"), autospec=True)
+    @mock.patch(BASE_PATH.format("ExasolHook"), autospec=True)
+    @mock.patch(BASE_PATH.format("S3Hook"), autospec=True)
     def test_execute(self, mock_s3_hook, mock_exasol_hook, mock_local_tmp_file):
         mock_fh = mock_local_tmp_file.return_value.__enter__.return_value
 
@@ -61,7 +61,8 @@ class TestExasolToS3Operator:
 
         mock_fh.flush.assert_called_once_with()
 
-        mock_s3_hook.return_value.load_file(
+        mock_s3_hook.return_value.load_file.assert_called_once_with(
+            filename=mock_fh.name,
             key="key",
             bucket_name="bucket_name",
             replace=False,

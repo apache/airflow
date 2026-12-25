@@ -30,7 +30,10 @@ multi_team_enabled = conf_vars({("core", "multi_team"): "True"})
 
 
 class TestSecretsManagerBackend:
-    @mock.patch("airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend.get_conn_value")
+    @mock.patch(
+        "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend.get_conn_value",
+        autospec=True,
+    )
     def test_aws_secrets_manager_get_connection(self, mock_get_value):
         mock_get_value.return_value = "scheme://user:pass@host:100"
         conn = SecretsManagerBackend().get_connection("fake_conn")
@@ -259,7 +262,10 @@ class TestSecretsManagerBackend:
 
         assert secrets_manager_backend.get_config("test") is None
 
-    @mock.patch("airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend._get_secret")
+    @mock.patch(
+        "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend._get_secret",
+        autospec=True,
+    )
     def test_connection_prefix_none_value(self, mock_get_secret):
         """
         Test that if Connection ID is not present in AWS Secrets Manager,
@@ -273,7 +279,10 @@ class TestSecretsManagerBackend:
         assert secrets_manager_backend.get_conn_value("test_mysql") is None
         mock_get_secret.assert_not_called()
 
-    @mock.patch("airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend._get_secret")
+    @mock.patch(
+        "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend._get_secret",
+        autospec=True,
+    )
     def test_variable_prefix_none_value(self, mock_get_secret):
         """
         Test that if Variable key is not present in AWS Secrets Manager,
@@ -287,7 +296,10 @@ class TestSecretsManagerBackend:
         assert secrets_manager_backend.get_variable("hello") is None
         mock_get_secret.assert_not_called()
 
-    @mock.patch("airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend._get_secret")
+    @mock.patch(
+        "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend._get_secret",
+        autospec=True,
+    )
     def test_config_prefix_none_value(self, mock_get_secret):
         """
         Test that if Config key is not present in AWS Secrets Manager,
@@ -380,7 +392,7 @@ class TestSecretsManagerBackend:
         secrets_manager_backend.get_config(config_key)
         assert mock_client().get_secret_value.call_count == num_client_calls
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.SessionFactory")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.SessionFactory", autospec=True)
     def test_passing_client_kwargs(self, mock_session_factory):
         secrets_manager_backend = SecretsManagerBackend(
             use_ssl=False, role_arn="arn:aws:iam::222222222222:role/awesome-role", region_name="eu-central-1"

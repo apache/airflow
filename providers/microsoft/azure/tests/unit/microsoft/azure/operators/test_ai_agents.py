@@ -341,7 +341,7 @@ class TestDeleteAzureAIAgentOperator:
             poll_interval=0,
         )
 
-        with mock.patch.object(operator.log, "info") as mock_log_info:
+        with mock.patch.object(operator.log, "info", autospec=True) as mock_log_info:
             result = operator.execute(context={})
 
         assert result == {"object": "agent.deleted", "name": AGENT_NAME, "deleted": True}
@@ -376,7 +376,7 @@ class TestDeleteAzureAIAgentOperator:
             poll_interval=0,
         )
 
-        with mock.patch.object(operator.log, "info") as mock_log_info:
+        with mock.patch.object(operator.log, "info", autospec=True) as mock_log_info:
             result = operator.execute(context={})
 
         assert result == {"object": "agent.version.deleted", "deleted": True}

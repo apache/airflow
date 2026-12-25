@@ -34,13 +34,13 @@ class TestCustomECSServiceWaiters:
     @pytest.fixture
     def mock_describe_clusters(self):
         """Mock ``ECS.Client.describe_clusters`` method."""
-        with mock.patch.object(self.client, "describe_clusters") as m:
+        with mock.patch.object(self.client, "describe_clusters", autospec=True) as m:
             yield m
 
     @pytest.fixture
     def mock_describe_task_definition(self):
         """Mock ``ECS.Client.describe_task_definition`` method."""
-        with mock.patch.object(self.client, "describe_task_definition") as m:
+        with mock.patch.object(self.client, "describe_task_definition", autospec=True) as m:
             yield m
 
     def test_service_waiters(self):

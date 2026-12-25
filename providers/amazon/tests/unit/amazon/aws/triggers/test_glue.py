@@ -41,11 +41,11 @@ BASE_TRIGGER_CLASSPATH = "airflow.providers.amazon.aws.triggers.glue."
 
 class TestGlueJobTrigger:
     @pytest.mark.asyncio
-    @mock.patch.object(GlueJobHook, "get_waiter")
-    @mock.patch.object(GlueJobHook, "get_async_conn")
+    @mock.patch.object(GlueJobHook, "get_waiter", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_wait_job(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
+        mock_get_waiter.return_value.wait = AsyncMock()
         trigger = GlueJobCompleteTrigger(
             job_name="job_name",
             run_id="JobRunId",
@@ -58,18 +58,18 @@ class TestGlueJobTrigger:
         event = await generator.asend(None)
 
         assert_expected_waiter_type(mock_get_waiter, "job_complete")
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
         assert event.payload["status"] == "success"
         assert event.payload["run_id"] == "JobRunId"
 
     @pytest.mark.asyncio
-    @mock.patch.object(GlueJobHook, "get_waiter")
-    @mock.patch.object(GlueJobHook, "get_async_conn")
+    @mock.patch.object(GlueJobHook, "get_waiter", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_wait_job_failed(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
         from botocore.exceptions import WaiterError
 
-        mock_get_waiter().wait = AsyncMock(
+        mock_get_waiter.return_value.wait = AsyncMock(
             side_effect=WaiterError(
                 name="job_complete",
                 reason="Waiter encountered a terminal failure state",
@@ -127,8 +127,8 @@ class TestGlueJobTrigger:
         assert kwargs["verbose"] is True
 
     @pytest.mark.asyncio
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
-    @mock.patch.object(GlueJobHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_verbose_run_success(self, mock_glue_conn, mock_logs_conn):
         """When verbose=True, the trigger polls job state and fetches CloudWatch logs."""
         glue_client = AsyncMock()
@@ -172,9 +172,9 @@ class TestGlueJobTrigger:
         assert logs_client.get_log_events.call_count >= 2
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("job_run_state", ["FAILED", "TIMEOUT", "STOPPED", "ERROR"])
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
-    @mock.patch.object(GlueJobHook, "get_async_conn")
+    @pytest.mark.parametrize("job_run_state", ["FAILED", "TIMEOUT", "STOPPED", "ERROR", "EXPIRED"])
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_verbose_run_failure_states(self, mock_glue_conn, mock_logs_conn, job_run_state):
         """When verbose=True and the run ends in a failure state, the trigger yields an error event."""
         glue_client = AsyncMock()
@@ -204,8 +204,8 @@ class TestGlueJobTrigger:
         assert event.payload["run_id"] == "jr_123"
 
     @pytest.mark.asyncio
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
-    @mock.patch.object(GlueJobHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_verbose_run_max_attempts(self, mock_glue_conn, mock_logs_conn):
         """When verbose=True and the job stays RUNNING past max attempts, yields an error event."""
         glue_client = AsyncMock()
@@ -235,8 +235,8 @@ class TestGlueJobTrigger:
         assert event.payload["run_id"] == "jr_123"
 
     @pytest.mark.asyncio
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
-    @mock.patch.object(GlueJobHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_verbose_run_cloudwatch_client_error(self, mock_glue_conn, mock_logs_conn):
         """When verbose=True and CloudWatch returns an unexpected ClientError, yields error event."""
         glue_client = AsyncMock()
@@ -292,7 +292,7 @@ class TestGlueJobTrigger:
             waiter_delay=0,
             waiter_max_attempts=5,
         )
-        with mock.patch.object(trigger.log, "warning") as mock_log_warning:
+        with mock.patch.object(trigger.log, "warning", autospec=True) as mock_log_warning:
             result = await trigger._forward_logs(logs_client, "/aws-glue/python-jobs/output", "jr_123", None)
         assert result is None
         # Verify the URL uses the resolved region from the client, not self.region_name (which is None)
@@ -328,7 +328,7 @@ class TestGlueJobTrigger:
             waiter_delay=0,
             waiter_max_attempts=5,
         )
-        with mock.patch.object(trigger.log, "info") as mock_log_info:
+        with mock.patch.object(trigger.log, "info", autospec=True) as mock_log_info:
             result = await trigger._forward_logs(logs_client, "/aws-glue/python-jobs/output", "jr_123", None)
         assert result == "token_3"
         assert logs_client.get_log_events.call_count == 3
@@ -352,7 +352,7 @@ class TestGlueJobTrigger:
             waiter_delay=0,
             waiter_max_attempts=5,
         )
-        with mock.patch.object(trigger.log, "info") as mock_log_info:
+        with mock.patch.object(trigger.log, "info", autospec=True) as mock_log_info:
             result = await trigger._forward_logs(logs_client, "/aws-glue/python-jobs/output", "jr_123", None)
         assert result == "token_1"
         log_output = mock_log_info.call_args[0][0]
@@ -377,7 +377,7 @@ class TestGlueJobTrigger:
             ),
         ],
     )
-    @mock.patch.object(GlueJobHook, "get_async_conn")
+    @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_on_kill_stops_job_run_when_enabled(self, mock_glue_conn, response, expect_error_log):
         glue_client = AsyncMock()
         glue_client.batch_stop_job_run = AsyncMock(return_value=response)
@@ -385,14 +385,14 @@ class TestGlueJobTrigger:
         mock_glue_conn.return_value.__aexit__ = AsyncMock(return_value=False)
         trigger = GlueJobCompleteTrigger(job_name="job_name", run_id="JobRunId", stop_job_run_on_kill=True)
 
-        with mock.patch.object(trigger.log, "error") as mock_log_error:
+        with mock.patch.object(trigger.log, "error", autospec=True) as mock_log_error:
             await trigger.on_kill()
 
         glue_client.batch_stop_job_run.assert_awaited_once_with(JobName="job_name", JobRunIds=["JobRunId"])
         assert mock_log_error.called is expect_error_log
 
     @pytest.mark.asyncio
-    @mock.patch.object(GlueJobHook, "get_async_conn")
+    @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_on_kill_does_not_stop_when_disabled(self, mock_glue_conn):
         trigger = GlueJobCompleteTrigger(job_name="job_name", run_id="JobRunId", stop_job_run_on_kill=False)
         await trigger.on_kill()
@@ -401,7 +401,7 @@ class TestGlueJobTrigger:
 
 class TestGlueCatalogPartitionSensorTrigger:
     @pytest.mark.asyncio
-    @mock.patch.object(GlueCatalogHook, "async_get_partitions")
+    @mock.patch.object(GlueCatalogHook, "async_get_partitions", autospec=True)
     async def test_poke(self, mock_async_get_partitions):
         a_mock = mock.AsyncMock()
         a_mock.return_value = True
@@ -451,11 +451,11 @@ class TestGlueDataQualityEvaluationRunCompletedTrigger:
         assert kwargs.get("evaluation_run_id") == self.RUN_ID
 
     @pytest.mark.asyncio
-    @mock.patch.object(GlueDataQualityHook, "get_waiter")
-    @mock.patch.object(GlueDataQualityHook, "get_async_conn")
+    @mock.patch.object(GlueDataQualityHook, "get_waiter", autospec=True)
+    @mock.patch.object(GlueDataQualityHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
+        mock_get_waiter.return_value.wait = AsyncMock()
         trigger = GlueDataQualityRuleSetEvaluationRunCompleteTrigger(evaluation_run_id=self.RUN_ID)
 
         generator = trigger.run()
@@ -463,7 +463,7 @@ class TestGlueDataQualityEvaluationRunCompletedTrigger:
 
         assert response == TriggerEvent({"status": "success", "evaluation_run_id": self.RUN_ID})
         assert_expected_waiter_type(mock_get_waiter, self.EXPECTED_WAITER_NAME)
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
 
 class TestGlueDataQualityRuleRecommendationRunCompleteTrigger:
@@ -478,11 +478,11 @@ class TestGlueDataQualityRuleRecommendationRunCompleteTrigger:
         assert kwargs.get("recommendation_run_id") == self.RUN_ID
 
     @pytest.mark.asyncio
-    @mock.patch.object(GlueDataQualityHook, "get_waiter")
-    @mock.patch.object(GlueDataQualityHook, "get_async_conn")
+    @mock.patch.object(GlueDataQualityHook, "get_waiter", autospec=True)
+    @mock.patch.object(GlueDataQualityHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
+        mock_get_waiter.return_value.wait = AsyncMock()
         trigger = GlueDataQualityRuleRecommendationRunCompleteTrigger(recommendation_run_id=self.RUN_ID)
 
         generator = trigger.run()
@@ -490,4 +490,4 @@ class TestGlueDataQualityRuleRecommendationRunCompleteTrigger:
 
         assert response == TriggerEvent({"status": "success", "recommendation_run_id": self.RUN_ID})
         assert_expected_waiter_type(mock_get_waiter, self.EXPECTED_WAITER_NAME)
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()

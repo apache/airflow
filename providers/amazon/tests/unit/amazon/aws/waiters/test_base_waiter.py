@@ -63,7 +63,7 @@ class TestBaseBotoWaiter:
         assert isinstance(waiter.model, WaiterModel)
         assert waiter.deferrable is True
 
-    @mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.create_waiter_with_client")
+    @mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.create_waiter_with_client", autospec=True)
     def test_waiter_sync(self, mock_create_waiter, mock_client):
         waiter_instance = mock.MagicMock(spec=Waiter)
         mock_create_waiter.return_value = waiter_instance
@@ -95,7 +95,9 @@ class TestBaseBotoWaiter:
         boto_waiter = BaseBotoWaiter(
             client=mock_client, model_config=SAMPLE_WAITER_MODEL_CONFIG, deferrable=True
         )
-        with mock.patch("aiobotocore.waiter.create_waiter_with_client") as mock_async_create_waiter:
+        with mock.patch(
+            "aiobotocore.waiter.create_waiter_with_client", autospec=True
+        ) as mock_async_create_waiter:
             result = boto_waiter.waiter("sample_waiter")
 
         mock_async_create_waiter.assert_called_once_with(
