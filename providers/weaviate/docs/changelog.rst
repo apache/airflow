@@ -20,6 +20,14 @@
 Changelog
 ---------
 
+.. warning::
+  ``WeaviateIngestOperator`` **and** ``WeaviateDocumentIngestOperator`` **now fail if Weaviate rejects objects**
+
+  ``WeaviateHook.batch_data`` raises a ``RuntimeError`` if Weaviate rejects any object, for example because of a
+  wrong vector size or an invalid date. Before, the task succeeded and the rejected objects were missing. The
+  accepted objects stay stored. If a ``WeaviateIngestOperator`` task is retried, rows without a UUID are stored
+  again, so set a fixed UUID for each row in ``uuid_column``.
+
 3.5.1
 .....
 
