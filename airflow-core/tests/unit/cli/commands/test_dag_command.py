@@ -676,6 +676,14 @@ class TestCliDags:
         printed_failed = mock_console.return_value.print_as.call_args.kwargs["data"]
         assert [dr.run_id for dr in printed_failed] == ["cli_all_dags_1"]
 
+    def test_dag_parser_list_runs_rejects_positional_dag_id(self):
+        """`dag.cli()` parser must strip the optional positional dag_id just like required dag_id."""
+        dag_parser = cli_parser.get_parser(dag_parser=True)
+        args = dag_parser.parse_args(["dags", "list-runs"])
+        assert not hasattr(args, "dag_id")
+        with pytest.raises(SystemExit):
+            dag_parser.parse_args(["dags", "list-runs", "some_other_dag"])
+
     def test_cli_list_jobs_with_args(self):
         args = self.parser.parse_args(
             [
