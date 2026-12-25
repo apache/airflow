@@ -155,6 +155,9 @@ reason, in these cases:
   empty sandbox, so replaying the first attempt's commands would leave out the files they
   wrote. A capability that works in a fixed directory, such as ``LocalWorkspace``, keeps
   durable execution on. One built per run by a function cannot be seen here either.
+  When the last response in ``message_history`` names an existing sandbox, the run continues
+  in it, so durable execution stays on. With ``message_history`` set, ``durable=True`` refuses such a
+  capability when the task runs rather than when the Dag loads.
 - A toolset durable replay has no name for (:ref:`durable-toolset-ids`): a pydantic-ai
   ``MCPToolset`` without an ``id``, a ``functools.partial`` or other callable without a
   ``__qualname__`` that builds a toolset per run, or two toolsets that share an id.
@@ -191,7 +194,8 @@ reason, in these cases:
   be refused the same way after the reviewer has answered. Pass ``durable=False`` to such a task.
 - A context with no task state store, such as one a unit test builds by hand.
 
-``durable=True`` refuses the first three with a ``ValueError`` when the Dag loads.
+``durable=True`` refuses the first four with a ``ValueError`` when the Dag loads, except that a
+capability that creates a sandbox is checked when the task runs if ``message_history`` is set.
 
 The default decides this at the start of every attempt, for every case above except an agent
 pydantic-ai refuses once its run has started (that case has its own rule) and a missing task

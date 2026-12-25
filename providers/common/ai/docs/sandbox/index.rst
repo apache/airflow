@@ -296,7 +296,11 @@ Without ``SandboxToolset``, you give up what it adds for Airflow:
 
 ``AgentOperator`` treats the two alike for durable execution: ``durable=True`` is refused with
 a capability that creates a sandbox for each run, and the default leaves durable execution off
-(:ref:`durable-not-journaled`). ``enable_hitl_review=True`` is allowed, because the saved
+(:ref:`durable-not-journaled`). A capability is not refused when the last response in
+``message_history`` names an existing sandbox, which the run continues in; a ``SandboxToolset``
+is refused whatever the history holds. With ``message_history`` set, ``durable=True`` refuses
+such a capability when the task runs rather than when the Dag loads.
+``enable_hitl_review=True`` is allowed, because the saved
 conversation names the sandbox and a regeneration continues in it. The sandbox has to outlast
 the review and be reachable from the worker that resumes the task, which can be another host
 than the one a ``DockerContainer`` runs on. If it is not, the task fails with
