@@ -32,9 +32,17 @@ import { dagParams, useDagParamsMock } from "./TriggerDAGForm.test.setup";
 import type { DagRunTriggerParams } from "./types";
 
 const openForm = (dagId: string) =>
-  render(<TriggerDAGForm dagId={dagId} hasSchedule={false} isPartitioned={false} isPaused={false} open />, {
-    wrapper: Wrapper,
-  });
+  render(
+    <TriggerDAGForm
+      dagId={dagId}
+      hasSchedule={false}
+      isPartitioned={false}
+      isPartitionedAtRuntime={false}
+      isPaused={false}
+      open
+    />,
+    { wrapper: Wrapper },
+  );
 
 describe("Trigger Dag parameters", () => {
   beforeEach(() => {
@@ -58,6 +66,7 @@ describe("Trigger Dag parameters", () => {
         error={undefined}
         hasSchedule={false}
         isPartitioned={false}
+        isPartitionedAtRuntime={false}
         isPaused={false}
         isPending={false}
         onSubmitTrigger={vi.fn()}
@@ -96,6 +105,7 @@ describe("Trigger Dag parameters", () => {
         error={undefined}
         hasSchedule={false}
         isPartitioned={false}
+        isPartitionedAtRuntime={false}
         isPaused={false}
         isPending={false}
         onSubmitTrigger={onSubmitTrigger}
@@ -158,6 +168,7 @@ describe("Trigger Dag parameters", () => {
         dagId="styles"
         hasSchedule={false}
         isPartitioned={false}
+        isPartitionedAtRuntime={false}
         isPaused={false}
         onSubmitTrigger={onSubmitTrigger}
         open
@@ -287,6 +298,7 @@ describe("Trigger Dag parameters", () => {
         dagId="recent_dag"
         hasSchedule={false}
         isPartitioned={false}
+        isPartitionedAtRuntime={false}
         isPaused={false}
         onSubmitTrigger={onSubmitTrigger}
         open
