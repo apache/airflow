@@ -110,6 +110,10 @@ catches them, as they do when the model calls the tool directly:
 - Any exception ``HttpToolset`` raises because it could not get or read a response, such as a
   connection error, a timeout, or a connection that does not exist. A response with an error
   status goes back to the model.
+- Any exception the agent call of a ``ManagedAgentToolset``, or of another
+  ``BaseManagedAgentToolset`` subclass, raises, including ``ManagedAgentInvocationError`` and a
+  connection error. Exceptions that tell pydantic-ai what to do are not among them, so a rejected
+  request that ``ManagedAgentToolset`` turns into ``ModelRetry`` goes back to the model.
 - ``AirflowFailException``, from any tool. The task fails without retrying.
 - An exception of your own that subclasses
   ``airflow.providers.common.ai.exceptions.AttemptFailingError``.

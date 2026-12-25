@@ -132,6 +132,12 @@ vendor adoption goes wrong:
       - Transient: 429, 5xx, connection reset, read timeout.
       - Airflow's task-level retry. A rephrase does nothing for a 503.
 
+The last two also fail the task when the tool is called from ``run_code`` in
+:doc:`code mode <../code_mode>`, even if the code catches them. A rejected request
+called from ``run_code`` raises an error in the model's code instead. The toolset's
+``max_retries`` does not count it, as is the case with pydantic-ai 2.78.0 and
+pydantic-ai-harness 0.78.0, so ``0`` does not make it fatal there.
+
 A vendor hook raises :class:`~airflow.providers.common.ai.exceptions.ManagedAgentRejected`
 rather than ``ModelRetry`` so that the contract module imports nothing from
 pydantic-ai; the toolset is the one place a rejection becomes something the

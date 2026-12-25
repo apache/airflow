@@ -199,6 +199,10 @@ Changelog
   * A ``HookToolset`` hook raises any exception other than a pydantic-ai control-flow
     exception. The model used to get these errors back and could work around them in
     code mode; they now fail the attempt, as they already did for a direct tool call.
+  * The agent call of a ``ManagedAgentToolset``, or of another ``BaseManagedAgentToolset``
+    subclass, raises any exception, including ``ManagedAgentInvocationError`` and a connection
+    error, other than a pydantic-ai control-flow exception. A rejected request that
+    ``ManagedAgentToolset`` turns into ``ModelRetry`` still goes back to the model.
   * Any tool raises ``AirflowFailException`` or a subclass. The task then fails without
     retrying, as it already did for a direct tool call, even if another tool failed first.
 

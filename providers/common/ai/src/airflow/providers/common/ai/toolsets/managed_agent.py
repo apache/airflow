@@ -21,7 +21,13 @@ import logging
 from abc import abstractmethod
 from typing import TYPE_CHECKING, Any
 
-from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.exceptions import (
+    ApprovalRequired,
+    CallDeferred,
+    ModelRetry,
+    SkipToolExecution,
+    ToolFailed,
+)
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import ToolsetTool
 
@@ -31,6 +37,7 @@ from airflow.providers.common.ai.managed_agents.base import (
     ManagedAgentRef,
     ManagedAgentRequest,
 )
+from airflow.providers.common.ai.utils.attempt_failure import mark_attempt_failing
 from airflow.providers.common.ai.utils.tool_definition import (
     build_args_validator,
     return_schema_kwargs,
@@ -222,7 +229,13 @@ class BaseManagedAgentToolset(AirflowToolset):
         ctx: RunContext[Any],
         tool: ToolsetTool[Any],
     ) -> Any:
-        result = await self.invoke(tool_args["prompt"])
+        try:
+            result = await self.invoke(tool_args["prompt"])
+        except (ModelRetry, ToolFailed, CallDeferred, ApprovalRequired, SkipToolExecution):
+            raise
+        except Exception as e:
+            # A direct call fails the attempt for these; this makes one from run_code do the same.
+            raise mark_attempt_failing(e)
         # Identity is resolved after the call, never before it: a toolset whose identity comes
         # from a misconfigured connection must not fail a call that would have succeeded, and
         # a failover group's identity joins every member's, standbys included.
