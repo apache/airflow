@@ -3192,6 +3192,16 @@ class TestPostAssetEventsForConsumer(TestAssets):
             == 0
         )
 
+    def _assert_logged_only_for_target(self, session, event_id):
+        # Checked before the next scheduler tick, which would discard a wrongly queued sibling partition.
+        assert set(
+            session.scalars(
+                select(PartitionedAssetKeyLog.target_dag_id).where(
+                    PartitionedAssetKeyLog.asset_event_id == event_id
+                )
+            )
+        ) == {self.TARGET}
+
     def test_targeted_event_repairs_new_dependency_without_retriggering_sibling(
         self, test_client, session, dag_maker
     ):
@@ -3209,6 +3219,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
         replacement_b_id = self._publish(test_client, session, asset_b, consumer_dag_id=self.TARGET)
 
         assert replacement_b_id != original_b_id
+        self._assert_logged_only_for_target(session, replacement_b_id)
         assert self._run_scheduler_tick(session) == {self.TARGET}
         [target_run] = self._get_dag_runs(session, self.TARGET)
         assert {event.id for event in target_run.consumed_asset_events} == {a_id, replacement_b_id}
@@ -3284,6 +3295,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
         replacement_a_id = self._publish(test_client, session, asset_a, consumer_dag_id=self.TARGET)
         replacement_b_id = self._publish(test_client, session, asset_b, consumer_dag_id=self.TARGET)
         assert {replacement_a_id, replacement_b_id}.isdisjoint(original_fields)
+        self._assert_logged_only_for_target(session, replacement_b_id)
         assert self._run_scheduler_tick(session) == {self.TARGET}
         [target_run] = self._get_dag_runs(session, self.TARGET)
         assert {event.id for event in target_run.consumed_asset_events} == {
@@ -3486,6 +3498,62 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @pytest.mark.parametrize(
+        ("consumer_teams", "expected_status", "expected_detail", "expected_queued"),
+        [
+            pytest.param(["team_b"], 200, None, {TARGET}, id="consumer_team_allowed"),
+            # The same message as for a Dag that does not consume the asset, so team limits stay private.
+            pytest.param(
+                [],
+                400,
+                "Dag `scoped-event-consumer` is not an eligible consumer of this asset event",
+                set(),
+                id="consumer_team_excluded",
+            ),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_teams",
+        autospec=True,
+        return_value={"team_a"},
+    )
+    def test_consumer_scope_applies_team_filters(
+        self,
+        mock_get_authorized_teams,
+        test_client,
+        session,
+        consumer_teams,
+        expected_status,
+        expected_detail,
+        expected_queued,
+    ):
+        bundle = DagBundleModel(name="team-bundle-assets")
+        bundle.teams.append(Team(name="team_b"))
+        session.add(bundle)
+        session.flush()
+        (asset,) = self.create_assets(num=1, session=session)
+        for dag_id in (self.TARGET, self.SIBLING):
+            session.add(DagModel(dag_id=dag_id, bundle_name=bundle.name, is_paused=False, is_stale=False))
+            asset.scheduled_dags.append(
+                DagScheduleAssetReference(dag_id=dag_id, allow_producer_teams=["team_a"])
+            )
+        session.commit()
+
+        response = test_client.post(
+            "/assets/events",
+            json={
+                "asset_id": asset.id,
+                "consumer_dag_id": self.TARGET,
+                "access_control": {"consumer_teams": consumer_teams},
+            },
+        )
+
+        assert response.status_code == expected_status, response.text
+        assert response.json().get("detail") == expected_detail
+        assert set(session.scalars(select(AssetDagRunQueue.target_dag_id))) == expected_queued
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == len(expected_queued)
 
     @mock.patch.object(DagModel, "get_team_name", autospec=True, return_value="consumer-team")
     @mock.patch(
