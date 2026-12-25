@@ -109,7 +109,8 @@ TaskHandler gets its params the same way.
 | `inlets`, `outlets`, `inlet_events`, `outlet_events`, `triggering_asset_events` | ADR-0019 (assets) |
 | `exception`, `reason`, `callback`, `deadline` | ADR-0020 (callbacks) |
 | `task_reschedule_count` | ADR-0028 (sensors) |
-| `task_state_store`, `asset_state_store` | Not supported yet, left to a later ADR |
+| `task_state_store` | Existing client methods, which resumable jobs use ([ADR-0030](0030-resumable-jobs-across-lang-sdks.md)) |
+| `asset_state_store` | Not supported yet, left to a later ADR |
 | `ds`, `ds_nodash`, `ts`, `ts_nodash`, `ts_nodash_with_tz`, `task_instance_key_str`, `macros` | Not supported. They are Jinja helpers; format `logicalDate` with the language's own tools |
 | `dag`, `task`, `templates_dict`, `map_index_template`, `test_mode` | Not supported. They are Python objects or belong to Python operators |
 
