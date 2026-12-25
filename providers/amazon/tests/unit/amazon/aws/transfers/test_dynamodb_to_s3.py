@@ -46,6 +46,20 @@ class TestJSONEncoder:
         decoded = json.loads(encoded, parse_float=Decimal)
         assert org == pytest.approx(decoded)
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param("9007199254740993", "9007199254740993", id="above-2**53"),
+            pytest.param("-1234567890123456789", "-1234567890123456789", id="negative"),
+            pytest.param("9" * 38, "9" * 38, id="dynamodb-max-digits"),
+            pytest.param("1E+2", "100", id="positive-exponent"),
+            pytest.param("0", "0", id="zero"),
+            pytest.param("1.5", "1.5", id="fraction"),
+        ],
+    )
+    def test_jsonencoder_keeps_integers_exact(self, value, expected):
+        assert json.dumps(Decimal(value), cls=JSONEncoder) == expected
+
 
 class TestDynamodbToS3:
     def setup_method(self):
