@@ -303,8 +303,11 @@ Transient polling failures are retried; three consecutive failures fail the task
 
 The operator returns the session ID. When XCom pushing is enabled, it also writes
 ``session_id``, ``turn_id`` and the turn's available token ``usage``. With ``outcome``,
-``turn_id`` is the latest root turn (subagent turns are ignored) and ``usage`` is that of
-the whole session. Usage includes the Airflow ``try_number``; it represents the current attempt, not cumulative spend
+it also writes ``outcome_id`` when the new session reports one. ``turn_id`` is the turn
+that passed the evaluation. When a turn, the session or the evaluation fails, or the agent
+requests a function tool, it is the latest root turn, if there is one (subagent turns are
+ignored). A timeout or repeated polling errors write no ``turn_id`` or ``usage``.
+``usage`` is that of the whole session. Usage includes the Airflow ``try_number``; it represents the current attempt, not cumulative spend
 across retries. Full message histories and artifacts are not stored in XCom.
 Retrieve them with ``OpenAIHook().get_conn().beta.agents.sessions.items`` and
 ``.artifacts`` using the returned session ID.

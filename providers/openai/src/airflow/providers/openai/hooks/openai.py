@@ -138,6 +138,7 @@ def _evaluate_agent_outcome(
     :param evaluations: Evaluations of the outcome, newest first.
     :param max_iterations: The ``max_iterations`` the outcome was configured with.
     :return: A ``success`` or ``error`` result, or ``None`` while the verdict is still open.
+        A ``success`` result carries the ``turn_id`` of the turn that passed.
     """
     if not evaluations:
         return None
@@ -152,7 +153,7 @@ def _evaluate_agent_outcome(
     if latest.status != "completed":
         return None
     if latest.verdict == "pass":
-        return {"status": "success"}
+        return {"status": "success", "turn_id": latest.turn_id}
     if latest.verdict == "needs_revision" and len(evaluations) >= max_iterations:
         message = (
             f"Agent outcome {latest.outcome_id} still needs revision after {len(evaluations)} evaluation(s)"

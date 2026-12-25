@@ -99,9 +99,10 @@ class OpenAIAgentSessionTrigger(BaseTrigger):
                     yield TriggerEvent(result)
                     return
             await asyncio.sleep(min(self.poll_interval, max(0, self.end_time - time.time())))
-        yield TriggerEvent(
-            {"status": "timeout", "session_id": self.session_id, "message": "Agent session timed out"}
-        )
+        message = "Agent session timed out"
+        if self.outcome_id:
+            message += f" (outcome {self.outcome_id})"
+        yield TriggerEvent({"status": "timeout", "session_id": self.session_id, "message": message})
 
     async def on_kill(self) -> None:
         """Cancel a killed deferred task's turn on Airflow versions supporting trigger cleanup."""

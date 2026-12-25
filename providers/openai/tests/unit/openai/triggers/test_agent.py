@@ -45,6 +45,29 @@ async def test_trigger_timeout_survives_serialization():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome_kwargs", "expected_message"),
+    [
+        pytest.param({}, "Agent session timed out", id="no-outcome"),
+        pytest.param(
+            {"outcome_id": "outc", "outcome_max_iterations": 3},
+            "Agent session timed out (outcome outc)",
+            id="outcome",
+        ),
+        pytest.param(
+            {"outcome_id": None, "outcome_max_iterations": 3},
+            "Agent session timed out",
+            id="unknown-outcome-id",
+        ),
+    ],
+)
+async def test_trigger_timeout_message(outcome_kwargs, expected_message):
+    trigger = OpenAIAgentSessionTrigger("openai_default", "session", 1, time.time() - 1, **outcome_kwargs)
+    events = [result.payload async for result in trigger.run()]
+    assert events == [{"status": "timeout", "session_id": "session", "message": expected_message}]
+
+
+@pytest.mark.asyncio
 async def test_trigger_gives_up_after_consecutive_poll_errors():
     trigger = OpenAIAgentSessionTrigger("openai_default", "session", 0, time.time() + 60)
     with patch.object(
