@@ -17,16 +17,17 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { DagSchedulingState } from "openapi/requests/types.gen";
+import type { BulkUpdateAction_BulkDAGBody_, DagSchedulingState } from "openapi/requests/types.gen";
 
 import { DAGS_LIST_DISPLAY_KEY, DAGS_LIST_SHOW_RECENT_TASKS_KEY } from "src/constants/localStorage";
 import { failedDag, pausedDag, successDag } from "src/mocks/handlers/dags";
 import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
+import { createAppRouter } from "src/utils/createAppRouter";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 beforeAll(() => preloadAppRoutes(["/dags"]));
@@ -154,28 +155,28 @@ describe("Dag Filters", () => {
   });
 });
 
-type BulkRequestBody = {
-  actions: Array<{ entities: Array<{ dag_id: string; scheduling_state: string }> }>;
-};
+type BulkRequestBody = { actions: Array<BulkUpdateAction_BulkDAGBody_> };
+type TestDag = { scheduling_state?: DagSchedulingState } & typeof successDag;
 
-const renderDagsAndSelectAll = async (
-  dags: Array<{ scheduling_state?: DagSchedulingState } & typeof successDag>,
-) => {
+const serveDags = (dags: Array<TestDag>) =>
+  server.use(http.get("/ui/dags", () => HttpResponse.json({ dags, total_entries: dags.length })));
+
+const renderDagsAndSelectAll = async (dags: Array<TestDag>, router = createAppRouter(["/dags"])) => {
   const captured: { body?: BulkRequestBody } = {};
 
+  serveDags(dags);
   server.use(
-    http.get("/ui/dags", () => HttpResponse.json({ dags, total_entries: dags.length })),
     http.patch("/api/v2/dags/bulk", async ({ request }) => {
       captured.body = (await request.json()) as BulkRequestBody;
 
-      return HttpResponse.json({
-        update: { errors: [], success: dags.map((dag) => dag.dag_id) },
-      });
+      const success = captured.body.actions[0]?.entities.map((dag) => dag.dag_id);
+
+      return HttpResponse.json({ update: { errors: [], success } });
     }),
   );
 
   localStorage.setItem(DAGS_LIST_DISPLAY_KEY, JSON.stringify("table"));
-  render(<AppWrapper initialEntries={["/dags"]} />);
+  render(<AppWrapper router={router} />);
 
   await waitFor(() => expect(screen.getByText(dags[0]?.dag_display_name ?? "")).toBeInTheDocument());
 
@@ -185,14 +186,78 @@ const renderDagsAndSelectAll = async (
 };
 
 const getRequestedSchedulingStates = async (captured: { body?: BulkRequestBody }) => {
-  await waitFor(() => expect(captured.body).toBeDefined());
+  await waitFor(() => expect(captured.body?.actions).toHaveLength(1));
 
-  return Object.fromEntries(
-    (captured.body?.actions[0]?.entities ?? []).map((entity) => [entity.dag_id, entity.scheduling_state]),
-  );
+  const entities = captured.body?.actions[0]?.entities ?? [];
+
+  return Object.fromEntries(entities.map((dag) => [dag.dag_id, dag.scheduling_state]));
 };
 
 describe("Bulk pause/drain Dags", () => {
+  it("counts and pauses only the current selection across searches", async () => {
+    const router = createAppRouter([`/dags?name_pattern=${successDag.dag_id}`]);
+    const captured = await renderDagsAndSelectAll([successDag], router);
+
+    await screen.findByText("1 selected");
+    serveDags([failedDag]);
+    await act(() => router.navigate(`/dags?name_pattern=${failedDag.dag_id}`));
+    await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
+    await act(() => router.navigate(-1));
+    await screen.findByText(successDag.dag_display_name);
+    expect(within(screen.getByTestId("table-list")).getAllByRole("checkbox")[0]).not.toBeChecked();
+
+    await act(() => router.navigate(1));
+    await screen.findByText(failedDag.dag_display_name);
+    fireEvent.click(within(screen.getByTestId("table-list")).getAllByRole("checkbox")[0] as HTMLInputElement);
+    await screen.findByText("1 selected");
+
+    fireEvent.click(await screen.findByTestId("bulk-pause-drain-dags"));
+    fireEvent.click(await screen.findByTestId("confirmation-confirm-button"));
+    expect(await getRequestedSchedulingStates(captured)).toEqual({ [failedDag.dag_id]: "paused" });
+  });
+
+  it.each([
+    { confirm: "confirmation-confirm-button", dag: successDag, state: "paused" },
+    { confirm: "drain-dag", dag: { ...successDag, has_unfinished_runs: true }, state: "draining" },
+    { confirm: "confirmation-confirm-button", dag: pausedDag, state: "active" },
+  ])("reconfirms $state when a selected Dag leaves", async ({ confirm, dag, state }) => {
+    const action = state === "active" ? "bulk-unpause-dags" : "bulk-pause-drain-dags";
+    const router = createAppRouter([`/dags?name_pattern=${dag.dag_id}`, "/dags?sort=-dag_id", "/dags"]);
+    const captured = await renderDagsAndSelectAll([dag, failedDag], router);
+
+    fireEvent.click(await screen.findByTestId(action));
+    const title = await screen.findByRole("heading", { name: /2 dags?\?/iu });
+
+    serveDags([{ ...failedDag, dag_display_name: "Renamed Dag" }, dag]);
+    await act(() => router.navigate(-1));
+    await screen.findByText("Renamed Dag");
+    expect(title).toBeInTheDocument();
+
+    serveDags([dag]);
+    await act(() => router.navigate(-1));
+    await waitFor(() => expect(screen.queryByText("Renamed Dag")).not.toBeInTheDocument());
+    expect(screen.queryByTestId(confirm)).not.toBeInTheDocument();
+    // The old title must not switch to the remaining Dag during the exit animation.
+    expect(title).toHaveTextContent(/2 dags?\?/iu);
+    expect(captured.body).toBeUndefined();
+
+    await act(() => router.navigate(1));
+    const row = within(await screen.findByRole("row", { name: /Renamed Dag/u }));
+    const checkbox = within(row.getByTestId("table-cell-select")).getByRole("checkbox");
+
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(checkbox);
+    await screen.findByText("2 selected");
+    expect(screen.queryByTestId(confirm)).not.toBeInTheDocument();
+    fireEvent.click(checkbox);
+    await screen.findByText("1 selected");
+
+    fireEvent.click(screen.getByTestId(action));
+    await screen.findByRole("dialog", { name: /1 dags?\?/iu });
+    fireEvent.click(await screen.findByTestId(confirm));
+    expect(await getRequestedSchedulingStates(captured)).toEqual({ [dag.dag_id]: state });
+  });
+
   it.each([
     { pausedDagHasUnfinishedRuns: false, scenario: "no selected Dag has unfinished runs" },
     { pausedDagHasUnfinishedRuns: true, scenario: "only an already-paused Dag has unfinished runs" },

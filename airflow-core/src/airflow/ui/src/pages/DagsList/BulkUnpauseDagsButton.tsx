@@ -16,36 +16,24 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, useDisclosure } from "@chakra-ui/react";
+import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
-
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { ActionErrors } from "src/components/ActionErrors";
 import { ConfirmationModal } from "src/components/ConfirmationModal";
 
-import { useBulkSetDagSchedulingState } from "src/queries/useBulkSetDagSchedulingState";
 import { formatNumber } from "src/utils";
 
-type Props = {
-  readonly deselectKeys: (keys: Array<string>) => void;
-  readonly selectedDags: Array<DAGWithLatestDagRunsResponse>;
-};
+import { type BulkDagActionProps, useBulkDagAction } from "./useBulkDagAction";
 
-const BulkUnpauseDagsButton = ({ deselectKeys, selectedDags }: Props) => {
+const BulkUnpauseDagsButton = ({ deselectKeys, selectedDags }: BulkDagActionProps) => {
   const { i18n, t: translate } = useTranslation(["common", "dags"]);
-  const { onClose, onOpen, open } = useDisclosure();
-  const { bulkAction, data, error, isPending, reset } = useBulkSetDagSchedulingState({
+  const { bulkAction, data, error, isPending, onClose, onOpen, open, selectionKey } = useBulkDagAction({
     deselectKeys,
-    onSuccessConfirm: onClose,
+    selectedDags,
   });
 
   const displayName = `${formatNumber(selectedDags.length, i18n.language)} ${translate("dag", { count: selectedDags.length })}`;
-
-  const handleOpen = () => {
-    reset();
-    onOpen();
-  };
 
   // Unlike the single-Dag toggle, always confirm: unpausing many Dags at once can trigger
   // a burst of catchup runs.
@@ -55,13 +43,14 @@ const BulkUnpauseDagsButton = ({ deselectKeys, selectedDags }: Props) => {
         data-testid="bulk-unpause-dags"
         disabled={selectedDags.every((dag) => !dag.is_paused && dag.scheduling_state !== "draining")}
         loading={isPending}
-        onClick={handleOpen}
+        onClick={onOpen}
         variant="outline"
       >
         {translate("common:unpause")}
       </Button>
       <ConfirmationModal
         header={`${translate("common:unpause")} ${displayName}?`}
+        key={selectionKey}
         onConfirm={() =>
           bulkAction({
             actions: [

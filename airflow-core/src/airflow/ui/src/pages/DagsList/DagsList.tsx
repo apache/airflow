@@ -115,13 +115,11 @@ const BulkActionBar = ({
   clearSelections,
   deselectKeys,
   open,
-  selectedCount,
   selectedDags,
 }: {
   readonly clearSelections: () => void;
   readonly deselectKeys: (keys: Array<string>) => void;
   readonly open: boolean;
-  readonly selectedCount: number;
   readonly selectedDags: Array<DAGWithLatestDagRunsResponse>;
 }) => {
   // Default namespace: `selected` lives in `common`, not `dags`.
@@ -131,7 +129,7 @@ const BulkActionBar = ({
     <ActionBar.Root closeOnInteractOutside={false} open={open}>
       <ActionBar.Content>
         <ActionBar.SelectionTrigger>
-          {formatNumber(selectedCount, i18n.language)} {translate("selected")}
+          {formatNumber(selectedDags.length, i18n.language)} {translate("selected")}
         </ActionBar.SelectionTrigger>
         <ActionBar.Separator />
         <BulkPauseDrainDagsButton deselectKeys={deselectKeys} selectedDags={selectedDags} />
@@ -328,6 +326,12 @@ export const DagsList = () => {
     });
   const selectedDags = (data?.dags ?? []).filter((dag) => selectedRows.has(getRowKey(dag)));
 
+  if (selectedDags.length < selectedRows.size) {
+    const visibleKeys = new Set(selectedDags.map(getRowKey));
+
+    deselectKeys([...selectedRows.keys()].filter((key) => !visibleKeys.has(key)));
+  }
+
   const handleSortChange = ({ value }: SelectValueChangeDetails<Array<string>>) => {
     setTableURLState({
       pagination,
@@ -441,8 +445,7 @@ export const DagsList = () => {
                 <BulkActionBar
                   clearSelections={clearSelections}
                   deselectKeys={deselectKeys}
-                  open={display === "table" && selectedRows.size > 0}
-                  selectedCount={selectedRows.size}
+                  open={display === "table" && selectedDags.length > 0}
                   selectedDags={selectedDags}
                 />
               </SelectionProvider>
