@@ -61,6 +61,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.ext.mutable import MutableDict
 from sqlalchemy.orm import (
     Mapped,
+    aliased,
     declared_attr,
     joinedload,
     mapped_column,
@@ -70,7 +71,7 @@ from sqlalchemy.orm import (
     validates,
 )
 from sqlalchemy.orm.exc import StaleDataError
-from sqlalchemy.sql.expression import false, select
+from sqlalchemy.sql.expression import false, select, true
 from sqlalchemy.sql.functions import coalesce
 
 from airflow._shared.observability.metrics import stats
@@ -478,6 +479,11 @@ class DagRun(Base, LoggingMixin):
         "max_dagruns_per_loop_to_schedule",
         fallback=20,
     )
+    DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE = airflow_conf.getint(
+        "scheduler",
+        "max_dagruns_per_dag_per_loop",
+        fallback=0,
+    )
     _ti_dag_versions = association_proxy("task_instances", "dag_version")
     _historical_dag_versions = association_proxy("historical_task_instances", "dag_version")
 
@@ -884,6 +890,70 @@ class DagRun(Base, LoggingMixin):
 
         result = session.scalars(with_row_locks(query, of=cls, session=session, skip_locked=True)).unique()
         return result
+
+    # No @retry_db_transaction: its rollback would release the row locks that
+    # get_running_dag_runs_to_examine took earlier in the same transaction.
+    @classmethod
+    def get_running_dag_runs_per_dag(
+        cls, *, session: Session, exclude_ids: Iterable[int], eagerly_load_dag_tags: bool
+    ) -> list[DagRun]:
+        """
+        Return up to ``DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE`` more running DagRuns of each Dag.
+
+        :meth:`get_running_dag_runs_to_examine` reads one queue for all Dags, so a Dag with many running
+        DagRuns takes most of each batch and the other Dags wait behind it. This visits Dags least
+        recently examined first and takes the longest-waiting DagRuns of each. Returns up to
+        ``DEFAULT_DAGRUNS_TO_EXAMINE`` rows, row-level-locked the same way.
+
+        :param exclude_ids: ids of DagRuns already locked in this transaction.
+
+        :meta private:
+        """
+        from airflow.models.dag import DagModel
+
+        # SQLite has no LATERAL.
+        if cls.DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE < 1 or get_dialect_name(session) == "sqlite":
+            return []
+
+        last_scheduling_decision = cast("ColumnElement[Any]", cls.last_scheduling_decision)
+        run_filters = (
+            cls.state == DagRunState.RUNNING,
+            cls.run_after <= func.now(),
+            cls.id.not_in(exclude_ids),
+        )
+        # A Dag was last examined when its newest-examined DagRun was, so a Dag that was just examined
+        # moves behind the others even while it still has DagRuns that have waited a long time.
+        last_examined = func.max(last_scheduling_decision).label("last_examined")
+        dags = (
+            select(cls.dag_id, last_examined)
+            .join(DagModel, DagModel.dag_id == cls.dag_id)
+            .where(*run_filters, DagModel.is_paused == false(), DagModel.is_stale == false())
+            .group_by(cls.dag_id)
+            .order_by(nulls_first(last_examined, session=session))
+            .subquery()
+        )
+        # The row lock is inside the per-Dag subquery, so DagRuns that another scheduler holds are
+        # skipped before the per-Dag limit, not after it.
+        per_dag = with_row_locks(
+            select(cls)
+            .where(cls.dag_id == dags.c.dag_id, *run_filters)
+            .order_by(nulls_first(last_scheduling_decision, session=session), cls.run_after)
+            .limit(cls.DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE),
+            session=session,
+            skip_locked=True,
+        ).lateral()
+        dag_run = aliased(cls, per_dag)
+        query = (
+            select(dag_run)
+            .select_from(dags)
+            .join(per_dag, true())
+            .order_by(nulls_first(dags.c.last_examined, session=session))
+            .limit(cls.DEFAULT_DAGRUNS_TO_EXAMINE)
+        )
+        if eagerly_load_dag_tags:
+            query = query.options(joinedload(dag_run.dag_model).selectinload(DagModel.tags))
+
+        return list(session.scalars(query).unique())
 
     @classmethod
     @retry_db_transaction
