@@ -45,14 +45,6 @@ from airflow.providers.keycloak.auth_manager.resources import KeycloakResource
 from airflow.utils import cli as cli_utils
 from airflow.utils.providers_configuration_loader import providers_configuration_loaded
 
-try:
-    from airflow.api_fastapi.auth.managers.base_auth_manager import ExtendedResourceMethod
-except ImportError:
-    # Fallback for older Airflow versions where ExtendedResourceMethod doesn't exist
-    from airflow.api_fastapi.auth.managers.base_auth_manager import (
-        ResourceMethod as ExtendedResourceMethod,  # type: ignore[assignment]
-    )
-
 log = logging.getLogger(__name__)
 TEAM_SCOPED_RESOURCE_NAMES = {
     KeycloakResource.CONNECTION.value,
@@ -66,6 +58,7 @@ GLOBAL_SCOPED_RESOURCE_NAMES = {
     KeycloakResource.ASSET_ALIAS.value,
     KeycloakResource.CONFIGURATION.value,
 }
+STANDARD_RESOURCE_SCOPE_NAMES = ("GET", "POST", "PUT", "DELETE", "LIST")
 TEAM_MENU_ITEMS = {
     MenuItem.DAGS,
     MenuItem.ASSETS,
@@ -111,16 +104,16 @@ def _get_resource_methods() -> list[str]:
     return list(get_args(ResourceMethod))
 
 
-def _get_extended_resource_methods() -> list[str]:
+def _get_standard_resource_scope_names() -> list[str]:
     """
-    Get list of extended resource method values.
+    Get scope names attached to standard and team-scoped resources.
 
-    Provides backwards compatibility for Airflow <3.2 where ExtendedResourceMethod
-    was a Literal type, and Airflow >=3.2 where it's an Enum.
+    Airflow 3.0.x includes ``MENU`` in ``ResourceMethod``, so the list is fixed rather than derived
+    from it. ``MENU`` is only attached to menu item resources, whose access is granted by separate
+    ``MenuAccess`` permissions. Keycloak 26.8 rejects a scope permission that lists a scope none of
+    its resources has, so resource permissions must not include it.
     """
-    if isinstance(ExtendedResourceMethod, type) and issubclass(ExtendedResourceMethod, Enum):
-        return [method.value for method in ExtendedResourceMethod]
-    return list(get_args(ExtendedResourceMethod))
+    return list(STANDARD_RESOURCE_SCOPE_NAMES)
 
 
 @cli_utils.action_cli
@@ -599,7 +592,7 @@ def _update_read_only_permission_resources(
     permission_id = match["id"]
     scopes = client.get_client_authz_scopes(client_uuid)
     resources = client.get_client_authz_resources(client_uuid)
-    scope_ids = [s["id"] for s in scopes if s["name"] in ["GET", "MENU", "LIST"]]
+    scope_ids = [s["id"] for s in scopes if s["name"] in ["GET", "LIST"]]
     resource_names = TEAM_SCOPED_RESOURCE_NAMES | GLOBAL_SCOPED_RESOURCE_NAMES
     resource_ids = [r["_id"] for r in resources if r["name"] in resource_names]
     policy_ids = _get_permission_policy_ids(client, client_uuid, permission_id)
@@ -710,7 +703,7 @@ def _get_resources_to_create(
     scopes = [
         {"id": scope["id"], "name": scope["name"]}
         for scope in all_scopes
-        if scope["name"] in ["GET", "POST", "PUT", "DELETE", "LIST"]
+        if scope["name"] in STANDARD_RESOURCE_SCOPE_NAMES
     ]
     menu_scopes = [
         {"id": scope["id"], "name": scope["name"]} for scope in all_scopes if scope["name"] == "MENU"
@@ -736,7 +729,7 @@ def _preview_resources(
     else:
         standard_names, menu_names = _get_resource_names_to_create(teams)
         standard_scopes = [
-            scope for scope in planned_scopes if scope["name"] in {"GET", "POST", "PUT", "DELETE", "LIST"}
+            scope for scope in planned_scopes if scope["name"] in STANDARD_RESOURCE_SCOPE_NAMES
         ]
         menu_scopes = [scope for scope in planned_scopes if scope["name"] == "MENU"]
         standard_resources = [(name, standard_scopes) for name in standard_names]
@@ -833,7 +826,7 @@ def _get_permission_configs(
                     {
                         "name": f"Admin-{team}",
                         "type": "scope-based",
-                        "scope_names": _get_extended_resource_methods() + ["LIST"],
+                        "scope_names": _get_standard_resource_scope_names(),
                         "resources": [f"{resource}:{team}" for resource in TEAM_SCOPED_RESOURCE_NAMES],
                     },
                     {
@@ -875,7 +868,7 @@ def _get_permission_configs(
                 {
                     "name": "Admin",
                     "type": "scope-based",
-                    "scope_names": _get_extended_resource_methods() + ["LIST"],
+                    "scope_names": _get_standard_resource_scope_names(),
                     "resources": [
                         f"{resource}:{team}" for team in teams for resource in TEAM_SCOPED_RESOURCE_NAMES
                     ],
@@ -1140,7 +1133,7 @@ def _update_admin_permission_resources(
     permission_id = match["id"]
     scopes = client.get_client_authz_scopes(client_uuid)
     resources = client.get_client_authz_resources(client_uuid)
-    scope_names = _get_extended_resource_methods() + ["LIST"]
+    scope_names = _get_standard_resource_scope_names()
     scope_ids = [s["id"] for s in scopes if s["name"] in scope_names]
 
     resource_ids = [
@@ -1292,7 +1285,7 @@ def _attach_team_permissions(
         client_uuid,
         permission_name=f"Admin-{team}",
         policy_name=_team_role_policy_name(team, "Admin"),
-        scope_names=_get_extended_resource_methods() + ["LIST"],
+        scope_names=_get_standard_resource_scope_names(),
         resource_names=team_scoped_resources,
         _dry_run=_dry_run,
         authz_settings=authz_settings,
@@ -1450,7 +1443,7 @@ def _attach_superadmin_permissions(
             client_uuid,
             permission_name="Admin",
             policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
-            scope_names=_get_extended_resource_methods() + ["LIST"],
+            scope_names=_get_standard_resource_scope_names(),
             resource_names=team_scoped_resources,
             decision_strategy="AFFIRMATIVE",
             _dry_run=False,

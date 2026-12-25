@@ -95,6 +95,10 @@ from airflow.sdk.execution_time.schema import (
     get_schema_version_migrator,
     resolve_body_class,
 )
+from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+    AddMappedStubArgBindingsToSupervisorTIRunContext,
+    is_mapped_arg_binding,
+)
 
 
 class _MockBody(BaseModel):
@@ -490,6 +494,55 @@ class TestGetSchemaVersionMigrator:
         assert get_schema_version_migrator()._supervisor_version == bundle.versions[0].value
 
 
+class TestMappedStubArgBindingsChange:
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "totals", "kind": "sequence", "task_id": "transform"}, id="sequence"),
+            pytest.param({"name": "row", "kind": "param"}, id="param"),
+            pytest.param({"kind": "kwargs"}, id="kwargs"),
+        ],
+    )
+    def test_is_mapped_arg_binding(self, binding):
+        assert is_mapped_arg_binding(binding)
+
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "row", "kind": "xcom", "task_id": "extract"}, id="xcom"),
+            pytest.param({"name": "row", "kind": "literal", "value": 1}, id="literal"),
+            pytest.param({"name": "row", "kind": "later"}, id="a-later-kind"),
+        ],
+    )
+    def test_the_kinds_this_version_did_not_add_are_not_mapped_arg_bindings(self, binding):
+        assert not is_mapped_arg_binding(binding)
+
+    @pytest.mark.parametrize(
+        ("version", "expected"), [("2026-10-30", False), ("2027-02-28", True)], ids=["before", "from"]
+    )
+    def test_handles(self, version, expected):
+        migrator = get_schema_version_migrator()
+        assert migrator.handles(version, AddMappedStubArgBindingsToSupervisorTIRunContext) is expected
+
+    def test_handles_rejects_a_version_the_bundle_lacks(self):
+        with pytest.raises(ValueError, match="not found in supervisor schema bundle"):
+            get_schema_version_migrator().handles(
+                "2999-01-01", AddMappedStubArgBindingsToSupervisorTIRunContext
+            )
+
+    def test_get_change_version(self):
+        migrator = get_schema_version_migrator()
+        assert migrator.get_change_version(AddMappedStubArgBindingsToSupervisorTIRunContext) == "2027-02-28"
+
+    def test_get_change_version_rejects_a_change_the_bundle_lacks(self):
+        class NotInBundle(VersionChange):
+            description = "Not in the bundle."
+            instructions_to_migrate_to_previous_version = ()
+
+        with pytest.raises(ValueError, match="NotInBundle is not in the supervisor schema bundle"):
+            get_schema_version_migrator().get_change_version(NotInBundle)
+
+
 class TestArgBindingsMessages:
     @pytest.fixture
     def result(self):
@@ -774,6 +827,16 @@ class TestRealBundleArgBindingsDowngrade:
             assert context["params"]["region"]["source"] == "dag"
         else:
             assert "params" not in context
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_returns_dag_result_follows_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.returns_dag_result = True
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["returns_dag_result"] is True
+        else:
+            assert "returns_dag_result" not in context
 
     @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
     def test_arg_bindings_kept_from_version_that_added_them(self, real_migrator, startup_details, version):
