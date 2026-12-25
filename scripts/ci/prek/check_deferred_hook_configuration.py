@@ -27,13 +27,13 @@ Check that deferrable Amazon tasks hand their hook configuration to the trigger 
 
 A deferrable task builds its hook twice: once in the worker, once in the triggerer. The triggerer
 half is built from the arguments the operator passed at the ``self.defer()`` call site, so anything
-not passed there is lost, and the deferred half silently reaches AWS with boto3 defaults: a
-different region, different TLS verification, different timeouts.
+not passed there is lost, and the deferred half silently reaches AWS with boto3 defaults: different
+credentials, a different region, different TLS verification, different timeouts.
 
 Two shapes are checked, both by parsing the provider with ``ast``:
 
-1. Every ``self.defer(trigger=SomeTrigger(...))`` passes ``region_name``, ``verify`` and
-   ``botocore_config``.
+1. Every ``self.defer(trigger=SomeTrigger(...))`` passes ``aws_conn_id``, ``region_name``,
+   ``verify`` and ``botocore_config``.
 2. Every hook a trigger module builds by hand, alongside the one ``aws_hook_class`` gives it,
    carries the same configuration. A trigger whose job client verifies TLS while its log client
    does not is the same bug in miniature.
@@ -54,7 +54,7 @@ from common_prek_utils import AIRFLOW_PROVIDERS_ROOT_PATH, console
 
 AWS_ROOT = AIRFLOW_PROVIDERS_ROOT_PATH / "amazon" / "src" / "airflow" / "providers" / "amazon" / "aws"
 
-HOOK_CONFIGURATION = ("region_name", "verify", "botocore_config")
+HOOK_CONFIGURATION = ("aws_conn_id", "region_name", "verify", "botocore_config")
 
 # Triggers that take no boto3 client configuration at all, so there is nothing to hand them.
 UNCONFIGURABLE_TRIGGERS = frozenset(

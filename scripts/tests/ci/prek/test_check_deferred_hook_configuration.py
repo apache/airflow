@@ -30,7 +30,10 @@ from check_deferred_hook_configuration import (
     resolve_trigger_constructions,
 )
 
-CONFIGURED = "region_name=self.region_name, verify=self.verify, botocore_config=self.botocore_config"
+CONFIGURED = (
+    "aws_conn_id=self.aws_conn_id, region_name=self.region_name, "
+    "verify=self.verify, botocore_config=self.botocore_config"
+)
 
 
 @pytest.fixture
@@ -87,7 +90,9 @@ def test_find_defer_sites_reports_the_parameters_not_passed(aws_tree):
         }
     )
 
-    assert find_defer_sites(root) == [("operators/glue.py", 4, "GlueTrigger", ["verify", "botocore_config"])]
+    assert find_defer_sites(root) == [
+        ("operators/glue.py", 4, "GlueTrigger", ["aws_conn_id", "verify", "botocore_config"])
+    ]
 
 
 def test_find_defer_sites_is_satisfied_by_a_fully_configured_site(aws_tree):
@@ -117,7 +122,7 @@ def test_find_defer_sites_covers_both_branches_of_a_conditional(aws_tree):
 
     assert [(name, missing) for _, _, name, missing in find_defer_sites(root)] == [
         ("A", []),
-        ("B", ["region_name", "verify", "botocore_config"]),
+        ("B", ["aws_conn_id", "region_name", "verify", "botocore_config"]),
     ]
 
 
@@ -171,7 +176,12 @@ def test_find_hand_built_hooks_accepts_the_config_spelling(aws_tree):
             "triggers/glue.py": """
         class T:
             def logs(self):
-                return AwsLogsHook(region_name=self.region_name, verify=self.verify, config=self.config)
+                return AwsLogsHook(
+                    aws_conn_id=self.aws_conn_id,
+                    region_name=self.region_name,
+                    verify=self.verify,
+                    config=self.config,
+                )
         """,
         }
     )
@@ -234,7 +244,7 @@ def test_collect_errors_flags_an_unconfigured_defer_site(aws_tree):
     )
 
     (error,) = collect_errors(root)
-    assert "defers to GlueTrigger without passing region_name, verify, botocore_config" in error
+    assert "defers to GlueTrigger without passing aws_conn_id, region_name, verify, botocore_config" in error
 
 
 def test_collect_errors_flags_an_unacknowledged_unreadable_site(aws_tree):
