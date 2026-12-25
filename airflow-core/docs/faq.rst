@@ -716,7 +716,7 @@ There are two complementary approaches:
 **1. Dag cache eviction (available since Airflow 3.2.2)**
 
 The API server can evict cached serialized Dag versions by size, by age, or both. Configure
-this in the ``[api]`` section:
+this in the :ref:`[api] <config:api>` section:
 
 .. code-block:: ini
 
@@ -725,7 +725,7 @@ this in the ``[api]`` section:
     dag_cache_ttl = 3600   ; seconds before a cached entry expires (0 = no TTL)
 
 ``dag_cache_size`` is the only hard ceiling on memory. An entry's TTL is refreshed only when the entry is
-checked against the database after ``[core] min_serialized_dag_update_interval``, not on every request.
+checked against the database after :ref:`[core] min_serialized_dag_update_interval <config:core__min_serialized_dag_update_interval>`, not on every request.
 With a shorter TTL, even frequently requested entries can expire and reload between checks. Setting both
 options to 0 disables eviction, so the API server retains every deserialized Dag it loads until restart,
 matching the behavior before 3.2.2.
@@ -734,7 +734,7 @@ The cache is keyed by Dag version ID. After a Dag is updated, the API server may
 previous version until the cached entry expires (controlled by ``dag_cache_ttl``).
 
 See :ref:`config:api__dag_cache_size` and :ref:`config:api__dag_cache_ttl` for the full configuration
-reference. The scheduler has the same pair of options under ``[scheduler]`` (see :ref:`faq:scheduler-memory-growth`).
+reference. The scheduler has the same pair of options under :ref:`[scheduler] <config:scheduler>` (see :ref:`faq:scheduler-memory-growth`).
 
 **2. Gunicorn with rolling worker restarts (available since Airflow 3.2.0)**
 
@@ -771,7 +771,7 @@ How to prevent scheduler memory growth?
 The scheduler caches deserialized Dag objects. Airflow 3.3.2 capped this cache at 512 Dag versions to
 prevent memory from growing with every version the scheduler had ever seen (see :ref:`faq:dag-version-inflation`).
 Starting in Airflow 3.4.0, you can adjust that size limit and optionally add time-based eviction in the
-``[scheduler]`` section:
+:ref:`[scheduler] <config:scheduler>` section:
 
 .. code-block:: ini
 

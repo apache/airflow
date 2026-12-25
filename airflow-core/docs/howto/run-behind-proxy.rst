@@ -56,7 +56,7 @@ To do so, you need to set the following setting in your ``airflow.cfg``::
 
       add_header Content-Security-Policy "frame-ancestors 'self';";
 
-- The API server runs on one of two application servers, selected with the ``[api] server_type``
+- The API server runs on one of two application servers, selected with the :ref:`[api] server_type <config:api__server_type>`
   option: `Uvicorn <https://uvicorn.dev>`_, the default, or `Gunicorn <https://gunicorn.org>`_
   with Uvicorn workers. Both read the settings below.
 
@@ -79,7 +79,7 @@ Running multiple Airflow instances on the same host
 ---------------------------------------------------
 
 If you serve several Airflow instances from the same host name (for example ``https://lab.mycompany.com``,
-or ``localhost`` on different ports), give each instance its own path in ``[api] base_url``. Browsers scope
+or ``localhost`` on different ports), give each instance its own path in :ref:`[api] base_url <config:api__base_url>`. Browsers scope
 cookies by host name and path, not by port, so instances that share the same ``base_url`` path also share
 the authentication cookie: logging in to one instance logs you out of the others.
 

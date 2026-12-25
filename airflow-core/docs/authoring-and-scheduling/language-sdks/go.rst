@@ -107,7 +107,7 @@ Build it into a bundle:
     go tool airflow-go-pack --output dist/go_hello .
 
 Put ``dist/go_hello`` in a Dag bundle, for example the default ``dags-folder`` bundle, which reads the
-``[core] dags_folder`` directory (see :doc:`Dag bundles </administration-and-deployment/dag-bundles>`). Then send
+:ref:`[core] dags_folder <config:core__dags_folder>` directory (see :doc:`Dag bundles </administration-and-deployment/dag-bundles>`). Then send
 the ``golang`` queue to the Go coordinator in ``airflow.cfg``:
 
 .. code-block:: ini
@@ -461,7 +461,7 @@ The task has no function to take an id from, so it needs a ``TaskID``, and it ta
 ``WaitForCompletion``, ``Deferrable``, ``PokeInterval``, ``AllowedStates``, ``FailedStates`` and
 ``SkipWhenAlreadyExists``. Values are sent as written, so Jinja in ``Conf`` is not rendered.
 
-When ``Deferrable`` is unset, it follows ``[operators] default_deferrable``. A deferred task waits in the
+When ``Deferrable`` is unset, it follows :ref:`[operators] default_deferrable <config:operators__default_deferrable>`. A deferred task waits in the
 triggerer, which needs the standard provider installed. Without it, ``WaitForCompletion`` polls from the task
 and holds its worker slot.
 
@@ -773,9 +773,9 @@ and ``Clear``.
   a float, even a whole number such as ``5.0``, except in the cases that
   `PushXCom <https://pkg.go.dev/github.com/apache/airflow/go-sdk/sdk#XComClient.PushXCom>`__ describes. A
   non-finite float is refused before it is sent.
-* ``Set`` without options keeps the key for ``[state_store] default_retention_days``.
+* ``Set`` without options keeps the key for :ref:`[state_store] default_retention_days <config:state_store__default_retention_days>`.
   ``sdk.WithRetention(d)`` keeps it for a positive ``time.Duration``, and ``sdk.NeverExpire`` keeps it forever.
-* ``[workers] state_store_backend`` is not used from Go tasks, so values are always stored in the database. A
+* :ref:`[workers] state_store_backend <config:workers__state_store_backend>` is not used from Go tasks, so values are always stored in the database. A
   key a Python task's backend offloaded reads back as the backend's reference marker; a value the backend
   kept in the database reads back as-is.
 
@@ -784,8 +784,8 @@ and ``Clear``.
 Logging
 ~~~~~~~
 
-``actx.Logger()`` writes to the Airflow task log, at the level ``[logging] logging_level`` sets.
-``[logging] namespace_levels`` applies to a logger named with ``WithGroup``:
+``actx.Logger()`` writes to the Airflow task log, at the level :ref:`[logging] logging_level <config:logging__logging_level>` sets.
+:ref:`[logging] namespace_levels <config:logging__namespace_levels>` applies to a logger named with ``WithGroup``:
 
 .. code-block:: go
 
@@ -897,11 +897,11 @@ Dag definition
 ~~~~~~~~~~~~~~
 
 Put the bundle in a Dag bundle, such as the default ``dags-folder`` bundle. The Dag processor runs each bundle it
-finds to read its Dags, as it reads any other Dag file, so it needs the same ``[sdk]`` configuration as the workers,
+finds to read its Dags, as it reads any other Dag file, so it needs the same :ref:`[sdk] <config:sdk>` configuration as the workers,
 shown in the :ref:`quick start <go-sdk/quick-start>`, and a bundle built for its platform.
 
 With more than one ``ExecutableCoordinator``, map each Dag bundle that holds Go Dags to one of them in
-``[sdk] dag_bundle_to_coordinator``, such as ``{"dags-folder": "go"}``, or its bundles fail to parse.
+:ref:`[sdk] dag_bundle_to_coordinator <config:sdk__dag_bundle_to_coordinator>`, such as ``{"dags-folder": "go"}``, or its bundles fail to parse.
 
 Their tasks run from the same Dag bundle, at the version their Dag run was created with, so a Dag declared in Go
 needs no coordinator option to find its bundle.
@@ -964,10 +964,10 @@ For bundles next to a Python Dag, put them in a folder such as ``bin/`` and igno
 Where the configuration is needed
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The coordinator runs where tasks run, so the ``[sdk]`` configuration and the bundles are needed on the workers.
+The coordinator runs where tasks run, so the :ref:`[sdk] <config:sdk>` configuration and the bundles are needed on the workers.
 With ``CeleryExecutor``, set them on the Celery workers. With ``LocalExecutor``, tasks run in subprocesses on the
 scheduler's host, so set them there. The Dag processor needs them too, as described above. Register every Dag bundle in
-``[dag_processor] dag_bundle_config_list`` on each of these components. The API server never needs them.
+:ref:`[dag_processor] dag_bundle_config_list <config:dag_processor__dag_bundle_config_list>` on each of these components. The API server never needs them.
 
 There is no separate Go service to run: the worker starts the bundle once per task instance.
 
@@ -989,7 +989,7 @@ The ``kwargs`` of a ``coordinators`` entry are passed to
    * - ``task_handler_bundle_name``
      - *(unset)*
      - The Dag bundle to load the bundles that implement stub tasks from. When unset, a stub task loads its
-       bundle from its own Dag bundle. It must be registered in ``[dag_processor] dag_bundle_config_list``.
+       bundle from its own Dag bundle. It must be registered in :ref:`[dag_processor] dag_bundle_config_list <config:dag_processor__dag_bundle_config_list>`.
    * - ``task_startup_timeout``
      - ``10.0``
      - Seconds to wait for a task's bundle to start. Increase it if your bundle starts slowly, for example on

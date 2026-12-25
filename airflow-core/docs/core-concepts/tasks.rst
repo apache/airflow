@@ -305,7 +305,7 @@ If you want a task to have a maximum runtime, set its ``execution_timeout`` attr
 that is the maximum permissible runtime. This applies to all Airflow tasks, including sensors. ``execution_timeout`` controls the
 maximum time allowed for every execution. If ``execution_timeout`` is breached, the task times out and
 ``AirflowTaskTimeout`` is raised. The task supervisor also enforces the timeout from outside the task process:
-if the task has not stopped within ``[core] killed_task_cleanup_time`` seconds after ``execution_timeout`` elapses
+if the task has not stopped within :ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds after ``execution_timeout`` elapses
 (for example because it is blocked in native code), the supervisor sends it SIGTERM, and SIGKILL after the same
 period again. Tasks run by a language SDK do not raise ``AirflowTaskTimeout`` and are stopped only this way.
 

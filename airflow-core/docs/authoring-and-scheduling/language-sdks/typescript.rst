@@ -132,7 +132,7 @@ Type check it, then build it into a single file:
     npx airflow-ts-pack src/main.ts --outdir dist
 
 Make sure ``dist/bundle.min.mjs`` is in a Dag bundle, for example the default ``dags-folder`` bundle, which
-reads the ``[core] dags_folder`` directory (see :doc:`Dag bundles </administration-and-deployment/dag-bundles>`).
+reads the :ref:`[core] dags_folder <config:core__dags_folder>` directory (see :doc:`Dag bundles </administration-and-deployment/dag-bundles>`).
 Then send the ``typescript`` queue to the Node.js coordinator in ``airflow.cfg``:
 
 .. code-block:: ini
@@ -722,7 +722,7 @@ handler then has until Airflow sends SIGTERM,
 finishes, or at the SIGTERM, the task fails with the timeout, even if the handler returned a value, and retries if it
 has retries. The process then exits, so any work still running stops with it. A handler that never yields to the
 event loop, such as one stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
-``[core] killed_task_cleanup_time`` after the SIGTERM.
+:ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the SIGTERM.
 
 The ``TaskClient``
 ~~~~~~~~~~~~~~~~~~
@@ -804,7 +804,7 @@ counted from the time of the write:
 * ``NEVER_EXPIRE`` (imported from ``@apache-airflow/ts-sdk``) stores the key with no expiry, regardless of
   the deployment default.
 * When ``retention`` is omitted the runtime reads ``AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS``,
-  which the coordinator sets from ``[state_store] default_retention_days``. A value of ``0`` there means the
+  which the coordinator sets from :ref:`[state_store] default_retention_days <config:state_store__default_retention_days>`. A value of ``0`` there means the
   key never expires. This is not the same as ``retention: 0`` above, which expires the key
   immediately.
 
@@ -814,11 +814,11 @@ value. ``get`` returns ``null`` only to mean "key not found."
 
 Two behaviors to note:
 
-* ``[workers] state_store_backend`` is not used from TypeScript tasks, so values are always stored inline
+* :ref:`[workers] state_store_backend <config:workers__state_store_backend>` is not used from TypeScript tasks, so values are always stored inline
   through the Execution API. A key a Python task's custom worker-side backend offloaded reads back from
   TypeScript as that backend's reference marker string, not the original value; a value the backend kept
   in the database reads back as-is.
-* ``[state_store] clear_on_success`` removes all of a task instance's state store keys when the task
+* :ref:`[state_store] clear_on_success <config:state_store__clear_on_success>` removes all of a task instance's state store keys when the task
   succeeds, the same as for Python tasks.
 
 Logging
@@ -959,7 +959,7 @@ Dag definition
 
 Put the bundle in a Dag bundle, such as the default ``dags-folder`` bundle. The Dag processor runs each
 ``*.min.mjs`` bundle it finds with ``node`` to read its Dags, as it reads any other Dag file, so the Dag processor
-needs Node.js and the same ``[sdk]`` configuration as the workers:
+needs Node.js and the same :ref:`[sdk] <config:sdk>` configuration as the workers:
 
 .. code-block:: ini
 
@@ -968,7 +968,7 @@ needs Node.js and the same ``[sdk]`` configuration as the workers:
     queue_to_coordinator = {"typescript": "ts"}
 
 With more than one ``NodeCoordinator``, map each Dag bundle that holds ``*.min.mjs`` bundles to one of them in
-``[sdk] dag_bundle_to_coordinator``, such as ``{"dags-folder": "ts"}``, or its bundles fail to parse.
+:ref:`[sdk] dag_bundle_to_coordinator <config:sdk__dag_bundle_to_coordinator>`, such as ``{"dags-folder": "ts"}``, or its bundles fail to parse.
 
 Their tasks run from the same Dag bundle, at the version their Dag run was created with, so a Dag declared in
 TypeScript needs no coordinator option to find its bundle.
@@ -1005,10 +1005,10 @@ and finds no Dags. List such bundles in ``.airflowignore`` to skip that; the coo
 Where the configuration is needed
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The coordinator runs where tasks run, so the ``[sdk]`` configuration and Node.js are needed on the workers.
+The coordinator runs where tasks run, so the :ref:`[sdk] <config:sdk>` configuration and Node.js are needed on the workers.
 With ``CeleryExecutor``, set them on the Celery workers. With ``LocalExecutor``, tasks run in the scheduler's
 process, so set them there. The Dag processor needs them to read Dags declared in TypeScript. If it has the
-``[sdk]`` configuration, it needs Node.js even without such Dags, since it runs every ``*.min.mjs`` bundle it
+:ref:`[sdk] <config:sdk>` configuration, it needs Node.js even without such Dags, since it runs every ``*.min.mjs`` bundle it
 finds. The API server never needs them.
 
 There is no separate Node.js service to run: the worker starts the bundle with ``node`` once per task
@@ -1032,7 +1032,7 @@ The ``kwargs`` of a ``coordinators`` entry are passed to
    * - ``task_handler_bundle_name``
      - *(unset)*
      - The Dag bundle to load the bundles that implement stub tasks from. When unset, a stub task loads its
-       bundle from its own Dag bundle. It must be registered in ``[dag_processor] dag_bundle_config_list``.
+       bundle from its own Dag bundle. It must be registered in :ref:`[dag_processor] dag_bundle_config_list <config:dag_processor__dag_bundle_config_list>`.
    * - ``node_executable``
      - ``"node"``
      - Path to the ``node`` binary.

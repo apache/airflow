@@ -18,12 +18,12 @@
 Email Configuration
 ===================
 
-Airflow sends task emails through the function set in ``[email] email_backend``. By default, email is sent
+Airflow sends task emails through the function set in :ref:`[email] email_backend <config:email__email_backend>`. By default, email is sent
 over SMTP by the SMTP provider (``apache-airflow-providers-smtp``). To set up the SMTP server and its
 credentials, see :doc:`apache-airflow-providers-smtp:email-backend` and
 :doc:`apache-airflow-providers-smtp:connections/smtp`.
 
-The ``[email]`` section also sets the connection, sender and message templates used for any backend:
+The :ref:`[email] <config:email>` section also sets the connection, sender and message templates used for any backend:
 
 .. code-block:: ini
 
@@ -43,7 +43,7 @@ example ``{{ti.log_url}}``.
     ``airflow.providers.smtp.utils.emailer``. Only the Python imports moved: keep ``email_backend`` set to
     ``airflow.utils.email.send_email_smtp``. Airflow treats that value as "send with ``SmtpNotifier``",
     which reads all SMTP settings from the Connection. Any other value, including the provider path, calls
-    that function instead, and the SMTP provider's function reads the server settings from ``[smtp]``.
+    that function instead, and the SMTP provider's function reads the server settings from :ref:`[smtp] <config:smtp>`.
 
 To send email through another service, set ``email_backend`` to a backend from another provider; see
 :doc:`apache-airflow-providers:core-extensions/email-backends`.
