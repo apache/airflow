@@ -178,7 +178,8 @@ class SandboxSpec:
         a package registry behind a CDN, whose addresses rotate, and a hosted
         backend cannot reach private (RFC 1918) addresses at all. A backend that
         enforces it does so at the address layer, which is a stronger guarantee
-        than a hostname list gives, so it needs no opt-in. Both lists may be set
+        than a hostname list gives, so it needs no opt-in. Hostnames may not
+        resolve under this list, so connect by address. Both lists may be set
         together; how a backend combines them, and what that costs, is the
         backend's to document.
     :param owner: Who the sandbox is for, when a task provisions it for an agent

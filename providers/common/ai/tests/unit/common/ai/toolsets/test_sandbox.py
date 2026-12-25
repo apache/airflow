@@ -278,9 +278,8 @@ class TestNetworkNote:
     """
     The model reads tool descriptions and nothing else, so the egress policy belongs
     there. Measured without it: a ``pip install`` under the default deny costs a turn
-    and returns a DNS error, and under an allowlist a reach for plain HTTP is never
-    refused, so the model burns its whole command budget and reads a timeout, which
-    it takes to mean its command was slow.
+    and returns a DNS error, and under an allowlist plain HTTP to a listed host fails
+    with nothing to say that HTTPS would work.
     """
 
     @pytest.mark.asyncio
@@ -300,13 +299,13 @@ class TestNetworkNote:
 
         description = (await toolset.get_tools(_ctx()))["run_command"].tool_def.description
         assert "pypi.org, files.pythonhosted.org" in description
-        # Plain HTTP is the trap worth naming, because nothing refuses it.
+        # Plain HTTP is the trap worth naming, because it fails even for a listed host.
         assert "plain HTTP" in description
 
     @pytest.mark.asyncio
-    async def test_an_address_allowlist_names_the_ranges_and_that_names_still_resolve(self):
-        # Measured: hostnames resolve under a CIDR list, but only listed addresses answer.
-        # Without saying so the model reads a successful lookup as a reachable host.
+    async def test_an_address_allowlist_names_the_ranges_and_says_to_connect_by_address(self):
+        # Measured on Modal: no hostname resolves under a CIDR list, even one that points at a
+        # listed address. Without saying so the model reads the failed lookup as no network.
         toolset = SandboxToolset(
             _RecordingBackend(),
             spec=SandboxSpec(block_network=True, allow_egress_to_cidrs=["10.20.0.0/16", "203.0.113.7/32"]),
@@ -315,7 +314,7 @@ class TestNetworkNote:
         description = (await toolset.get_tools(_ctx()))["run_command"].tool_def.description
         assert "10.20.0.0/16, 203.0.113.7/32" in description
         assert "on any port" in description
-        assert "hostnames still resolve" in description
+        assert "hostnames may not resolve, so connect by IP address" in description
         assert "plain HTTP" not in description, "plain HTTP is only a trap under the hostname list"
 
     @pytest.mark.asyncio
@@ -336,6 +335,7 @@ class TestNetworkNote:
         # blanket "plain HTTP to any host will fail" of the hosts-only note would be wrong here.
         assert "plain HTTP to them fails" in description
         assert "address ranges accept any port" in description
+        assert "connect to the address ranges by IP address" in description
         assert "plain HTTP to any host" not in description
 
     @pytest.mark.asyncio

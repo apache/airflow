@@ -981,9 +981,8 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
 
         Without it the model has to discover the policy by failing: measured, a
         ``pip install`` in a sandbox that denies egress costs a turn and returns a DNS
-        error, and under an allowlist a reach for plain HTTP burns the whole command
-        budget and returns only a timeout, which reads as "my command was slow". The
-        spec is known here, so say it instead.
+        error, and under an allowlist plain HTTP to a listed host fails with nothing to
+        say that HTTPS would work. The spec is known here, so say it instead.
 
         An attached sandbox was provisioned by someone else, so the note is built once at
         attach from what the backend recorded about it: whose it is, the network policy
@@ -1021,15 +1020,15 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             return (
                 f"This sandbox reaches only {by_name}; and {by_address}. Anything else will fail. "
                 "The hosts accept HTTPS only, so plain HTTP to them fails; the address ranges accept "
-                "any port. Hostnames resolve, but only listed hosts and addresses answer."
+                "any port. Other hostnames may not resolve, so connect to the address ranges by IP address."
             )
         if hosts:
             return (
                 f"This sandbox reaches only {by_name}. Anything else, and plain HTTP to any host, will fail."
             )
         return (
-            f"This sandbox reaches only {by_address}. Anything else will fail; hostnames still resolve, "
-            "but only those addresses answer."
+            f"This sandbox reaches only {by_address}. Anything else will fail; hostnames may not resolve, "
+            "so connect by IP address."
         )
 
     async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:

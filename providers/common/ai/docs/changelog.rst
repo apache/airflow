@@ -59,6 +59,21 @@ Changelog
   (:ref:`sandbox-backend-modal`).
 
 .. warning::
+  ``ModalSandboxBackend`` **needs** ``modal>=1.7.0`` **and its allowlists are stricter**
+
+  Modal deprecated the arguments the backend used for ``allow_egress_to`` and
+  ``allow_egress_to_cidrs``, and their replacement behaves differently (:ref:`modal-network`):
+
+  * Modal's resolver answers only for hostnames in ``allow_egress_to``. With
+    ``allow_egress_to_cidrs`` alone it answers for none, not even one that points at a listed
+    address, so code in the sandbox has to connect by IP address or map the name itself, as
+    ``curl --resolve`` does.
+  * ``*.example.com`` no longer covers ``example.com``. List both if you need both.
+
+  modal 1.7.0 also removed client-secret OAuth. If your Modal connection sets
+  ``oauth_client_secret``, replace it with ``oauth_private_key`` before upgrading.
+
+.. warning::
   ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
 
   A ``parser`` or file type with no parser ("No parser found for backend", "No parser
