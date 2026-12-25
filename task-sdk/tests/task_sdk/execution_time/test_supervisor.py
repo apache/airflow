@@ -2128,6 +2128,27 @@ class TestWatchedSubprocessKill:
         mock_process.wait.assert_called_once()
         assert watched_subprocess._exit_code == -1
 
+    @pytest.mark.execution_timeout(5)
+    def test_kill_process_already_exited_starts_socket_cleanup_timer(
+        self, watched_subprocess, mock_process, mocker
+    ):
+        """Sockets left open by a process that kill() finds gone are closed after the cleanup timeout."""
+        mocker.patch("os.getpgid", autospec=True, side_effect=ProcessLookupError)
+        mock_process.send_signal.side_effect = psutil.NoSuchProcess(pid=12345)
+        mock_time = mocker.patch("airflow.sdk.execution_time.supervisor.time", autospec=True)
+        mock_time.monotonic.return_value = 1000.0
+        mock_socket = mocker.MagicMock(spec=socket.socket)
+        watched_subprocess._open_sockets[mock_socket] = "stdout"
+
+        watched_subprocess.kill(signal.SIGTERM, force=True)
+        mock_socket.close.assert_not_called()
+
+        mock_time.monotonic.return_value += supervisor.SOCKET_CLEANUP_TIMEOUT + 1
+        watched_subprocess._monitor_subprocess()
+
+        mock_socket.close.assert_called_once_with()
+        assert len(watched_subprocess._open_sockets) == 0
+
     def test_kill_process_custom_signal(self, watched_subprocess, mock_process, mocker):
         """Test that the process is killed with the correct signal via killpg."""
         mock_getpgid = mocker.patch("os.getpgid", side_effect=lambda pid: 12345 if pid else 54321)

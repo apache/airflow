@@ -1429,6 +1429,7 @@ class WatchedSubprocess:
             except self._process.ProcessNotFound:
                 log.debug("Process already terminated", pid=self.pid)
                 self._exit_code = -1
+                self._process_exit_monotonic = time.monotonic()
                 return
 
         log.error("Failed to terminate process after full escalation", pid=self.pid)
