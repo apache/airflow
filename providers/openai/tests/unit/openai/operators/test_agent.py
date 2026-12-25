@@ -343,9 +343,14 @@ def test_sync_failed_turn_cancels_once(operator):
 OUTCOME = {"model": "gpt-6-astra", "input": "The report cites a source.", "max_iterations": 3}
 
 
-def _evaluation(status="completed", verdict=None, error=None, feedback=None):
+def _evaluation(status="completed", verdict=None, error=None, feedback=None, turn_id="turn"):
     return OutcomeEvaluation.model_construct(
-        outcome_id="outc", status=status, verdict=verdict, error=error, feedback=feedback
+        outcome_id="outc",
+        status=status,
+        verdict=verdict,
+        error=error,
+        feedback=feedback,
+        turn_id=turn_id,
     )
 
 
@@ -420,6 +425,22 @@ def test_poll_outcome_verdict(hook, evaluations, expected_status, expected_fragm
     sessions.outcome_evaluations.list.assert_called_once_with(
         "outc", session_id="session", order="desc", limit=100
     )
+
+
+@pytest.mark.parametrize(
+    ("evaluation", "expected_turn_id"),
+    [
+        pytest.param(_evaluation(verdict="pass", turn_id="evaluated"), "evaluated", id="pass"),
+        pytest.param(_evaluation("failed", turn_id="evaluated"), "latest", id="failed"),
+    ],
+)
+def test_poll_outcome_reports_turn_id(hook, evaluation, expected_turn_id):
+    _mock_outcome_session(
+        hook,
+        turns=[_turn("completed", turn_id="latest"), _turn("completed", turn_id="evaluated")],
+        evaluations=[evaluation],
+    )
+    assert _poll_outcome(hook, outcome_id="outc")["turn_id"] == expected_turn_id
 
 
 @pytest.mark.parametrize(("status", "expected"), [("in_progress", None), ("failed", "error")])
@@ -633,6 +654,54 @@ def test_omitted_outcome_after_copy_and_serialization():
     copied.hook.cancel_agent_session.assert_called_once_with("session")
 
 
+@pytest.mark.parametrize(
+    ("outcome", "outcome_id", "expected_pushes"),
+    [
+        pytest.param(
+            OUTCOME,
+            "outc",
+            [call(key="session_id", value="session"), call(key="outcome_id", value="outc")],
+            id="outcome",
+        ),
+        pytest.param(OUTCOME, None, [call(key="session_id", value="session")], id="unknown-outcome-id"),
+        pytest.param(None, None, [call(key="session_id", value="session")], id="no-outcome"),
+    ],
+)
+def test_outcome_id_pushed_before_waiting(operator, outcome, outcome_id, expected_pushes):
+    if outcome is not None:
+        operator.outcome = outcome
+    operator.do_xcom_push = True
+    operator.deferrable = True
+    operator.hook.create_agent_session.return_value = AgentSession.model_construct(
+        id="session", outcome=Outcome.model_construct(id=outcome_id) if outcome_id else None
+    )
+    push = MagicMock(spec=lambda **kwargs: None)
+    with pytest.raises(TaskDeferred):
+        operator.execute({"ti": SimpleNamespace(xcom_push=push)})
+    assert push.call_args_list == expected_pushes
+
+
+@pytest.mark.parametrize(
+    ("outcome", "outcome_id", "expected_message"),
+    [
+        pytest.param(OUTCOME, "outc", "Agent session session timed out (outcome outc)", id="outcome"),
+        pytest.param(OUTCOME, None, "Agent session session timed out", id="unknown-outcome-id"),
+        pytest.param(None, None, "Agent session session timed out", id="no-outcome"),
+    ],
+)
+def test_sync_timeout_message(operator, outcome, outcome_id, expected_message):
+    if outcome is not None:
+        operator.outcome = outcome
+    operator.hook.create_agent_session.return_value = AgentSession.model_construct(
+        id="session", outcome=Outcome.model_construct(id=outcome_id) if outcome_id else None
+    )
+    with patch("airflow.providers.openai.operators.agent.time", autospec=True) as clock:
+        clock.monotonic.side_effect = [0, 3601]
+        with pytest.raises(OpenAIAgentSessionError) as exc:
+            operator.execute({})
+    assert str(exc.value) == expected_message
+
+
 def test_outcome_failure_clears_outcome(operator):
     operator.outcome = OUTCOME
     operator.hook.poll_agent_session.return_value = {
@@ -741,7 +810,7 @@ def test_poll_outcome_finds_root_turn_on_second_page():
             has_more = request.url.params.get("after") != "root"
             return httpx2.Response(200, json={"object": "list", "has_more": has_more, "data": data})
         if request.url.path.endswith("/evaluations"):
-            evaluation = {"outcome_id": "outc", "status": "completed", "verdict": "pass"}
+            evaluation = {"outcome_id": "outc", "turn_id": "root", "status": "completed", "verdict": "pass"}
             return httpx2.Response(200, json={"object": "list", "has_more": False, "data": [evaluation]})
         return httpx2.Response(
             200, json={"id": "session", "status": "idle", "required_actions": [], "error": None}

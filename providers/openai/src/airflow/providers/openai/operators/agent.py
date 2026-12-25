@@ -152,6 +152,8 @@ class OpenAIAgentSessionOperator(BaseOperator):
         try:
             if self.do_xcom_push:
                 context["ti"].xcom_push(key="session_id", value=session.id)
+                if outcome_kwargs.get("outcome_id"):
+                    context["ti"].xcom_push(key="outcome_id", value=outcome_kwargs["outcome_id"])
             if self.deferrable:
                 self.defer(
                     trigger=OpenAIAgentSessionTrigger(
@@ -182,7 +184,10 @@ class OpenAIAgentSessionOperator(BaseOperator):
                         break
                 time.sleep(min(self.poll_interval, max(0, deadline - time.monotonic())))
             else:
-                raise OpenAIAgentSessionError(f"Agent session {session.id} timed out")
+                message = f"Agent session {session.id} timed out"
+                if outcome_kwargs.get("outcome_id"):
+                    message += f" (outcome {outcome_kwargs['outcome_id']})"
+                raise OpenAIAgentSessionError(message)
         except Exception:
             self.on_kill()
             raise
