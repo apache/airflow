@@ -2024,7 +2024,7 @@ repos:
         # This is a filter for iterative rollout/enablement of path's to type checking
         # Only Edge Provider as starting point
         # Similar to this the pyroject.toml in [tool.ty.src] must be adjusted
-        files: providers/edge3/src/.*\.py$
+        files: providers/edge3/.*\.py$
       - id: mypy-devel-common
         name: Run mypy for devel-common
         env:

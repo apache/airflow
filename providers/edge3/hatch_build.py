@@ -29,7 +29,7 @@ from hatchling.builders.plugin.interface import BuilderInterface
 from hatchling.plugin.manager import PluginManager
 
 log = logging.getLogger(__name__)
-log_level = logging.getLevelName(os.getenv("CUSTOM_AIRFLOW_BUILD_LOG_LEVEL", "INFO"))
+log_level = os.getenv("CUSTOM_AIRFLOW_BUILD_LOG_LEVEL", "INFO")
 log.setLevel(log_level)
 
 
