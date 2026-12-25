@@ -746,7 +746,7 @@ class SQLColumnCheckOperator(BaseSQLOperator):
             if not self.partition_clause and "partition_clause" in checks[check]:
                 return f"WHERE {checks[check]['partition_clause']}"
             if self.partition_clause and "partition_clause" in checks[check]:
-                return f"WHERE {self.partition_clause} AND {checks[check]['partition_clause']}"
+                return f"WHERE ({self.partition_clause}) AND ({checks[check]['partition_clause']})"
             return ""
 
         checks_sql = "UNION ALL".join(
@@ -1066,7 +1066,7 @@ class SQLTableCheckOperator(BaseSQLOperator):
             if not self.partition_clause and "partition_clause" in self.checks[check_name]:
                 return f"WHERE {self.checks[check_name]['partition_clause']}"
             if self.partition_clause and "partition_clause" in self.checks[check_name]:
-                return f"WHERE {self.partition_clause} AND {self.checks[check_name]['partition_clause']}"
+                return f"WHERE ({self.partition_clause}) AND ({self.checks[check_name]['partition_clause']})"
             return ""
 
         return "UNION ALL".join(
