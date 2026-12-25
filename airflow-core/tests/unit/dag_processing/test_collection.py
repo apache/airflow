@@ -31,7 +31,8 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
-from sqlalchemy.exc import OperationalError, SAWarning
+from sqlalchemy.exc import IntegrityError, OperationalError, SAWarning
+from sqlalchemy.orm.exc import StaleDataError
 
 import airflow.dag_processing.collection
 from airflow import plugins_manager
@@ -1187,18 +1188,30 @@ class TestUpdateDagParsingResults:
 
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
 
+    @pytest.mark.parametrize("error_cls", [OperationalError, IntegrityError, StaleDataError])
     @patch.object(SerializedDagModel, "write_dag")
     @patch("airflow.serialization.definitions.dag.SerializedDAG.bulk_write_to_db")
     def test_sync_to_db_is_retried(
-        self, mock_bulk_write_to_db, mock_s10n_write_dag, testing_dag_bundle, session
+        self, mock_bulk_write_to_db, mock_s10n_write_dag, testing_dag_bundle, session, error_cls
     ):
-        """Test that important DB operations in db sync are retried on OperationalError"""
+        """DB sync is retried on DBAPIError/StaleDataError, rolling back before each retry.
+
+        IntegrityError covers a concurrent Dag processor inserting the same new
+        asset first: without the rollback the retry dies with
+        PendingRollbackError instead of re-reading the existing row.
+        StaleDataError is the other error run_with_db_retries retries, so it
+        needs the same rollback.
+        """
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert serialized_dags_count == 0
         mock_dag = mock.MagicMock()
         dags = [mock_dag]
 
-        op_error = OperationalError(statement=mock.ANY, params=mock.ANY, orig=mock.ANY)
+        op_error = (
+            error_cls("stale data")
+            if error_cls is StaleDataError
+            else error_cls(statement=mock.ANY, params=mock.ANY, orig=mock.ANY)
+        )
 
         # Mock error for the first 2 tries and a successful third try
         side_effect = [op_error, op_error, mock.ANY]
@@ -1224,7 +1237,7 @@ class TestUpdateDagParsingResults:
                 mock.call("testing", None, mock.ANY, None, enforce_bundle_ownership=False, session=mock.ANY),
             ]
         )
-        # Assert that rollback is called twice (i.e. whenever OperationalError occurs)
+        # Assert that rollback is called twice (i.e. whenever the DB error occurs)
         mock_session.rollback.assert_has_calls([mock.call(), mock.call()])
         # Check that 'SerializedDagModel.write_dag' is also called
         # Only called once since the other two times the 'DAG.bulk_write_to_db' error'd
