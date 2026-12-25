@@ -30,6 +30,12 @@ Prerequisites:
 - HBase must be running in distributed mode with HDFS
 - Create backup directory in HDFS:
   ``hdfs dfs -mkdir -p /hbase/backup && hdfs dfs -chmod 777 /hbase/backup``
+  The 777 permissions are for testing only; on a real cluster replace them
+  with permissions appropriate for your environment.
+- The Hadoop user running the HBase CLI needs access to the MapReduce staging
+  directory. For example, an administrator may need to create ``/user/airflow``
+  and assign it to ``airflow`` if that user and staging path are configured.
+  See the example DAG documentation for details.
 - Producer DAG must run first to generate data
 """
 

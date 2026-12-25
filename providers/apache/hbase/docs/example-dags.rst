@@ -130,6 +130,21 @@ Automatically triggered by dataset updates:
 Requires HDFS backup directory (``hdfs dfs -mkdir /hbase/backup``)
 and HBase CLI tools.
 
+The example DAG uses ``chmod 777`` for the backup directory for testing only.
+On a real cluster replace it with permissions appropriate for your environment.
+
+Before running the DAG, ensure the Hadoop user can create its MapReduce
+staging directory in HDFS. For example, if the user is ``airflow`` and the
+staging directory is under ``/user/airflow``, an HDFS administrator can create
+the user directory if it is missing:
+
+.. code-block:: bash
+
+    sudo -u hdfs hdfs dfs -mkdir /user/airflow
+    sudo -u hdfs hdfs dfs -chown airflow /user/airflow
+
+Use the Hadoop user and staging path configured for your cluster.
+
 ``example_hbase_restore.py`` - Restore operations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
