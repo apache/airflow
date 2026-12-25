@@ -16,17 +16,22 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import socket
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from json.decoder import JSONDecodeError
 from typing import TYPE_CHECKING, cast
 from unittest import mock
 from unittest.mock import MagicMock, PropertyMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pendulum
 import pytest
 import time_machine
+from aiohttp import ClientConnectionError, ClientSession, WSMessage, WSMsgType
 from kubernetes.client import (
     ApiClient,
     Configuration,
@@ -45,13 +50,16 @@ from kubernetes.client import (
     V1PodStatus,
 )
 from kubernetes.client.rest import ApiException
-from kubernetes.stream.ws_client import STDOUT_CHANNEL
+from kubernetes.stream.ws_client import ERROR_CHANNEL, STDOUT_CHANNEL
+from kubernetes_asyncio import client as async_client
 from urllib3.exceptions import HTTPError as BaseHTTPError
 from websocket import ABNF, WebSocket
 
 from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiError
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHook
 from airflow.providers.cncf.kubernetes.utils.pod_manager import (
+    _XCOM_JSON_COMMAND,
+    _XCOM_KILL_COMMAND,
     AsyncPodManager,
     PodCommandException,
     PodLogsConsumer,
@@ -2077,6 +2085,114 @@ class TestAsyncPodManager:
         mock_to_thread.assert_awaited_once_with(
             self.async_pod_manager._emit_container_logs, log_lines, now, container_name
         )
+
+    @pytest.fixture
+    def pod(self) -> V1Pod:
+        return V1Pod(metadata=V1ObjectMeta(name="pod", namespace="default"))
+
+    @pytest.fixture
+    def mock_ws_connect(self):
+        configuration = async_client.Configuration(
+            host="https://cluster", api_key={"BearerToken": "Bearer token"}
+        )
+        configuration.proxy = "http://proxy"
+        configuration.proxy_headers = {"Proxy-Authorization": "Basic abc"}
+        configuration.tls_server_name = "cluster.internal"
+        self.mock_async_hook.get_conn = lambda: async_client.ApiClient(configuration)
+        with mock.patch.object(ClientSession, "ws_connect", autospec=True) as mock_ws_connect:
+            yield mock_ws_connect
+
+    @staticmethod
+    def build_exec_connection(*stdout: bytes, status: str | None = "Success"):
+        """Build the connection of a pod exec, lost before the end of the command if there is no status."""
+        messages = [(STDOUT_CHANNEL, data) for data in stdout]
+        if status:
+            messages.append(
+                (ERROR_CHANNEL, json.dumps({"status": status, "message": "exit code 1"}).encode())
+            )
+        connection = mock.MagicMock(spec=AbstractAsyncContextManager)
+        connection.__aenter__.return_value.__aiter__.return_value = [
+            WSMessage(WSMsgType.BINARY, bytes([channel]) + data, None) for channel, data in messages
+        ]
+        return connection
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("xcom", ['{"a": "\u00e9"}', "__airflow_xcom_result_empty__"])
+    async def test_extract_xcom(self, xcom, pod, mock_ws_connect):
+        # Splits the two bytes of the \u00e9
+        stdout = xcom.encode()[:8], xcom.encode()[8:]
+        mock_ws_connect.side_effect = [self.build_exec_connection(*stdout), self.build_exec_connection()]
+
+        assert await self.async_pod_manager.extract_xcom(pod) == xcom
+
+        read_call, kill_call = mock_ws_connect.call_args_list
+        url = urlsplit(read_call.args[1])
+        assert f"{url.scheme}://{url.netloc}{url.path}" == (
+            "https://cluster/api/v1/namespaces/default/pods/pod/exec"
+        )
+        assert parse_qs(url.query) == {
+            "container": ["airflow-xcom-sidecar"],
+            "command": ["/bin/sh", "-c", _XCOM_JSON_COMMAND],
+            "stdout": ["True"],
+            "stderr": ["True"],
+        }
+        assert read_call.kwargs == {
+            "protocols": ["v4.channel.k8s.io"],
+            "headers": {"User-Agent": mock.ANY, "authorization": "Bearer token"},
+            "heartbeat": 60,
+            "proxy": "http://proxy",
+            "proxy_headers": {"Proxy-Authorization": "Basic abc"},
+            "server_hostname": "cluster.internal",
+        }
+        assert _XCOM_KILL_COMMAND in parse_qs(urlsplit(kill_call.args[1]).query)["command"][2]
+
+    @pytest.mark.asyncio
+    async def test_extract_xcom_json_retries_lost_connection(self, pod, mock_ws_connect):
+        mock_ws_connect.side_effect = [
+            self.build_exec_connection(b"12", status=None),
+            self.build_exec_connection(b"123"),
+        ]
+
+        assert await self.async_pod_manager.extract_xcom_json(pod) == "123"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "error"), [("Success", JSONDecodeError), ("Failure", PodCommandException)]
+    )
+    async def test_extract_xcom_json_failure(self, status, error, pod, mock_ws_connect):
+        mock_ws_connect.return_value = self.build_exec_connection(b"{", status=status)
+
+        with pytest.raises(error):
+            await self.async_pod_manager.extract_xcom_json(pod)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("is_running", "expectation"),
+        [(True, pytest.raises(ClientConnectionError)), (False, nullcontext())],
+    )
+    @mock.patch(f"{POD_MANAGER_MODULE}.container_is_running", autospec=True)
+    async def test_extract_xcom_kill_failure(
+        self, mock_running, is_running, expectation, pod, mock_ws_connect
+    ):
+        mock_running.return_value = is_running
+        mock_ws_connect.side_effect = lambda *args, **kwargs: self.build_exec_connection(status=None)
+
+        with expectation:
+            await self.async_pod_manager.extract_xcom_kill(pod)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error", "kill_count"), [(asyncio.CancelledError, 0), (ValueError, 1)])
+    @mock.patch.object(AsyncPodManager, "extract_xcom_kill", autospec=True)
+    @mock.patch.object(AsyncPodManager, "extract_xcom_json", autospec=True)
+    async def test_extract_xcom_keeps_sidecar_only_when_cancelled(
+        self, mock_json, mock_kill, error, kill_count, pod
+    ):
+        mock_json.side_effect = error
+
+        with pytest.raises(error):
+            await self.async_pod_manager.extract_xcom(pod)
+
+        assert mock_kill.await_count == kill_count
 
 
 class TestPodLogsConsumer:

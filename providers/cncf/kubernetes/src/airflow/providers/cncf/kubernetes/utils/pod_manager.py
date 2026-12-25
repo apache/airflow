@@ -20,27 +20,33 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import inspect
 import json
 import logging
 import math
 import re
 import time
+from collections import defaultdict
 from collections.abc import Callable, Generator, Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import urlencode
 
 import pendulum
+from aiohttp import ClientConnectionError, ClientError, WSMsgType
 from kubernetes import client, watch
 from kubernetes.client.rest import ApiException
 from kubernetes.stream import stream as kubernetes_stream
+from kubernetes_asyncio.stream.ws_client import ERROR_CHANNEL, STDERR_CHANNEL, STDOUT_CHANNEL
 from pendulum import DateTime
 from pendulum.parsing.exceptions import ParserError
 from urllib3.exceptions import HTTPError, TimeoutError
 
 from airflow.providers.cncf.kubernetes.callbacks import ExecutionMode, KubernetesPodOperatorCallback
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
+    API_TIMEOUT,
     KubernetesApiException,
     PodLaunchFailedException,
     generic_api_retry,
@@ -73,6 +79,19 @@ Sentinel for no xcom result.
 
 :meta private:
 """
+
+_XCOM_JSON_COMMAND = (
+    f"if [ -s {PodDefaults.XCOM_MOUNT_PATH}/return.json ]; "
+    f"then cat {PodDefaults.XCOM_MOUNT_PATH}/return.json; "
+    f"else echo {EMPTY_XCOM_RESULT}; fi"
+)
+_XCOM_KILL_COMMAND = "kill -2 $(pgrep -u $(id -u) -f 'sh')"
+# fallback command for containers that don't support pgrep -u
+_XCOM_KILL_FALLBACK_COMMAND = (
+    "for f in /proc/[0-9]*/comm; do "
+    '[ -O $f ] && read c < $f && [ "$c" = "sh" ] && pid=${f%/comm} && kill -2 ${pid##*/}; '
+    "done"
+)
 
 _POD_LOG_LEVEL_PATTERN = re.compile(
     r"^\s*(?:\[)?(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)(?:\])?\s*[:\-]?\s*",
@@ -1057,11 +1076,6 @@ class PodManager(LoggingMixin):
     def extract_xcom_json(self, pod: V1Pod) -> str:
         """Retrieve XCom value and also check if xcom json is valid."""
         metadata = cast("V1ObjectMeta", pod.metadata)
-        command = (
-            f"if [ -s {PodDefaults.XCOM_MOUNT_PATH}/return.json ]; "
-            f"then cat {PodDefaults.XCOM_MOUNT_PATH}/return.json; "
-            f"else echo {EMPTY_XCOM_RESULT}; fi"
-        )
         with closing(
             kubernetes_stream(
                 self._client.connect_get_namespaced_pod_exec,
@@ -1071,7 +1085,7 @@ class PodManager(LoggingMixin):
                 command=[
                     "/bin/sh",
                     "-c",
-                    command,
+                    _XCOM_JSON_COMMAND,
                 ],
                 stdin=False,
                 stdout=True,
@@ -1081,7 +1095,7 @@ class PodManager(LoggingMixin):
                 binary=True,
             )
         ) as client:
-            self.log.info("Running command... %s", command)
+            self.log.info("Running command... %s", _XCOM_JSON_COMMAND)
             client.run_forever()
             if client.peek_stderr():
                 stderr = client.read_stderr().decode("utf-8", errors="replace")
@@ -1112,18 +1126,11 @@ class PodManager(LoggingMixin):
                 _preload_content=False,
             )
         ) as resp:
-            xcom_kill_command = "kill -2 $(pgrep -u $(id -u) -f 'sh')"
-            # fallback command for containers that don't support pgrep -u
-            fallback_xcom_kill_command = (
-                "for f in /proc/[0-9]*/comm; do "
-                '[ -O $f ] && read c < $f && [ "$c" = "sh" ] && pid=${f%/comm} && kill -2 ${pid##*/}; '
-                "done"
-            )
             try:
-                self._exec_pod_command(resp, xcom_kill_command)
+                self._exec_pod_command(resp, _XCOM_KILL_COMMAND)
             except PodCommandException:
                 self.log.info("Primary kill command failed, trying fallback command")
-                self._exec_pod_command(resp, fallback_xcom_kill_command)
+                self._exec_pod_command(resp, _XCOM_KILL_FALLBACK_COMMAND)
 
     def _exec_pod_command(self, resp, command: str) -> str | None:
         res = ""
@@ -1350,3 +1357,75 @@ class AsyncPodManager(LoggingMixin):
                 else:
                     level = _parse_log_level(message_to_log)
                     self.log.log(level, "[%s] %s", container_name, message_to_log)
+
+    async def extract_xcom(self, pod: async_client.V1Pod) -> str:
+        """Retrieve XCom value and kill xcom sidecar container."""
+        try:
+            result = await self.extract_xcom_json(pod)
+        except Exception:
+            # Not on CancelledError: a trigger that moves to another triggerer reads the XCom again
+            await self.extract_xcom_kill(pod)
+            raise
+        await self.extract_xcom_kill(pod)
+        return result
+
+    @generic_api_retry
+    async def extract_xcom_json(self, pod: async_client.V1Pod) -> str:
+        """Retrieve XCom value and also check if xcom json is valid."""
+        result = await self._exec_in_sidecar(pod, _XCOM_JSON_COMMAND)
+        if result.rstrip() != EMPTY_XCOM_RESULT:
+            json.loads(result)
+        return result
+
+    @generic_api_retry
+    async def extract_xcom_kill(self, pod: async_client.V1Pod) -> None:
+        """Kill xcom sidecar container."""
+        # The kill commands also match the shell that runs them: without the trap it never reports success
+        command = f"trap '' INT; {{ {_XCOM_KILL_COMMAND}; }} 2>/dev/null || {{ {_XCOM_KILL_FALLBACK_COMMAND}; true; }}"
+        try:
+            await self._exec_in_sidecar(pod, command)
+        except (PodCommandException, ClientError):
+            # The sidecar can stop before the command reports its status
+            if container_is_running(await self.read_pod(pod), PodDefaults.SIDECAR_CONTAINER_NAME):
+                raise
+
+    async def _exec_in_sidecar(self, pod: async_client.V1Pod, command: str) -> str:
+        """Run a shell command in the xcom sidecar container and return its stdout."""
+        query = urlencode(
+            {
+                "container": PodDefaults.SIDECAR_CONTAINER_NAME,
+                "command": ["/bin/sh", "-c", command],
+                "stdout": True,
+                "stderr": True,
+            },
+            doseq=True,
+        )
+        output: dict[int, bytearray] = defaultdict(bytearray)
+        async with self._hook.get_conn() as api_client:
+            headers = dict(api_client.default_headers)
+            auth = api_client.update_params_for_auth(headers, [], ["BearerToken"])
+            if inspect.isawaitable(auth):  # Not a coroutine before kubernetes_asyncio 33
+                await auth
+            # Not kubernetes_asyncio's WsApiClient: it ignores the proxy and TLS server name of the config
+            rest_client = api_client.rest_client
+            async with rest_client.pool_manager.ws_connect(
+                f"{api_client.configuration.host}/api/v1/namespaces/{pod.metadata.namespace}"
+                f"/pods/{pod.metadata.name}/exec?{query}",
+                protocols=["v4.channel.k8s.io"],
+                headers=headers,
+                heartbeat=API_TIMEOUT,
+                proxy=rest_client.proxy,
+                proxy_headers=rest_client.proxy_headers,
+                server_hostname=rest_client.server_hostname,
+            ) as ws:
+                async for message in ws:
+                    if message.type == WSMsgType.BINARY:
+                        output[message.data[0]] += message.data[1:]
+        # aiohttp ends the iteration without an error when the connection is lost
+        if not output[ERROR_CHANNEL]:
+            raise ClientConnectionError("The connection closed before the command completed")
+        status = json.loads(output[ERROR_CHANNEL])
+        if status["status"] != "Success":
+            stderr = output[STDERR_CHANNEL].decode("utf-8", errors="replace")
+            raise PodCommandException(f"{status.get('message')}: {stderr}")
+        return output[STDOUT_CHANNEL].decode("utf-8", errors="replace")
