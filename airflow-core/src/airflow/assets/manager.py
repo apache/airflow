@@ -75,8 +75,8 @@ class AssetEventConsumerNotEligible(ValueError):
     """The selected Dag cannot consume this asset event."""
 
 
-class AssetEventConsumerStale(AssetEventConsumerNotEligible):
-    """The selected Dag is stale, so it has to be parsed again before it is sent events."""
+class AssetEventConsumerConflict(AssetEventConsumerNotEligible):
+    """The selected Dag's current state rejects this asset event; it may be accepted later."""
 
 
 class _PartitionTarget(NamedTuple):
@@ -505,7 +505,8 @@ class AssetManager(LoggingMixin):
         Pick the one consumer a scoped event is for, before the event is written.
 
         Raise ``AssetEventConsumerNotEligible`` if the event could not queue anything for that
-        Dag. For a partitioned consumer, also return the resolved partition target so the
+        Dag, or its subclass ``AssetEventConsumerConflict`` if the Dag's current state does not
+        allow it. For a partitioned consumer, also return the resolved partition target so the
         partition mapper runs only once.
         """
         from airflow.models.dag import DagModel
@@ -517,7 +518,7 @@ class AssetManager(LoggingMixin):
             excluded_dag = session.get(DagModel, consumer_dag_id)
             for state in ("paused", "draining"):
                 if excluded_dag is not None and getattr(excluded_dag, f"is_{state}"):
-                    raise AssetEventConsumerNotEligible(
+                    raise AssetEventConsumerConflict(
                         f"Dag `{consumer_dag_id}` is {state}, so it cannot receive this asset event"
                     )
             raise AssetEventConsumerNotEligible(
@@ -526,7 +527,7 @@ class AssetManager(LoggingMixin):
         # A stale Dag still receives ordinary fan-out, but a scoped event is a manual repair that
         # must not be accepted for a definition the scheduler is not currently processing.
         if consumer_dag.is_stale:
-            raise AssetEventConsumerStale(
+            raise AssetEventConsumerConflict(
                 f"Dag `{consumer_dag_id}` is stale. Wait until it has been parsed again, "
                 "then send the event again."
             )

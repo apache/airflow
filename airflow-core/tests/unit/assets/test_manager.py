@@ -34,8 +34,8 @@ from airflow import settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import (
+    AssetEventConsumerConflict,
     AssetEventConsumerNotEligible,
-    AssetEventConsumerStale,
     AssetManager,
 )
 from airflow.models.asset import (
@@ -190,9 +190,9 @@ class TestAssetManager:
         ("ineligible_reason", "error", "message"),
         [
             ("not_consuming", AssetEventConsumerNotEligible, "is not an eligible consumer"),
-            ("paused", AssetEventConsumerNotEligible, "is paused"),
-            ("draining", AssetEventConsumerNotEligible, "is draining"),
-            ("stale", AssetEventConsumerStale, "is stale"),
+            ("paused", AssetEventConsumerConflict, "is paused"),
+            ("draining", AssetEventConsumerConflict, "is draining"),
+            ("stale", AssetEventConsumerConflict, "is stale"),
         ],
     )
     def test_register_asset_change_rejects_ineligible_consumer(
