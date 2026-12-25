@@ -33,6 +33,12 @@ Changelog
   in the UI, but external CloudWatch Logs Insights queries and metric or subscription filters matching stream
   names (such as ``manual__`` and ``scheduled__`` runs) will need to be updated.
 
+.. note::
+  The default ``process_func`` of ``DynamoDBToS3Operator`` now writes whole numbers as JSON integers
+  (``5`` instead of ``5.0``), so integers above 2**53 are no longer rounded. Consumers that infer
+  column types, or cannot read integers wider than 64 bits, may need an explicit schema. Pass a custom
+  ``process_func`` to keep the old output.
+
 9.43.0
 ......
 
