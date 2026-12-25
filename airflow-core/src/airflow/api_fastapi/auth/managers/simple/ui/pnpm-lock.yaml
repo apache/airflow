@@ -70,8 +70,8 @@ importers:
         version: 7.18.7(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
     devDependencies:
       '@7nohe/openapi-react-query-codegen':
-        specifier: ^3.2.1
-        version: 3.2.1(@tanstack/react-query@5.108.4(@types/react@19.3.3)(react@19.3.1))(commander@15.0.0)(magicast@0.5.4)(ts-morph@28.0.0)(typescript@6.0.3)
+        specifier: ^4.0.0
+        version: 4.0.0(@tanstack/react-query@5.108.4(@types/react@19.3.3)(react@19.3.1))(commander@15.0.0)
       '@eslint/compat':
         specifier: ^2.1.1
         version: 2.1.1(eslint@10.16.0(jiti@2.7.0))
@@ -165,15 +165,13 @@ importers:
 
 packages:
 
-  '@7nohe/openapi-react-query-codegen@3.2.1':
-    resolution: {integrity: sha512-6phv4NXL5iWDxTg9uGHiIAHN9dyU/sGg9AzVcX6FNzKp2GxRfdL6HYLoIlUHgFrQpw6cZqUyAWAS8+Ja3o0IUQ==}
-    engines: {node: '>=22.18.0', pnpm: '>=9'}
+  '@7nohe/openapi-react-query-codegen@4.0.0':
+    resolution: {integrity: sha512-aZSZ/2iCdB+V2+Lb5dt4VcmALbXy/6as7gA0O8oWiP0KVgvwDWwGIGIm6o4YD0Hll2kCi8tWX4BJ0zIrZeesYQ==}
+    engines: {node: '>=24.0.0', pnpm: '>=9'}
     hasBin: true
     peerDependencies:
       '@tanstack/react-query': ^5.0.0
       commander: 12.x || 13.x || 14.x || 15.x
-      ts-morph: 28.x
-      typescript: 5.x || 6.x
 
   '@adobe/css-tools@4.5.0':
     resolution: {integrity: sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q==}
@@ -2948,16 +2946,12 @@ packages:
 
 snapshots:
 
-  '@7nohe/openapi-react-query-codegen@3.2.1(@tanstack/react-query@5.108.4(@types/react@19.3.3)(react@19.3.1))(commander@15.0.0)(magicast@0.5.4)(ts-morph@28.0.0)(typescript@6.0.3)':
+  '@7nohe/openapi-react-query-codegen@4.0.0(@tanstack/react-query@5.108.4(@types/react@19.3.3)(react@19.3.1))(commander@15.0.0)':
     dependencies:
-      '@hey-api/openapi-ts': 0.99.0(magicast@0.5.4)(typescript@6.0.3)
       '@tanstack/react-query': 5.108.4(@types/react@19.3.3)(react@19.3.1)
       commander: 15.0.0
-      cross-spawn: 7.0.6
-      ts-morph: 28.0.0
-      typescript: 6.0.3
-    transitivePeerDependencies:
-      - magicast
+      cross-spawn: 7.1.2
+      yaml: 2.9.1
 
   '@adobe/css-tools@4.5.0': {}
 
