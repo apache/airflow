@@ -323,7 +323,9 @@ on for it (:ref:`durable-not-journaled`).
 A capability that attaches to an existing sandbox by id, such as ``ModalSandbox`` with its
 deprecated ``sandbox_id=``, keeps durable execution on: a retry reaches the same sandbox, so
 the files the failed attempt wrote are still there. A ``SandboxToolset`` is refused even when
-it is attached, which is stricter than this case needs.
+it is attached: its ``run_command`` description says how much of the sandbox's lifetime is
+left, so a retry can send a request that differs from the recorded one, and the steps then
+run again in the sandbox they already changed.
 
 ``enable_hitl_review=True`` is allowed, because the saved conversation names the sandbox and
 a regeneration continues in it. Tool approval resumes in that sandbox the same way
