@@ -688,7 +688,7 @@ class KubernetesHook(BaseHook, PodOperatorHookProtocol):
         if status := job.status:
             if conditions := status.conditions:
                 if final_condition_types := list(
-                    c for c in conditions if c.type in JOB_FINAL_STATUS_CONDITION_TYPES and c.status
+                    c for c in conditions if c.type in JOB_FINAL_STATUS_CONDITION_TYPES and c.status == "True"
                 ):
                     s = "s" if len(final_condition_types) > 1 else ""
                     self.log.info(
@@ -709,7 +709,9 @@ class KubernetesHook(BaseHook, PodOperatorHookProtocol):
         """
         if status := job.status:
             conditions = status.conditions or []
-            if fail_condition := next((c for c in conditions if c.type == "Failed" and c.status), None):
+            if fail_condition := next(
+                (c for c in conditions if c.type == "Failed" and c.status == "True"), None
+            ):
                 return fail_condition.reason
         return False
 
@@ -722,7 +724,7 @@ class KubernetesHook(BaseHook, PodOperatorHookProtocol):
         """
         if status := job.status:
             conditions = status.conditions or []
-            return bool(next((c for c in conditions if c.type == "Complete" and c.status), None))
+            return bool(next((c for c in conditions if c.type == "Complete" and c.status == "True"), None))
         return False
 
     @generic_api_retry
