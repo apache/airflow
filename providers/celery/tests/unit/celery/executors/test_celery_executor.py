@@ -1373,6 +1373,18 @@ def test_celery_adoption_keeps_original_task_identity(
         }
 
 
+@pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Adoption DTOs require Airflow 3.2+")
+def test_adoption_tracks_task_missing_from_fetch(identity_executor, identity_workload, mocker):
+    executor, ti = identity_executor, identity_workload.ti
+    key = TaskInstanceUuid(ti.id) if hasattr(BaseExecutor, "get_task_key") else ti.key
+    mocker.patch.object(executor.bulk_state_fetcher, "get_many", autospec=True, return_value={})
+
+    assert executor.try_adopt_task_instances([ti]) == []
+
+    assert executor.running == {key}
+    assert executor.workloads == {key: executor.celery_app.AsyncResult("celery-a")}
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_celery_revoke_removes_only_target_attempt(
     identity_executor, identity_workload, legacy, monkeypatch, mocker
@@ -1617,6 +1629,24 @@ def test_disable_exception_rebuild_nested_restores_on_outermost_exit():
         assert backend.exception_to_python(_STORED_EXCEPTION) is _STORED_EXCEPTION
     assert "exception_to_python" not in vars(backend)
     app.close()
+
+
+def test_sync_keeps_workload_missing_from_fetch(mocker):
+    executor = CeleryExecutor()
+    unread = mock.MagicMock(spec=AsyncResult, task_id="unread")
+    done = mock.MagicMock(spec=AsyncResult, task_id="done")
+    unread_key = TaskInstanceKey("dag", "unread", "run", 1)
+    done_key = TaskInstanceKey("dag", "done", "run", 1)
+    executor.workloads = {unread_key: unread, done_key: done}
+    executor.running = {unread_key, done_key}
+    mocker.patch.object(
+        executor.bulk_state_fetcher, "get_many", autospec=True, return_value={"done": ("SUCCESS", None)}
+    )
+
+    executor.sync()
+
+    assert executor.workloads == {unread_key: unread}
+    assert executor.running == {unread_key}
 
 
 def test_end_synchronous_waits_for_workload_missing_from_fetch(mocker):
