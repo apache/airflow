@@ -20,11 +20,14 @@ import json
 from unittest import mock
 
 import pytest
+import redshift_connector
 
 from airflow.models import Connection
 from airflow.providers.amazon.aws.hooks.redshift_sql import RedshiftSQLHook
 from airflow.providers.amazon.version_compat import NOTSET
 from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 LOGIN_USER = "login"
 LOGIN_PASSWORD = "password"
@@ -46,8 +49,9 @@ class TestRedshiftSQLHookConn:
         )
 
         self.db_hook = RedshiftSQLHook()
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
 
     def test_get_uri(self):
         db_uri = self.db_hook.get_uri()
@@ -127,7 +131,9 @@ class TestRedshiftSQLHookConn:
             iam=False,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn", spec=get_client_class("redshift")
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.redshift_connector.connect", autospec=True)
     @pytest.mark.parametrize("aws_conn_id", [NOTSET, None, "mock_aws_conn"])
     def test_get_conn_iam(self, mock_connect, mock_aws_hook_conn, aws_conn_id):
@@ -166,7 +172,10 @@ class TestRedshiftSQLHookConn:
             iam=True,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn",
+        spec=get_client_class("redshift-serverless"),
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.redshift_connector.connect", autospec=True)
     @pytest.mark.parametrize("aws_conn_id", [NOTSET, None, "mock_aws_conn"])
     def test_get_conn_iam_serverless_redshift(self, mock_connect, mock_aws_hook_conn, aws_conn_id):
@@ -253,7 +262,9 @@ class TestRedshiftSQLHookConn:
             ),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn", spec=get_client_class("redshift")
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.redshift_connector.connect", autospec=True)
     def test_get_iam_token(
         self,
@@ -287,7 +298,9 @@ class TestRedshiftSQLHookConn:
                 AutoCreate=False,
             )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn", spec=get_client_class("redshift")
+    )
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.redshift_connector.connect", autospec=True)
     def test_get_conn_iam_does_not_mutate_connection(self, mock_connect, mock_aws_hook_conn):
         self.connection.extra = json.dumps(
@@ -372,8 +385,8 @@ class TestRedshiftSQLHookConn:
 
 class TestRedshiftSQLHookLineage:
     def setup_method(self):
-        self.cur = mock.MagicMock(rowcount=0)
-        self.conn = mock.MagicMock()
+        self.cur = mock.MagicMock(spec=redshift_connector.Cursor, rowcount=0)
+        self.conn = mock.MagicMock(spec=redshift_connector.Connection)
         self.conn.cursor.return_value = self.cur
         conn = self.conn
 
@@ -384,7 +397,8 @@ class TestRedshiftSQLHookLineage:
                 return conn
 
         self.db_hook = UnitTestRedshiftSQLHook()
-        self.db_hook.get_connection = mock.Mock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="redshift",
                 login=LOGIN_USER,
@@ -392,7 +406,7 @@ class TestRedshiftSQLHookLineage:
                 host=LOGIN_HOST,
                 port=LOGIN_PORT,
                 schema=LOGIN_SCHEMA,
-            )
+            ),
         )
 
     @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)

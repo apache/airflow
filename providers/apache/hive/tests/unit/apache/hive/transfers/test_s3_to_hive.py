@@ -196,7 +196,7 @@ class TestS3ToHiveTransfer:
         assert self._check_file_equality(bz2_txt_nh, fn_bz2, ".bz2"), "bz2 Compressed file not as expected"
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.apache.hive.transfers.s3_to_hive.HiveCliHook")
+    @mock.patch("airflow.providers.apache.hive.transfers.s3_to_hive.HiveCliHook", autospec=True)
     @moto.mock_aws
     def test_execute(self, mock_hiveclihook):
         conn = boto3.client("s3")
@@ -232,7 +232,7 @@ class TestS3ToHiveTransfer:
             s32hive.execute(None)
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.apache.hive.transfers.s3_to_hive.HiveCliHook")
+    @mock.patch("airflow.providers.apache.hive.transfers.s3_to_hive.HiveCliHook", autospec=True)
     @moto.mock_aws
     def test_execute_with_select_expression(self, mock_hiveclihook):
         conn = boto3.client("s3")
@@ -272,13 +272,14 @@ class TestS3ToHiveTransfer:
 
             # Confirm that select_key was called with the right params
             with mock.patch(
-                "airflow.providers.amazon.aws.hooks.s3.S3Hook.select_key", return_value=""
+                "airflow.providers.amazon.aws.hooks.s3.S3Hook.select_key", return_value="", autospec=True
             ) as mock_select_key:
                 # Execute S3ToHiveTransfer
                 s32hive = S3ToHiveOperator(**self.kwargs)
                 s32hive.execute(None)
 
                 mock_select_key.assert_called_once_with(
+                    mock.ANY,
                     bucket_name=bucket,
                     key=key,
                     expression=select_expression,

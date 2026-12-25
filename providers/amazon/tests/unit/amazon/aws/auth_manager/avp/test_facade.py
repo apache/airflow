@@ -155,7 +155,7 @@ class TestAwsAuthManagerAmazonVerifiedPermissionsFacade:
     def test_is_authorized_successful(
         self, facade, entity_id, context, user, expected_entities, expected_context, avp_response, expected
     ):
-        mock_is_authorized = Mock(return_value=avp_response)
+        mock_is_authorized = Mock(spec=facade.avp_client.is_authorized, return_value=avp_response)
         facade.avp_client.is_authorized = mock_is_authorized
 
         method: ResourceMethod = "GET"
@@ -189,7 +189,7 @@ class TestAwsAuthManagerAmazonVerifiedPermissionsFacade:
 
     def test_is_authorized_unsuccessful(self, facade):
         avp_response = {"errors": ["Error"]}
-        mock_is_authorized = Mock(return_value=avp_response)
+        mock_is_authorized = Mock(spec=facade.avp_client.is_authorized, return_value=avp_response)
         facade.avp_client.is_authorized = mock_is_authorized
 
         with pytest.raises(AirflowException, match="Error occurred while making an authorization decision."):
@@ -216,7 +216,7 @@ class TestAwsAuthManagerAmazonVerifiedPermissionsFacade:
         ],
     )
     def test_batch_is_authorized_successful(self, facade, user, avp_response, expected):
-        mock_batch_is_authorized = Mock(return_value=avp_response)
+        mock_batch_is_authorized = Mock(spec=facade.avp_client.batch_is_authorized, return_value=avp_response)
         facade.avp_client.batch_is_authorized = mock_batch_is_authorized
 
         result = facade.batch_is_authorized(
@@ -256,7 +256,7 @@ class TestAwsAuthManagerAmazonVerifiedPermissionsFacade:
 
     def test_batch_is_authorized_unsuccessful(self, facade):
         avp_response = {"results": [{}, {"errors": []}, {"errors": [{"errorDescription": "Error"}]}]}
-        mock_batch_is_authorized = Mock(return_value=avp_response)
+        mock_batch_is_authorized = Mock(spec=facade.avp_client.batch_is_authorized, return_value=avp_response)
         facade.avp_client.batch_is_authorized = mock_batch_is_authorized
 
         with pytest.raises(
@@ -335,7 +335,7 @@ class TestAwsAuthManagerAmazonVerifiedPermissionsFacade:
         schema_path = Path(avp.__file__).parent / "schema.json"
         with open(schema_path) as schema_file:
             avp_response = {"schema": schema_file.read()}
-            mock_get_schema = Mock(return_value=avp_response)
+            mock_get_schema = Mock(spec=facade.avp_client.get_schema, return_value=avp_response)
             facade.avp_client.get_schema = mock_get_schema
 
             assert facade.is_policy_store_schema_up_to_date()
@@ -348,7 +348,7 @@ class TestAwsAuthManagerAmazonVerifiedPermissionsFacade:
             schema = json.loads(schema_file.read())
             schema["new_field"] = "new_value"
             avp_response = {"schema": json.dumps(schema)}
-            mock_get_schema = Mock(return_value=avp_response)
+            mock_get_schema = Mock(spec=facade.avp_client.get_schema, return_value=avp_response)
             facade.avp_client.get_schema = mock_get_schema
 
             assert not facade.is_policy_store_schema_up_to_date()

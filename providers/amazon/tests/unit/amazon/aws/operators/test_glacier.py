@@ -22,6 +22,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.glacier import GlacierHook
 from airflow.providers.amazon.aws.operators.glacier import (
     GlacierCreateJobOperator,
     GlacierUploadArchiveOperator,
@@ -74,11 +75,11 @@ class TestGlacierCreateJobOperator(BaseGlacierOperatorsTests):
     def _setup_test_cases(self):
         self.default_op_kwargs = {"vault_name": VAULT_NAME, "task_id": TASK_ID}
 
-    @mock.patch.object(GlacierCreateJobOperator, "hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(GlacierCreateJobOperator, "hook", spec=GlacierHook)
     def test_execute(self, hook_mock):
         op = self.op_class(aws_conn_id=None, **self.default_op_kwargs)
-        op.execute(mock.MagicMock())
-        hook_mock.return_value.retrieve_inventory.assert_called_once_with(vault_name=VAULT_NAME)
+        op.execute({})
+        hook_mock.retrieve_inventory.assert_called_once_with(vault_name=VAULT_NAME)
 
     def test_template_fields(self):
         operator = self.op_class(**self.default_op_kwargs)
@@ -116,11 +117,11 @@ class TestGlacierUploadArchiveOperator(BaseGlacierOperatorsTests):
             ),
         ],
     )
-    @mock.patch.object(GlacierUploadArchiveOperator, "hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(GlacierUploadArchiveOperator, "hook", spec=GlacierHook)
     def test_execute(self, hook_mock, op_kwargs, expected_kwargs):
         op = self.op_class(aws_conn_id=None, **self.default_op_kwargs, **op_kwargs)
-        op.execute(mock.MagicMock())
-        hook_mock.return_value.conn.upload_archive.assert_called_once_with(
+        op.execute({})
+        hook_mock.conn.upload_archive.assert_called_once_with(
             vaultName=VAULT_NAME, body=b"Test Data", **expected_kwargs
         )
 

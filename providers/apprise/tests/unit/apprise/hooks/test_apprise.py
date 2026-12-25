@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import call, create_autospec, patch
 
 import apprise
 import pytest
@@ -52,7 +52,7 @@ class TestAppriseHook:
         """
         extra = {"config": {"path": "http://some_path_that_dont_exist/", "tag": "alert"}}
         apprise_obj = apprise.Apprise()
-        apprise_obj.add = MagicMock()
+        apprise_obj.add = create_autospec(apprise_obj.add)
         conn = Connection(conn_type="apprise", extra=extra)
         hook = AppriseHook()
         hook.set_config_from_conn(conn=conn, apprise_obj=apprise_obj)
@@ -71,7 +71,7 @@ class TestAppriseHook:
         }
 
         apprise_obj = apprise.Apprise()
-        apprise_obj.add = MagicMock()
+        apprise_obj.add = create_autospec(apprise_obj.add)
         conn = Connection(conn_type="apprise", extra=extra)
         hook = AppriseHook()
         hook.set_config_from_conn(conn=conn, apprise_obj=apprise_obj)
@@ -83,9 +83,7 @@ class TestAppriseHook:
             ]
         )
 
-    @mock.patch(
-        "airflow.providers.apprise.hooks.apprise.AppriseHook.get_connection",
-    )
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_notify(self, mock_conn):
         mock_conn.return_value = Connection(
             conn_id="apprise",
@@ -97,9 +95,9 @@ class TestAppriseHook:
             },
         )
         apprise_obj = apprise.Apprise()
-        apprise_obj.notify = MagicMock()
-        apprise_obj.add = MagicMock()
-        with patch.object(apprise, "Apprise", return_value=apprise_obj):
+        apprise_obj.notify = create_autospec(apprise_obj.notify)
+        apprise_obj.add = create_autospec(apprise_obj.add)
+        with patch.object(apprise, "Apprise", return_value=apprise_obj, autospec=True):
             hook = AppriseHook()
             hook.notify(body="test")
 
@@ -114,9 +112,7 @@ class TestAppriseHook:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(
-        "airflow.providers.apprise.hooks.apprise.get_async_connection",
-    )
+    @mock.patch("airflow.providers.apprise.hooks.apprise.get_async_connection", autospec=True)
     async def test_async_notify(self, mock_conn):
         mock_conn.return_value = Connection(
             conn_id="apprise",
@@ -128,9 +124,9 @@ class TestAppriseHook:
             },
         )
         apprise_obj = apprise.Apprise()
-        apprise_obj.async_notify = AsyncMock()
-        apprise_obj.add = MagicMock()
-        with patch.object(apprise, "Apprise", return_value=apprise_obj):
+        apprise_obj.async_notify = create_autospec(apprise_obj.async_notify)
+        apprise_obj.add = create_autospec(apprise_obj.add)
+        with patch.object(apprise, "Apprise", return_value=apprise_obj, autospec=True):
             hook = AppriseHook()
             await hook.async_notify(body="test")
 

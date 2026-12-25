@@ -20,11 +20,13 @@ import logging
 from unittest import mock
 
 import pytest
+from boto3.session import Session
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.secrets.secrets_manager import TEAM_SEP, SecretsManagerBackend
 
 from tests_common.test_utils.config import conf_vars
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 multi_team_enabled = conf_vars({("core", "multi_team"): "True"})
 
@@ -315,7 +317,7 @@ class TestSecretsManagerBackend:
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("secretsmanager"),
     )
     @pytest.mark.parametrize(
         ("connection_id", "connections_lookup_pattern", "num_client_calls"),
@@ -333,16 +335,16 @@ class TestSecretsManagerBackend:
         """
         Test that if Connection ID is looked up in AWS Secrets Manager
         """
-        mock_client().get_secret_value.return_value = {"SecretString": None}
+        mock_client.get_secret_value.return_value = {"SecretString": None}
         kwargs = {"connections_lookup_pattern": connections_lookup_pattern}
 
         secrets_manager_backend = SecretsManagerBackend(**kwargs)
         secrets_manager_backend.get_conn_value(connection_id)
-        assert mock_client().get_secret_value.call_count == num_client_calls
+        assert mock_client.get_secret_value.call_count == num_client_calls
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("secretsmanager"),
     )
     @pytest.mark.parametrize(
         ("variable_key", "variables_lookup_pattern", "num_client_calls"),
@@ -360,16 +362,16 @@ class TestSecretsManagerBackend:
         """
         Test that if Variable key is looked up in AWS Secrets Manager
         """
-        mock_client().get_secret_value.return_value = {"SecretString": None}
+        mock_client.get_secret_value.return_value = {"SecretString": None}
         kwargs = {"variables_lookup_pattern": variables_lookup_pattern}
 
         secrets_manager_backend = SecretsManagerBackend(**kwargs)
         secrets_manager_backend.get_variable(variable_key)
-        assert mock_client().get_secret_value.call_count == num_client_calls
+        assert mock_client.get_secret_value.call_count == num_client_calls
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("secretsmanager"),
     )
     @pytest.mark.parametrize(
         ("config_key", "config_lookup_pattern", "num_client_calls"),
@@ -385,12 +387,12 @@ class TestSecretsManagerBackend:
         """
         Test that if Variable key is looked up in AWS Secrets Manager
         """
-        mock_client().get_secret_value.return_value = {"SecretString": None}
+        mock_client.get_secret_value.return_value = {"SecretString": None}
         kwargs = {"config_lookup_pattern": config_lookup_pattern}
 
         secrets_manager_backend = SecretsManagerBackend(**kwargs)
         secrets_manager_backend.get_config(config_key)
-        assert mock_client().get_secret_value.call_count == num_client_calls
+        assert mock_client.get_secret_value.call_count == num_client_calls
 
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.SessionFactory", autospec=True)
     def test_passing_client_kwargs(self, mock_session_factory):
@@ -399,12 +401,9 @@ class TestSecretsManagerBackend:
         )
 
         # Mock SessionFactory, session and client
-        mock_session_factory_instance = mock_session_factory.return_value
-        mock_ssm_client = mock.MagicMock(return_value="mock-secretsmanager-client")
-        mock_session = mock.MagicMock()
-        mock_session.client = mock_ssm_client
-        mock_create_session = mock.MagicMock(return_value=mock_session)
-        mock_session_factory_instance.create_session = mock_create_session
+        mock_session = mock.MagicMock(spec=Session)
+        mock_session.client.return_value = "mock-secretsmanager-client"
+        mock_session_factory.return_value.create_session.return_value = mock_session
 
         secrets_manager_backend.client
         assert mock_session_factory.call_count == 1
@@ -416,6 +415,6 @@ class TestSecretsManagerBackend:
         assert conn_wrapper.role_arn == "arn:aws:iam::222222222222:role/awesome-role"
         assert conn_wrapper.region_name == "eu-central-1"
 
-        mock_ssm_client.assert_called_once_with(
+        mock_session.client.assert_called_once_with(
             service_name="secretsmanager", region_name="eu-central-1", use_ssl=False
         )

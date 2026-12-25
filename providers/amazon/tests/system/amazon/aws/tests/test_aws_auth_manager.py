@@ -29,6 +29,7 @@ if not AIRFLOW_V_3_0_PLUS:
     pytest.skip("AWS auth manager is only compatible with Airflow >= 3.0.0", allow_module_level=True)
 
 from fastapi.testclient import TestClient
+from onelogin.saml2.auth import OneLogin_Saml2_Auth
 from onelogin.saml2.idp_metadata_parser import OneLogin_Saml2_IdPMetadataParser
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX, create_app
@@ -143,7 +144,7 @@ def base_app(region_name, avp_policy_store_id):
 
 
 def _saml_auth_mock(nameid: str, attributes: dict) -> Mock:
-    auth = Mock()
+    auth = Mock(spec=OneLogin_Saml2_Auth)
     auth.is_authenticated.return_value = True
     auth.get_nameid.return_value = nameid
     auth.get_attributes.return_value = attributes

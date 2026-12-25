@@ -47,6 +47,7 @@ from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.log.cloudwatch_task_handler import (
     CloudWatchRemoteLogIO,
     CloudwatchTaskHandler,
+    _cloudwatch_stream_name,
 )
 from airflow.providers.amazon.aws.utils import datetime_to_epoch_utc_ms
 from airflow.providers.common.compat.sdk import timezone
@@ -183,6 +184,19 @@ class TestCloudWatchRemoteLogIOFromConfig:
             with pytest.raises(
                 ValueError, match=re.escape(f"write_to_cloudwatch {json.loads(write_to_cloudwatch)!r}")
             ):
+                CloudWatchRemoteLogIO.from_config()
+
+    @pytest.mark.parametrize("send_interval", ['"5"', "0", "-1", "true", "null"])
+    def test_from_config_rejects_invalid_send_interval(self, send_interval):
+        with conf_vars(
+            {
+                ("logging", "remote_base_log_folder"): (
+                    "cloudwatch://arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
+                ),
+                ("logging", "remote_task_handler_kwargs"): f'{{"send_interval": {send_interval}}}',
+            }
+        ):
+            with pytest.raises(ValueError, match=re.escape(f"send_interval {json.loads(send_interval)!r}")):
                 CloudWatchRemoteLogIO.from_config()
 
     @conf_vars({("logging", "remote_base_log_folder"): "cloudwatch://"})
@@ -465,7 +479,7 @@ class TestCloudRemoteLogIO:
         assert dag_dir.exists()
 
     @mock.patch("airflow.sdk.log.relative_path_from_logger", autospec=True)
-    @mock.patch.object(CloudWatchRemoteLogIO, "handler", new_callable=mock.PropertyMock)
+    @mock.patch.object(CloudWatchRemoteLogIO, "handler", spec=CloudWatchLogHandler)
     def test_processors_skip_log_file_outside_base_log_folder(self, mock_handler, mock_relative_path):
         mock_relative_path.side_effect = ValueError("'/elsewhere/x.log' is not in the subpath of '/logs'")
         subject = CloudWatchRemoteLogIO(
@@ -474,10 +488,10 @@ class TestCloudRemoteLogIO:
         )
         event = {"event": "Hi"}
 
-        result = subject.processors[0](mock.MagicMock(), "info", event)
+        result = subject.processors[0](mock.sentinel.logger, "info", event)
 
         assert result is event
-        mock_handler.return_value.handle.assert_not_called()
+        mock_handler.handle.assert_not_called()
 
     @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
     def test_log_message(self):
@@ -494,10 +508,9 @@ class TestCloudRemoteLogIO:
             # close call should only flush the logs and not set shutting_down to True
             assert self.subject.handler.shutting_down is False
 
-            # Inside the Cloudwatch logger we swap colons for underscores since colons are not allowed in
-            # stream names.
-            stream_name = self.task_log_path.replace(":", "_")
-            logs = self.subject.read(stream_name, self.ti)
+            # Inside the Cloudwatch logger we percent-encode colons since they are not allowed in stream names.
+            stream_name = _cloudwatch_stream_name(self.task_log_path)
+            logs = self.subject.read(self.task_log_path, self.ti)
 
             metadata, logs = logs
 
@@ -530,8 +543,7 @@ class TestCloudRemoteLogIO:
             assert self.subject.handler is not closed
             assert self.subject.handler.shutting_down is False
 
-            stream_name = self.task_log_path.replace(":", "_")
-            _, logs = self.subject.read(stream_name, self.ti)
+            _, logs = self.subject.read(self.task_log_path, self.ti)
             assert logs == [
                 '{"foo": "bar", "event": "Hi", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "info"}\n'
             ]
@@ -641,7 +653,7 @@ class TestCloudRemoteLogIO:
             log.warning("Kept")
             self.subject.close()
 
-            _, logs = self.subject.read(self.task_log_path.replace(":", "_"), self.ti)
+            _, logs = self.subject.read(self.task_log_path, self.ti)
             assert logs == [
                 '{"event": "Kept", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "warning"}\n'
             ]
@@ -1161,7 +1173,7 @@ class TestCloudWatchPerStreamFlush:
         stream_a = "dag_id=a/run_id=r/task_id=t/attempt=1:0.log"
         stream_b = "dag_id=a/run_id=r/task_id=t/attempt=2:0.log"
         boto3.client("logs", region_name="us-west-2").create_log_stream(
-            logGroupName="tasks", logStreamName=stream_a.replace(":", "_")
+            logGroupName="tasks", logStreamName=_cloudwatch_stream_name(stream_a)
         )
 
         with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
@@ -1176,7 +1188,7 @@ class TestCloudWatchPerStreamFlush:
                 subject.upload(stream_a, None)
 
             assert mock_put.call_count == 1
-            assert mock_put.call_args.kwargs["logStreamName"] == stream_a.replace(":", "_")
+            assert mock_put.call_args.kwargs["logStreamName"] == _cloudwatch_stream_name(stream_a)
             _, logs = subject.stream(stream_a, None)
             assert _events(logs) == ["from-a"]
 
@@ -1294,6 +1306,123 @@ class TestCloudWatchPerStreamFlush:
 
         assert fake_handler.flush.call_count == 2
         mock_warn.assert_called_once()
+
+    def test_cloudwatch_stream_name_is_valid_distinct_and_preserves_trigger_prefix(self):
+        colon = _cloudwatch_stream_name("dag_id=d/run_id=c:1/task_id=t/attempt=1.log")
+        underscore = _cloudwatch_stream_name("dag_id=d/run_id=c_1/task_id=t/attempt=1.log")
+        percent = _cloudwatch_stream_name("dag_id=d/run_id=c%3A1/task_id=t/attempt=1.log")
+        star = _cloudwatch_stream_name("dag_id=d/run_id=a*b/task_id=t/attempt=1.log")
+        assert len({colon, underscore, percent}) == 3
+        for name in (colon, underscore, percent, star):
+            assert ":" not in name
+            assert "*" not in name
+
+        long_task = f"dag_id={'d' * 200}/run_id={'r' * 200}/task_id={'t' * 80}/attempt=1.log"
+        long_task_other = f"dag_id={'d' * 200}/run_id={'r' * 200}/task_id={'t' * 79}x/attempt=1.log"
+        long_trigger = f"{long_task}.trigger.42.log"
+        long_callback = f"triggerer_callbacks/{'d' * 250}/{'r' * 250}/uuid-1/callback.log"
+
+        task_stream = _cloudwatch_stream_name(long_task)
+        other_stream = _cloudwatch_stream_name(long_task_other)
+        trigger_stream = _cloudwatch_stream_name(long_trigger)
+        callback_stream = _cloudwatch_stream_name(long_callback)
+
+        for name in (task_stream, other_stream, trigger_stream, callback_stream):
+            assert len(name) <= 512
+        assert task_stream != other_stream
+        assert trigger_stream.startswith(task_stream)
+
+    def test_runs_differing_only_in_colon_vs_underscore_keep_separate_streams(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        run_colon = "dag_id=d/run_id=c:1/task_id=t/attempt=1.log"
+        run_underscore = "dag_id=d/run_id=c_1/task_id=t/attempt=1.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, run_colon, "from-colon")
+            self._emit(proc, tmp_path, run_underscore, "from-underscore")
+            subject.upload(run_colon, None)
+            subject.upload(run_underscore, None)
+
+        ti = SimpleNamespace(state=State.SUCCESS, try_number=1, end_date=None)
+        _, colon_logs = subject.stream(run_colon, ti)
+        _, underscore_logs = subject.stream(run_underscore, ti)
+        assert _events(colon_logs) == ["from-colon"]
+        assert _events(underscore_logs) == ["from-underscore"]
+
+    def test_long_task_trigger_and_callback_streams_roundtrip_within_512_chars(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        long_task = f"dag_id={'d' * 200}/run_id={'r' * 200}/task_id={'t' * 80}/attempt=1.log"
+        long_trigger = f"{long_task}.trigger.7.log"
+        long_callback = f"triggerer_callbacks/{'d' * 250}/{'r' * 250}/uuid-1/callback.log"
+        assert len(long_trigger) > 512
+        assert len(long_callback) > 512
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, long_task, "task-line")
+            self._emit(proc, tmp_path, long_trigger, "trigger-line")
+            self._emit(proc, tmp_path, long_callback, "callback-line")
+            subject.upload(long_task, None)
+            subject.upload(long_trigger, None)
+            subject.upload(long_callback, None)
+
+        streams = [
+            s["logStreamName"]
+            for s in boto3.client("logs", region_name="us-west-2").describe_log_streams(logGroupName="tasks")[
+                "logStreams"
+            ]
+        ]
+        assert len(streams) == 3
+        assert all(len(s) <= 512 for s in streams)
+
+        ti = SimpleNamespace(state=State.SUCCESS, try_number=1, end_date=None)
+        _, task_and_trigger_logs = subject.stream(long_task, ti)
+        assert sorted(_events(task_and_trigger_logs)) == ["task-line", "trigger-line"]
+
+        _, callback_logs = subject.stream(long_callback, None)
+        assert _events(callback_logs) == ["callback-line"]
+
+    @pytest.mark.parametrize(
+        "rel_path",
+        [
+            pytest.param(
+                "dag_id=d/run_id=manual__2025-03-27T21:58:01+00:00/task_id=t/attempt=1.log",
+                id="manual-timestamp",
+            ),
+            pytest.param("dag_id=d/run_id=c:1/task_id=t/attempt=1.log", id="colon-run-id"),
+            pytest.param(
+                f"dag_id={'d' * 200}/run_id={'r' * 200}/task_id={'t' * 50}/attempt=1.log", id="480-chars"
+            ),
+        ],
+    )
+    def test_reads_legacy_streams_written_before_upgrade(self, tmp_path, rel_path):
+        subject = self._make_io(tmp_path)
+        conn = boto3.client("logs", region_name="us-west-2")
+        legacy_task = rel_path.replace(":", "_")
+        legacy_trigger = f"{rel_path}.trigger.9.log".replace(":", "_")
+        now_ms = int(time.time() * 1000)
+        for stream_name, ts, event in (
+            (legacy_task, now_ms, "legacy-task"),
+            (legacy_trigger, now_ms + 1000, "legacy-trigger"),
+        ):
+            conn.create_log_stream(logGroupName="tasks", logStreamName=stream_name)
+            conn.put_log_events(
+                logGroupName="tasks",
+                logStreamName=stream_name,
+                logEvents=[{"timestamp": ts, "message": json.dumps({"event": event})}],
+            )
+
+        # Direct read (ti=None) and tail read fall back to the legacy stream.
+        _, direct_logs = subject.stream(rel_path, None)
+        assert _events(direct_logs) == ["legacy-task"]
+        _, tail_logs = subject.stream(rel_path, None, tail_lines=5)
+        assert _events(tail_logs) == ["legacy-task"]
+
+        # Task read with ti lists the legacy prefix and reads both task and trigger streams.
+        ti = SimpleNamespace(state=State.SUCCESS, try_number=1, end_date=None)
+        _, task_logs = subject.stream(rel_path, ti)
+        assert sorted(_events(task_logs)) == ["legacy-task", "legacy-trigger"]
 
     def test_upload_does_not_prevent_handler_rebuild_after_close(self, tmp_path):
         subject = self._make_io(tmp_path)
@@ -1431,6 +1560,55 @@ class TestCloudWatchPerStreamFlush:
             _, logs = subject.stream(stream, None)
             assert _events(logs) == [f"line-{i}" for i in range(20)]
 
+    def test_default_send_interval_is_short_and_configurable(self, tmp_path):
+        default_io = self._make_io(tmp_path)
+        assert default_io.handler.send_interval == 5
+
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): tmp_path.as_posix(),
+                ("logging", "remote_base_log_folder"): f"cloudwatch://{TASKS_ARN}",
+                ("logging", "delete_local_logs"): "False",
+                ("logging", "remote_task_handler_kwargs"): '{"send_interval": 2.5}',
+            }
+        ):
+            custom_io = CloudWatchRemoteLogIO.from_config()
+            self._ios.append(custom_io)
+            assert custom_io.handler.send_interval == 2.5
+
+    @pytest.mark.parametrize("method", ["upload", "close"])
+    def test_flush_timeout_names_stream_with_undelivered_events(self, tmp_path, method):
+        subject = self._make_io(tmp_path)
+        stuck_stream = "triggers/trigger_id=10/triggerer_job_id=3/trigger.log"
+        cond = mock.MagicMock(spec=["__enter__", "__exit__", "wait_for"])
+        cond.__enter__.return_value = cond
+        cond.__exit__.return_value = False
+        cond.wait_for.return_value = False
+        stuck_queue = mock.Mock(
+            spec=["put", "all_tasks_done", "unfinished_tasks"],
+            all_tasks_done=cond,
+            unfinished_tasks=3,
+        )
+        fake_handler = mock.Mock(
+            spec=["queues", "FLUSH", "FLUSH_TIMEOUT", "flush", "shutting_down"],
+            queues={stuck_stream: stuck_queue},
+            FLUSH=object(),
+            FLUSH_TIMEOUT=0.01,
+            shutting_down=False,
+        )
+        subject._cached_handler = fake_handler
+
+        with mock.patch.object(subject.log, "warning", autospec=True) as mock_log_warn:
+            if method == "upload":
+                subject.upload(stuck_stream, None)
+            else:
+                subject.close()
+
+        mock_log_warn.assert_called_once_with(
+            "Timed out waiting to flush CloudWatch log stream %s; queued items remain",
+            stuck_stream,
+        )
+
 
 @pytest.mark.db_test
 class TestCloudwatchTaskHandler:
@@ -1493,8 +1671,8 @@ class TestCloudwatchTaskHandler:
         session.add(self.ti)
         session.commit()
 
-        self.remote_log_stream = (f"{dag_id}/{task_id}/{date.isoformat()}/{self.ti.try_number}.log").replace(
-            ":", "_"
+        self.remote_log_stream = _cloudwatch_stream_name(
+            f"{dag_id}/{task_id}/{date.isoformat()}/{self.ti.try_number}.log"
         )
         self.conn = boto3.client("logs", region_name=self.region_name)
 

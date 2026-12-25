@@ -46,7 +46,7 @@ def test_get_credentials_oauth_token():
     assert res == expected
 
 
-@mock.patch("airflow.providers.yandex.utils.credentials.get_service_account_key")
+@mock.patch("airflow.providers.yandex.utils.credentials.get_service_account_key", autospec=True)
 def test_get_credentials_service_account_key(mock_get_service_account_key):
     service_account_key = {
         "id": "...",
@@ -135,7 +135,7 @@ def test_get_service_account_key_none():
     assert res == expected
 
 
-@mock.patch("airflow.providers.yandex.utils.credentials.get_service_account_key")
+@mock.patch("airflow.providers.yandex.utils.credentials.get_service_account_key", autospec=True)
 def test_get_service_account_id(mock_get_service_account_key):
     service_account_id = "this_is_service_account_id"
     service_account_key = {
@@ -157,7 +157,7 @@ def test_get_service_account_id(mock_get_service_account_key):
     assert res == expected
 
 
-@mock.patch("airflow.providers.yandex.utils.credentials.get_service_account_key")
+@mock.patch("airflow.providers.yandex.utils.credentials.get_service_account_key", autospec=True)
 def test_get_service_account_id_none(mock_get_service_account_key):
     expected = None
 

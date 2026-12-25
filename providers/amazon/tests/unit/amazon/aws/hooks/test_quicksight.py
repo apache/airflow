@@ -27,6 +27,8 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.amazon.aws.hooks.quicksight import QuickSightHook
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 DEFAULT_AWS_ACCOUNT_ID = "123456789012"
 MOCK_DATA = {
     "DataSetId": "DemoDataSet",
@@ -80,14 +82,13 @@ ACCOUNT_TEST_CASES = [
 
 @pytest.fixture
 def mocked_account_id():
-    with mock.patch.object(QuickSightHook, "account_id", new_callable=mock.PropertyMock) as m:
-        m.return_value = DEFAULT_AWS_ACCOUNT_ID
-        yield m
+    with mock.patch.object(QuickSightHook, "account_id", DEFAULT_AWS_ACCOUNT_ID):
+        yield
 
 
 @pytest.fixture
 def mocked_client():
-    with mock.patch.object(QuickSightHook, "conn") as m:
+    with mock.patch.object(QuickSightHook, "conn", spec=get_client_class("quicksight")) as m:
         yield m
 
 

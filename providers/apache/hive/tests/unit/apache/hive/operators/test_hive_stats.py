@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 import re
-from unittest.mock import MagicMock, patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 
@@ -54,9 +54,9 @@ class MockPrestoHook(PrestoHook):
     def __init__(self, *args, **kwargs):
         self.conn = MockConnectionCursor()
 
-        self.conn.execute = MagicMock()
-        self.get_conn = MagicMock(return_value=self.conn)
-        self.get_first = MagicMock(return_value=[["val_0", "val_1"], "val_2"])
+        self.conn.execute = create_autospec(self.conn.execute)
+        self.get_conn = create_autospec(self.get_conn, return_value=self.conn)
+        self.get_first = create_autospec(self.get_first, return_value=[["val_0", "val_1"], "val_2"])
 
         super().__init__(*args, **kwargs)
 
@@ -185,10 +185,10 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
             (col, "non_null"): f"COUNT({col})",
         }
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute(self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook, mock_json_dumps):
         mock_hive_metastore_hook.return_value.get_table.return_value.sd.cols = [fake_col]
         mock_mysql_hook.return_value.get_records.return_value = False
@@ -236,10 +236,10 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
             ],
         )
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_with_assignment_func(
         self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook, mock_json_dumps
     ):
@@ -284,10 +284,10 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
             ],
         )
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_with_assignment_func_no_return_value(
         self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook, mock_json_dumps
     ):
@@ -332,9 +332,9 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
             ],
         )
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_no_query_results(self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook):
         mock_hive_metastore_hook.return_value.get_table.return_value.sd.cols = [fake_col]
         mock_mysql_hook.return_value.get_records.return_value = False
@@ -344,10 +344,10 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
         with pytest.raises(AirflowException):
             HiveStatsCollectionOperator(**self.kwargs).execute(context={})
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_delete_previous_runs_rows(
         self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook, mock_json_dumps
     ):
@@ -395,9 +395,9 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
             ('evil"; DROP TABLE users--', 'FROM "evil""; DROP TABLE users--"'),
         ],
     )
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_quotes_table_identifier(
         self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook, table, expected_from
     ):
@@ -411,9 +411,9 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
         presto_sql = mock_presto_hook.return_value.get_first.call_args.args[0]
         assert expected_from in presto_sql
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_quotes_partition_column(
         self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook
     ):
@@ -432,9 +432,9 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
         assert '"evil col" = ?' in presto_call.args[0]
         assert presto_call.kwargs["parameters"] == ("value",)
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_quotes_special_char_projection_column(
         self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook
     ):
@@ -466,10 +466,10 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
         assert "weird-col" in col_values  # the bare column name is stored, ...
         assert '"weird-col"' not in col_values  # ... the SQL quoting did not leak into the data
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.json.dumps", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_parameterizes_mysql_bookkeeping_queries(
         self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook, mock_json_dumps
     ):
@@ -504,9 +504,9 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
         assert select_call.kwargs["parameters"] == expected_params
         assert delete_call.kwargs["parameters"] == expected_params
 
-    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook")
-    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook")
+    @patch("airflow.providers.apache.hive.operators.hive_stats.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.PrestoHook", autospec=True)
+    @patch("airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook", autospec=True)
     def test_execute_parameterizes_presto_partition_values(
         self, mock_hive_metastore_hook, mock_presto_hook, mock_mysql_hook
     ):
@@ -531,15 +531,20 @@ class TestHiveStatsCollectionOperator(TestHiveEnvironment):
     @patch(
         "airflow.providers.apache.hive.operators.hive_stats.HiveMetastoreHook",
         side_effect=MockHiveMetastoreHook,
+        autospec=True,
     )
     def test_runs_for_hive_stats(self, mock_hive_metastore_hook):
         mock_mysql_hook = MockMySqlHook()
         mock_presto_hook = MockPrestoHook()
         with patch(
-            "airflow.providers.apache.hive.operators.hive_stats.PrestoHook", return_value=mock_presto_hook
+            "airflow.providers.apache.hive.operators.hive_stats.PrestoHook",
+            return_value=mock_presto_hook,
+            autospec=True,
         ):
             with patch(
-                "airflow.providers.apache.hive.operators.hive_stats.MySqlHook", return_value=mock_mysql_hook
+                "airflow.providers.apache.hive.operators.hive_stats.MySqlHook",
+                return_value=mock_mysql_hook,
+                autospec=True,
             ):
                 op = HiveStatsCollectionOperator(
                     task_id="hive_stats_check",

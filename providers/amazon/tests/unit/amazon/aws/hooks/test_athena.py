@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import ANY
@@ -461,7 +462,7 @@ class TestAthenaHook:
             self._read_arrow_results(method)
         athena_client.get_query_result_stream.assert_not_called()
 
-    @mock.patch.object(AthenaHook, "log")
+    @mock.patch.object(AthenaHook, "log", spec=logging.Logger)
     @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_query_log_query(self, mock_conn, log):
         self.athena.run_query(
@@ -471,7 +472,7 @@ class TestAthenaHook:
         )
         assert self.athena.log.info.call_count == 2
 
-    @mock.patch.object(AthenaHook, "log")
+    @mock.patch.object(AthenaHook, "log", spec=logging.Logger)
     @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_query_no_log_query(self, mock_conn, log):
         athena_hook_no_log_query = AthenaHook(log_query=False)
