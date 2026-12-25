@@ -1613,6 +1613,25 @@ class TestBedrockUpdateGuardrailOperator:
         assert mock_client.update_guardrail.call_count == 3
         assert mock_sleep.call_args_list == [mock.call(7), mock.call(7)]
 
+    def test_execute_with_templated_description(self):
+        op = BedrockUpdateGuardrailOperator(
+            task_id="update_guardrail",
+            guardrail_identifier=GUARDRAIL_ID,
+            guardrail_name="updated-guardrail",
+            blocked_input_messaging="Blocked.",
+            blocked_outputs_messaging="Blocked.",
+            description="Updated by {{ run_id }}",
+            wait_for_completion=False,
+        )
+        mock_client = mock.MagicMock(spec=["update_guardrail"])
+        mock_client.update_guardrail.return_value = {"guardrailId": GUARDRAIL_ID, "version": "DRAFT"}
+        op.hook.conn = mock_client
+
+        op.render_template_fields({"run_id": "manual__2026-01-01"})
+        op.execute({})
+
+        assert mock_client.update_guardrail.call_args.kwargs["description"] == "Updated by manual__2026-01-01"
+
     def test_template_fields(self):
         validate_template_fields(self.operator)
 
