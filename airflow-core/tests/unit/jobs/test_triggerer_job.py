@@ -2403,6 +2403,26 @@ def test_trigger_log(triggerer_clock, trigger, watcher_count, trigger_count, ses
     assert watcher_line in stdout
 
 
+def test_task_trigger_logger_preserves_logs_across_deferrals(tmp_path, mocker):
+    log_path = "dag_id=d/attempt=1.log.trigger.1.log"
+    mocker.patch("airflow.sdk.log.load_remote_log_handler", autospec=True, return_value=None)
+    processors = [lambda logger, method, event: msgspec.json.encode(event)]
+
+    with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+        for trigger_id, event in [(1, "first deferral"), (2, "second deferral")]:
+            factory = TriggerLoggingFactory(
+                log_path=log_path, ti=MagicMock(spec=RuntimeTaskInstanceProtocol), trigger_id=trigger_id
+            )
+            try:
+                assert factory(processors).log_to_file(logging.INFO, event)
+                factory.upload_to_remote()
+            finally:
+                factory.close()
+
+    lines = (tmp_path / log_path).read_text().splitlines()
+    assert [json.loads(line)["event"] for line in lines] == ["first deferral", "second deferral"]
+
+
 def test_trigger_logger_close():
     logger = TriggerLoggingFactory(log_path="/tmp/test.log", ti=MagicMock())
 
