@@ -97,6 +97,42 @@ class TestAzureBlobToS3Operator:
         assert sorted(MOCK_FILES) == sorted(hook.list_keys("bucket", delimiter="/"))
         assert get_file.call_count == len(MOCK_FILES[1:])
 
+    @pytest.mark.parametrize(
+        ("dest_s3_key", "existing_key", "blobs", "expected"),
+        [
+            pytest.param(
+                "s3://bucket", "data/a.csv", ["data/a.csv", "data/b.csv"], ["data/b.csv"], id="bucket-root"
+            ),
+            pytest.param("s3://bucket/backup", "backup/a.csv", ["a.csv", "b.csv"], ["b.csv"], id="prefix"),
+            pytest.param(
+                "s3://bucket/backup/",
+                "backup/a.csv",
+                ["a.csv", "b.csv"],
+                ["b.csv"],
+                id="prefix-with-trailing-slash",
+            ),
+            pytest.param(
+                "s3://bucket/a", "ab/a/f.csv", ["ab/f.csv"], ["ab/f.csv"], id="key-outside-the-prefix"
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
+    def test_operator_without_replace_skips_only_existing_keys(
+        self, mock_hook, dest_s3_key, existing_key, blobs, expected
+    ):
+        mock_hook.return_value.get_blobs_list_recursive.return_value = blobs
+        operator = AzureBlobStorageToS3Operator(
+            task_id=TASK_ID,
+            container_name=CONTAINER_NAME,
+            dest_s3_key=dest_s3_key,
+            replace=False,
+        )
+        _, bucket = _create_test_bucket()
+        bucket.put_object(Key=existing_key, Body=b"testing")
+
+        assert operator.execute(None) == expected
+        assert bucket.Object(existing_key).get()["Body"].read() == b"testing"
+
     @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
     def test_operator_incremental_file_upload_with_replace(self, mock_hook):
         """
