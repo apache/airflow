@@ -22,6 +22,7 @@ import inspect
 import json
 import logging
 import re
+import subprocess
 import sys
 import threading
 
@@ -805,7 +806,7 @@ class TestConnection:
 
 
 class TestRunCommand:
-    def test_runs_through_a_shell_and_returns_both_streams(self, backend, fake):
+    def test_runs_through_a_shell_and_returns_both_streams(self, backend, fake, modal_module):
         handle, sandbox = _created(backend, fake)
         sandbox.process = FakeProcess(returncode=0, stdout=[b"out\n"], stderr=[b"err\n"])
 
@@ -814,9 +815,34 @@ class TestRunCommand:
         assert (result.exit_code, result.stdout, result.stderr) == (0, "out\n", "err\n")
         assert result.timed_out is False
         exec_call = next(call for call in sandbox.calls if call[0] == "exec")
-        assert exec_call[1] == ("sh", "-c", "echo out")
+        assert exec_call[1] == ("sh", "-c", modal_module[1]._RUN_IN_BASH_OR_SH, "airflow-sandbox", "echo out")
         assert exec_call[2]["timeout"] == 30
         assert exec_call[2]["text"] is False, "bytes, so the cap is applied in bytes"
+
+    @pytest.mark.parametrize(
+        ("shells", "expected"),
+        [
+            pytest.param(("sh", "bash"), "bash", id="bash-in-image"),
+            pytest.param(("sh",), "sh", id="no-bash-in-image"),
+        ],
+    )
+    def test_launcher_uses_bash_when_the_image_has_it(self, modal_module, tmp_path, shells, expected):
+        """The fake shells on ``PATH`` report which one ran and the command it was handed."""
+        for shell in shells:
+            script = tmp_path / shell
+            script.write_text(f'#!/bin/sh\nprintf "%s|%s|%s" {shell} "$1" "$2"\n')
+            script.chmod(0o755)
+        command = """echo "a b" '$HOME' <(true)"""
+
+        result = subprocess.run(
+            ["/bin/sh", "-c", modal_module[1]._RUN_IN_BASH_OR_SH, "airflow-sandbox", command],
+            env={"PATH": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert result.stdout == f"{expected}|-c|{command}"
 
     @pytest.mark.parametrize(
         ("timeout", "expected"),
