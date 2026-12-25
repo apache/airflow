@@ -99,6 +99,94 @@ class TestOdbcHook:
         )
         assert hook.odbc_connection_string == expected
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param("plain value", "plain value", id="plain"),
+            pytest.param("a}b", "a}b", id="closing-brace"),
+            pytest.param("a;b=c", "{a;b=c}", id="semicolon"),
+            pytest.param("a};b=c", "{a}};b=c}", id="closing-brace-and-semicolon"),
+            pytest.param("{a;b}", "{a;b}", id="already-in-braces"),
+            pytest.param("{a}};b}", "{a}};b}", id="already-in-braces-with-doubled-brace"),
+            pytest.param("{a};b={c}", "{{a}};b={c}}}", id="two-values-in-braces"),
+            pytest.param("{a", "{{a}", id="unclosed-brace"),
+            pytest.param("\u017dena", "\u017dena", id="read-as-closing-brace"),
+            pytest.param("\u0441\u0442\u043e\u043b", "\u0441\u0442\u043e\u043b", id="read-as-semicolon"),
+            pytest.param("a\u523b\u597d", "a\u523b\u597d", id="read-as-semicolon-and-closing-brace"),
+            pytest.param("a\u013bb\u013dc", "{a\u013bb\u013dc}", id="read-as-another-parameter"),
+        ],
+    )
+    def test_each_value_stays_one_value(self, value, expected):
+        conn_params = dict(
+            host=value,
+            schema=value,
+            login=value,
+            password=value,
+            extra=json.dumps({"DSN": value, "App": value, "connect_kwargs": {"app": value}}),
+        )
+        hook = mock_db_hook(OdbcHook, conn_params=conn_params, hook_params=dict(driver="ParamDriver"))
+        assert hook.odbc_connection_string == (
+            f"DRIVER={{ParamDriver}};DSN={expected};SERVER={expected};DATABASE={expected};"
+            f"UID={expected};PWD={expected};PORT=1234;App={expected};"
+        )
+        assert hook.connect_kwargs == {"app": expected}
+
+    @pytest.mark.parametrize(("value", "expected"), [(" {a", "{ {a}"), (" {a;b}", "{ {a;b}}}")])
+    def test_braces_after_space_do_not_enclose_the_value(self, value, expected):
+        hook = mock_db_hook(OdbcHook, conn_params=dict(password=value, extra=json.dumps({"App": value})))
+        assert hook.odbc_connection_string.endswith(f"PWD={expected};PORT=1234;App={expected};")
+
+    def test_extra_values_that_are_not_strings(self):
+        extra = {"Encrypt": True, "Retries": 3, "connect_kwargs": {"ansi": True, "port": 1433, "timeout": 5}}
+        hook = mock_db_hook(OdbcHook, conn_params=dict(extra=json.dumps(extra)))
+        assert hook.odbc_connection_string.endswith("PORT=1234;Encrypt=True;Retries=3;")
+        assert hook.connect_kwargs == {"ansi": True, "port": 1433, "timeout": 5}
+
+    def test_value_that_cannot_be_represented(self):
+        hook = mock_db_hook(OdbcHook, conn_params=dict(password="\u017d;secret-part"))
+        with pytest.raises(ValueError, match="The value of password cannot be represented") as ctx:
+            hook.odbc_connection_string
+        assert "secret-part" not in str(ctx.value)
+
+    @pytest.mark.parametrize("key", ["App=a;Other", "App;Other", "App\u013bOther", "{App"])
+    def test_invalid_keyword_in_extra(self, key):
+        hook = mock_db_hook(OdbcHook, conn_params=dict(extra=json.dumps({key: "a"})))
+        with pytest.raises(ValueError, match="is not a valid ODBC connection string keyword"):
+            hook.odbc_connection_string
+        hook = mock_db_hook(OdbcHook, conn_params=dict(extra=json.dumps({"connect_kwargs": {key: "a"}})))
+        with pytest.raises(ValueError, match="is not a valid ODBC connection string keyword"):
+            hook.connect_kwargs
+
+    @pytest.mark.parametrize("key", [" Driver", "\tDRIVER ", "FileDSN", "SAVEFILE", "\u0144river"])
+    def test_driver_keywords_in_extra_not_used(self, key, caplog):
+        extra = json.dumps({key: "Other", "Fake_Param": "a", "connect_kwargs": {key: "Other", "app": "a"}})
+        hook = mock_db_hook(OdbcHook, conn_params=dict(extra=extra), hook_params=dict(driver="ParamDriver"))
+        with caplog.at_level(logging.WARNING):
+            assert hook.odbc_connection_string == (
+                "DRIVER={ParamDriver};SERVER=host;DATABASE=schema;UID=login;PWD=password;PORT=1234;Fake_Param=a;"
+            )
+            assert hook.connect_kwargs == {"app": "a"}
+        assert f"You have supplied {key!r} via connection extra but it will not be used" in caplog.text
+        assert f"You have supplied {key!r} via 'connect_kwargs' in connection extra" in caplog.text
+
+    def test_driver_and_encoding_in_connect_kwargs_from_conn_not_used(self):
+        extra = json.dumps({"connect_kwargs": {"driver": "Other", "encoding": "utf-8", "timeout": 5}})
+        hook = mock_db_hook(OdbcHook, conn_params=dict(extra=extra))
+        assert hook.connect_kwargs == {"timeout": 5}
+
+    def test_driver_and_encoding_in_connect_kwargs_from_hook_used(self):
+        connect_kwargs = {"driver": "Other", "encoding": "utf-8", "app": "a;b"}
+        hook = mock_db_hook(OdbcHook, hook_params=dict(connect_kwargs=connect_kwargs))
+        assert hook.connect_kwargs == connect_kwargs
+
+    @mock.patch.dict("os.environ", {"AIRFLOW__PROVIDERS_ODBC__ALLOW_DRIVER_IN_EXTRA": "TRUE"})
+    def test_driver_keywords_in_extra_used_when_allowed(self):
+        connect_kwargs = {"driver": "Other", "encoding": "utf-8"}
+        extra = json.dumps({"FileDSN": "/files/my.dsn", "connect_kwargs": connect_kwargs})
+        hook = mock_db_hook(OdbcHook, conn_params=dict(extra=extra))
+        assert hook.odbc_connection_string.endswith("PORT=1234;FileDSN=/files/my.dsn;")
+        assert hook.connect_kwargs == connect_kwargs
+
     def test_driver_in_both(self):
         conn_params = dict(extra=json.dumps(dict(Driver="Fake Driver", Fake_Param="Fake Param")))
         hook_params = dict(driver="ParamDriver")
