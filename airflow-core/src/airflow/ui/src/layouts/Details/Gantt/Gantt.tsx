@@ -22,8 +22,12 @@ import type { RefObject } from "react";
 import { Box, Flex } from "@chakra-ui/react";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useGanttServiceGetGanttData } from "openapi/queries";
-import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
+import {
+  useDeadlinesServiceGetDeadlines,
+  useGanttServiceGetGanttData,
+  useStructureServiceStructureData,
+} from "openapi/queries";
+import type { DagRunState, DagRunType, GridTISummaries } from "openapi/requests/types.gen";
 
 import {
   GANTT_AXIS_HEIGHT_PX,
@@ -44,6 +48,7 @@ import { useGridTiSummariesStream } from "src/queries/useGridTISummaries";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { GanttTimeline } from "./GanttTimeline";
+import { estimateDagCompletion, estimatePendingTasks, getTaskMedians, withRunningMedians } from "./medians";
 import {
   buildGanttRowSegments,
   computeGanttTimeRangeMs,
@@ -55,6 +60,7 @@ const GANTT_STANDALONE_VIRTUALIZER_PADDING_START_PX = GANTT_TOP_PADDING_PX + GAN
 
 type Props = {
   readonly dagRunState?: DagRunState | undefined;
+  readonly history?: ReadonlyMap<string, GridTISummaries>;
   readonly limit: number;
   readonly offset?: number;
   readonly runAfterGte?: string | undefined;
@@ -67,6 +73,7 @@ type Props = {
 
 export const Gantt = ({
   dagRunState,
+  history,
   limit,
   offset,
   runAfterGte,
@@ -148,7 +155,11 @@ export const Gantt = ({
   const mappedTaskIds = [...new Set(mappedRows.map((row) => row.mapParent ?? ""))];
   const listedMapIndexes = mappedRows.map((row) => row.mapIndex ?? 0);
 
-  const { data: ganttData, isLoading: ganttLoading } = useGanttServiceGetGanttData(
+  const {
+    data: ganttData,
+    dataUpdatedAt: updatedAt,
+    isLoading: ganttLoading,
+  } = useGanttServiceGetGanttData(
     {
       dagId,
       endDateGte,
@@ -191,10 +202,117 @@ export const Gantt = ({
     isLoading || runId === "" ? [] : transformGanttData({ allTries, flatNodes, gridSummaries });
 
   const mappedDataItems = isLoading ? [] : transformMappedGanttData({ mappedRows, mappedTries });
-  const allDataItems = [...ganttDataItems, ...mappedDataItems];
+  // Run already requests the earliest deadline for its Callbacks tab. Observe that cache entry.
+  const { data: deadlines } = useDeadlinesServiceGetDeadlines(
+    { dagId, dagRunId: runId, limit: 1 },
+    undefined,
+    { enabled: false },
+  );
+  const deadline = deadlines?.deadlines[0];
+  const active = selectedRun?.state === "running" || selectedRun?.state === "failed";
+  const now =
+    selectedRun?.state === "failed" && selectedRun.end_date ? Date.parse(selectedRun.end_date) : updatedAt;
+  const versionNumber = selectedRun?.dag_versions?.at(-1)?.version_number;
+  const visible = new Set(flatNodes.map((node) => node.id));
+  const waiting = new Set(
+    allTries
+      .filter(
+        (instance) =>
+          !isLoading &&
+          visible.has(instance.task_id) &&
+          instance.start_date === null &&
+          !instance.is_mapped &&
+          !instance.loop_iteration &&
+          (instance.state === null || instance.state === "queued" || instance.state === "scheduled"),
+      )
+      .map((instance) => instance.task_id),
+  );
+  // Gantt returns the failed attempt. Grid carries the time of the next try.
+  const retries = new Map<string, number>();
+
+  const failed = new Set<string>();
+  const upstreamFailed = new Set<string>();
+
+  for (const task of gridSummaries) {
+    if (task.state === "failed") {
+      failed.add(task.task_id);
+    }
+    if (task.state === "upstream_failed" && visible.has(task.task_id)) {
+      upstreamFailed.add(task.task_id);
+      waiting.add(task.task_id);
+    }
+    if (
+      task.state === "up_for_retry" &&
+      visible.has(task.task_id) &&
+      task.retry_at &&
+      !task.mapped_count &&
+      !task.loop_iterations_count
+    ) {
+      const retryAt = Date.parse(task.retry_at);
+
+      if (Number.isFinite(retryAt)) {
+        retries.set(task.task_id, retryAt);
+        waiting.add(task.task_id);
+      }
+    }
+  }
+  const { data: structure } = useStructureServiceStructureData({ dagId, versionNumber }, undefined, {
+    enabled: Boolean(!isLoading && history && active && waiting.size && versionNumber !== undefined),
+  });
+  const pending = new Set(
+    active
+      ? structure?.nodes
+          .filter(
+            (node) =>
+              node.type === "task" &&
+              !node.children &&
+              !node.is_mapped &&
+              !node.is_loop &&
+              waiting.has(node.id),
+          )
+          .map((node) => node.id)
+      : undefined,
+  );
+  const medians = getTaskMedians({
+    history,
+    items: ganttDataItems,
+    pending,
+    runs: gridRuns ?? [],
+    selectedRun,
+  });
+  const allDataItems = [...withRunningMedians(ganttDataItems, medians), ...mappedDataItems];
+  const estimates = estimatePendingTasks({
+    edges: structure?.edges ?? [],
+    failed,
+    items: allDataItems,
+    medians,
+    now,
+    pending,
+    retries,
+    upstreamFailed,
+  });
+  const filtered = [filterRoot, startDateGte, startDateLte, endDateGte, endDateLte].some(Boolean);
+  const blocked = selectedRun?.state === "failed" || failed.size > 0 || upstreamFailed.size > 0;
+  const completion =
+    active && !isLoading
+      ? {
+          blocked,
+          deadline:
+            deadline?.dag_run_id === runId && deadline.dag_id === dagId
+              ? { missed: deadline.missed, time: deadline.deadline_time }
+              : undefined,
+          end:
+            filtered || blocked
+              ? null
+              : estimateDagCompletion({ estimates, items: allDataItems, now, tasks: gridSummaries }),
+          now,
+          start: selectedRun.start_date,
+        }
+      : undefined;
   const rowSegments = buildGanttRowSegments(rows, allDataItems);
 
   const { maxMs, minMs } = computeGanttTimeRangeMs({
+    estimates,
     ganttItems: allDataItems,
     selectedRun,
     selectedTimezone,
@@ -211,7 +329,9 @@ export const Gantt = ({
   const timeline =
     Boolean(selectedRun) && dagId ? (
       <GanttTimeline
+        completion={completion}
         dagId={dagId}
+        estimates={estimates}
         flatNodes={rows}
         gridSummaries={gridSummaries}
         maxMs={maxMs}
