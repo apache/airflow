@@ -520,7 +520,8 @@ class AssetManager(LoggingMixin):
             for state in ("paused", "draining"):
                 if excluded_dag is not None and getattr(excluded_dag, f"is_{state}"):
                     raise AssetEventConsumerConflict(
-                        f"Dag `{consumer_dag_id}` is {state}, so it cannot receive this asset event"
+                        f"Dag `{consumer_dag_id}` is {state}, so it cannot receive this asset event. Whether "
+                        f"it is an eligible consumer is checked only once it is no longer {state}."
                     )
             raise AssetEventConsumerNotEligible(
                 f"Dag `{consumer_dag_id}` is not an eligible consumer of this asset event"
@@ -530,7 +531,8 @@ class AssetManager(LoggingMixin):
         if consumer_dag.is_stale:
             raise AssetEventConsumerConflict(
                 f"Dag `{consumer_dag_id}` is stale. Wait until it has been parsed again, "
-                "then send the event again."
+                "then send the event again. If it stays stale, check for import errors, and that the "
+                "Dag file still exists, defines this Dag, and belongs to a configured Dag bundle."
             )
         if consumer_dag.timetable_partitioned is not True:
             if partition_key is not None:
