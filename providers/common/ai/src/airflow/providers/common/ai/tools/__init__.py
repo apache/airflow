@@ -40,6 +40,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
+from pydantic_ai.toolsets.approval_required import ApprovalRequiredToolset
 from pydantic_ai.toolsets.filtered import FilteredToolset
 from pydantic_ai.toolsets.prefixed import PrefixedToolset
 from pydantic_ai.toolsets.renamed import RenamedToolset
@@ -59,6 +60,14 @@ __all__ = ["AirflowTool", "ToolCallError", "ToolProvider", "ToolResult", "ToolSo
 # to use instead.
 _MCP_TOOLSET_NOT_SUPPORTED = (
     "MCPToolset works in Pydantic AI agents and through the LangChain bridge, not through AirflowTools."
+)
+
+
+_APPROVAL_NOT_CARRIED = (
+    "AirflowTools cannot carry a tool that needs approval (.approval_required() or "
+    "needs_approval=True) to this framework's agent: only a Pydantic AI run, and an OpenAI Agents "
+    "SDK run under run_durably, pause for the approval it asks for. Pass the tools without it, or "
+    "run the agent with AgentOperator."
 )
 
 
@@ -103,12 +112,15 @@ class AirflowTool:
     :param function: Async function that performs the operation. It receives the
         arguments the model supplied and returns a :class:`ToolResult`. It returns an
         error result for a failure the model can correct, and raises for anything else.
+    :param needs_approval: Whether a person must approve each call before it runs. Only an
+        adapter whose framework can pause for the answer accepts such a tool.
     """
 
     name: str
     description: str
     parameters: dict[str, Any]
     function: Callable[[dict[str, Any]], Awaitable[ToolResult]]
+    needs_approval: bool = False
 
     async def call(self, arguments: dict[str, Any]) -> ToolResult:
         """
@@ -157,9 +169,18 @@ class ToolProvider(Protocol):
 
 
 ToolSource: TypeAlias = (
-    ToolProvider | AirflowTool | FilteredToolset[Any] | PrefixedToolset[Any] | RenamedToolset[Any]
+    ToolProvider
+    | AirflowTool
+    | ApprovalRequiredToolset[Any]
+    | FilteredToolset[Any]
+    | PrefixedToolset[Any]
+    | RenamedToolset[Any]
 )
-"""What a framework adapter accepts: a tool, or a toolset that ``.filtered()``, ``.prefixed()`` and ``.renamed()`` may wrap."""
+"""
+What a framework adapter accepts: a tool, or a toolset that ``.filtered()``, ``.prefixed()`` and ``.renamed()`` may wrap.
+
+The OpenAI Agents SDK adapter also accepts ``.approval_required()``.
+"""
 
 
 def collect_tools(sources: Iterable[ToolSource]) -> list[AirflowTool]:
@@ -171,8 +192,9 @@ def collect_tools(sources: Iterable[ToolSource]) -> list[AirflowTool]:
     once, here, with an inert run context, so a filter that reads per-run state does not
     re-evaluate it before each model turn.
 
-    :raises TypeError: when a source is another wrapper, such as ``.approval_required()``, or
-        has no ``airflow_tools()`` method.
+    :raises TypeError: when a source is another wrapper, such as ``.prepared()``, has no
+        ``airflow_tools()`` method, or needs approval, such as one wrapped with
+        ``.approval_required()``.
     :raises MCPToolsetNotSupportedError: when a source is an ``MCPToolset``. Connect the
         framework's own MCP client to the server instead.
     :raises ValueError: when two tools share a name. Frameworks route a call by name, so one
@@ -183,12 +205,16 @@ def collect_tools(sources: Iterable[ToolSource]) -> list[AirflowTool]:
     return _collect_tools(sources)
 
 
-def _collect_tools(sources: Iterable[ToolSource], *, mcp_hint: str | None = None) -> list[AirflowTool]:
+def _collect_tools(
+    sources: Iterable[ToolSource], *, mcp_hint: str | None = None, carries_approval: bool = False
+) -> list[AirflowTool]:
     """
     :func:`collect_tools` for the adapters this provider ships.
 
     :param mcp_hint: How the adapter's framework connects to an MCP server, as a sentence. It
         replaces the generic advice in the error raised for an ``MCPToolset``.
+    :param carries_approval: Whether the adapter's framework can pause for a person to approve
+        a call. Without it, a tool that needs approval is refused.
     """
     # Circular import: _from_toolset imports AirflowTool from this module.
     from airflow.providers.common.ai.tools._from_toolset import resolve_airflow_tools
@@ -204,6 +230,8 @@ def _collect_tools(sources: Iterable[ToolSource], *, mcp_hint: str | None = None
             if mcp_hint is None:
                 raise
             raise MCPToolsetNotSupportedError(f"{_MCP_TOOLSET_NOT_SUPPORTED} {mcp_hint}") from None
+    if not carries_approval and any(tool.needs_approval for tool in tools):
+        raise TypeError(_APPROVAL_NOT_CARRIED)
     names = [tool.name for tool in tools]
     if duplicates := sorted({name for name in names if names.count(name) > 1}):
         raise ValueError(

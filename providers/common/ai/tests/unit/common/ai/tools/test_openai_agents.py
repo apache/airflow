@@ -185,6 +185,15 @@ class TestAirflowTools:
 
         assert [t.name for t in tools] == ["list_tables", "get_schema", "check_query"]
 
+    def test_an_approval_required_toolset_becomes_tools_that_need_approval(self):
+        toolset = SQLToolset("pg_default")
+        tools = _function_tools(
+            toolset.filtered(lambda ctx, tool: tool.name == "query").approval_required(),
+            toolset.filtered(lambda ctx, tool: tool.name == "list_tables"),
+        )
+
+        assert [(t.name, t.needs_approval) for t in tools] == [("query", True), ("list_tables", False)]
+
     def test_accepts_individual_tools_alongside_toolsets(self):
         tools = AirflowTools(_tool(ToolResult("a")), SQLToolset("pg_default"))
 
