@@ -175,6 +175,8 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
             if append and self.s3_log_exists(remote_log_location):
                 old_log = self.s3_read(remote_log_location)
                 if old_log:
+                    if log and (old_log == log or old_log.endswith(f"\n{log}")):
+                        return True
                     sep = "" if old_log.endswith("\n") else "\n"
                     log = f"{old_log}{sep}{log}"
         except Exception:
