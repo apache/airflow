@@ -132,6 +132,30 @@ Changelog
   ``allowed_functions`` only permits calling it on values, never reading from it as a table.
   See :ref:`allowed-tables-enforcement`.
 
+.. warning::
+  **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**
+
+  With ``CodeMode``, an error from a tool called inside ``run_code`` used to reach the model as
+  a retry, so the task could succeed although a tool could not do its job. These errors now
+  fail the attempt, with their original type unless secret masking replaces the exception with a
+  ``RuntimeError``, even when the snippet catches them:
+
+  * ``SQLToolset`` cannot connect to its database (``SQLToolsetConnectionError``).
+  * A ``SandboxToolset`` backend raises ``SandboxTerminalError``.
+  * A ``HookToolset`` hook raises any exception other than a pydantic-ai control-flow
+    exception. The model used to get these errors back and could work around them in
+    code mode; they now fail the attempt, as they already did for a direct tool call.
+  * Any tool raises ``AirflowFailException`` or a subclass. The task then fails without
+    retrying, as it already did for a direct tool call, even if another tool failed first.
+
+  Tools the snippet calls after such an error do not run. A capability of your own recovers
+  the failed call only if it runs the tool again from ``wrap_tool_execute`` and that run succeeds;
+  one that only returns another value or raises ``ModelRetry`` leaves the attempt failing.
+  ``PydanticAIHook.create_agent`` adds the ``AttemptFailureCapability`` that fails the attempt
+  to every agent it builds, which includes those of ``AgentOperator`` and ``@task.agent``. A
+  pydantic-ai ``Agent`` you build with ``Agent(...)`` needs ``AttemptFailureCapability()`` in its
+  ``capabilities`` to get the same behavior.
+
 1.3.0
 .....
 

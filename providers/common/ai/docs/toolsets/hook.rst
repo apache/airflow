@@ -166,6 +166,8 @@ A call to a method that is not listed, such as ``s3_delete_objects``, got
 An exception from the hook is different: it fails the run, and the task with it.
 Reading a key that does not exist ended the run with ``ClientError: An error occurred
 (404) when calling the HeadObject operation: Not Found``.
+The same holds when the model's code calls the method from :doc:`../code_mode`'s
+``run_code``, even if the code catches the exception.
 
 The pin fixes the bucket and leaves every key in it to the model. Give
 ``aws_reports_reader`` credentials that can read only that bucket, so the connection
