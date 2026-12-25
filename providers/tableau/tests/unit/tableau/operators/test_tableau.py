@@ -16,20 +16,24 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from tableauserverclient import (
+    DatasourceItem,
     GroupItem,
+    JobItem,
     ProjectItem,
     Server,
     ServerResponseError,
     SiteItem,
     SubscriptionItem,
     Target,
+    TaskItem,
     UserItem,
     WorkbookItem,
 )
+from tableauserverclient.server.endpoint import Datasources, Jobs, Tasks, Workbooks
 
 from airflow.providers.common.compat.sdk import (
     AirflowException,
@@ -45,26 +49,39 @@ class TestTableauOperator:
     Test class for TableauOperator
     """
 
+    @pytest.fixture
+    def mock_tableau_hook(self):
+        with patch("airflow.providers.tableau.operators.tableau.TableauHook", autospec=True) as hook_class:
+            hook = hook_class.return_value
+            hook.__enter__.return_value = hook
+            hook.server = MagicMock(
+                spec=Server,
+                datasources=MagicMock(spec=Datasources),
+                jobs=MagicMock(spec=Jobs),
+                tasks=MagicMock(spec=Tasks),
+                workbooks=MagicMock(spec=Workbooks),
+            )
+            yield hook
+
     def setup_method(self):
         self.mocked_workbooks = []
         self.mock_datasources = []
         self.mock_tasks = []
 
         for i in range(3):
-            mock_workbook = Mock()
+            mock_workbook = Mock(spec=WorkbookItem)
             mock_workbook.id = i
             mock_workbook.name = f"wb_{i}"
             self.mocked_workbooks.append(mock_workbook)
 
-            mock_datasource = Mock()
+            mock_datasource = Mock(spec=DatasourceItem)
             mock_datasource.id = i
             mock_datasource.name = f"ds_{i}"
             self.mock_datasources.append(mock_datasource)
 
-            mock_task = Mock()
-            mock_task.id = f"task-id-{i}"
-            mock_task.name = f"task_{i}"
-            self.mock_tasks.append(mock_task)
+            self.mock_tasks.append(
+                TaskItem(f"task-id-{i}", "extractRefresh", 50, schedule_id=f"schedule-{i}")
+            )
 
         self.kwargs = {
             "site_id": "test_site",
@@ -74,13 +91,11 @@ class TestTableauOperator:
             "method": "refresh",
         }
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_workbooks(self, mock_tableau_hook):
         """
         Test Execute Workbooks
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mocked_workbooks)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mocked_workbooks
         operator = TableauOperator(blocking_refresh=False, find="wb_2", resource="workbooks", **self.kwargs)
 
         job_id = operator.execute(context={})
@@ -88,7 +103,6 @@ class TestTableauOperator:
         mock_tableau_hook.server.workbooks.refresh.assert_called_once_with(2)
         assert mock_tableau_hook.server.workbooks.refresh.return_value.id == job_id
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_workbooks_blocking(self, mock_tableau_hook):
         """
         Test execute workbooks blocking
@@ -108,13 +122,13 @@ class TestTableauOperator:
 
             return True
 
-        mock_tableau_hook.return_value.__enter__ = Mock(side_effect=mock_hook_enter)
-        mock_tableau_hook.return_value.__exit__ = Mock(side_effect=mock_hook_exit)
-        mock_tableau_hook.wait_for_state = Mock(side_effect=mock_wait_for_state)
+        mock_tableau_hook.__enter__.side_effect = mock_hook_enter
+        mock_tableau_hook.__exit__.side_effect = mock_hook_exit
+        mock_tableau_hook.wait_for_state.side_effect = mock_wait_for_state
 
-        mock_tableau_hook.get_all = Mock(return_value=self.mocked_workbooks)
-        mock_tableau_hook.server.jobs.get_by_id = Mock(
-            return_value=Mock(finish_code=TableauJobFinishCode.SUCCESS.value)
+        mock_tableau_hook.get_all.return_value = self.mocked_workbooks
+        mock_tableau_hook.server.jobs.get_by_id.return_value = Mock(
+            spec=JobItem, finish_code=TableauJobFinishCode.SUCCESS.value
         )
 
         operator = TableauOperator(find="wb_2", resource="workbooks", **self.kwargs)
@@ -132,25 +146,21 @@ class TestTableauOperator:
             max_check_interval=None,
         )
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_missing_workbook(self, mock_tableau_hook):
         """
         Test execute missing workbook
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mocked_workbooks)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mocked_workbooks
         operator = TableauOperator(find="test", resource="workbooks", **self.kwargs)
 
         with pytest.raises(AirflowException):
             operator.execute({})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_datasources(self, mock_tableau_hook):
         """
         Test Execute datasources
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         operator = TableauOperator(blocking_refresh=False, find="ds_2", resource="datasources", **self.kwargs)
 
         job_id = operator.execute(context={})
@@ -158,7 +168,6 @@ class TestTableauOperator:
         mock_tableau_hook.server.datasources.refresh.assert_called_once_with(2)
         assert mock_tableau_hook.server.datasources.refresh.return_value.id == job_id
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_datasources_blocking(self, mock_tableau_hook):
         """
         Test execute datasources blocking
@@ -178,11 +187,11 @@ class TestTableauOperator:
 
             return True
 
-        mock_tableau_hook.return_value.__enter__ = Mock(side_effect=mock_hook_enter)
-        mock_tableau_hook.return_value.__exit__ = Mock(side_effect=mock_hook_exit)
-        mock_tableau_hook.wait_for_state = Mock(side_effect=mock_wait_for_state)
+        mock_tableau_hook.__enter__.side_effect = mock_hook_enter
+        mock_tableau_hook.__exit__.side_effect = mock_hook_exit
+        mock_tableau_hook.wait_for_state.side_effect = mock_wait_for_state
 
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         operator = TableauOperator(find="ds_2", resource="datasources", **self.kwargs)
 
         job_id = operator.execute(context={})
@@ -198,31 +207,27 @@ class TestTableauOperator:
             max_check_interval=None,
         )
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_missing_datasource(self, mock_tableau_hook):
         """
         Test execute missing datasource
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         operator = TableauOperator(find="test", resource="datasources", **self.kwargs)
 
         with pytest.raises(AirflowException):
             operator.execute({})
 
-    @patch("airflow.providers.tableau.operators.tableau.JobItem")
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
-    def test_execute_tasks_run_with_id(self, mock_tableau_hook, mock_job_item):
+    @patch("airflow.providers.tableau.operators.tableau.JobItem", autospec=True)
+    def test_execute_tasks_run_with_id(self, mock_job_item, mock_tableau_hook):
         """tasks.run must fetch a TaskItem via get_by_id and parse JobItem from response bytes."""
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
 
-        mock_task_item = Mock()
-        mock_tableau_hook.server.tasks.get_by_id = Mock(return_value=mock_task_item)
-        mock_tableau_hook.server.tasks.run = Mock(return_value=b"<tsResponse/>")
+        mock_task_item = Mock(spec=TaskItem)
+        mock_tableau_hook.server.tasks.get_by_id.return_value = mock_task_item
+        mock_tableau_hook.server.tasks.run.return_value = b"<tsResponse/>"
 
-        mock_job = Mock()
+        mock_job = Mock(spec=JobItem)
         mock_job.id = "job-123"
-        mock_job_item.from_response = Mock(return_value=[mock_job])
+        mock_job_item.from_response.return_value = [mock_job]
 
         kwargs = {**self.kwargs, "method": "run", "match_with": "id"}
         operator = TableauOperator(find="task-abc", resource="tasks", **kwargs)
@@ -236,23 +241,21 @@ class TestTableauOperator:
         )
         assert job_id == "job-123"
 
-    @patch("airflow.providers.tableau.operators.tableau.JobItem")
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
-    def test_execute_tasks_run_with_match_with_name(self, mock_tableau_hook, mock_job_item):
+    @patch("airflow.providers.tableau.operators.tableau.JobItem", autospec=True)
+    def test_execute_tasks_run_with_match_with_schedule_id(self, mock_job_item, mock_tableau_hook):
         """tasks.run should resolve the task id before fetching the TaskItem to run."""
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_tasks)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_tasks
 
-        mock_task_item = Mock()
-        mock_tableau_hook.server.tasks.get_by_id = Mock(return_value=mock_task_item)
-        mock_tableau_hook.server.tasks.run = Mock(return_value=b"<tsResponse/>")
+        mock_task_item = Mock(spec=TaskItem)
+        mock_tableau_hook.server.tasks.get_by_id.return_value = mock_task_item
+        mock_tableau_hook.server.tasks.run.return_value = b"<tsResponse/>"
 
-        mock_job = Mock()
+        mock_job = Mock(spec=JobItem)
         mock_job.id = "job-456"
-        mock_job_item.from_response = Mock(return_value=[mock_job])
+        mock_job_item.from_response.return_value = [mock_job]
 
-        kwargs = {**self.kwargs, "method": "run"}
-        operator = TableauOperator(find="task_2", resource="tasks", **kwargs)
+        kwargs = {**self.kwargs, "method": "run", "match_with": "schedule_id"}
+        operator = TableauOperator(find="schedule-2", resource="tasks", **kwargs)
 
         job_id = operator.execute(context={})
 
@@ -260,14 +263,12 @@ class TestTableauOperator:
         mock_tableau_hook.server.tasks.run.assert_called_once_with(mock_task_item)
         assert job_id == "job-456"
 
-    @patch("airflow.providers.tableau.operators.tableau.JobItem")
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
-    def test_execute_tasks_run_empty_job_response_raises(self, mock_tableau_hook, mock_job_item):
+    @patch("airflow.providers.tableau.operators.tableau.JobItem", autospec=True)
+    def test_execute_tasks_run_empty_job_response_raises(self, mock_job_item, mock_tableau_hook):
         """A tasks.run response without a JobItem should raise a provider exception."""
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
-        mock_tableau_hook.server.tasks.get_by_id = Mock(return_value=Mock())
-        mock_tableau_hook.server.tasks.run = Mock(return_value=b"<tsResponse/>")
-        mock_job_item.from_response = Mock(return_value=[])
+        mock_tableau_hook.server.tasks.get_by_id.return_value = Mock(spec=TaskItem)
+        mock_tableau_hook.server.tasks.run.return_value = b"<tsResponse/>"
+        mock_job_item.from_response.return_value = []
 
         kwargs = {**self.kwargs, "method": "run", "match_with": "id"}
         operator = TableauOperator(find="task-abc", resource="tasks", **kwargs)
@@ -275,12 +276,10 @@ class TestTableauOperator:
         with pytest.raises(ValueError, match="no JobItem"):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_missing_task(self, mock_tableau_hook):
         """Test execute missing task."""
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_tasks)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
-        kwargs = {**self.kwargs, "method": "run"}
+        mock_tableau_hook.get_all.return_value = self.mock_tasks
+        kwargs = {**self.kwargs, "method": "run", "match_with": "schedule_id"}
         operator = TableauOperator(find="test", resource="tasks", **kwargs)
 
         with pytest.raises(AirflowException):
@@ -301,7 +300,7 @@ class TestTableauOperator:
         """
         resource_id = "res_id"
         operator = TableauOperator(resource="tasks", find=resource_id, method="run", task_id="t", dag=None)
-        assert operator._get_resource_id(Mock()) == resource_id
+        assert operator._get_resource_id(Mock(spec=TableauHook)) == resource_id
 
     @pytest.mark.parametrize(
         ("resource", "match_with", "item"),
@@ -394,13 +393,11 @@ class TestTableauOperator:
 
         mock_client_method.assert_called_once_with("thing-id")
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_datasources_incremental_refresh(self, mock_tableau_hook):
         """
         Test execute datasources with incremental refresh
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         operator = TableauOperator(
             blocking_refresh=False,
             find="ds_2",
@@ -414,13 +411,11 @@ class TestTableauOperator:
         mock_tableau_hook.server.datasources.refresh.assert_called_once_with(2, incremental=True)
         assert mock_tableau_hook.server.datasources.refresh.return_value.id == job_id
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_datasources_full_refresh(self, mock_tableau_hook):
         """
         Test execute datasources with full refresh (default behavior)
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         operator = TableauOperator(
             blocking_refresh=False,
             find="ds_2",
@@ -434,13 +429,11 @@ class TestTableauOperator:
         mock_tableau_hook.server.datasources.refresh.assert_called_once_with(2)
         assert mock_tableau_hook.server.datasources.refresh.return_value.id == job_id
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_workbooks_incremental_refresh(self, mock_tableau_hook):
         """
         Test execute workbooks with incremental refresh
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mocked_workbooks)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mocked_workbooks
         operator = TableauOperator(
             blocking_refresh=False,
             find="wb_2",
@@ -454,13 +447,11 @@ class TestTableauOperator:
         mock_tableau_hook.server.workbooks.refresh.assert_called_once_with(2, incremental=True)
         assert mock_tableau_hook.server.workbooks.refresh.return_value.id == job_id
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_workbooks_full_refresh(self, mock_tableau_hook):
         """
         Test execute workbooks with full refresh (default behavior)
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mocked_workbooks)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mocked_workbooks
         operator = TableauOperator(
             blocking_refresh=False,
             find="wb_2",
@@ -474,7 +465,6 @@ class TestTableauOperator:
         mock_tableau_hook.server.workbooks.refresh.assert_called_once_with(2)
         assert mock_tableau_hook.server.workbooks.refresh.return_value.id == job_id
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_datasources_incremental_refresh_blocking(self, mock_tableau_hook):
         """
         Test execute datasources with incremental refresh blocking
@@ -493,10 +483,10 @@ class TestTableauOperator:
                 raise Exception("Not signed in")
             return True
 
-        mock_tableau_hook.return_value.__enter__ = Mock(side_effect=mock_hook_enter)
-        mock_tableau_hook.return_value.__exit__ = Mock(side_effect=mock_hook_exit)
-        mock_tableau_hook.wait_for_state = Mock(side_effect=mock_wait_for_state)
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
+        mock_tableau_hook.__enter__.side_effect = mock_hook_enter
+        mock_tableau_hook.__exit__.side_effect = mock_hook_exit
+        mock_tableau_hook.wait_for_state.side_effect = mock_wait_for_state
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
 
         operator = TableauOperator(
             find="ds_2",
@@ -518,13 +508,11 @@ class TestTableauOperator:
             max_check_interval=None,
         )
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_incremental_refresh_warning_on_non_refresh_method(self, mock_tableau_hook, caplog):
         """
         Test that a warning is logged when incremental_refresh is set but method is not 'refresh'
         """
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
 
         operator = TableauOperator(
             find="ds_2",
@@ -540,14 +528,12 @@ class TestTableauOperator:
         assert "incremental_refresh parameter is set to True but method is 'delete'" in caplog.text
         assert "This parameter only applies to 'refresh' operations" in caplog.text
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_incremental_refresh_unsupported_version_raises(self, mock_tableau_hook):
         """
         Test that AirflowOptionalProviderFeatureException is raised when incremental_refresh=True
         but the installed tableauserverclient does not support the incremental parameter.
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         # Simulate older tableauserverclient that doesn't accept incremental kwarg
         mock_tableau_hook.server.datasources.refresh.side_effect = TypeError(
             "refresh() got an unexpected keyword argument 'incremental'"
@@ -564,13 +550,11 @@ class TestTableauOperator:
         with pytest.raises(AirflowOptionalProviderFeatureException, match="tableauserverclient>=0.35"):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_incremental_refresh_unrelated_type_error_is_raised(self, mock_tableau_hook):
         """
         Test that an unrelated TypeError during refresh is re-raised.
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
 
         # Simulate a different TypeError that does NOT contain the string "incremental"
         mock_tableau_hook.server.datasources.refresh.side_effect = TypeError("Some other type error")
@@ -586,14 +570,12 @@ class TestTableauOperator:
         with pytest.raises(TypeError, match="Some other type error"):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_full_refresh_works_on_older_versions(self, mock_tableau_hook):
         """
         Test that full refresh (incremental_refresh=False) works fine on older
         tableauserverclient versions since the incremental kwarg is not passed.
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
 
         operator = TableauOperator(
             blocking_refresh=False,
@@ -609,12 +591,10 @@ class TestTableauOperator:
         mock_tableau_hook.server.datasources.refresh.assert_called_once_with(2)
         assert job_id == mock_tableau_hook.server.datasources.refresh.return_value.id
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_blocking_refresh_forwards_wait_for_state_options(self, mock_tableau_hook):
         """timeout/exponential_backoff/max_check_interval should be forwarded to wait_for_state."""
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
-        mock_tableau_hook.wait_for_state = Mock(return_value=True)
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
+        mock_tableau_hook.wait_for_state.return_value = True
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
 
         operator = TableauOperator(
             find="ds_2",
@@ -637,14 +617,12 @@ class TestTableauOperator:
             max_check_interval=120,
         )
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_resource_refresh_skip_on_conflict_raises_skip_exception(self, mock_tableau_hook):
         """
         Test that a 409093 Resource Conflict on a Tableau resource refresh is turned into an
         AirflowSkipException when skip_on_conflict=True.
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         mock_tableau_hook.server.datasources.refresh.side_effect = ServerResponseError(
             "409093", "Resource Conflict", "Job is already queued. Not queuing a duplicate."
         )
@@ -659,14 +637,12 @@ class TestTableauOperator:
         with pytest.raises(AirflowSkipException):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_incremental_resource_refresh_skip_on_conflict_raises_skip_exception(self, mock_tableau_hook):
         """
         Test that a 409093 Resource Conflict on a Tableau incremental resource refresh is turned into an
         AirflowSkipException when skip_on_conflict=True.
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         mock_tableau_hook.server.datasources.refresh.side_effect = ServerResponseError(
             "409093", "Resource Conflict", "Job is already queued. Not queuing a duplicate."
         )
@@ -680,15 +656,13 @@ class TestTableauOperator:
         with pytest.raises(AirflowSkipException):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_resource_refresh_conflict_not_skipped_by_default(self, mock_tableau_hook):
         """
         Test that a 409093 Resource Conflict on a Tableau resource refresh still fails the
         task when skip_on_conflict is left at its default (False), preserving pre-existing
         behavior.
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         mock_tableau_hook.server.datasources.refresh.side_effect = ServerResponseError(
             "409093", "Resource Conflict", "Job is already queued. Not queuing a duplicate."
         )
@@ -702,14 +676,12 @@ class TestTableauOperator:
         with pytest.raises(ServerResponseError):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_resource_refresh_skip_on_conflict_does_not_swallow_other_server_errors(self, mock_tableau_hook):
         """
         Test that skip_on_conflict on a Tableau resource refresh only catches the 409093
         conflict code; other ServerResponseErrors still fail the task.
         """
-        mock_tableau_hook.get_all = Mock(return_value=self.mock_datasources)
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
+        mock_tableau_hook.get_all.return_value = self.mock_datasources
         mock_tableau_hook.server.datasources.refresh.side_effect = ServerResponseError(
             "500000", "Internal Server Error", "Something else went wrong."
         )
@@ -724,14 +696,12 @@ class TestTableauOperator:
         with pytest.raises(ServerResponseError):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_task_run_skip_on_conflict_raises_skip_exception(self, mock_tableau_hook):
         """
         Test that a 409093 Resource Conflict on a Tableau task run is turned into an
         AirflowSkipException when skip_on_conflict=True.
         """
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
-        mock_tableau_hook.server.tasks.get_by_id = Mock(return_value=Mock())
+        mock_tableau_hook.server.tasks.get_by_id.return_value = Mock(spec=TaskItem)
         mock_tableau_hook.server.tasks.run.side_effect = ServerResponseError(
             "409093", "Resource Conflict", "Job is already queued. Not queuing a duplicate."
         )
@@ -742,14 +712,12 @@ class TestTableauOperator:
         with pytest.raises(AirflowSkipException):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_task_run_conflict_not_skipped_by_default(self, mock_tableau_hook):
         """
         Test that a 409093 Resource Conflict on a Tableau task run still fails the task when
         skip_on_conflict is left at its default (False), preserving pre-existing behavior.
         """
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
-        mock_tableau_hook.server.tasks.get_by_id = Mock(return_value=Mock())
+        mock_tableau_hook.server.tasks.get_by_id.return_value = Mock(spec=TaskItem)
         mock_tableau_hook.server.tasks.run.side_effect = ServerResponseError(
             "409093", "Resource Conflict", "Job is already queued. Not queuing a duplicate."
         )
@@ -760,14 +728,12 @@ class TestTableauOperator:
         with pytest.raises(ServerResponseError):
             operator.execute(context={})
 
-    @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_task_run_skip_on_conflict_does_not_swallow_other_server_errors(self, mock_tableau_hook):
         """
         Test that skip_on_conflict on a Tableau task run only catches the 409093 conflict
         code; other ServerResponseErrors still fail the task.
         """
-        mock_tableau_hook.return_value.__enter__ = Mock(return_value=mock_tableau_hook)
-        mock_tableau_hook.server.tasks.get_by_id = Mock(return_value=Mock())
+        mock_tableau_hook.server.tasks.get_by_id.return_value = Mock(spec=TaskItem)
         mock_tableau_hook.server.tasks.run.side_effect = ServerResponseError(
             "500000", "Internal Server Error", "Something else went wrong."
         )
