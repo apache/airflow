@@ -86,7 +86,9 @@ class TestBranchPythonVirtualenvDecoratedOperator:
 
         with dag_maker(template_searchpath=tmp_path.as_posix()):
             if not AIRFLOW_V_3_0_PLUS:
-                with mock.patch("airflow.operators.python.is_venv_installed", return_value=True):
+                with mock.patch(
+                    "airflow.operators.python.is_venv_installed", return_value=True, autospec=True
+                ):
                     branchoperator = branch_operator()
             else:
                 branchoperator = branch_operator()

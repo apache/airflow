@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import types
 from inspect import getfullargspec
 from unittest import mock
 
@@ -47,8 +48,8 @@ class TestSambaHook:
         with pytest.raises(AirflowNotFoundException):
             SambaHook("non-existed-connection-id")
 
-    @mock.patch("smbclient.register_session")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("smbclient.register_session", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_context_manager(self, get_conn_mock, register_session):
         CONNECTION = Connection(
             host="ip",
@@ -69,7 +70,7 @@ class TestSambaHook:
                 "auth_protocol": "negotiate",
             }
             cache = kwargs.get("connection_cache")
-            mock_connection = mock.Mock()
+            mock_connection = mock.Mock(spec=["disconnect"])
             mock_connection.disconnect.return_value = None
             cache["foo"] = mock_connection
 
@@ -105,7 +106,7 @@ class TestSambaHook:
             "walk",
         ],
     )
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_method(self, get_conn_mock, name):
         CONNECTION = Connection(
             host="ip",
@@ -123,7 +124,7 @@ class TestSambaHook:
             "port": 445,
             "auth_protocol": "negotiate",
         }
-        with mock.patch("smbclient." + name) as p:
+        with mock.patch("smbclient." + name, autospec=True) as p:
             kwargs = {}
             method = getattr(hook, name)
             spec = getfullargspec(method)
@@ -181,7 +182,7 @@ class TestSambaHook:
             ),
         ],
     )
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test__join_path(
         self,
         get_conn_mock,
@@ -200,9 +201,9 @@ class TestSambaHook:
         hook = SambaHook("samba_default", share_type=path_type)
         assert hook._join_path(path) == full_path
 
-    @mock.patch.dict("sys.modules", {"krb5": mock.MagicMock()})
-    @mock.patch("smbclient.register_session")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch.dict("sys.modules", {"krb5": types.ModuleType("krb5")})
+    @mock.patch("smbclient.register_session", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_kerberos_auth_via_extra(self, get_conn_mock, register_session):
         """Test that auth_protocol='kerberos' from extra is passed to smbclient."""
         connection = Connection(
@@ -218,9 +219,9 @@ class TestSambaHook:
             assert kwargs["username"] is None
             assert kwargs["password"] is None
 
-    @mock.patch.dict("sys.modules", {"krb5": mock.MagicMock()})
-    @mock.patch("smbclient.register_session")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch.dict("sys.modules", {"krb5": types.ModuleType("krb5")})
+    @mock.patch("smbclient.register_session", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_kerberos_auth_via_legacy_auth_key(self, get_conn_mock, register_session):
         """Test backward compat: extra {"auth": "kerberos"} is recognized."""
         connection = Connection(
@@ -234,9 +235,9 @@ class TestSambaHook:
             _, kwargs = tuple(register_session.call_args_list[0])
             assert kwargs["auth_protocol"] == "kerberos"
 
-    @mock.patch.dict("sys.modules", {"krb5": mock.MagicMock()})
-    @mock.patch("smbclient.register_session")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch.dict("sys.modules", {"krb5": types.ModuleType("krb5")})
+    @mock.patch("smbclient.register_session", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_kerberos_auth_via_constructor(self, get_conn_mock, register_session):
         """Test that constructor auth_protocol overrides extra."""
         connection = Connection(
@@ -251,8 +252,8 @@ class TestSambaHook:
             _, kwargs = tuple(register_session.call_args_list[0])
             assert kwargs["auth_protocol"] == "kerberos"
 
-    @mock.patch("smbclient.register_session")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("smbclient.register_session", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_legacy_auth_key_ignored_when_invalid(self, get_conn_mock, register_session):
         """Test that extra {"auth": "basic"} is ignored and defaults to negotiate."""
         connection = Connection(
@@ -268,7 +269,7 @@ class TestSambaHook:
             _, kwargs = tuple(register_session.call_args_list[0])
             assert kwargs["auth_protocol"] == "negotiate"
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_invalid_auth_protocol_raises(self, get_conn_mock):
         """Test that an invalid auth_protocol raises ValueError."""
         connection = Connection(
@@ -280,7 +281,7 @@ class TestSambaHook:
         with pytest.raises(ValueError, match="Invalid auth_protocol 'invalid'"):
             SambaHook("samba_default")
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_kerberos_without_dependency_raises(self, get_conn_mock):
         """Test that kerberos auth without krb5 installed raises AirflowOptionalProviderFeatureException."""
         connection = Connection(
@@ -293,8 +294,8 @@ class TestSambaHook:
             with pytest.raises(AirflowOptionalProviderFeatureException, match="krb5"):
                 SambaHook("samba_default")
 
-    @mock.patch("smbclient.register_session")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("smbclient.register_session", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_ntlm_auth(self, get_conn_mock, register_session):
         """Test that auth_protocol='ntlm' is passed correctly."""
         connection = Connection(
@@ -310,8 +311,12 @@ class TestSambaHook:
             _, kwargs = tuple(register_session.call_args_list[0])
             assert kwargs["auth_protocol"] == "ntlm"
 
-    @mock.patch("airflow.providers.samba.hooks.samba.smbclient.open_file", return_value=mock.Mock())
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(
+        "airflow.providers.samba.hooks.samba.smbclient.open_file",
+        return_value=mock.Mock(spec=["write"]),
+        autospec=True,
+    )
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_open_file(self, get_conn_mock, open_file_mock):
         CONNECTION = Connection(
             host="ip",

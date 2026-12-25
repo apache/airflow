@@ -27,6 +27,7 @@ import vertica_python
 from sqlalchemy.dialects import registry
 from sqlalchemy.engine import make_url
 from sqlalchemy.engine.default import DefaultDialect
+from vertica_python.vertica.cursor import Cursor
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
@@ -69,13 +70,13 @@ def vertica_hook():
 
 @pytest.fixture
 def mock_get_conn():
-    with patch("airflow.providers.vertica.hooks.vertica.VerticaHook.get_conn") as mock_conn:
+    with patch("airflow.providers.vertica.hooks.vertica.VerticaHook.get_conn", autospec=True) as mock_conn:
         yield mock_conn
 
 
 @pytest.fixture
 def mock_cursor(mock_get_conn):
-    cursor = MagicMock()
+    cursor = MagicMock(spec=Cursor)
     type(cursor).rowcount = PropertyMock(return_value=1)
     cursor.fetchall.return_value = [("1", "row1")]
     cursor.description = get_cursor_descriptions(["id", "value"])
@@ -306,12 +307,10 @@ def vertica_hook_with_timeout(create_connection_without_db):
 
 
 def test_execution_timeout_exceeded(vertica_hook_with_timeout, mock_cursor):
-    mock_error_response = MagicMock()
-    mock_error_response.error_message.return_value = "Mock error message for test."
-
     with patch(
         "airflow.providers.common.sql.hooks.sql.DbApiHook.run",
         side_effect=AirflowException("Query exceeded execution timeout"),
+        autospec=True,
     ):
         with pytest.raises(AirflowException, match="Query exceeded execution timeout"):
             vertica_hook_with_timeout.run(sql="SELECT * FROM table1")

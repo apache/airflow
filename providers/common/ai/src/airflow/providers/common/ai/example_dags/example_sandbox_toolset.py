@@ -18,7 +18,7 @@
 """
 Example Dags for ``SandboxToolset``.
 
-Ten shapes, each a job a data team actually runs:
+Eleven shapes, each a job a data team actually runs:
 
 1. An agent investigates a revenue anomaly. It queries the warehouse through a
    ``SQLToolset`` (the credential stays in the task, the model only sees rows) and
@@ -46,11 +46,14 @@ Ten shapes, each a job a data team actually runs:
 9. A function passed as ``spec`` picks the one host the sandbox may reach from a Dag
    param at run time.
 10. A function passed as ``spec`` reads a connection itself to build the ``env``.
+11. A sandbox seeded with private files and no credential, an agent that edits them,
+    and a check task that computes what changed with its own command instead of
+    reading a file the agent was asked to write.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel
 
@@ -676,3 +679,118 @@ def example_sandbox_spec_callable_credential():
 # [END howto_sandbox_spec_callable_credential]
 
 example_sandbox_spec_callable_credential()
+
+
+# ---------------------------------------------------------------------------
+# 11. Seed a sandbox, let the agent edit it, and compute the result in a task.
+# ---------------------------------------------------------------------------
+
+if modal is not None:
+
+    @dag(tags=["example", "sandbox"])
+    def example_sandbox_seed_and_collect():
+        """
+        Seed a sandbox with private files, let an agent edit them, and compute the patch in a task.
+
+        ``provision`` is the only task that reads the private files, and it puts bytes in the sandbox.
+        ``check`` runs ``git diff`` itself, so the patch does not depend on the agent reporting
+        what it changed. ``destroy`` is the teardown, so it runs whatever became of the agent
+        and the check.
+        """
+
+        # [START howto_sandbox_seed_collect]
+        archive_uri = "file:///tmp/airflow-sandbox-example/repo.tar.gz"
+        patch_uri = "file:///tmp/airflow-sandbox-example/changes.patch"
+        # The image has git, so the sandbox records a baseline and the check can diff against it.
+        repo_image = modal.Image.from_registry("python:3.12-slim").apt_install("git")
+        repo = "/workspace/repo"
+
+        @task
+        def provision(**context) -> dict[str, str]:
+            # sandbox_timeout covers seeding, both tries of the agent, the delay between them and the check.
+            backend = ModalSandboxBackend(image=repo_image, sandbox_timeout=3600)
+            sandbox = backend.create(spec=SandboxSpec(block_network=True, owner=dag_run_owner(context)))
+            try:
+                # The worker's credentials fetch the archive. The sandbox receives bytes only.
+                backend.write_file(
+                    sandbox, "/workspace/input.tar.gz", ObjectStoragePath(archive_uri).read_bytes()
+                )
+                # --no-same-owner: git refuses a checkout owned by another user. --force and
+                # --allow-empty: the baseline holds every file, ignored ones included, and an
+                # archive that already is a git checkout still gets a commit to diff against.
+                setup = backend.run_command(
+                    sandbox,
+                    f"mkdir -p {repo} && tar --no-same-owner -xzf /workspace/input.tar.gz -C {repo}"
+                    f" && cd {repo} && git init -q && git add --all --force"
+                    " && git -c user.name=airflow -c user.email=airflow@localhost"
+                    " commit -q --allow-empty -m baseline"
+                    " && git rev-parse HEAD",
+                    timeout=300,
+                    max_output_bytes=64 * 1024,
+                )
+                if setup.timed_out or setup.exit_code:
+                    raise RuntimeError(
+                        f"Seeding the sandbox failed (exit {setup.exit_code}, timed out: "
+                        f"{setup.timed_out}): {setup.stdout}{setup.stderr}"
+                    )
+            except BaseException:
+                # A failed setup task never runs its teardown, so a sandbox created here
+                # would stand until sandbox_timeout. Destroy it before failing.
+                backend.destroy(sandbox)
+                raise
+            return {"sandbox": sandbox, "baseline": setup.stdout.strip()}
+
+        edit = AgentOperator(
+            task_id="edit",
+            prompt="Rename the function parse_row to parse_order everywhere under /workspace/repo.",
+            system_prompt="You have a sandbox with a git checkout in /workspace/repo and no network.",
+            llm_conn_id="pydanticai_default",
+            retries=1,
+            retry_delay=timedelta(minutes=5),
+            execution_timeout=timedelta(minutes=20),
+            toolsets=[
+                SandboxToolset(
+                    ModalSandboxBackend(),
+                    attach_to="{{ ti.xcom_pull(task_ids='provision')['sandbox'] }}",
+                ),
+            ],
+        )
+
+        # Default trigger rule: after a failed ``edit`` this task does not run, so a
+        # half-finished state is not published.
+        @task
+        def check(provisioned: dict[str, str]) -> str:
+            backend = ModalSandboxBackend()
+            sandbox = provisioned["sandbox"]
+            baseline = provisioned["baseline"]
+            # A fresh index built from the baseline, so nothing the agent staged, ignored or
+            # hid from its own index is left out, and no diff driver or colour setting from
+            # the repo's config shapes the output.
+            result = backend.run_command(
+                sandbox,
+                f"cd {repo} && export GIT_INDEX_FILE=$(mktemp -u)"
+                f" && git read-tree {baseline} && git add --all --force"
+                " && git diff --cached --binary --no-ext-diff --no-textconv --no-color"
+                f" --src-prefix=a/ --dst-prefix=b/ {baseline} > /workspace/changes.patch",
+                timeout=300,
+                max_output_bytes=64 * 1024,
+            )
+            if result.timed_out or result.exit_code:
+                raise RuntimeError(f"git diff failed (exit {result.exit_code}): {result.stderr}")
+            patch = backend.read_file(sandbox, "/workspace/changes.patch", max_bytes=16 * MIB)
+            target = ObjectStoragePath(patch_uri)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(patch)
+            return str(target)
+
+        @task
+        def destroy(provisioned: dict[str, str]) -> None:
+            ModalSandboxBackend().destroy(provisioned["sandbox"])
+
+        provisioned = provision()
+        checked = check(provisioned)
+        teardown = destroy(provisioned).as_teardown(setups=provisioned)
+        provisioned >> edit >> checked >> teardown
+        # [END howto_sandbox_seed_collect]
+
+    example_sandbox_seed_and_collect()

@@ -27,25 +27,12 @@ if TYPE_CHECKING:
 
     from kubernetes.client import models as k8s
 
-    from airflow.models.taskinstancekey import TaskInstanceKey
-    from airflow.utils.state import TaskInstanceState
+    from airflow.executors.workloads import ExecuteCallback, ExecuteTask, TestConnection
+    from airflow.executors.workloads.types import WorkloadKey, WorkloadState
 
-    if AIRFLOW_V_3_3_PLUS:
-        from airflow.executors.workloads import ExecuteCallback, ExecuteTask, TestConnection
-        from airflow.executors.workloads.types import (
-            WorkloadKey as _WorkloadKey,
-            WorkloadState as _WorkloadState,
-        )
-
-        WorkloadKey: TypeAlias = _WorkloadKey
-        WorkloadState: TypeAlias = _WorkloadState
-        WorkloadCommand: TypeAlias = (
-            Sequence[str] | Sequence[ExecuteTask] | Sequence[ExecuteCallback] | Sequence[TestConnection]
-        )
-    else:
-        WorkloadKey: TypeAlias = TaskInstanceKey  # type: ignore[no-redef, misc]
-        WorkloadState: TypeAlias = TaskInstanceState  # type: ignore[no-redef, misc]
-        WorkloadCommand: TypeAlias = Sequence[str]  # type: ignore[no-redef, misc]
+    WorkloadCommand: TypeAlias = (
+        Sequence[str] | Sequence[ExecuteTask] | Sequence[ExecuteCallback] | Sequence[TestConnection]
+    )
 
 
 ADOPTED = "adopted"

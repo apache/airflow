@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 import re
-from unittest.mock import MagicMock, patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 
@@ -42,8 +42,8 @@ class TestHiveToMySqlTransfer(TestHiveEnvironment):
         )
         super().setup_method(method)
 
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook")
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook")
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook", autospec=True)
     def test_execute(self, mock_hive_hook, mock_mysql_hook):
         HiveToMySqlOperator(**self.kwargs).execute(context={})
 
@@ -56,8 +56,8 @@ class TestHiveToMySqlTransfer(TestHiveEnvironment):
             table=self.kwargs["mysql_table"], rows=mock_hive_hook.return_value.get_records.return_value
         )
 
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook")
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook")
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook", autospec=True)
     def test_execute_mysql_preoperator(self, mock_hive_hook, mock_mysql_hook):
         self.kwargs.update(dict(mysql_preoperator="preoperator"))
 
@@ -65,8 +65,8 @@ class TestHiveToMySqlTransfer(TestHiveEnvironment):
 
         mock_mysql_hook.return_value.run.assert_called_once_with(self.kwargs["mysql_preoperator"])
 
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook")
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook")
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook", autospec=True)
     def test_execute_with_mysql_postoperator(self, mock_hive_hook, mock_mysql_hook):
         self.kwargs.update(dict(mysql_postoperator="postoperator"))
 
@@ -74,13 +74,11 @@ class TestHiveToMySqlTransfer(TestHiveEnvironment):
 
         mock_mysql_hook.return_value.run.assert_called_once_with(self.kwargs["mysql_postoperator"])
 
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook")
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.NamedTemporaryFile")
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook")
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.NamedTemporaryFile", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook", autospec=True)
     def test_execute_bulk_load(self, mock_hive_hook, mock_tmp_file_context, mock_mysql_hook):
-        mock_tmp_file = MagicMock()
-        mock_tmp_file.name = "tmp_file"
-        mock_tmp_file_context.return_value.__enter__.return_value = mock_tmp_file
+        mock_tmp_file_context.return_value.__enter__.return_value.name = "tmp_file"
         context = {}
         self.kwargs.update(dict(bulk_load=True))
 
@@ -101,17 +99,20 @@ class TestHiveToMySqlTransfer(TestHiveEnvironment):
         )
         mock_tmp_file_context.return_value.__exit__.assert_called_once_with(None, None, None)
 
-    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook")
+    @patch("airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook", autospec=True)
     def test_execute_with_hive_conf(self, mock_mysql_hook):
         context = {}
         mock_hive_hook = MockHiveServer2Hook()
-        mock_hive_hook.get_records = MagicMock(return_value="test_hive_results")
+        mock_hive_hook.get_records = create_autospec(
+            mock_hive_hook.get_records, return_value="test_hive_results"
+        )
 
         self.kwargs.update(dict(hive_conf={"mapreduce.job.queuename": "fake_queue"}))
 
         with patch(
             "airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook",
             return_value=mock_hive_hook,
+            autospec=True,
         ):
             HiveToMySqlOperator(**self.kwargs).execute(context=context)
 
@@ -127,19 +128,22 @@ class TestHiveToMySqlTransfer(TestHiveEnvironment):
         test_hive_results = "test_hive_results"
 
         mock_hive_hook = MockHiveServer2Hook()
-        mock_hive_hook.get_records = MagicMock(return_value=test_hive_results)
+        mock_hive_hook.get_records = create_autospec(
+            mock_hive_hook.get_records, return_value=test_hive_results
+        )
 
         mock_mysql_hook = MockMySqlHook()
-        mock_mysql_hook.run = MagicMock()
-        mock_mysql_hook.insert_rows = MagicMock()
+        mock_mysql_hook.run = create_autospec(mock_mysql_hook.run)
 
         with patch(
             "airflow.providers.apache.hive.transfers.hive_to_mysql.HiveServer2Hook",
             return_value=mock_hive_hook,
+            autospec=True,
         ):
             with patch(
                 "airflow.providers.apache.hive.transfers.hive_to_mysql.MySqlHook",
                 return_value=mock_mysql_hook,
+                autospec=True,
             ):
                 op = HiveToMySqlOperator(
                     mysql_conn_id="airflow_db",

@@ -1946,6 +1946,11 @@ type TIRunContext struct {
 	// Params corresponds to the JSON schema field "params".
 	Params *TaskParams `msgpack:"params,omitempty"`
 
+	// Whether the task's return value is part of the Dag run's result. Set only for a
+	// task a language SDK runs, from its serialized Dag. The runtime sends dag_result
+	// on the XComs it pushes when it is true.
+	ReturnsDagResult bool `msgpack:"returns_dag_result,omitempty"`
+
 	// ShouldRetry corresponds to the JSON schema field "should_retry".
 	ShouldRetry bool `msgpack:"should_retry,omitempty"`
 

@@ -488,9 +488,13 @@ to:
 - let a second run, such as :ref:`HITL review <howto:hitl_review>`, see the first
   run's files;
 - do work in the sandbox before the agent runs, or after it ends, such as loading
-  input or collecting results (this needs a backend that can be attached to, such as
-  Modal). To choose ``block_network`` or another field from a param, you do not need
-  this: :ref:`pass a function as spec <sandbox-callable-spec>`.
+  input or computing the result yourself (this needs a backend that can be attached to,
+  such as Modal). To choose ``block_network`` or another field from a param, you do not
+  need this: :ref:`pass a function as spec <sandbox-callable-spec>`.
+
+``SandboxToolset`` has no hook that runs on create or before destroy, and ``exports``
+cannot be combined with ``attach_to``. With ``attach_to`` the sandbox is yours, so you
+read the result out yourself, in a task after the agent.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
     :language: python
@@ -545,6 +549,71 @@ The toolset never deletes an attached sandbox, so give the task that does a
 ``trigger_rule=TriggerRule.ALL_DONE``. If it reads the file and then fails to delete
 the sandbox, let it succeed: ``sandbox_timeout`` cleans up.
 
+.. _sandbox-seed-collect:
+
+Seed the sandbox and collect the result yourself
+-------------------------------------------------
+
+Say the agent edits a private checkout and you publish what it changed. The sandbox
+should hold the files and no credential, and you want the changes computed by a command
+you chose, not read from a file the agent was asked to write. Four tasks do that:
+
+#. ``provision`` is the only task that needs the credential for the private files. It
+   creates the sandbox without network access, writes an archive of the files in,
+   unpacks it, commits a baseline with ``git``, and returns the sandbox handle and the
+   baseline commit id. The image needs ``git``, so the example builds one with
+   ``apt_install("git")``.
+#. The agent attaches with ``attach_to``.
+#. ``check`` runs your own command in the sandbox (``git diff`` against the baseline)
+   and moves the result to the worker with ``read_file``.
+#. ``destroy`` is the teardown of ``provision`` and deletes the sandbox.
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_seed_collect]
+    :end-before: [END howto_sandbox_seed_collect]
+
+This guards against an agent that forgets to report a change or reports it wrongly. It
+does not guard against one that works against you: the agent has a shell in the sandbox
+and can change anything there, ``.git`` and git's configuration included. The baseline
+commit id is stored in XCom, outside the sandbox, and ``check`` diffs through a fresh
+index with external diff drivers off, but the patch is still data the agent influenced.
+Review it before you apply it.
+
+The patch holds every changed file, including ones a ``.gitignore`` matches, so expect
+build output and caches in it. It does not carry empty directories or the files of a git
+repository nested inside the checkout. For a nested repository git records only the
+commit its ``HEAD`` points to, so it appears in the patch, as one entry, only if it is
+new or its ``HEAD`` moved. Uncommitted edits inside it are not in the patch, and nothing
+reports them.
+
+Why ``check`` and ``destroy`` are separate
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The :ref:`first example <sandbox-attach>` stores a file the agent wrote, so one task
+with ``trigger_rule=TriggerRule.ALL_DONE`` collects and destroys. That task also runs
+after a failed agent, which is wrong for a result you publish: it would pass a
+half-finished result downstream. Here ``check`` keeps the default trigger rule, so
+after a failed ``edit`` it is marked ``upstream_failed``, and ``destroy`` is a teardown,
+so it still deletes the sandbox.
+
+A teardown does not run when its setup failed, so ``provision`` destroys the sandbox
+itself when seeding fails.
+
+Lifetime and retries
+^^^^^^^^^^^^^^^^^^^^
+
+The sandbox ends at the provisioning backend's ``sandbox_timeout``, counted from
+``create``, and ``check`` fails if it has ended by then. Set it to cover ``provision``,
+every try of the agent task with the delay between them, and the check. The example
+allows 5 minutes for seeding, two tries of 20 minutes, a 5-minute ``retry_delay`` and
+10 minutes for the check and for queueing, which is 3600 seconds.
+
+A retried agent task attaches to the same sandbox, which holds whatever the failed
+attempt changed. That is fine when ``check`` judges the final state against the
+baseline, as the example does. For a job that is not idempotent, set ``retries=0`` on
+the agent task.
+
 .. _sandbox-lifecycle:
 
 What happens when something fails
@@ -575,9 +644,11 @@ by deleting the sandbox tells the model its earlier files are gone, and the next
 gets a new sandbox.
 
 Errors in the sandbox, such as a missing path, a permission error or a file over the
-read limit, go back to the model as a retry prompt. Errors the model cannot fix fail
-the task, and Airflow's task retries take over: rejected credentials, a sandbox that
-has passed its lifetime mid-run, and any error while creating the sandbox.
+read limit, go back to the model as a retry prompt. Each tool allows two such
+corrections in a row by default before the run fails; set ``max_retries`` on
+``SandboxToolset`` to change that (see :ref:`toolset-retry-budget`). Errors the model
+cannot fix fail the task, and Airflow's task retries take over: rejected credentials, a
+sandbox that has passed its lifetime mid-run, and any error while creating the sandbox.
 
 Retries, durable runs and review
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

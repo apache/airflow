@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from unittest import mock
 
 import modal
@@ -73,14 +74,14 @@ async def test_run_logs_output_and_fires_once_with_the_exit_code(returncode):
 
     with (
         mock.patch.object(ModalHook, "aget_sandbox", autospec=True, return_value=sandbox) as aget_sandbox,
-        mock.patch.object(type(trigger), "log", new_callable=mock.PropertyMock) as log,
+        mock.patch.object(type(trigger), "log", spec=logging.Logger) as log,
     ):
         events = [event async for event in trigger.run()]
 
     assert events == [TriggerEvent({"sandbox_id": "sb-1", "returncode": returncode})]
     assert aget_sandbox.call_args.args[1:] == ("sb-1",)
     assert aget_sandbox.call_args.args[0].modal_conn_id == "modal_gpu"
-    assert [call.args for call in log.return_value.info.call_args_list] == [
+    assert [call.args for call in log.info.call_args_list] == [
         ("%s", "epoch 1"),
         ("%s", "epoch 2"),
     ]

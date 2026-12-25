@@ -32,7 +32,7 @@ import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import cpu_count
-from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from celery import states as celery_states
 
@@ -63,26 +63,10 @@ if TYPE_CHECKING:
 
     from airflow.cli.cli_config import GroupCommand
     from airflow.executors import workloads
+    from airflow.executors.workloads.types import WorkloadKey, WorkloadState
+    from airflow.models.callback import ExecutorCallback
     from airflow.models.taskinstance import TaskInstance
-    from airflow.models.taskinstancekey import TaskInstanceKey
     from airflow.providers.celery.executors.celery_executor_utils import TaskTuple, WorkloadInCelery
-
-    if AIRFLOW_V_3_2_PLUS:
-        from airflow.executors.workloads.types import (
-            WorkloadKey as _WorkloadKey,
-            WorkloadState as _WorkloadState,
-        )
-
-        WorkloadKey: TypeAlias = _WorkloadKey
-        WorkloadState: TypeAlias = _WorkloadState
-    else:
-        WorkloadKey: TypeAlias = TaskInstanceKey  # type: ignore[no-redef, misc]
-        WorkloadState: TypeAlias = TaskInstanceState  # type: ignore[no-redef, misc]
-
-    if AIRFLOW_V_3_2_PLUS:
-        from airflow.models.callback import ExecutorCallback
-    else:
-        ExecutorCallback: TypeAlias = Any  # type: ignore[no-redef, misc]
 
 
 # PEP562

@@ -86,6 +86,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     TurnCase,
     cancelled_jobs_status,
     ci_passed_description,
+    find_rebase_reason,
     find_status_state,
     find_turn_case,
     fork_actions_url,
@@ -193,13 +194,13 @@ TAMPER_WINDOW = timedelta(hours=6)
 SUSPICIOUS_RUN_DURATION = timedelta(minutes=5)
 GATE_MAX_DURATION = timedelta(minutes=5)
 # Paths that decide the build-info outputs (which jobs run and on which runners): the workflows
-# and actions, the breeze sources whose selective checks compute those outputs, the files that
-# install breeze, and scripts/ci/prek/, which holds the script selective checks runs to generate
-# the gitignored generated/provider_dependencies.json. That script runs with its directory first
-# on sys.path, so any module added there, such as a `yaml.py`, would run too. A pull request
-# changing them controls its own fork CI result and could change where project CI runs. Other CI
-# scripts, Dockerfiles and prek configuration only change what a selected job does, which review
-# of the diff covers like any other change.
+# and actions, the gate's configuration, the breeze sources whose selective checks compute those
+# outputs, the files that install breeze, and scripts/ci/prek/, which holds the script selective
+# checks runs to generate the gitignored generated/provider_dependencies.json. That script runs
+# with its directory first on sys.path, so any module added there, such as a `yaml.py`, would run
+# too. A pull request changing them controls its own fork CI result and could change where project
+# CI runs. Other CI scripts, Dockerfiles and prek configuration only change what a selected job does,
+# which review of the diff covers like any other change.
 CI_DEFINING_PREFIXES = (
     ".github/",
     "dev/breeze/src/",
@@ -210,6 +211,25 @@ CI_DEFINING_FILES = frozenset(
         "dev/breeze/pyproject.toml",
         "dev/breeze/uv.lock",
         "scripts/ci/install_breeze.sh",
+    }
+)
+# The parts of .github/ that decide no job or runner. They are listed rather than the parts that do, so
+# that a new kind of file there, such as a script a workflow reads, holds the pull request by default.
+NOT_CI_DEFINING_PREFIXES = (
+    ".github/ISSUE_TEMPLATE/",
+    ".github/instructions/",
+    ".github/skills/",
+)
+NOT_CI_DEFINING_FILES = frozenset(
+    {
+        ".github/AGENTS.md",
+        ".github/CODEOWNERS",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/SECURITY.md",
+        ".github/boring-cyborg.yml",
+        ".github/dependabot.yml",
+        ".github/mergeable.yml",
+        ".github/zizmor.yml",
     }
 )
 PULL_REQUEST_FILES_CAP = 3000
@@ -243,6 +263,9 @@ JOB_STATUSES_PER_HOUR = 240
 # of GitHub's limit of 80 content-creating requests a minute.
 MAX_JOB_STATUS_BUDGET_INTERVAL = timedelta(minutes=10)
 MONITOR_WORKFLOW_FILE = "fork-ci-monitor.yml"
+# A gated run of a contributor whose runs need approval has two attempts: the one held for approval,
+# and the approved one. Runs re-run beyond that are kept, which bounds the attempts read per run.
+MAX_GATED_RUN_ATTEMPTS = 2
 # Enough to find the previous started scheduled run behind those waiting in the concurrency group.
 MONITOR_RUNS_READ = 10
 NOT_STARTED_RUN_STATUSES = frozenset({"queued", "waiting", "pending", "requested"})
@@ -641,10 +664,11 @@ def changes_ci_definition(files: Sequence[str], *, file_count: int | None = None
     :param file_count: entries in the listing, when ``files`` also holds the old paths of renames.
     """
     # GitHub lists at most 3000 files of a pull request; a longer one is not trusted.
-    return (
-        (len(files) if file_count is None else file_count) >= PULL_REQUEST_FILES_CAP
-        or touches(files, CI_DEFINING_PREFIXES)
-        or any(path in CI_DEFINING_FILES for path in files)
+    return (len(files) if file_count is None else file_count) >= PULL_REQUEST_FILES_CAP or any(
+        (path.startswith(CI_DEFINING_PREFIXES) or path in CI_DEFINING_FILES)
+        and not path.startswith(NOT_CI_DEFINING_PREFIXES)
+        and path not in NOT_CI_DEFINING_FILES
+        for path in files
     )
 
 
@@ -777,6 +801,7 @@ def classify(
     find_bypass_run: Callable[[], str | None],
     changes_ci_files: Callable[[], bool],
     compare_base: Callable[[], BaseCheck | None] = lambda: None,
+    find_stale_base: Callable[[str], str | None] = lambda sha: None,
     jobs_reported: str | None = None,
     head_shared_across_bases: bool = False,
     find_gate_change: Callable[[], str | None] = lambda: None,
@@ -799,6 +824,8 @@ def classify(
     :param compare_base: compares the head commit's base with the base branch, None when that
         cannot be read; called when a new head commit turns green or a green one was retargeted,
         and on later runs until it succeeds.
+    :param find_stale_base: why a ``main`` commit a green fork run tested is now too old to merge
+        on, None while it is not; called on every run of a green pull request to ``main``.
     :param jobs_reported: the completed fork run whose jobs are all reported as statuses, recorded
         in the marker so that later runs do not read its jobs again.
     :param head_shared_across_bases: another gated pull request has the same head commit and a
@@ -1034,6 +1061,17 @@ def classify(
                     f"fork CI is green, but the head commit could not be compared with `{pr.base_ref}`, "
                     "so `CI passed` waits for the next run"
                 )
+        if base is not None and pr.base_ref == "main":
+            try:
+                stale = find_stale_base(base.sha)
+            except MainUnreadableError:
+                # The judgement is not in the marker, so an earlier rebase request is kept from the
+                # status, or the next write would restore `CI passed` on the base it found stale.
+                stale = (
+                    find_rebase_reason(pr.ci_passed_description) if pr.ci_passed_state == "pending" else None
+                )
+            if stale:
+                base = replace(base, stale=stale)
     plan.state = state
     since = head_marker.since if head_marker is not None and head_marker.state == state.value else now
 
@@ -1802,7 +1840,7 @@ REBASE_FLOOR_QUERY = """
 query($q: String!, $cursor: String, $first: Int = 100) {
   search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { number mergedAt } }
+    nodes { ... on PullRequest { number mergedAt mergeCommit { oid } } }
   }
 }
 """
@@ -1875,6 +1913,75 @@ def find_rebase_cutoff(client: GitHubClient, repo: str) -> RebaseCutoff | None:
     )
     latest = max(candidates, default=None)
     return RebaseCutoff(latest[0].isoformat(), latest[2]) if latest else None
+
+
+class MainUnreadableError(Exception):
+    """Main's newest commits or the rebase floor could not be read on this run."""
+
+
+class StaleBaseFinder:
+    """
+    Judge the ``main`` commit a green fork run tested by the rules a project CI result is held to.
+
+    The fork run's base is compared with ``main`` once, when the run turns green, so without this a
+    green fork result kept `CI passed` however far ``main`` moved on, and past a rebase floor. Main is
+    linear, so a commit fewer than ``MAX_BEHIND_COMMITS`` behind its tip is one of its newest
+    ``MAX_BEHIND_COMMITS`` commits. Read on first use, once per reconciler run; ``error`` is set when
+    that failed.
+    """
+
+    def __init__(self, client: GitHubClient, repo: str) -> None:
+        self.client = client
+        self.repo = repo
+        self.error: Exception | None = None
+
+    @functools.cached_property
+    def _window(self) -> tuple[list[str], tuple[int, int] | None] | None:
+        """Main's newest commits, tip first, and the index and number of the rebase floor among them."""
+        try:
+            recent = [
+                commit["sha"]
+                for page in range(1, -(-MAX_BEHIND_COMMITS // 100) + 1)
+                for commit in self.client.rest_get(
+                    f"repos/{self.repo}/commits?sha=main&per_page=100&page={page}"
+                )
+            ][:MAX_BEHIND_COMMITS]
+            floors = [
+                node
+                for node in _search(
+                    self.client,
+                    REBASE_FLOOR_QUERY,
+                    f'repo:{self.repo} is:pr is:merged base:main label:"{LABEL_MUST_REBASE}"',
+                )
+                if node.get("mergedAt") and (node.get("mergeCommit") or {}).get("oid")
+            ]
+        except (GitHubError, KeyError, TypeError) as e:
+            console_print(f"[error]Could not read main to check the bases fork CI tested: {e}[/]")
+            self.error = e
+            return None
+        newest = max(floors, key=lambda node: _parse_time(node["mergedAt"]), default=None)
+        # A floor older than the window is covered by it.
+        floor = (
+            (recent.index(newest["mergeCommit"]["oid"]), newest["number"])
+            if newest is not None and newest["mergeCommit"]["oid"] in recent
+            else None
+        )
+        return recent, floor
+
+    def find_reason(self, sha: str) -> str | None:
+        """
+        Why ``sha`` is too old to merge on, None when it is current.
+
+        :raises MainUnreadableError: when ``main`` could not be read on this run.
+        """
+        if self._window is None:
+            raise MainUnreadableError("main could not be read to check the base fork CI tested")
+        recent, floor = self._window
+        if sha not in recent:
+            return STALE_BEHIND_REASON
+        if floor is not None and recent.index(sha) > floor[0]:
+            return stale_floor_reason(floor[1])
+        return None
 
 
 def _parse_time(instant: str) -> datetime:
@@ -2996,7 +3103,9 @@ class BypassFinder:
         A commit that changes workflows could do project CI work under the gate's name within its
         time limit, so its runs are kept as evidence, as are runs whose change set is too large
         to check. The jobs read are those of the latest attempt, and deleting a run deletes every
-        attempt, so a re-run is kept: an earlier attempt may have run project CI.
+        attempt, so a re-run is kept when an earlier attempt may have run project CI. One whose
+        earlier attempts only waited for approval ran nothing before: approving a contributor's
+        held run re-runs it as a new attempt.
         """
         if not pr.head_repo:
             return []
@@ -3006,14 +3115,29 @@ class BypassFinder:
             if run.workflow_file == CI_WORKFLOW_FILE
             and run.event == "pull_request"
             and run.status == "completed"
-            and run.run_attempt == 1
+            and run.run_attempt <= MAX_GATED_RUN_ATTEMPTS
             and not self._did_run_project_ci(run)
             and (
                 is_gated_skip_run(self._get_jobs(run), self._now)
                 or is_cancelled_gate_run(self._get_jobs(run), self._now)
             )
+            and self._earlier_attempts_awaited_approval(run)
             and self._commit_changes_workflows(run, pr.base_ref) is False
         ]
+
+    def _earlier_attempts_awaited_approval(self, run: WorkflowRun) -> bool:
+        """Whether every attempt before the latest one ended waiting for approval, so it ran no jobs."""
+        for attempt in range(1, run.run_attempt):
+            try:
+                conclusion = self._client.rest_get(
+                    f"repos/{self._repo}/actions/runs/{run.id}/attempts/{attempt}"
+                ).get("conclusion")
+            except GitHubError as e:
+                console_print(f"[warning]Run {run.id} is kept: attempt {attempt} cannot be read: {e}[/]")
+                return False
+            if conclusion != "action_required":
+                return False
+        return True
 
     def find_latest_gated_run(
         self, pr: PullRequestSnapshot, *, defer_active: bool = False
@@ -4279,6 +4403,7 @@ def run_reconcile(
     job_status_failure_runs: dict[int, int] = {}
     shared_heads = find_heads_shared_across_bases([*prs, *same_head_others])
     gate_change_finder = GateChangeFinder(client, repo=repo)
+    stale_base_finder = StaleBaseFinder(client, repo)
     read_rebase_cutoff = functools.cache(functools.partial(find_rebase_cutoff, client, repo))
     for listed in prs:
         try:
@@ -4334,6 +4459,7 @@ def run_reconcile(
                     pr,
                     find_tested_merge=functools.partial(read_tested_merge, client, pr, fork, read_jobs),
                 ),
+                find_stale_base=stale_base_finder.find_reason,
                 jobs_reported=jobs_reported,
                 head_shared_across_bases=pr.head_sha in shared_heads,
                 find_gate_change=functools.partial(gate_change_finder.find, pr, list_files),
@@ -4451,6 +4577,8 @@ def run_reconcile(
                             run
                             for run in gated_runs
                             if run.head_sha == pr.head_sha
+                            # Only a first attempt can be re-run on release.
+                            and run.run_attempt == 1
                             and is_gated_skip_run(bypass_finder._get_jobs(run), now)
                         ),
                         key=lambda run: (run.created_at, run.id),
@@ -4493,7 +4621,7 @@ def run_reconcile(
                             continue
                         raise
                     if (
-                        live_run.get("run_attempt") != 1
+                        live_run.get("run_attempt") != run.run_attempt
                         or live_run.get("status") != "completed"
                         or live_run.get("head_sha") != run.head_sha
                     ):
@@ -4510,6 +4638,10 @@ def run_reconcile(
             unknown.append((listed.number, f"{type(e).__name__}: {e}"))
 
     notes = [bypass_finder.incomplete] if bypass_finder.incomplete else []
+    if stale_base_finder.error is not None:
+        notes.append(
+            f"checking that fork CI tested a recent main failed: {describe_error(stale_base_finder.error)}"
+        )
     if scheduled is not None:
         scheduled.report_project_ci_results(client, repo=repo, attention=attention)
         notes.extend(scheduled.notes)

@@ -22,6 +22,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskParam, TaskParamSource
+from airflow.serialization.definitions.mappedoperator import is_mapped
 from airflow.serialization.definitions.notset import is_arg_set
 
 if TYPE_CHECKING:
@@ -50,6 +51,14 @@ def client_supports_arg_bindings() -> bool:
     return AddArgBindingsToTIRunContext.is_applied
 
 
+def client_supports_mapped_arg_bindings() -> bool:
+    """Whether the request's negotiated API version can receive the bindings of a mapped stub task."""
+    # Imported locally for the same circular import as in client_supports_arg_bindings.
+    from airflow.api_fastapi.execution_api.versions.v2027_02_28 import AddMappedStubArgBindings
+
+    return AddMappedStubArgBindings.is_applied
+
+
 def get_task(dag_bag: DBDagBag, ti: Any, *, session: Session) -> SerializedOperator | None:
     """Return the task of *ti* from its Dag version, or ``None`` if it cannot be found."""
     if ti.dag_version_id is None:
@@ -61,15 +70,36 @@ def get_task(dag_bag: DBDagBag, ti: Any, *, session: Session) -> SerializedOpera
 
 def get_arg_bindings(task: SerializedOperator) -> list | None:
     """
-    Return the TaskFlow arg spec of *task* if it is a stub task.
+    Return the TaskFlow arg spec of *task* as its serialized Dag stores it, if it is a stub task.
 
-    Mapped (``.expand()``) stubs never capture a parse-time spec, so they resolve to
-    ``None`` here and keep the legacy ignored-args behavior; per-map-index delivery
-    lands in a follow-up.
+    Nothing is resolved here: the supervisor and its sidecar read each binding for the map index at
+    hand. A task whose spec the request's client cannot read gets ``None``, since ``ti_run`` fails it
+    before it starts.
     """
-    if not task.is_stub:
+    if not task.is_stub or bindings_need_newer_client(task):
         return None
     return task.arg_bindings
+
+
+def bindings_need_newer_client(task: SerializedOperator) -> bool:
+    """
+    Whether *task* is a stub whose arg spec the request's client cannot read.
+
+    That is every mapped stub with a spec, whose parameters are ``param`` or ``kwargs`` entries, and an
+    unmapped stub holding any kind besides ``xcom`` and ``literal``, such as a reduce's ``sequence``.
+    A mapped stub with no spec has nothing to send and runs as before.
+    """
+    if not task.is_stub or client_supports_mapped_arg_bindings() or not (bindings := task.arg_bindings):
+        return False
+    # Imported locally for the same circular import as in client_supports_arg_bindings.
+    from airflow.api_fastapi.execution_api.versions.v2027_02_28 import is_mapped_arg_binding
+
+    return is_mapped(task) or any(is_mapped_arg_binding(entry) for entry in bindings)
+
+
+def get_needs_mapped_length(task: SerializedOperator) -> bool:
+    """Whether a mapped task expands over the return value of *task*, which is not mapped itself."""
+    return not is_mapped(task) and any(task.iter_mapped_dependants())  # type: ignore[union-attr]
 
 
 def get_execution_timeout(task: SerializedOperator) -> float | None:

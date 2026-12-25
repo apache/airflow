@@ -20,6 +20,7 @@ from __future__ import annotations
 from unittest import mock
 from unittest.mock import patch
 
+import aiohttp
 import httpx2
 import pagerduty
 import pytest
@@ -81,7 +82,7 @@ class TestPagerdutyEventsHook:
         hook = PagerdutyEventsHook(integration_key="override_key", pagerduty_events_conn_id=DEFAULT_CONN_ID)
         assert hook.integration_key == "override_key", "token initialised."
 
-    @patch.object(pagerduty.EventsApiV2Client, "request")
+    @patch.object(pagerduty.EventsApiV2Client, "request", autospec=True)
     def test_create_change_event(self, mock_request, events_connections):
         """Test that create_change_event sends a valid change event and returns None"""
 
@@ -103,7 +104,7 @@ class TestPagerdutyEventsHook:
         mock_request.assert_called_once()
         assert resp is None, "No response expected for change event"
 
-    @patch.object(EventsApiV2Client, "request")
+    @patch.object(EventsApiV2Client, "request", autospec=True)
     def test_send_event_success(self, mock_request, events_connections):
         """Test that send_event returns dedup_key on success"""
         hook = PagerdutyEventsHook(pagerduty_events_conn_id=DEFAULT_CONN_ID)
@@ -152,7 +153,15 @@ class TestPagerdutyEventsAsyncHook:
     async def test_send_event_with_payload(self, events_connections):
         hook = PagerdutyEventsAsyncHook(pagerduty_events_conn_id=DEFAULT_CONN_ID)
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_function:
+            mocked_function.return_value = MockAiohttpClientResponse(
+                status=200,
+                payload={"dedup_key": "random"},
+                method="POST",
+                url="https://events.pagerduty.com/v2/enqueue",
+            )
             await hook.send_event(summary="test", source="airflow_test", severity="error", dedup_key="random")
             assert mocked_function.call_args.kwargs.get("json") == {
                 "event_action": "trigger",
@@ -168,7 +177,9 @@ class TestPagerdutyEventsAsyncHook:
     async def test_send_event_with_success(self, events_connections):
         hook = PagerdutyEventsAsyncHook(pagerduty_events_conn_id=DEFAULT_CONN_ID)
         exp_response = {"dedup_key": "random"}
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_post:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_post:
             mocked_post.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload=exp_response,

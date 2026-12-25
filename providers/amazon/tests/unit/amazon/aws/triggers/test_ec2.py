@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -75,8 +74,7 @@ class TestEC2StateSensorTrigger:
     @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_instance_state_async", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_async_conn", autospec=True)
     async def test_ec2_state_sensor_run(self, mock_async_conn, mock_get_instance_state_async):
-        mock = AsyncMock()
-        mock_async_conn.return_value.__aenter__.return_value = mock
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
         mock_get_instance_state_async.return_value = TEST_TARGET_STATE
 
         test_ec2_state_sensor = EC2StateSensorTrigger(
@@ -99,8 +97,7 @@ class TestEC2StateSensorTrigger:
     async def test_ec2_state_sensor_run_multiple(
         self, mock_async_conn, mock_get_instance_state_async, mock_sleep
     ):
-        mock = AsyncMock()
-        mock_async_conn.return_value.__aenter__.return_value = mock
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
         mock_get_instance_state_async.side_effect = ["test-state", TEST_TARGET_STATE]
         mock_sleep.return_value = True
 

@@ -17,7 +17,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+import functools
+from typing import Annotated, Any
 
 from cadwyn import (
     RequestInfo,
@@ -64,6 +65,18 @@ class AddDagProcessorJobEndpoints(VersionChange):
     )
 
 
+class AddBundleManifestEndpoints(VersionChange):
+    """Add the endpoints that serve and publish the manifests and release references of Dag bundles."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/bundles/{bundle_name:path}/manifests/{version}", ["GET"]).didnt_exist,
+        endpoint("/jobs/{job_id}/bundles/{bundle_name:path}/manifests/{version}", ["GET", "PUT"]).didnt_exist,
+        endpoint("/jobs/{job_id}/bundles/{bundle_name:path}/ref", ["GET", "PUT"]).didnt_exist,
+    )
+
+
 class AddExecutionTimeoutToTIRunContext(VersionChange):
     """Add ``execution_timeout`` so the supervisor can enforce it."""
 
@@ -76,6 +89,20 @@ class AddExecutionTimeoutToTIRunContext(VersionChange):
     def remove_execution_timeout_field(response: ResponseInfo) -> None:  # type: ignore[misc]
         """Strip ``execution_timeout`` from the run context for older clients."""
         response.body.pop("execution_timeout", None)
+
+
+class AddReturnsDagResultToTIRunContext(VersionChange):
+    """Add ``returns_dag_result`` so a language SDK runtime flags the XComs of a Dag result task."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("returns_dag_result").didnt_exist,
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_returns_dag_result_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``returns_dag_result`` from the run context for older clients."""
+        response.body.pop("returns_dag_result", None)
 
 
 class AddAssetDescriptionField(VersionChange):
@@ -210,3 +237,22 @@ class AddMappedStubArgBindings(VersionChangeWithSideEffects):
     def remove_needs_mapped_length(response: ResponseInfo) -> None:  # type: ignore[misc]
         """Strip ``needs_mapped_length`` from the run context for older clients."""
         response.body.pop("needs_mapped_length", None)
+
+
+def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
+    """
+    Whether a client older than this version cannot read *binding*.
+
+    That is any kind besides ``xcom`` and ``literal``, so a kind a later version adds counts too.
+    """
+    return binding.get("kind") not in ("xcom", "literal")
+
+
+@functools.cache
+def get_mapped_task_need_newer_client_message() -> str:
+    """Return why ``ti_run`` fails a task whose bindings need ``AddMappedStubArgBindings`` on the client."""
+    # Imported here: the versions package imports this module.
+    from airflow.api_fastapi.execution_api.versions import bundle
+
+    version = next(v.value for v in bundle.versions if AddMappedStubArgBindings in v.changes)
+    return f"The task's arguments need a client at Execution API version {version} or later"

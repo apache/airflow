@@ -19,15 +19,18 @@ from __future__ import annotations
 
 import datetime
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from botocore.client import ClientMeta
 from dateutil.tz import tzlocal
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.sensors.emr import EmrJobFlowSensor
 from airflow.providers.amazon.aws.triggers.emr import EmrTerminateJobFlowTrigger
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 DESCRIBE_CLUSTER_STARTING_RETURN = {
     "Cluster": {
@@ -192,7 +195,8 @@ DESCRIBE_CLUSTER_TERMINATED_WITH_ERRORS_RETURN = {
 
 @pytest.fixture
 def mocked_hook_client():
-    with mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn") as m:
+    with mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr")) as m:
+        m.meta = mock.MagicMock(spec=ClientMeta, region_name="us-east-1", partition="aws")
         yield m
 
 
@@ -207,8 +211,8 @@ class TestEmrJobFlowSensor:
         operator = EmrJobFlowSensor(
             task_id="test_task", poke_interval=0, job_flow_id="j-8989898989", aws_conn_id="aws_default"
         )
-        with patch.object(S3Hook, "parse_s3_url", return_value="valid_uri"):
-            operator.execute(MagicMock())
+        with patch.object(S3Hook, "parse_s3_url", return_value="valid_uri", autospec=True):
+            operator.execute({"ti": mock.MagicMock(spec=["xcom_push"])})
 
         assert mocked_hook_client.describe_cluster.call_count == 3
         # make sure it was called with the job_flow_id
@@ -227,7 +231,7 @@ class TestEmrJobFlowSensor:
             task_id="test_task", poke_interval=0, job_flow_id="j-8989898989", aws_conn_id="aws_default"
         )
         with pytest.raises(AirflowException):
-            operator.execute(MagicMock())
+            operator.execute({"ti": mock.MagicMock(spec=["xcom_push"])})
 
         # make sure we called twice
         assert mocked_hook_client.describe_cluster.call_count == 2
@@ -253,7 +257,7 @@ class TestEmrJobFlowSensor:
             target_states=["RUNNING", "WAITING"],
         )
 
-        operator.execute(MagicMock())
+        operator.execute({"ti": mock.MagicMock(spec=["xcom_push"])})
 
         assert mocked_hook_client.describe_cluster.call_count == 3
         # make sure it was called with the job_flow_id

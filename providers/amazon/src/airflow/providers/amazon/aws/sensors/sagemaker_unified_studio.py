@@ -45,14 +45,14 @@ class SageMakerNotebookSensor(BaseSensorOperator):
         self.execution_id = execution_id
         self.execution_name = execution_name
         self.success_state = ["COMPLETED"]
-        self.in_progress_states = ["PENDING", "RUNNING"]
+        self.in_progress_states = ["IN_PROGRESS", "STOPPING"]
 
     def hook(self):
         return SageMakerNotebookHook(execution_name=self.execution_name)
 
     # override from base sensor
     def poke(self, context=None):
-        status = self.hook().get_execution_status(execution_id=self.execution_id)
+        status = self.hook().get_notebook_execution(execution_id=self.execution_id)["status"]
 
         if status in self.success_state:
             log_info_message = f"Exiting Execution {self.execution_id} State: {status}"

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from unittest import mock
 
+from simple_salesforce.bulk import SFBulkHandler
+
 from airflow.providers.salesforce.operators.bulk import SalesforceBulkOperator
 
 
@@ -61,10 +63,12 @@ class TestSalesforceBulkOperatorRetry:
         op = _make_op(max_retries=0)
         assert op.max_retries == 0
 
-        bulk_mock = mock.MagicMock()
+        bulk_mock = mock.MagicMock(spec=["Contact"])
         bulk_mock.__getattr__("Contact").insert.return_value = [_success(), _success()]
 
-        with mock.patch("airflow.providers.salesforce.operators.bulk.SalesforceHook") as hook_cls:
+        with mock.patch(
+            "airflow.providers.salesforce.operators.bulk.SalesforceHook", autospec=True
+        ) as hook_cls:
             hook_cls.return_value.get_conn.return_value.bulk = bulk_mock
             result = op.execute(context={})
 
@@ -77,12 +81,12 @@ class TestSalesforceBulkOperatorRetry:
         first_result = [_transient_failure(), _success()]
         second_result = [_success()]
 
-        run_mock = mock.MagicMock(side_effect=[first_result, second_result])
+        run_mock = mock.create_autospec(op._run_operation, side_effect=[first_result, second_result])
 
         with mock.patch.object(op, "_run_operation", run_mock):
-            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep"):
+            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep", autospec=True):
                 final = op._retry_transient_failures(
-                    bulk=mock.MagicMock(),
+                    bulk=mock.MagicMock(spec=SFBulkHandler),
                     payload=[{"FirstName": "Ada"}, {"FirstName": "Grace"}],
                     result=first_result,
                 )
@@ -97,11 +101,11 @@ class TestSalesforceBulkOperatorRetry:
         op = _make_op(max_retries=3, bulk_retry_delay=0)
         result = [_permanent_failure(), _success()]
 
-        run_mock = mock.MagicMock()
+        run_mock = mock.create_autospec(op._run_operation)
 
         with mock.patch.object(op, "_run_operation", run_mock):
             final = op._retry_transient_failures(
-                bulk=mock.MagicMock(),
+                bulk=mock.MagicMock(spec=SFBulkHandler),
                 payload=[{"FirstName": "Ada"}, {"FirstName": "Grace"}],
                 result=result,
             )
@@ -113,12 +117,12 @@ class TestSalesforceBulkOperatorRetry:
         op = _make_op(max_retries=2, bulk_retry_delay=0)
 
         always_transient = [_transient_failure()]
-        run_mock = mock.MagicMock(return_value=always_transient)
+        run_mock = mock.create_autospec(op._run_operation, return_value=always_transient)
 
         with mock.patch.object(op, "_run_operation", run_mock):
-            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep"):
+            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep", autospec=True):
                 final = op._retry_transient_failures(
-                    bulk=mock.MagicMock(),
+                    bulk=mock.MagicMock(spec=SFBulkHandler),
                     payload=[{"FirstName": "Ada"}],
                     result=always_transient,
                 )
@@ -129,12 +133,14 @@ class TestSalesforceBulkOperatorRetry:
     def test_retry_delay_is_respected(self):
         op = _make_op(max_retries=1, bulk_retry_delay=30.0)
 
-        run_mock = mock.MagicMock(return_value=[_success()])
+        run_mock = mock.create_autospec(op._run_operation, return_value=[_success()])
 
         with mock.patch.object(op, "_run_operation", run_mock):
-            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep") as sleep_mock:
+            with mock.patch(
+                "airflow.providers.salesforce.operators.bulk.time.sleep", autospec=True
+            ) as sleep_mock:
                 op._retry_transient_failures(
-                    bulk=mock.MagicMock(),
+                    bulk=mock.MagicMock(spec=SFBulkHandler),
                     payload=[{"FirstName": "Ada"}],
                     result=[_transient_failure()],
                 )
@@ -149,12 +155,12 @@ class TestSalesforceBulkOperatorRetry:
             "success": False,
             "errors": [{"statusCode": "MY_CUSTOM_ERROR", "message": "custom"}],
         }
-        run_mock = mock.MagicMock(return_value=[_success()])
+        run_mock = mock.create_autospec(op._run_operation, return_value=[_success()])
 
         with mock.patch.object(op, "_run_operation", run_mock):
-            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep"):
+            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep", autospec=True):
                 final = op._retry_transient_failures(
-                    bulk=mock.MagicMock(),
+                    bulk=mock.MagicMock(spec=SFBulkHandler),
                     payload=[{"FirstName": "Ada"}],
                     result=[custom_failure],
                 )
@@ -165,12 +171,12 @@ class TestSalesforceBulkOperatorRetry:
     def test_api_temporarily_unavailable_is_retried(self):
         op = _make_op(max_retries=1, bulk_retry_delay=0)
         failure = _transient_failure("API_TEMPORARILY_UNAVAILABLE")
-        run_mock = mock.MagicMock(return_value=[_success()])
+        run_mock = mock.create_autospec(op._run_operation, return_value=[_success()])
 
         with mock.patch.object(op, "_run_operation", run_mock):
-            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep"):
+            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep", autospec=True):
                 final = op._retry_transient_failures(
-                    bulk=mock.MagicMock(),
+                    bulk=mock.MagicMock(spec=SFBulkHandler),
                     payload=[{"FirstName": "Ada"}],
                     result=[failure],
                 )
@@ -183,12 +189,12 @@ class TestSalesforceBulkOperatorRetry:
         payload = [{"FirstName": "A"}, {"FirstName": "B"}, {"FirstName": "C"}]
         initial = [_transient_failure(), _permanent_failure(), _success()]
 
-        run_mock = mock.MagicMock(return_value=[_success()])
+        run_mock = mock.create_autospec(op._run_operation, return_value=[_success()])
 
         with mock.patch.object(op, "_run_operation", run_mock):
-            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep"):
+            with mock.patch("airflow.providers.salesforce.operators.bulk.time.sleep", autospec=True):
                 final = op._retry_transient_failures(
-                    bulk=mock.MagicMock(),
+                    bulk=mock.MagicMock(spec=SFBulkHandler),
                     payload=payload,
                     result=initial,
                 )

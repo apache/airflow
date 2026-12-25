@@ -34,7 +34,7 @@ from unittest.mock import MagicMock, call, create_autospec, patch
 import httpx2
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.exceptions import FallbackExceptionGroup, ModelAPIError
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models import Model, ModelRequestParameters
@@ -43,6 +43,8 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers import infer_provider_class
+from pydantic_ai.tools import Tool
+from pydantic_ai_harness.code_mode import CodeMode
 
 from airflow.models.connection import Connection
 from airflow.providers.common.ai.durable.member_stamp import (
@@ -50,6 +52,7 @@ from airflow.providers.common.ai.durable.member_stamp import (
     get_member_conn_id,
     get_member_model_id,
 )
+from airflow.providers.common.ai.exceptions import SQLToolsetConnectionError
 from airflow.providers.common.ai.get_provider_info import get_provider_info
 from airflow.providers.common.ai.hooks.lmstudio import LMStudioBackend
 from airflow.providers.common.ai.hooks.pydantic_ai import (
@@ -62,6 +65,7 @@ from airflow.providers.common.ai.hooks.pydantic_ai import (
     _has_recognized_provider_prefix,
     _looks_like_unrecognized_provider_prefix,
 )
+from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
 from airflow.providers.common.compat.module_loading import import_string, qualname
 from airflow.providers.common.compat.sdk import AirflowNotFoundException, BaseHook
@@ -1530,6 +1534,16 @@ class TestPydanticAIHookFallbackConnectionFetchCount:
         assert mock_get_connection.call_count == 3
 
 
+class _PrefixEveryTool(AbstractCapability):
+    """Renames the agent's assembled tools, ``run_code`` included."""
+
+    def get_ordering(self):
+        return CapabilityOrdering(position="outermost", wraps=[CodeMode])
+
+    def get_wrapper_toolset(self, toolset):
+        return toolset.prefixed("py")
+
+
 class TestPydanticAIHookCreateAgent:
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.Agent", autospec=True)
@@ -1549,7 +1563,7 @@ class TestPydanticAIHookCreateAgent:
             mock_model,
             output_type=str,
             instructions="You are a helpful assistant.",
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
@@ -1575,13 +1589,13 @@ class TestPydanticAIHookCreateAgent:
             output_type=dict,
             instructions="Be helpful.",
             retries=3,
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.Agent", autospec=True)
-    def test_create_agent_adds_masking_after_the_callers_capabilities(self, mock_agent_cls, mock_infer_model):
-        """Last, so it is innermost among capabilities that also ask to be."""
+    def test_create_agent_adds_its_capabilities_after_the_callers(self, mock_agent_cls, mock_infer_model):
+        """Masking last, so it is innermost among capabilities that also ask to be."""
         mock_infer_model.return_value = MagicMock(spec=Model)
         callers = [MagicMock(spec=AbstractCapability)]
         hook = PydanticAIHook(llm_conn_id="test_conn", model_id="openai:gpt-5.6-sol")
@@ -1589,7 +1603,11 @@ class TestPydanticAIHookCreateAgent:
         with patch.object(hook, "get_connection", autospec=True, return_value=conn):
             hook.create_agent(instructions="hi", capabilities=callers)
 
-        assert mock_agent_cls.call_args.kwargs["capabilities"] == [*callers, MaskingCapability()]
+        assert mock_agent_cls.call_args.kwargs["capabilities"] == [
+            *callers,
+            AttemptFailureCapability(),
+            MaskingCapability(),
+        ]
         assert len(callers) == 1
 
     @pytest.mark.enable_redact
@@ -1610,6 +1628,41 @@ class TestPydanticAIHookCreateAgent:
             agent = hook.create_agent(instructions="hi", tools=[read_setting])
 
         assert agent.run_sync("hi").output == "api key: ***"
+
+    @pytest.mark.parametrize(
+        "capabilities",
+        [
+            pytest.param([CodeMode()], id="code-mode"),
+            pytest.param([lambda ctx: CodeMode()], id="built-by-a-capability-function"),
+            pytest.param([_PrefixEveryTool(), CodeMode()], id="renamed-run-code"),
+            pytest.param([CodeMode(), AttemptFailureCapability()], id="attempt-failure-added-by-the-caller"),
+        ],
+    )
+    @pytest.mark.enable_redact
+    def test_an_attempt_failing_error_from_run_code_fails_the_run_masked(
+        self, capabilities, registered_secret
+    ):
+        renamed = isinstance(capabilities[0], _PrefixEveryTool)
+
+        def query() -> str:
+            raise SQLToolsetConnectionError(f"cannot connect with {registered_secret}")
+
+        def call_run_code(messages, info):
+            if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+                return ModelResponse(parts=[TextPart(content="done")])
+            (run_code,) = (t.name for t in info.function_tools)
+            assert run_code == ("py_run_code" if renamed else "run_code")
+            snippet = "try:\n    query()\nexcept Exception:\n    'ignored'"
+            return ModelResponse(parts=[ToolCallPart(tool_name=run_code, args={"code": snippet})])
+
+        hook = PydanticAIHook(llm_conn_id="test_conn")
+        with patch.object(hook, "get_conn", autospec=True, return_value=FunctionModel(call_run_code)):
+            agent = hook.create_agent(
+                instructions="hi", tools=[Tool(query, sequential=True)], capabilities=capabilities
+            )
+
+        with pytest.raises(SQLToolsetConnectionError, match=r"cannot connect with \*\*\*"):
+            agent.run_sync("hi")
 
     def test_agent_run_from_a_coding_agent_shell_prints_no_banner(self, monkeypatch, capsys):
         """pydantic-ai shows its first-run banner to a coding agent; a task's stderr goes to the task log."""
@@ -1650,7 +1703,7 @@ class TestPydanticAIHookCreateAgent:
             "/path/to/agent.yaml",
             model=mock_model,
             output_type=str,
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
         mock_agent_cls.assert_not_called()
 
@@ -1669,7 +1722,7 @@ class TestPydanticAIHookCreateAgent:
         mock_agent_cls.from_file.assert_called_once_with(
             "/path/to/agent.yaml",
             output_type=str,
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
         mock_agent_cls.assert_not_called()
 
@@ -1708,7 +1761,7 @@ class TestPydanticAIHookCreateAgent:
             spec_path,
             model=mock_model,
             output_type=str,
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
@@ -1733,7 +1786,7 @@ class TestPydanticAIHookCreateAgent:
             model=mock_model,
             output_type=str,
             instructions="Override instructions.",
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
@@ -1752,7 +1805,7 @@ class TestPydanticAIHookCreateAgent:
             "/path/to/agent.yaml",
             model=mock_model,
             output_type=dict,
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
@@ -1777,7 +1830,7 @@ class TestPydanticAIHookCreateAgent:
             output_type=str,
             retries=5,
             end_strategy="early",
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
 
 
@@ -1828,7 +1881,7 @@ class TestPydanticAIHookCreateAgentInstrumentation:
             mock_model,
             output_type=str,
             instructions="hi",
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
         assert agent.instrument is False
         mock_settings.assert_not_called()
@@ -3414,7 +3467,7 @@ class TestPydanticAIHookAsync:
             output_type=int,
             instructions="Count.",
             retries=3,
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
 
     @pytest.mark.asyncio
@@ -3434,7 +3487,7 @@ class TestPydanticAIHookAsync:
             model=infer_model_stub.models["openai:gpt-5.6-sol"],
             instructions="Be brief.",
             retries=3,
-            capabilities=[MaskingCapability()],
+            capabilities=[AttemptFailureCapability(), MaskingCapability()],
         )
 
     @pytest.mark.asyncio

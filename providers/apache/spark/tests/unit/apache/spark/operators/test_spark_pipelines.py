@@ -17,8 +17,9 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, patch, sentinel
 
+from airflow.providers.apache.spark.hooks.spark_pipelines import SparkPipelinesHook
 from airflow.providers.apache.spark.operators.spark_pipelines import SparkPipelinesOperator
 
 
@@ -48,7 +49,7 @@ class TestSparkPipelinesOperator:
         assert operator.template_fields == expected_fields
 
     def test_execute(self):
-        mock_hook = MagicMock()
+        mock_hook = MagicMock(spec=SparkPipelinesHook)
 
         with patch.object(SparkPipelinesOperator, "hook", mock_hook):
             operator = SparkPipelinesOperator(
@@ -61,7 +62,7 @@ class TestSparkPipelinesOperator:
             mock_hook.submit_pipeline.assert_called_once()
 
     def test_on_kill(self):
-        mock_hook = MagicMock()
+        mock_hook = MagicMock(spec=SparkPipelinesHook)
 
         with patch.object(SparkPipelinesOperator, "hook", mock_hook):
             operator = SparkPipelinesOperator(task_id="test_task", pipeline_spec="test_pipeline.yml")
@@ -105,10 +106,11 @@ class TestSparkPipelinesOperator:
         assert hook._principal == "user@REALM.COM"
 
     @patch(
-        "airflow.providers.apache.spark.operators.spark_pipelines.inject_parent_job_information_into_spark_properties"
+        "airflow.providers.apache.spark.operators.spark_pipelines.inject_parent_job_information_into_spark_properties",
+        autospec=True,
     )
     def test_execute_with_openlineage_parent_job_info(self, mock_inject_parent):
-        mock_hook = MagicMock()
+        mock_hook = MagicMock(spec=SparkPipelinesHook)
 
         with patch.object(SparkPipelinesOperator, "hook", mock_hook):
             original_conf = {"spark.sql.adaptive.enabled": "true"}
@@ -122,7 +124,7 @@ class TestSparkPipelinesOperator:
                 openlineage_inject_parent_job_info=True,
             )
 
-            context = {"task_instance": MagicMock()}
+            context = {"task_instance": sentinel.task_instance}
             operator.execute(context)
 
             mock_inject_parent.assert_called_once_with(original_conf, context)
@@ -130,10 +132,11 @@ class TestSparkPipelinesOperator:
             mock_hook.submit_pipeline.assert_called_once()
 
     @patch(
-        "airflow.providers.apache.spark.operators.spark_pipelines.inject_transport_information_into_spark_properties"
+        "airflow.providers.apache.spark.operators.spark_pipelines.inject_transport_information_into_spark_properties",
+        autospec=True,
     )
     def test_execute_with_openlineage_transport_info(self, mock_inject_transport):
-        mock_hook = MagicMock()
+        mock_hook = MagicMock(spec=SparkPipelinesHook)
 
         with patch.object(SparkPipelinesOperator, "hook", mock_hook):
             original_conf = {"spark.sql.adaptive.enabled": "true"}
@@ -147,7 +150,7 @@ class TestSparkPipelinesOperator:
                 openlineage_inject_transport_info=True,
             )
 
-            context = {"task_instance": MagicMock()}
+            context = {"task_instance": sentinel.task_instance}
             operator.execute(context)
 
             mock_inject_transport.assert_called_once_with(original_conf, context)
