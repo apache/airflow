@@ -324,6 +324,17 @@ cancelled by its concurrency group when the next commit is pushed. A push runs t
 of the pushed branch, so the cancellation works on a release branch only once the workflow is on
 that branch.
 
+### Cleaning up merged branches in forks
+
+GitHub deletes the branch of a merged pull request from a fork only if the person merging can write
+to that fork, which is rarely the case. `fork-branch-cleanup.yml` deletes these branches when a
+contributor syncs the `main` branch of their fork.
+
+It does nothing in `apache/airflow`, or in forks that have not turned on "Automatically delete head
+branches" in their settings. GitHub Actions also has to be enabled in the fork. Branches with new
+commits, protected branches and branches used by an open pull request are kept. To see the list
+without deleting anything, run the workflow manually.
+
 ## Branch-Specific Behavior
 
 Different branches in our repository serve different purposes, so they get different levels of testing.
