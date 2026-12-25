@@ -236,7 +236,7 @@ jobs:
           make-mnt-writeable-and-cleanup: true
       - name: "Restore docs inventory cache"
         # yamllint disable-line rule:line-length
-        uses: apache/infrastructure-actions/stash/restore@e84a35faf2ba9e428ce1d22761e4edd5f381ad21  # restore/v1.0.2
+        uses: apache/infrastructure-actions/stash/restore@fd5ebe7897f250d1902d165f619d31673e8dbf4e  # restore/v1.0.4
         with:
           path: ./generated/_inventory_cache/
           key: cache-docs-inventory-v1
@@ -505,7 +505,7 @@ jobs:
       - name: "Check the AWS CLI of the runner image"
         run: aws --version
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: arn:aws:iam::827901512104:role/airflow-docs-canary-upload
           role-session-name: airflow-docs-canary-upload

@@ -39,4 +39,4 @@ jobs:
         with:
           persist-credentials: false
       # yamllint disable-line rule:line-length
-      - uses: apache/infrastructure-actions/allowlist-check@47b297bbe90f580139129bee531bd84bd95b7f5d  # allowlist-check/v1.0.4
+      - uses: apache/infrastructure-actions/allowlist-check@1d6e74b9ba1fabe9acbb7d3746d5b511692e60a3  # allowlist-check/v1.0.7
