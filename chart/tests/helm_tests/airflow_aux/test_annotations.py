@@ -391,6 +391,30 @@ class TestServiceAccountAnnotations:
         assert annotations["iam.gke.io/gcp-service-account"] == "release-name-worker@project.iam"
 
 
+class TestComponentAnnotations:
+    """Tests component metadata annotations."""
+
+    def test_tpl_rendered_annotations(self):
+        """Test that component metadata annotations support tpl rendering."""
+        k8s_objects = render_chart(
+            values={
+                "apiServer": {
+                    "annotations": {
+                        "iam.gke.io/gcp-service-account": "{{ .Release.Name }}-api-server@project.iam",
+                        "another-annotation": "{{ .Release.Name }}-other",
+                        "plain-annotation": "no-template",
+                    },
+                },
+            },
+            show_only=["templates/api-server/api-server-deployment.yaml"],
+        )
+        assert len(k8s_objects) == 1
+        annotations = k8s_objects[0]["metadata"]["annotations"]
+        assert annotations["iam.gke.io/gcp-service-account"] == "release-name-api-server@project.iam"
+        assert annotations["another-annotation"] == "release-name-other"
+        assert annotations["plain-annotation"] == "no-template"
+
+
 @pytest.mark.parametrize(
     ("values", "show_only", "expected_annotations"),
     [

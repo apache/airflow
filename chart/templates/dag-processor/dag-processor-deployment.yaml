@@ -46,7 +46,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- if .Values.dagProcessor.annotations }}
-  annotations: {{- toYaml .Values.dagProcessor.annotations | nindent 4 }}
+  annotations: {{- tpl (toYaml .Values.dagProcessor.annotations) . | nindent 4 }}
   {{- end }}
 spec:
   replicas: {{ .Values.dagProcessor.replicas }}

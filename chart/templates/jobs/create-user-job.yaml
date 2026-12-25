@@ -55,7 +55,7 @@ metadata:
     {{- $_ := set $annotations "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
   {{- end }}
   {{- with $annotations := merge $annotations .Values.createUserJob.jobAnnotations }}
-  annotations: {{- $annotations | toYaml | nindent 4 }}
+  annotations: {{- tpl (toYaml $annotations) $ | nindent 4 }}
   {{- end }}
 spec:
   {{- if not (kindIs "invalid" .Values.createUserJob.ttlSecondsAfterFinished) }}
