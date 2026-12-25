@@ -205,7 +205,10 @@ class SnowflakeSqlApiHook(SnowflakeHook):
         if timeout is not None:
             data["timeout"] = timeout
 
-        _, json_response = self._make_api_call_with_retries("POST", url, headers, params, data)
+        # requestId alone does not stop Snowflake from executing a resent statement twice.
+        _, json_response = self._make_api_call_with_retries(
+            "POST", url, headers, params, data, retry_params={"retry": "true"}
+        )
         self.log.info("Snowflake SQL POST API response: %s", json_response)
         if "statementHandles" in json_response:
             self.query_ids = json_response["statementHandles"]
@@ -483,7 +486,13 @@ class SnowflakeSqlApiHook(SnowflakeHook):
         return status >= 400 and status != 422
 
     def _make_api_call_with_retries(
-        self, method: str, url: str, headers: dict, params: dict | None = None, json: dict | None = None
+        self,
+        method: str,
+        url: str,
+        headers: dict,
+        params: dict | None = None,
+        json: dict | None = None,
+        retry_params: dict | None = None,
     ):
         """
         Make an API call to the Snowflake SQL API with retry logic for specific HTTP errors.
@@ -496,6 +505,7 @@ class SnowflakeSqlApiHook(SnowflakeHook):
         :param headers: The headers to include in the API call.
         :param params: (Optional) The query parameters to include in the API call.
         :param json: (Optional) The data to include in the API call.
+        :param retry_params: (Optional) Extra query parameters to send on the second and later attempts only.
         :return: The response object from the API call.
         """
         if method.upper() not in ("GET", "POST"):
@@ -511,6 +521,8 @@ class SnowflakeSqlApiHook(SnowflakeHook):
         with requests.Session() as session:
             for attempt in Retrying(**self.retry_config):  # type: ignore
                 with attempt:
+                    if retry_params and attempt.retry_state.attempt_number > 1:
+                        params = {**(params or {}), **retry_params}
                     base_request_kwargs: dict[str, Any] = {
                         "method": method.lower(),
                         "url": url,

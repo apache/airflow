@@ -1124,6 +1124,34 @@ class TestSnowflakeSqlApiHook:
         )
 
     @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(create_post_response(429), id="429"),
+            pytest.param(create_post_response(503), id="503"),
+            pytest.param(create_post_response(504), id="504"),
+            pytest.param(requests.exceptions.ConnectionError("Connection dropped"), id="connection-error"),
+            pytest.param(requests.exceptions.Timeout("Request timed out"), id="timeout"),
+        ],
+    )
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True, return_value=CONN_PARAMS)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True, return_value=HEADERS)
+    def test_execute_query_marks_only_resent_statements_as_retry(
+        self, mock_get_headers, mock_conn_param, failure, mock_requests
+    ):
+        mock_requests.request.side_effect = [
+            failure,
+            failure,
+            create_successful_response_mock({"statementHandle": "uuid"}),
+        ]
+        hook = SnowflakeSqlApiHook("mock_conn_id", api_retry_args={"wait": tenacity.wait_none()})
+
+        assert hook.execute_query(SINGLE_STMT, 1) == ["uuid"]
+
+        first, *resent = [c.kwargs["params"] for c in mock_requests.request.call_args_list]
+        assert "retry" not in first
+        assert resent == [{**first, "retry": "true"}] * 2
+
+    @pytest.mark.parametrize(
         ("status_code", "should_retry"),
         [
             (429, True),  # Too Many Requests - should retry
