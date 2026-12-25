@@ -24,7 +24,9 @@ import json
 import logging
 import os
 import sys
+import threading
 from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import ANY
@@ -42,6 +44,7 @@ from multidict import CIMultiDict
 from requests.adapters import HTTPAdapter, Response
 from requests.auth import AuthBase, HTTPBasicAuth
 from requests.models import DEFAULT_REDIRECT_LIMIT
+from requests.structures import CaseInsensitiveDict
 from urllib3.connection import HTTPConnection
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.exceptions import ConnectTimeoutError, MaxRetryError, NewConnectionError, ProtocolError
@@ -53,6 +56,7 @@ from airflow.providers.http.hooks.http import (
     HttpAsyncHook,
     HttpHook,
     _build_connection_header_middleware,
+    _ConnectionHeaderSession,
     _order_srv_targets,
     _parse_retry_after,
     _process_extra_options_from_connection,
@@ -743,6 +747,193 @@ def stable_dns_import():
     dns = importlib.import_module("dns")
     for name in ("exception", "resolver", "asyncresolver"):
         setattr(dns, name, importlib.import_module(f"dns.{name}"))
+
+
+class TestSyncConnectionHeadersAcrossRedirects:
+    @staticmethod
+    def _connection(origin_server, extra: dict | None = None) -> Connection:
+        host, port = origin_server.server_address[:2]
+        return Connection(
+            conn_id="http_sync_redirect",
+            conn_type="http",
+            host=host,
+            port=port,
+            schema="http",
+            extra=json.dumps(extra or {"X-API-Key": "secret"}),
+        )
+
+    @pytest.fixture
+    def sync_redirect_servers(self):
+        @contextlib.contextmanager
+        def _start(*, same_origin: bool = False):
+            seen: dict[str, CaseInsensitiveDict] = {}
+
+            class OriginHandler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    if self.path == "/dest":
+                        seen["dest"] = CaseInsensitiveDict(self.headers)
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b"ok")
+                        return
+                    seen["start"] = CaseInsensitiveDict(self.headers)
+                    host, port = self.server.server_address[:2]
+                    if same_origin:
+                        location = f"http://{host}:{port}/dest"
+                    else:
+                        dest_host, dest_port = dest_server.server_address[:2]
+                        location = f"http://{dest_host}:{dest_port}/dest"
+                    self.send_response(302)
+                    self.send_header("Location", location)
+                    self.end_headers()
+
+                def log_message(self, *args):
+                    pass
+
+            class DestHandler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    seen["dest"] = CaseInsensitiveDict(self.headers)
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+
+                def log_message(self, *args):
+                    pass
+
+            dest_server = ThreadingHTTPServer(("127.0.0.1", 0), DestHandler)
+            origin_server = ThreadingHTTPServer(("127.0.0.1", 0), OriginHandler)
+            threads = [
+                threading.Thread(target=server.serve_forever, daemon=True)
+                for server in (dest_server, origin_server)
+            ]
+            for thread in threads:
+                thread.start()
+            try:
+                yield origin_server, seen
+            finally:
+                for server in (origin_server, dest_server):
+                    server.shutdown()
+                    server.server_close()
+
+        return _start
+
+    @pytest.mark.parametrize("same_origin", [True, False])
+    def test_connection_header_is_only_forwarded_on_a_same_origin_redirect(
+        self, same_origin, create_connection_without_db, sync_redirect_servers
+    ):
+        with sync_redirect_servers(same_origin=same_origin) as (origin_server, seen):
+            create_connection_without_db(self._connection(origin_server))
+            hook = HttpHook(method="GET", http_conn_id="http_sync_redirect")
+            resp = hook.run(endpoint="start")
+
+            assert resp.status_code == 200
+            assert len(resp.history) == 1
+            assert seen["start"]["X-API-Key"] == "secret"
+            if same_origin:
+                assert seen["dest"]["X-API-Key"] == "secret"
+            else:
+                assert "X-API-Key" not in seen["dest"]
+
+    @pytest.mark.parametrize("caller_header_name", ["Accept", "accept", "ACCEPT"])
+    def test_caller_header_overriding_connection_header_is_kept(
+        self, create_connection_without_db, sync_redirect_servers, caller_header_name
+    ):
+        with sync_redirect_servers(same_origin=False) as (origin_server, seen):
+            create_connection_without_db(
+                self._connection(origin_server, {"X-API-Key": "secret", "Accept": "application/json"})
+            )
+            hook = HttpHook(method="GET", http_conn_id="http_sync_redirect")
+            resp = hook.run(
+                endpoint="start",
+                headers={caller_header_name: "text/csv", "X-Caller": "c"},
+            )
+
+            assert resp.status_code == 200
+            assert seen["start"]["X-API-Key"] == "secret"
+            assert seen["start"]["Accept"] == "text/csv"
+            assert seen["start"]["X-Caller"] == "c"
+            assert "X-API-Key" not in seen["dest"]
+            assert seen["dest"]["Accept"] == "text/csv"
+            assert seen["dest"]["X-Caller"] == "c"
+
+    def test_get_conn_records_connection_header_names(self, create_connection_without_db):
+        create_connection_without_db(
+            Connection(
+                conn_id="http_sync_headers",
+                conn_type="http",
+                host="test:8080/",
+                extra=json.dumps({"X-API-Key": "secret"}),
+            )
+        )
+        session = HttpHook(http_conn_id="http_sync_headers").get_conn()
+
+        assert isinstance(session, _ConnectionHeaderSession)
+        assert session._connection_header_names == {"x-api-key"}
+
+    def test_connection_headers_dropped_on_cross_origin_redirect(self):
+        session = _ConnectionHeaderSession()
+        session.add_connection_headers({"X-API-Key": "secret", "Accept": "application/json"})
+        original = requests.Request("GET", "https://original.example.com/a").prepare()
+        response = Response()
+        response.request = original
+        prepared = requests.Request("GET", "https://evil.example.com/b").prepare()
+        prepared.headers.update(session.headers)
+
+        session.rebuild_auth(prepared, response)
+
+        assert "X-API-Key" not in prepared.headers
+        assert "Accept" not in prepared.headers
+
+    def test_connection_headers_kept_on_same_origin_redirect(self):
+        session = _ConnectionHeaderSession()
+        session.add_connection_headers({"X-API-Key": "secret"})
+        original = requests.Request("GET", "https://example.com/a").prepare()
+        response = Response()
+        response.request = original
+        prepared = requests.Request("GET", "https://example.com/b").prepare()
+        prepared.headers.update(session.headers)
+
+        session.rebuild_auth(prepared, response)
+
+        assert prepared.headers["X-API-Key"] == "secret"
+
+    @pytest.mark.parametrize(
+        ("new_url", "kept"),
+        [
+            ("http://example.com/b", True),
+            ("https://example.com/b", True),
+            ("https://example.com:8443/b", False),
+            ("https://other.example.com/b", False),
+        ],
+    )
+    def test_origin_change_rules_match_requests(self, new_url, kept):
+        session = _ConnectionHeaderSession()
+        session.add_connection_headers({"X-API-Key": "secret"})
+        original = requests.Request("GET", "http://example.com/a").prepare()
+        response = Response()
+        response.request = original
+        prepared = requests.Request("GET", new_url).prepare()
+        prepared.headers.update(session.headers)
+
+        session.rebuild_auth(prepared, response)
+
+        assert ("X-API-Key" in prepared.headers) is kept
+
+    def test_caller_headers_are_not_dropped(self):
+        session = _ConnectionHeaderSession()
+        session.add_connection_headers({"X-API-Key": "secret"})
+        session.add_caller_headers({"X-Caller": "kept", "accept": "text/csv"})
+        original = requests.Request("GET", "https://original.example.com/a").prepare()
+        response = Response()
+        response.request = original
+        prepared = requests.Request("GET", "https://evil.example.com/b").prepare()
+        prepared.headers.update(session.headers)
+
+        session.rebuild_auth(prepared, response)
+
+        assert prepared.headers["X-Caller"] == "kept"
+        assert prepared.headers["accept"] == "text/csv"
+        assert "X-API-Key" not in prepared.headers
 
 
 class TestParseRetryAfter:
