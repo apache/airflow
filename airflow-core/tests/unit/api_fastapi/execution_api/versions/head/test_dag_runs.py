@@ -801,7 +801,7 @@ class TestGetPreviousDagRun:
         [pytest.param("False", None, id="single_team"), pytest.param("True", "testing", id="multi_team")],
     )
     def test_get_previous_dag_run_team_name(
-        self, client, session, dag_maker, testing_team, multi_team, expected_team
+        self, client, session, dag_maker, testing_team, event_loop_queries, multi_team, expected_team
     ):
         dag_id = "test_get_previous_team"
         with dag_maker(dag_id=dag_id, session=session, serialized=True):
@@ -825,6 +825,7 @@ class TestGetPreviousDagRun:
 
         assert response.status_code == 200
         assert response.json()["team_name"] == expected_team
+        assert event_loop_queries == []
 
     def test_get_previous_dag_run_picks_latest_logical_date(self, client, session, dag_maker):
         dag_id = "test_get_previous_order"
