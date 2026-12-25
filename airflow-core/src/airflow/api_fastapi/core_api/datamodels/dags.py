@@ -21,7 +21,7 @@ import inspect
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from functools import cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from itsdangerous import URLSafeSerializer
 from pendulum.tz.timezone import FixedTimezone, Timezone
@@ -35,6 +35,7 @@ from pydantic import (
 )
 
 from airflow._shared.module_loading import qualname
+from airflow._shared.secrets_masker import redact
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel, make_partial_model
 from airflow.api_fastapi.core_api.datamodels.common import MaybeAssetExpression
 from airflow.api_fastapi.core_api.datamodels.dag_tags import DagTagResponse
@@ -259,9 +260,12 @@ class DAGDetailsResponse(DAGResponse):
         whose contents are themselves non-serializable (e.g. nested ``V1Pod``)
         will still raise during response serialization, as will any other
         non-JSON values elsewhere in ``default_args``.
+
+        Values under a sensitive key name are masked.
         """
         if default_args is None:
             return None
+        default_args = cast("Mapping", redact(dict(default_args)))
         executor_config = default_args.get("executor_config")
         if not (isinstance(executor_config, Mapping) and "pod_override" in executor_config):
             return default_args

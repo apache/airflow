@@ -1804,6 +1804,31 @@ class TestDagDetails(TestDagEndpoint):
         response = unauthorized_test_client.get(f"/dags/{DAG1_ID}/details")
         assert response.status_code == 403
 
+    @pytest.mark.enable_redact
+    def test_dag_details_masks_default_args_under_sensitive_keys(self, dag_maker, session, test_client):
+        with dag_maker(
+            "masked_default_args",
+            schedule=None,
+            default_args={
+                "retry_delay": timedelta(minutes=5),
+                "api_key": "some-value",
+                "env": {"password": "some-value", "REGION": "eu"},
+            },
+            serialized=True,
+            session=session,
+        ):
+            EmptyOperator(task_id=TASK_ID)
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get("/dags/masked_default_args/details")
+
+        assert response.status_code == 200
+        assert response.json()["default_args"] == {
+            "retry_delay": "PT5M",
+            "api_key": "***",
+            "env": {"password": "***", "REGION": "eu"},
+        }
+
     def test_dag_details_includes_is_favorite_field(self, session, test_client):
         """Test that DAG details include the is_favorite field."""
         # Mark DAG2 as favorite

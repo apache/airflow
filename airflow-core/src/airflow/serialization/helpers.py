@@ -26,12 +26,55 @@ from airflow._shared.module_loading import qualname
 from airflow._shared.secrets_masker import redact
 from airflow._shared.template_rendering import truncate_rendered_value
 from airflow.configuration import conf
+from airflow.sdk._shared.secrets_masker import redact as redact_with_sdk  # noqa: SDK001
+from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 
 if TYPE_CHECKING:
     from airflow.models.deadline import DeadlineReferenceType
     from airflow.partition_mappers.base import PartitionMapper
     from airflow.partition_mappers.window import Window
     from airflow.timetables.base import Timetable as CoreTimetable
+
+
+def mask_registered_values(value: Any) -> Any:
+    """
+    Replace every masked value found in plain JSON data with ``***``.
+
+    Only the process that parses the Dag file has registered the connections and variables the file reads, so
+    this has to happen before the Dag is stored. Call it only for fields nothing reads back to run a task.
+
+    Key names are ignored on purpose. Masking everything under a key such as ``password`` would hide a change
+    from one Jinja expression to another, and the Dag would not get a new version.
+    """
+    if isinstance(value, str):
+        return str(redact(redact_with_sdk(value)))
+    if isinstance(value, dict):
+        return {key: mask_registered_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask_registered_values(item) for item in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # A JSON variable is registered as text, but its value can be read as a number.
+        text = str(value)
+        return value if (masked := mask_registered_values(text)) == text else masked
+    return value
+
+
+def mask_registered_values_in_encoded(encoded: Any) -> Any:
+    """Do the same as ``mask_registered_values`` for the output of ``BaseSerialization.serialize``."""
+    if isinstance(encoded, list):
+        return [mask_registered_values_in_encoded(item) for item in encoded]
+    if not isinstance(encoded, dict):
+        return mask_registered_values(encoded)
+    encoded_type, var = encoded.get(Encoding.TYPE), encoded.get(Encoding.VAR)
+    # The keys in ``var`` come from the Dag file, so one of them can be ``__type`` too.
+    if encoded_type == DAT.DICT and isinstance(var, dict):
+        return {**encoded, Encoding.VAR: {k: mask_registered_values_in_encoded(v) for k, v in var.items()}}
+    if encoded_type in (DAT.SET, DAT.TUPLE):
+        return {**encoded, Encoding.VAR: mask_registered_values_in_encoded(var)}
+    if encoded_type == DAT.POD:
+        return {**encoded, Encoding.VAR: mask_registered_values(var)}
+    # Anything else, such as a reference to an XCom, has to deserialize to what it was.
+    return encoded
 
 
 def serialize_template_field(template_field: Any, name: str) -> str | dict | list | int | float | bool | None:
@@ -105,6 +148,8 @@ def serialize_template_field(template_field: Any, name: str) -> str | dict | lis
     max_length = conf.getint("core", "max_templated_field_length")
 
     serialized = serialize_object(template_field)
+    if name != "email":  # Failure emails go to the stored address.
+        serialized = mask_registered_values(serialized)
 
     if len(str(serialized)) > max_length:
         # Redact while still structured to preserve nested-key context (so values under

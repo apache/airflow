@@ -90,12 +90,14 @@ Each change record carries these keys in both disclosure modes:
 A caller that authorized values (``include_values=True``, ``values.status`` ``"available"``)
 additionally gets:
 
-* ``before_digest`` / ``after_digest`` -- ``"sha256:<hex>"`` over the canonical JSON of that
-  side, or ``None`` when that side is missing. Both keys are always present.
+* ``before_digest`` / ``after_digest`` -- ``"sha256:<hex>"`` over the canonical JSON of the value
+  reported for that side, or ``None`` when that side is missing. Both keys are always present.
 * ``before_value`` / ``after_value`` -- the canonicalized value, which is the stored one after
   schema and client defaults are folded in and params are normalized. ``before_value`` is absent from
   an ``added`` record and ``after_value`` from a ``removed`` one, which is how a missing side
-  is told apart from a stored ``null``.
+  is told apart from a stored ``null``. Values under a sensitive key name are masked, and so are all
+  values of the fields in ``_DIFF_V1_WITHHELD_VALUE_FIELDS``. When only masked values changed, both
+  sides are the same, and ``operation`` still says ``"changed"``.
 
 ``path`` and ``occurrence_count`` also differ between the modes. A redacted record reports the
 public path: members of keyed collections (``/dag/tasks``, ``/dag/dag_dependencies``,
@@ -144,8 +146,10 @@ from typing import Any, Literal, NamedTuple
 
 import structlog
 
+from airflow._shared.secrets_masker import redact
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
+from airflow.serialization.enums import DagAttributeTypes
 from airflow.serialization.serialized_objects import (
     _DAG_CALLBACK_FIELDS,
     _OPERATOR_TIMEDELTA_FIELDS,
@@ -275,6 +279,18 @@ _DIFF_V1_PUBLIC_TASK_FIELDS = frozenset(
     }
 )
 _DIFF_V1_REDACTED_SCHEMA_TASK_FIELDS = frozenset({"_arg_bindings"})
+# Running a task or a callback needs these back exactly as the Dag file set them, so they are stored without
+# masking what the file read from connections and variables. A diff shows their structure, not their values.
+_DIFF_V1_WITHHELD_VALUE_FIELDS = frozenset(
+    {
+        "_arg_bindings",
+        "executor_config",
+        "expand_input",
+        "kwargs",
+        "op_kwargs_expand_input",
+        "start_trigger_args",
+    }
+)
 # Task-field categories used by _get_category.
 _DIFF_V1_TASK_ASSET_FIELDS = frozenset({"inlets", "outlets"})
 _DIFF_V1_TASK_PARAM_FIELDS = frozenset({"params"})
@@ -521,6 +537,10 @@ class _ChangeCollector:
             "occurrence_count": 1,
         }
         if self.include_values:
+            before, after = (
+                value if value is _MISSING else _redact_value(value, path=public_path)
+                for value in (before, after)
+            )
             change["before_digest"] = None if before is _MISSING else _get_digest(before)
             change["after_digest"] = None if after is _MISSING else _get_digest(after)
             if before is not _MISSING:
@@ -1227,6 +1247,28 @@ def _is_json_equal(before: Any, after: Any) -> bool:
     # Compare canonical JSON, not Python ==, so a JSON type change (1 vs 1.0, True vs 1,
     # False vs 0) registers as a change instead of collapsing under Python equality.
     return _serialize_canonical_json(before) == _serialize_canonical_json(after)
+
+
+_ENCODED_TYPES = frozenset(member.value for member in DagAttributeTypes)
+
+
+def _redact_value(value: Any, *, path: tuple[str, ...]) -> Any:
+    return redact(_withhold_values(value, is_withheld=not _DIFF_V1_WITHHELD_VALUE_FIELDS.isdisjoint(path)))
+
+
+def _withhold_values(value: Any, *, is_withheld: bool) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: item
+            if key == "__type" and isinstance(item, str) and item in _ENCODED_TYPES
+            else _withhold_values(item, is_withheld=is_withheld or key in _DIFF_V1_WITHHELD_VALUE_FIELDS)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_withhold_values(item, is_withheld=is_withheld) for item in value]
+    if not is_withheld or value is None or isinstance(value, bool):
+        return value
+    return "***"
 
 
 def _get_digest(value: Any) -> str:
