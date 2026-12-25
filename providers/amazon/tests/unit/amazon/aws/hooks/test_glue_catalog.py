@@ -24,10 +24,13 @@ import boto3
 import botocore.exceptions
 import pytest
 from botocore.exceptions import ClientError
+from botocore.paginate import Paginator
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.glue_catalog import GlueCatalogHook
 from airflow.providers.common.compat.sdk import AirflowException
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 DB_NAME = "db"
 TABLE_NAME = "table"
@@ -72,9 +75,9 @@ class TestGlueCatalogHook:
     @mock.patch.object(GlueCatalogHook, "get_conn", autospec=True)
     def test_get_partitions(self, mock_get_conn):
         response = [{"Partitions": [{"Values": ["2015-01-01"]}]}]
-        mock_paginator = mock.Mock()
+        mock_paginator = mock.Mock(spec=Paginator)
         mock_paginator.paginate.return_value = response
-        mock_conn = mock.Mock()
+        mock_conn = mock.Mock(spec=get_client_class("glue"))
         mock_conn.get_paginator.return_value = mock_paginator
         mock_get_conn.return_value = mock_conn
         hook = GlueCatalogHook(region_name="us-east-1")
@@ -143,7 +146,7 @@ class TestGlueCatalogHook:
 
     @mock.patch.object(GlueCatalogHook, "get_conn", autospec=True)
     def test_get_partition_with_client_error(self, mocked_connection):
-        mocked_client = mock.Mock()
+        mocked_client = mock.Mock(spec=get_client_class("glue"))
         mocked_client.get_partition.side_effect = ClientError({}, "get_partition")
         mocked_connection.return_value = mocked_client
 
@@ -164,7 +167,7 @@ class TestGlueCatalogHook:
 
     @mock.patch.object(GlueCatalogHook, "get_conn", autospec=True)
     def test_create_partition_with_client_error(self, mocked_connection):
-        mocked_client = mock.Mock()
+        mocked_client = mock.Mock(spec=get_client_class("glue"))
         mocked_client.create_partition.side_effect = ClientError({}, "create_partition")
         mocked_connection.return_value = mocked_client
 

@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 from unittest import mock
 
 import pytest
@@ -24,6 +25,8 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.mwaa import MwaaHook
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 ENV_NAME = "test_env"
 PATH = "/dags/test_dag/dagRuns"
@@ -36,7 +39,7 @@ HOSTNAME = "example.com"
 class TestMwaaHook:
     @pytest.fixture
     def mock_conn(self):
-        with mock.patch.object(MwaaHook, "conn") as m:
+        with mock.patch.object(MwaaHook, "conn", spec=get_client_class("mwaa")) as m:
             yield m
 
     def setup_method(self):
@@ -57,8 +60,7 @@ class TestMwaaHook:
         ],
     )
     def test_invoke_rest_api_success(self, body, mock_conn, example_responses):
-        boto_invoke_mock = mock.MagicMock(return_value=example_responses["success"])
-        mock_conn.invoke_rest_api = boto_invoke_mock
+        mock_conn.invoke_rest_api.return_value = example_responses["success"]
 
         retval = self.hook.invoke_rest_api(
             env_name=ENV_NAME, path=PATH, method=METHOD, body=body, query_params=QUERY_PARAMS
@@ -70,15 +72,14 @@ class TestMwaaHook:
             "Body": body if body else {},
             "QueryParameters": QUERY_PARAMS,
         }
-        boto_invoke_mock.assert_called_once_with(**kwargs_to_assert)
+        mock_conn.invoke_rest_api.assert_called_once_with(**kwargs_to_assert)
         mock_conn.create_web_login_token.assert_not_called()
         assert retval == {k: v for k, v in example_responses["success"].items() if k != "ResponseMetadata"}
 
-    def test_invoke_rest_api_failure(self, mock_conn, example_responses):
+    @mock.patch.object(MwaaHook, "log", spec=logging.Logger)
+    def test_invoke_rest_api_failure(self, mock_log, mock_conn, example_responses):
         error = ClientError(error_response=example_responses["failure"], operation_name="invoke_rest_api")
-        mock_conn.invoke_rest_api = mock.MagicMock(side_effect=error)
-        mock_error_log = mock.MagicMock()
-        self.hook.log.error = mock_error_log
+        mock_conn.invoke_rest_api.side_effect = error
 
         with pytest.raises(ClientError) as caught_error:
             self.hook.invoke_rest_api(env_name=ENV_NAME, path=PATH, method=METHOD)
@@ -86,7 +87,7 @@ class TestMwaaHook:
         assert caught_error.value == error
         mock_conn.create_web_login_token.assert_not_called()
         expected_log = {k: v for k, v in example_responses["failure"].items() if k != "ResponseMetadata"}
-        mock_error_log.assert_called_once_with(expected_log)
+        mock_log.error.assert_called_once_with(expected_log)
 
     @pytest.mark.parametrize("generate_local_token", [pytest.param(True), pytest.param(False)])
     @mock.patch("airflow.providers.amazon.aws.hooks.mwaa.requests.Session", autospec=True)
@@ -111,7 +112,7 @@ class TestMwaaHook:
         boto_invoke_error = ClientError(
             error_response=example_responses["missingIamRole"], operation_name="invoke_rest_api"
         )
-        mock_conn.invoke_rest_api = mock.MagicMock(side_effect=boto_invoke_error)
+        mock_conn.invoke_rest_api.side_effect = boto_invoke_error
 
         kwargs_to_assert = {
             "method": METHOD,
@@ -122,10 +123,10 @@ class TestMwaaHook:
             "timeout": 10,
         }
 
-        mock_response = mock.MagicMock()
+        mock_response = mock.MagicMock(spec=requests.Response)
         mock_response.status_code = example_responses["success"]["RestApiStatusCode"]
         mock_response.json.return_value = example_responses["success"]["RestApiResponse"]
-        mock_session = mock.MagicMock()
+        mock_session = mock.MagicMock(spec=requests.Session)
         mock_session.request.return_value = mock_response
 
         mock_get_session_conn.return_value = (mock_session, HOSTNAME, None)
@@ -145,7 +146,7 @@ class TestMwaaHook:
         boto_invoke_error = ClientError(
             error_response=example_responses["missingIamRole"], operation_name="invoke_rest_api"
         )
-        mock_conn.invoke_rest_api = mock.MagicMock(side_effect=boto_invoke_error)
+        mock_conn.invoke_rest_api.side_effect = boto_invoke_error
 
         kwargs_to_assert = {
             "method": METHOD,
@@ -159,12 +160,12 @@ class TestMwaaHook:
             "timeout": 10,
         }
 
-        mock_response = mock.MagicMock()
+        mock_response = mock.MagicMock(spec=requests.Response)
         mock_response.status_code = example_responses["success"]["RestApiStatusCode"]
         mock_response.json.return_value = example_responses["success"]["RestApiResponse"]
-        mock_session = mock.MagicMock()
+        mock_session = mock.MagicMock(spec=requests.Session)
         mock_session.request.return_value = mock_response
-        mock_login_response = mock.MagicMock()
+        mock_login_response = mock.MagicMock(spec=requests.Response)
         mock_login_response.cookies = {"_token": "token"}
 
         mock_get_session_conn.return_value = (mock_session, HOSTNAME, mock_login_response)
@@ -182,28 +183,26 @@ class TestMwaaHook:
         mock_response.raise_for_status.assert_called_once()
         assert retval == {k: v for k, v in example_responses["success"].items() if k != "ResponseMetadata"}
 
+    @mock.patch.object(MwaaHook, "log", spec=logging.Logger)
     @mock.patch.object(MwaaHook, "_get_session_conn", autospec=True)
     def test_invoke_rest_api_using_local_session_token_failure(
-        self, mock_get_session_conn, example_responses
+        self, mock_get_session_conn, mock_log, example_responses
     ):
-        mock_response = mock.MagicMock()
+        mock_response = mock.MagicMock(spec=requests.Response)
         mock_response.json.return_value = example_responses["failure"]["RestApiResponse"]
         error = requests.HTTPError(response=mock_response)
         mock_response.raise_for_status.side_effect = error
 
-        mock_session = mock.MagicMock()
+        mock_session = mock.MagicMock(spec=requests.Session)
         mock_session.request.return_value = mock_response
 
         mock_get_session_conn.return_value = (mock_session, HOSTNAME, None)
-
-        mock_error_log = mock.MagicMock()
-        self.hook.log.error = mock_error_log
 
         with pytest.raises(requests.HTTPError) as caught_error:
             self.hook.invoke_rest_api(env_name=ENV_NAME, path=PATH, method=METHOD, generate_local_token=True)
 
         assert caught_error.value == error
-        mock_error_log.assert_called_once_with(example_responses["failure"]["RestApiResponse"])
+        mock_log.error.assert_called_once_with(example_responses["failure"]["RestApiResponse"])
 
     @mock.patch("airflow.providers.amazon.aws.hooks.mwaa.requests.Session", autospec=True)
     def test_get_session_conn_airflow2(self, mock_create_session, mock_conn):
@@ -212,10 +211,8 @@ class TestMwaaHook:
         login_url = f"https://{HOSTNAME}/aws_mwaa/login"
         login_payload = {"token": token}
 
-        mock_session = mock.MagicMock()
-        mock_login_response = mock.MagicMock()
-        mock_session.post.return_value = mock_login_response
-        mock_create_session.return_value = mock_session
+        mock_session = mock_create_session.return_value
+        mock_login_response = mock_session.post.return_value
 
         retval = self.hook._get_session_conn(env_name=ENV_NAME, airflow_version=2)
 
@@ -233,10 +230,8 @@ class TestMwaaHook:
         login_url = f"https://{HOSTNAME}/pluginsv2/aws_mwaa/login"
         login_payload = {"token": token}
 
-        mock_session = mock.MagicMock()
-        mock_login_response = mock.MagicMock()
-        mock_session.post.return_value = mock_login_response
-        mock_create_session.return_value = mock_session
+        mock_session = mock_create_session.return_value
+        mock_login_response = mock_session.post.return_value
 
         retval = self.hook._get_session_conn(env_name=ENV_NAME, airflow_version=3)
 

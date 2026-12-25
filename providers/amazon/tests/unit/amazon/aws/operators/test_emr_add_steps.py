@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
+from botocore.client import ClientMeta
 from botocore.exceptions import ClientError
 from jinja2 import StrictUndefined
 
@@ -39,10 +40,12 @@ from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.task_state import get_non_reserved_task_state_writes
 from tests_common.test_utils.taskinstance import create_task_instance, render_template_fields
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 DEFAULT_DATE = timezone.datetime(2017, 1, 1)
+CLIENT_META = MagicMock(spec=ClientMeta, region_name="us-east-1", partition="aws")
 
 ADD_STEPS_SUCCESS_RETURN = {"ResponseMetadata": {"HTTPStatusCode": 200}, "StepIds": ["s-2LH3R5GW3A53T"]}
 
@@ -51,7 +54,9 @@ TEMPLATE_SEARCHPATH = Path(__file__).parents[1].joinpath("config_templates").as_
 
 @pytest.fixture
 def mocked_hook_client():
-    with patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn") as m:
+    with patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"), meta=CLIENT_META
+    ) as m:
         yield m
 
 

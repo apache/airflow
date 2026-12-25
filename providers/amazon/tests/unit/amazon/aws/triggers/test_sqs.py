@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
@@ -27,6 +27,7 @@ from tests_common.test_utils.common_msg_queue import (
     collect_queue_param_deprecation_warning,
     mark_common_msg_queue_test,
 )
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 USED_FIXTURES = [collect_queue_param_deprecation_warning]
 
@@ -85,7 +86,7 @@ class TestSqsTriggers:
 
     @pytest.mark.asyncio
     async def test_poke(self):
-        mock_client = AsyncMock()
+        mock_client = MagicMock(spec=get_client_class("sqs"))
         message = {
             "MessageId": "test_message_id",
             "Body": "test",
@@ -93,13 +94,13 @@ class TestSqsTriggers:
         mock_response = {
             "Messages": [message],
         }
-        mock_client.receive_message.return_value = mock_response
+        mock_client.receive_message = AsyncMock(spec=["__call__"], return_value=mock_response)
         messages = await self.sqs_trigger.poke(client=mock_client)
         assert messages[0] == message
 
     @pytest.mark.asyncio
     async def test_poke_filtered_message(self):
-        mock_client = AsyncMock()
+        mock_client = MagicMock(spec=get_client_class("sqs"))
         message = {
             "MessageId": "test_message_id",
             "Body": "This will be filtered out",
@@ -107,15 +108,15 @@ class TestSqsTriggers:
         mock_response = {
             "Messages": [message],
         }
-        mock_client.receive_message.return_value = mock_response
+        mock_client.receive_message = AsyncMock(spec=["__call__"], return_value=mock_response)
         messages = await self.sqs_trigger.poke(client=mock_client)
         assert len(messages) == 0
 
     @pytest.mark.asyncio
     async def test_poke_no_messages(self):
-        mock_client = AsyncMock()
+        mock_client = MagicMock(spec=get_client_class("sqs"))
         mock_response = {"Messages": []}
-        mock_client.receive_message.return_value = mock_response
+        mock_client.receive_message = AsyncMock(spec=["__call__"], return_value=mock_response)
         messages = await self.sqs_trigger.poke(client=mock_client)
         assert len(messages) == 0
 

@@ -21,10 +21,12 @@ from unittest import mock
 
 import pytest
 from botocore.exceptions import WaiterError
+from botocore.waiter import Waiter
 
 from airflow.providers.amazon.aws.hooks.ssm import SsmHook
 from airflow.providers.amazon.aws.operators.ssm import SsmGetCommandInvocationOperator, SsmRunCommandOperator
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -36,7 +38,7 @@ INSTANCE_IDS = ["test_instance_id_1", "test_instance_id_2"]
 class TestSsmRunCommandOperator:
     @pytest.fixture
     def mock_conn(self) -> Generator[SsmHook, None, None]:
-        with mock.patch.object(SsmHook, "conn") as _conn:
+        with mock.patch.object(SsmHook, "conn", spec=get_client_class("ssm")) as _conn:
             _conn.send_command.return_value = {
                 "Command": {
                     "CommandId": COMMAND_ID,
@@ -51,7 +53,7 @@ class TestSsmRunCommandOperator:
             document_name=DOCUMENT_NAME,
             run_command_kwargs={"InstanceIds": INSTANCE_IDS},
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     @pytest.mark.parametrize(
         ("wait_for_completion", "deferrable"),
@@ -111,7 +113,7 @@ class TestSsmRunCommandOperator:
         self.operator.wait_for_completion = True
 
         # Mock waiter to raise WaiterError (simulating command failure)
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         mock_waiter.wait.side_effect = WaiterError(
             name="command_executed",
             reason="Waiter encountered a terminal failure state",
@@ -134,7 +136,7 @@ class TestSsmRunCommandOperator:
         self.operator.fail_on_nonzero_exit = False
 
         # Mock waiter to raise WaiterError
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         mock_waiter.wait.side_effect = WaiterError(
             name="command_executed",
             reason="Waiter encountered a terminal failure state",
@@ -166,7 +168,7 @@ class TestSsmRunCommandOperator:
         self.operator.fail_on_nonzero_exit = False
 
         # Mock waiter to raise WaiterError
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         mock_waiter.wait.side_effect = WaiterError(
             name="command_executed",
             reason="Waiter encountered a terminal failure state",
@@ -198,7 +200,7 @@ class TestSsmRunCommandOperator:
         self.operator.fail_on_nonzero_exit = False
 
         # Mock waiter to raise WaiterError
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         mock_waiter.wait.side_effect = WaiterError(
             name="command_executed",
             reason="Waiter encountered a terminal failure state",
@@ -230,23 +232,20 @@ class TestSsmRunCommandOperator:
         self.operator.deferrable = True
         self.operator.fail_on_nonzero_exit = False
 
-        with mock.patch.object(self.operator, "defer") as mock_defer:
-            command_id = self.operator.execute({})
+        command_id = self.operator.execute({})
 
-            assert command_id == COMMAND_ID
-            mock_conn.send_command.assert_called_once_with(
-                DocumentName=DOCUMENT_NAME, InstanceIds=INSTANCE_IDS
-            )
+        assert command_id == COMMAND_ID
+        mock_conn.send_command.assert_called_once_with(DocumentName=DOCUMENT_NAME, InstanceIds=INSTANCE_IDS)
 
-            # Verify defer was called
-            mock_defer.assert_called_once()
+        # Verify defer was called
+        self.operator.defer.assert_called_once()
 
-            # Verify the trigger was instantiated with correct parameters
-            mock_trigger_class.assert_called_once()
-            call_kwargs = mock_trigger_class.call_args[1]
+        # Verify the trigger was instantiated with correct parameters
+        mock_trigger_class.assert_called_once()
+        call_kwargs = mock_trigger_class.call_args[1]
 
-            assert call_kwargs["command_id"] == COMMAND_ID
-            assert call_kwargs["fail_on_nonzero_exit"] is False
+        assert call_kwargs["command_id"] == COMMAND_ID
+        assert call_kwargs["fail_on_nonzero_exit"] is False
 
     def test_execute_complete_success(self):
         """Test execute_complete with successful event."""
@@ -307,7 +306,7 @@ class TestSsmRunCommandOperator:
 class TestSsmGetCommandInvocationOperator:
     @pytest.fixture
     def mock_hook(self) -> Generator[mock.MagicMock, None, None]:
-        with mock.patch.object(SsmGetCommandInvocationOperator, "hook") as _hook:
+        with mock.patch.object(SsmGetCommandInvocationOperator, "hook", spec=SsmHook) as _hook:
             yield _hook
 
     def setup_method(self):

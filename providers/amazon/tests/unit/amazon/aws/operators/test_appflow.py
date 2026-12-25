@@ -33,6 +33,7 @@ from airflow.providers.amazon.aws.operators.appflow import (
 )
 
 from tests_common.test_utils.compat import timezone
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 CONN_ID = "aws_default"
 DAG_ID = "dag_id"
@@ -67,7 +68,9 @@ def ctx(create_task_instance, session):
 
 @pytest.fixture
 def appflow_conn():
-    with mock.patch("airflow.providers.amazon.aws.hooks.appflow.AppflowHook.conn") as mock_conn:
+    with mock.patch(
+        "airflow.providers.amazon.aws.hooks.appflow.AppflowHook.conn", spec=get_client_class("appflow")
+    ) as mock_conn:
         mock_conn.describe_flow.return_value = {
             "sourceFlowConfig": {"connectorType": CONNECTION_TYPE},
             "tasks": [],
@@ -236,7 +239,7 @@ def test_run_daily_with_templated_validation_fields(appflow_conn, ctx, waiter_mo
 @pytest.mark.db_test
 def test_short_circuit(appflow_conn, ctx):
     with mock.patch("airflow.models.TaskInstance.xcom_pull", autospec=True) as mock_xcom_pull:
-        with mock.patch("airflow.models.TaskInstance.xcom_push") as mock_xcom_push:
+        with mock.patch("airflow.models.TaskInstance.xcom_push", autospec=True) as mock_xcom_push:
             mock_xcom_pull.return_value = EXECUTION_ID
             operator = AppflowRecordsShortCircuitOperator(
                 task_id=SHORT_CIRCUIT_TASK_ID,
@@ -247,7 +250,7 @@ def test_short_circuit(appflow_conn, ctx):
             appflow_conn.describe_flow_execution_records.assert_called_once_with(
                 flowName=FLOW_NAME, maxResults=100
             )
-            mock_xcom_push.assert_called_with("records_processed", 1)
+            mock_xcom_push.assert_called_with(ANY, "records_processed", 1)
 
 
 @pytest.mark.parametrize(

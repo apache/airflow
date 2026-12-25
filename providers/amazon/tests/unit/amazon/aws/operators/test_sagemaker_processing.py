@@ -21,6 +21,7 @@ from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
+from botocore.response import StreamingBody
 
 from airflow.providers.amazon.aws.hooks.sagemaker import SageMakerHook
 from airflow.providers.amazon.aws.operators import sagemaker
@@ -33,6 +34,7 @@ from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 from airflow.providers.openlineage.extractors import OperatorLineage
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 CREATE_PROCESSING_PARAMS: dict = {
@@ -633,9 +635,11 @@ class TestSageMakerProcessingOperatorOutputFiles:
         """Output files are read from S3 and included in XCom return value."""
         evaluation_json = '{"metrics": {"mse": {"value": 5.33}}}'
 
-        mock_s3_client = mock.MagicMock()
+        mock_s3_client = mock.MagicMock(spec=get_client_class("s3"))
         mock_s3_client.get_object.return_value = {
-            "Body": mock.MagicMock(read=mock.MagicMock(return_value=evaluation_json.encode("utf-8")))
+            "Body": mock.MagicMock(
+                spec=StreamingBody, **{"read.return_value": evaluation_json.encode("utf-8")}
+            )
         }
 
         with mock.patch.object(SageMakerHook, "get_session", autospec=True) as mock_session:
@@ -695,7 +699,7 @@ class TestSageMakerProcessingOperatorOutputFiles:
     @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_output_files_s3_error_does_not_fail_task(self, _, mock_create, mock_count, mock_describe):
         """S3 read failure sets _error key but does not raise."""
-        mock_s3_client = mock.MagicMock()
+        mock_s3_client = mock.MagicMock(spec=get_client_class("s3"))
         mock_s3_client.get_object.side_effect = Exception("NoSuchKey")
 
         with mock.patch.object(SageMakerHook, "get_session", autospec=True) as mock_session:
@@ -770,9 +774,9 @@ class TestSageMakerProcessingOperatorOutputFiles:
     @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_output_files_invalid_json_sets_error(self, _, mock_create, mock_count, mock_describe):
         """A non-JSON file sets an 'Invalid JSON' error but does not fail the task."""
-        mock_s3_client = mock.MagicMock()
+        mock_s3_client = mock.MagicMock(spec=get_client_class("s3"))
         mock_s3_client.get_object.return_value = {
-            "Body": mock.MagicMock(read=mock.MagicMock(return_value=b"col1,col2\n1,2\n"))
+            "Body": mock.MagicMock(spec=StreamingBody, **{"read.return_value": b"col1,col2\n1,2\n"})
         }
 
         with mock.patch.object(SageMakerHook, "get_session", autospec=True) as mock_session:
@@ -803,7 +807,7 @@ class TestSageMakerProcessingOperatorOutputFiles:
     @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_output_files_not_found_sets_error(self, _, mock_create, mock_count, mock_describe):
         """A missing S3 object (NoSuchKey) sets a 'File not found' error but does not fail the task."""
-        mock_s3_client = mock.MagicMock()
+        mock_s3_client = mock.MagicMock(spec=get_client_class("s3"))
         mock_s3_client.get_object.side_effect = ClientError(
             {"Error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."}},
             "GetObject",

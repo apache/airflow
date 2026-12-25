@@ -1,0 +1,22 @@
+Asset events emitted through an ``AssetAlias`` are skipped if the asset conflicts with one that a Dag references
+
+If a task adds an asset to an ``AssetAlias``, and that asset has the same name but a different URI, or the
+same URI but a different name, as an active asset that a Dag lists in its schedule or in a task's inlets or
+outlets, Airflow no longer creates the asset or records an event for it. Dags scheduled on the alias are not
+triggered by it. The task still succeeds, and the reason is recorded in the audit log of the task instance.
+References from a paused Dag count, but references from a stale Dag do not, for
+example a Dag that was removed or whose file fails to import.
+
+To keep these events, use the same name and URI in both places, or give the asset added through the alias a
+name and URI that no other asset uses.
+
+* Types of change
+
+  * [ ] Dag changes
+  * [ ] Config changes
+  * [ ] API changes
+  * [ ] CLI changes
+  * [x] Behaviour changes
+  * [ ] Plugin changes
+  * [ ] Dependency changes
+  * [ ] Code interface changes

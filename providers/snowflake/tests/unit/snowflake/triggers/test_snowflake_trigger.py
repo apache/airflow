@@ -142,7 +142,9 @@ class TestSnowflakeSqlApiTrigger:
 
         # TriggerEvent was not returned
         assert task.done() is False
-        asyncio.get_event_loop().stop()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     @pytest.mark.asyncio
     @mock.patch(f"{MODULE}.triggers.snowflake_trigger.SnowflakeSqlApiTrigger.get_query_status")

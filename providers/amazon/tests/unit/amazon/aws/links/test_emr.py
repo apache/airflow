@@ -35,6 +35,7 @@ from airflow.providers.common.compat.sdk import AirflowException
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 from unit.amazon.aws.links.test_base_aws import BaseAwsLinksTestCase
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 pytestmark = pytest.mark.db_test
 
@@ -75,7 +76,7 @@ class TestEmrClusterLink(BaseAwsLinksTestCase):
     ],
 )
 def test_get_log_uri(cluster_info, expected_uri):
-    emr_client = MagicMock()
+    emr_client = MagicMock(spec=get_client_class("emr"))
     emr_client.describe_cluster.return_value = cluster_info
     assert get_log_uri(cluster=None, emr_client=emr_client, job_flow_id="test_job_flow_id") == expected_uri
 

@@ -17,7 +17,6 @@
 # under the License.
 from __future__ import annotations
 
-from unittest import mock
 from unittest.mock import ANY, patch
 
 import pytest
@@ -32,6 +31,7 @@ from airflow.providers.amazon.aws.operators.sagemaker import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 CREATE_MODEL_PARAMS: dict = {
@@ -85,7 +85,9 @@ class TestSageMakerDeleteModelOperator:
 
 class TestSageMakerRegisterModelVersionOperator:
     @patch.object(SageMakerHook, "create_model_package_group", autospec=True)
-    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    @patch(
+        "airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", spec=get_client_class("sagemaker")
+    )
     def test_execute(self, conn_mock, create_group_mock):
         image = "257758044811.dkr.ecr.us-east-2.amazonaws.com/sagemaker-xgboost:1.2-1"
         model = "s3://your-bucket-name/model.tar.gz"
@@ -101,8 +103,8 @@ class TestSageMakerRegisterModelVersionOperator:
         op.execute(None)
 
         create_group_mock.assert_called_once_with(ANY, "group-name", "")
-        conn_mock().create_model_package.assert_called_once()
-        args_dict = conn_mock().create_model_package.call_args.kwargs
+        conn_mock.create_model_package.assert_called_once()
+        args_dict = conn_mock.create_model_package.call_args.kwargs
         assert args_dict["InferenceSpecification"]["Containers"][0]["Image"] == image
         assert args_dict["InferenceSpecification"]["Containers"][0]["ModelDataUrl"] == model
         assert args_dict["ModelPackageGroupName"] == group
@@ -110,7 +112,9 @@ class TestSageMakerRegisterModelVersionOperator:
 
     @pytest.mark.parametrize("group_created", [True, False])
     @patch.object(SageMakerHook, "create_model_package_group", autospec=True)
-    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    @patch(
+        "airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", spec=get_client_class("sagemaker")
+    )
     def test_group_deleted_if_error_when_adding_model(self, conn_mock, create_group_mock, group_created):
         group = "group-name"
         op = SageMakerRegisterModelVersionOperator(
@@ -121,7 +125,7 @@ class TestSageMakerRegisterModelVersionOperator:
             model_approval=ApprovalStatus.APPROVED,
         )
         create_group_mock.return_value = group_created
-        conn_mock().create_model_package.side_effect = ClientError(
+        conn_mock.create_model_package.side_effect = ClientError(
             error_response={"Error": {"Code": "ohno"}}, operation_name="empty"
         )
 
@@ -130,13 +134,15 @@ class TestSageMakerRegisterModelVersionOperator:
 
         if group_created:
             # delete group if it was created and there was an error in the second step (create model package)
-            conn_mock().delete_model_package_group.assert_called_once_with(ModelPackageGroupName=group)
+            conn_mock.delete_model_package_group.assert_called_once_with(ModelPackageGroupName=group)
         else:
             # if the group already existed, we don't want to delete it in case of error on second step
-            conn_mock().delete_model_package_group.assert_not_called()
+            conn_mock.delete_model_package_group.assert_not_called()
 
     @patch.object(SageMakerHook, "create_model_package_group", autospec=True)
-    @patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", new_callable=mock.PropertyMock)
+    @patch(
+        "airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn", spec=get_client_class("sagemaker")
+    )
     def test_can_override_parameters_using_extras(self, conn_mock, _):
         response_type = ["test/test"]
         op = SageMakerRegisterModelVersionOperator(
@@ -149,8 +155,8 @@ class TestSageMakerRegisterModelVersionOperator:
 
         op.execute(None)
 
-        conn_mock().create_model_package.assert_called_once()
-        args_dict = conn_mock().create_model_package.call_args.kwargs
+        conn_mock.create_model_package.assert_called_once()
+        args_dict = conn_mock.create_model_package.call_args.kwargs
         assert args_dict["InferenceSpecification"]["SupportedResponseMIMETypes"] == response_type
 
     def test_template_fields(self):

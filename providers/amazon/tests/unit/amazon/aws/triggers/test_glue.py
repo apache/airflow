@@ -21,6 +21,7 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
+from botocore.client import ClientMeta
 from botocore.exceptions import ClientError
 
 from airflow.providers.amazon.aws.hooks.glue import GlueDataQualityHook, GlueJobHook
@@ -34,6 +35,7 @@ from airflow.providers.amazon.aws.triggers.glue import (
 )
 from airflow.triggers.base import TriggerEvent
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_waiter import assert_expected_waiter_type
 
 BASE_TRIGGER_CLASSPATH = "airflow.providers.amazon.aws.triggers.glue."
@@ -44,8 +46,8 @@ class TestGlueJobTrigger:
     @mock.patch.object(GlueJobHook, "get_waiter", autospec=True)
     @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_wait_job(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = GlueJobCompleteTrigger(
             job_name="job_name",
             run_id="JobRunId",
@@ -66,15 +68,16 @@ class TestGlueJobTrigger:
     @mock.patch.object(GlueJobHook, "get_waiter", autospec=True)
     @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_wait_job_failed(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
         from botocore.exceptions import WaiterError
 
         mock_get_waiter.return_value.wait = AsyncMock(
+            spec=["__call__"],
             side_effect=WaiterError(
                 name="job_complete",
                 reason="Waiter encountered a terminal failure state",
                 last_response={"JobRun": {"JobRunState": "FAILED"}},
-            )
+            ),
         )
 
         trigger = GlueJobCompleteTrigger(
@@ -131,8 +134,9 @@ class TestGlueJobTrigger:
     @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_verbose_run_success(self, mock_glue_conn, mock_logs_conn):
         """When verbose=True, the trigger polls job state and fetches CloudWatch logs."""
-        glue_client = AsyncMock()
+        glue_client = mock.MagicMock(spec=get_client_class("glue"))
         glue_client.get_job_run = AsyncMock(
+            spec=["__call__"],
             side_effect=[
                 # First call: log group metadata
                 {"JobRun": {"JobRunState": "RUNNING", "LogGroupName": "/aws-glue/python-jobs"}},
@@ -140,20 +144,21 @@ class TestGlueJobTrigger:
                 {"JobRun": {"JobRunState": "RUNNING", "LogGroupName": "/aws-glue/python-jobs"}},
                 # Third call: state check at top of iteration 2 (SUCCEEDED)
                 {"JobRun": {"JobRunState": "SUCCEEDED", "LogGroupName": "/aws-glue/python-jobs"}},
-            ]
+            ],
         )
-        mock_glue_conn.return_value.__aenter__ = AsyncMock(return_value=glue_client)
-        mock_glue_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_glue_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=glue_client)
+        mock_glue_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
 
-        logs_client = AsyncMock()
+        logs_client = mock.MagicMock(spec=get_client_class("logs"))
         logs_client.get_log_events = AsyncMock(
+            spec=["__call__"],
             return_value={
                 "events": [{"timestamp": 1234, "message": "Processing step 1\n"}],
                 "nextForwardToken": "token_1",
-            }
+            },
         )
-        mock_logs_conn.return_value.__aenter__ = AsyncMock(return_value=logs_client)
-        mock_logs_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_logs_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=logs_client)
+        mock_logs_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
 
         trigger = GlueJobCompleteTrigger(
             job_name="job_name",
@@ -177,17 +182,20 @@ class TestGlueJobTrigger:
     @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_verbose_run_failure_states(self, mock_glue_conn, mock_logs_conn, job_run_state):
         """When verbose=True and the run ends in a failure state, the trigger yields an error event."""
-        glue_client = AsyncMock()
+        glue_client = mock.MagicMock(spec=get_client_class("glue"))
         glue_client.get_job_run = AsyncMock(
-            return_value={"JobRun": {"JobRunState": job_run_state, "LogGroupName": "/aws-glue/python-jobs"}}
+            spec=["__call__"],
+            return_value={"JobRun": {"JobRunState": job_run_state, "LogGroupName": "/aws-glue/python-jobs"}},
         )
-        mock_glue_conn.return_value.__aenter__ = AsyncMock(return_value=glue_client)
-        mock_glue_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_glue_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=glue_client)
+        mock_glue_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
 
-        logs_client = AsyncMock()
-        logs_client.get_log_events = AsyncMock(return_value={"events": [], "nextForwardToken": "token_1"})
-        mock_logs_conn.return_value.__aenter__ = AsyncMock(return_value=logs_client)
-        mock_logs_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        logs_client = mock.MagicMock(spec=get_client_class("logs"))
+        logs_client.get_log_events = AsyncMock(
+            spec=["__call__"], return_value={"events": [], "nextForwardToken": "token_1"}
+        )
+        mock_logs_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=logs_client)
+        mock_logs_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
 
         trigger = GlueJobCompleteTrigger(
             job_name="job_name",
@@ -208,17 +216,20 @@ class TestGlueJobTrigger:
     @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_verbose_run_max_attempts(self, mock_glue_conn, mock_logs_conn):
         """When verbose=True and the job stays RUNNING past max attempts, yields an error event."""
-        glue_client = AsyncMock()
+        glue_client = mock.MagicMock(spec=get_client_class("glue"))
         glue_client.get_job_run = AsyncMock(
-            return_value={"JobRun": {"JobRunState": "RUNNING", "LogGroupName": "/aws-glue/python-jobs"}}
+            spec=["__call__"],
+            return_value={"JobRun": {"JobRunState": "RUNNING", "LogGroupName": "/aws-glue/python-jobs"}},
         )
-        mock_glue_conn.return_value.__aenter__ = AsyncMock(return_value=glue_client)
-        mock_glue_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_glue_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=glue_client)
+        mock_glue_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
 
-        logs_client = AsyncMock()
-        logs_client.get_log_events = AsyncMock(return_value={"events": [], "nextForwardToken": "token_1"})
-        mock_logs_conn.return_value.__aenter__ = AsyncMock(return_value=logs_client)
-        mock_logs_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        logs_client = mock.MagicMock(spec=get_client_class("logs"))
+        logs_client.get_log_events = AsyncMock(
+            spec=["__call__"], return_value={"events": [], "nextForwardToken": "token_1"}
+        )
+        mock_logs_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=logs_client)
+        mock_logs_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
 
         trigger = GlueJobCompleteTrigger(
             job_name="job_name",
@@ -239,22 +250,24 @@ class TestGlueJobTrigger:
     @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_verbose_run_cloudwatch_client_error(self, mock_glue_conn, mock_logs_conn):
         """When verbose=True and CloudWatch returns an unexpected ClientError, yields error event."""
-        glue_client = AsyncMock()
+        glue_client = mock.MagicMock(spec=get_client_class("glue"))
         glue_client.get_job_run = AsyncMock(
-            return_value={"JobRun": {"JobRunState": "RUNNING", "LogGroupName": "/aws-glue/python-jobs"}}
+            spec=["__call__"],
+            return_value={"JobRun": {"JobRunState": "RUNNING", "LogGroupName": "/aws-glue/python-jobs"}},
         )
-        mock_glue_conn.return_value.__aenter__ = AsyncMock(return_value=glue_client)
-        mock_glue_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_glue_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=glue_client)
+        mock_glue_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
 
-        logs_client = AsyncMock()
+        logs_client = mock.MagicMock(spec=get_client_class("logs"))
         logs_client.get_log_events = AsyncMock(
+            spec=["__call__"],
             side_effect=ClientError(
                 {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}},
                 "GetLogEvents",
-            )
+            ),
         )
-        mock_logs_conn.return_value.__aenter__ = AsyncMock(return_value=logs_client)
-        mock_logs_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_logs_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=logs_client)
+        mock_logs_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
 
         trigger = GlueJobCompleteTrigger(
             job_name="job_name",
@@ -274,14 +287,15 @@ class TestGlueJobTrigger:
     @pytest.mark.asyncio
     async def test_forward_logs_resource_not_found(self):
         """_forward_logs handles ResourceNotFoundException gracefully and uses resolved region in URL."""
-        logs_client = AsyncMock()
+        logs_client = mock.MagicMock(spec=get_client_class("logs"))
         logs_client.get_log_events = AsyncMock(
+            spec=["__call__"],
             side_effect=ClientError(
                 {"Error": {"Code": "ResourceNotFoundException", "Message": "not found"}},
                 "GetLogEvents",
-            )
+            ),
         )
-        logs_client.meta.region_name = "eu-west-1"
+        logs_client.meta = mock.MagicMock(spec=ClientMeta, region_name="eu-west-1")
 
         trigger = GlueJobCompleteTrigger(
             job_name="job_name",
@@ -302,8 +316,9 @@ class TestGlueJobTrigger:
     @pytest.mark.asyncio
     async def test_forward_logs_pagination(self):
         """_forward_logs follows nextForwardToken and formats logs like the sync path."""
-        logs_client = AsyncMock()
+        logs_client = mock.MagicMock(spec=get_client_class("logs"))
         logs_client.get_log_events = AsyncMock(
+            spec=["__call__"],
             side_effect=[
                 {
                     "events": [{"timestamp": 1, "message": "line 1\n"}],
@@ -317,7 +332,7 @@ class TestGlueJobTrigger:
                     "events": [],
                     "nextForwardToken": "token_3",
                 },
-            ]
+            ],
         )
 
         trigger = GlueJobCompleteTrigger(
@@ -341,8 +356,10 @@ class TestGlueJobTrigger:
     @pytest.mark.asyncio
     async def test_forward_logs_no_new_events(self):
         """_forward_logs logs 'No new log' when there are no events, matching sync path."""
-        logs_client = AsyncMock()
-        logs_client.get_log_events = AsyncMock(return_value={"events": [], "nextForwardToken": "token_1"})
+        logs_client = mock.MagicMock(spec=get_client_class("logs"))
+        logs_client.get_log_events = AsyncMock(
+            spec=["__call__"], return_value={"events": [], "nextForwardToken": "token_1"}
+        )
 
         trigger = GlueJobCompleteTrigger(
             job_name="job_name",
@@ -379,10 +396,10 @@ class TestGlueJobTrigger:
     )
     @mock.patch.object(GlueJobHook, "get_async_conn", autospec=True)
     async def test_on_kill_stops_job_run_when_enabled(self, mock_glue_conn, response, expect_error_log):
-        glue_client = AsyncMock()
-        glue_client.batch_stop_job_run = AsyncMock(return_value=response)
-        mock_glue_conn.return_value.__aenter__ = AsyncMock(return_value=glue_client)
-        mock_glue_conn.return_value.__aexit__ = AsyncMock(return_value=False)
+        glue_client = mock.MagicMock(spec=get_client_class("glue"))
+        glue_client.batch_stop_job_run = AsyncMock(spec=["__call__"], return_value=response)
+        mock_glue_conn.return_value.__aenter__ = AsyncMock(spec=["__call__"], return_value=glue_client)
+        mock_glue_conn.return_value.__aexit__ = AsyncMock(spec=["__call__"], return_value=False)
         trigger = GlueJobCompleteTrigger(job_name="job_name", run_id="JobRunId", stop_job_run_on_kill=True)
 
         with mock.patch.object(trigger.log, "error", autospec=True) as mock_log_error:
@@ -403,16 +420,14 @@ class TestGlueCatalogPartitionSensorTrigger:
     @pytest.mark.asyncio
     @mock.patch.object(GlueCatalogHook, "async_get_partitions", autospec=True)
     async def test_poke(self, mock_async_get_partitions):
-        a_mock = mock.AsyncMock()
-        a_mock.return_value = True
-        mock_async_get_partitions.return_value = a_mock
+        mock_async_get_partitions.return_value = {("2015-01-01",)}
         trigger = GlueCatalogPartitionTrigger(
             database_name="my_database",
             table_name="my_table",
             expression="my_expression",
             aws_conn_id="my_conn_id",
         )
-        response = await trigger.poke(client=mock.MagicMock())
+        response = await trigger.poke(client=mock.sentinel.client)
 
         assert response is True
 
@@ -454,8 +469,8 @@ class TestGlueDataQualityEvaluationRunCompletedTrigger:
     @mock.patch.object(GlueDataQualityHook, "get_waiter", autospec=True)
     @mock.patch.object(GlueDataQualityHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = GlueDataQualityRuleSetEvaluationRunCompleteTrigger(evaluation_run_id=self.RUN_ID)
 
         generator = trigger.run()
@@ -481,8 +496,8 @@ class TestGlueDataQualityRuleRecommendationRunCompleteTrigger:
     @mock.patch.object(GlueDataQualityHook, "get_waiter", autospec=True)
     @mock.patch.object(GlueDataQualityHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = GlueDataQualityRuleRecommendationRunCompleteTrigger(recommendation_run_id=self.RUN_ID)
 
         generator = trigger.run()

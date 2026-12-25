@@ -36,6 +36,7 @@ from airflow.providers.amazon.aws.triggers.neptune import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -72,7 +73,7 @@ def _create_cluster(hook: NeptuneHook):
         (NeptuneStopDbClusterOperator, NeptuneClusterStoppedTrigger),
     ],
 )
-@mock.patch.object(NeptuneHook, "conn")
+@mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
 def test_deferred_trigger_receives_the_operator_configuration(mock_conn, operator_class, trigger_class):
     operator = operator_class(
         task_id="task_test",
@@ -102,7 +103,7 @@ def test_deferred_trigger_receives_the_operator_configuration(mock_conn, operato
 
 
 class TestNeptuneStartClusterOperator:
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_start_cluster_wait_for_completion(self, mock_hook_get_waiter, mock_conn):
         operator = NeptuneStartDbClusterOperator(
@@ -117,7 +118,7 @@ class TestNeptuneStartClusterOperator:
         mock_hook_get_waiter.assert_called_once_with(ANY, "cluster_available")
         assert resp == EXPECTED_RESPONSE
 
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_start_cluster_no_wait(self, mock_hook_get_waiter, mock_conn):
         operator = NeptuneStartDbClusterOperator(
@@ -132,7 +133,7 @@ class TestNeptuneStartClusterOperator:
         mock_hook_get_waiter.assert_not_called()
         assert resp == EXPECTED_RESPONSE
 
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_cluster_status", autospec=True)
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_start_cluster_cluster_available(self, mock_waiter, mock_get_cluster_status, mock_conn):
@@ -152,7 +153,7 @@ class TestNeptuneStartClusterOperator:
         assert resp == {"db_cluster_id": CLUSTER_ID}
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     def test_start_cluster_deferrable(self, mock_conn, wait_for_completion):
         operator = NeptuneStartDbClusterOperator(
             task_id="task_test",
@@ -168,7 +169,7 @@ class TestNeptuneStartClusterOperator:
         ):
             operator.execute(None)
 
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_cluster_status", autospec=True)
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_start_cluster_cluster_error(self, mock_waiter, mock_get_cluster_status, mock_conn):
@@ -188,7 +189,7 @@ class TestNeptuneStartClusterOperator:
         "airflow.providers.amazon.aws.operators.neptune.NeptuneStartDbClusterOperator.defer", autospec=True
     )
     @mock.patch("airflow.providers.amazon.aws.operators.neptune.handle_waitable_exception", autospec=True)
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     def test_start_cluster_not_ready_defer(self, mock_conn, mock_wait, mock_defer):
         err_response = {"Error": {"Code": "InvalidClusterState", "Message": "Test message"}}
         exception = client("neptune").exceptions.ClientError(err_response, "test")
@@ -212,7 +213,7 @@ class TestNeptuneStartClusterOperator:
         assert mock_defer.call_count == 1
 
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     def test_start_cluster_instances_not_ready(self, mock_conn, mock_get_waiter):
         err_response = {"Error": {"Code": "InvalidDBInstanceState", "Message": "Test message"}}
         exception = client("neptune").exceptions.ClientError(err_response, "test")
@@ -234,7 +235,7 @@ class TestNeptuneStartClusterOperator:
     @mock.patch(
         "airflow.providers.amazon.aws.operators.neptune.NeptuneStartDbClusterOperator.defer", autospec=True
     )
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     def test_start_cluster_instances_not_ready_defer(self, mock_conn, mock_defer):
         """Tests both waiters are called if an instance exception is raised"""
 
@@ -268,7 +269,7 @@ class TestNeptuneStartClusterOperator:
 
 
 class TestNeptuneStopClusterOperator:
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_cluster_status", autospec=True)
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_stop_cluster_wait_for_completion(self, mock_hook_get_waiter, mock_get_cluster_status, mock_conn):
@@ -286,7 +287,7 @@ class TestNeptuneStopClusterOperator:
         mock_hook_get_waiter.assert_called_once_with(ANY, "cluster_stopped")
         assert resp == EXPECTED_RESPONSE
 
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_cluster_status", autospec=True)
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_stop_cluster_no_wait(self, mock_hook_get_waiter, mock_get_cluster_status, mock_conn):
@@ -304,7 +305,7 @@ class TestNeptuneStopClusterOperator:
         mock_hook_get_waiter.assert_not_called()
         assert resp == EXPECTED_RESPONSE
 
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_cluster_status", autospec=True)
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_stop_cluster_cluster_stopped(self, mock_waiter, mock_get_cluster_status, mock_conn):
@@ -323,7 +324,7 @@ class TestNeptuneStopClusterOperator:
         mock_waiter.assert_not_called()
         assert resp == {"db_cluster_id": CLUSTER_ID}
 
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_cluster_status", autospec=True)
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_stop_cluster_cluster_error(self, mock_waiter, mock_get_cluster_status, mock_conn):
@@ -339,7 +340,7 @@ class TestNeptuneStopClusterOperator:
         with pytest.raises(AirflowException):
             operator.execute(None)
 
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_cluster_status", autospec=True)
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_stop_cluster_not_in_available(self, mock_waiter, mock_get_cluster_status, mock_conn):
@@ -356,7 +357,7 @@ class TestNeptuneStopClusterOperator:
         mock_waiter.assert_called_with(ANY, "cluster_stopped")
 
     @mock.patch.object(NeptuneStopDbClusterOperator, "defer", autospec=True)
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     def test_stop_cluster_not_ready_defer(self, mock_conn, mock_defer):
         err_response = {"Error": {"Code": "InvalidClusterState", "Message": "Test message"}}
         exception = client("neptune").exceptions.ClientError(err_response, "test")
@@ -374,7 +375,7 @@ class TestNeptuneStopClusterOperator:
         operator.execute(None)
         assert mock_defer.call_count == 2
 
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     @mock.patch.object(NeptuneHook, "get_cluster_status", autospec=True)
     @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_stop_cluster_instances_not_ready(self, mock_get_waiter, mock_get_cluster_status, mock_conn):
@@ -398,7 +399,7 @@ class TestNeptuneStopClusterOperator:
     @mock.patch(
         "airflow.providers.amazon.aws.operators.neptune.NeptuneStopDbClusterOperator.defer", autospec=True
     )
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     def test_stop_cluster_instances_not_ready_defer(self, mock_conn, mock_defer):
         """Tests both waiters are called if an instance exception is raised"""
 
@@ -422,7 +423,7 @@ class TestNeptuneStopClusterOperator:
         assert mock_defer.call_count == 2
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(NeptuneHook, "conn")
+    @mock.patch.object(NeptuneHook, "conn", spec=get_client_class("neptune"))
     def test_stop_cluster_deferrable(self, mock_conn, wait_for_completion):
         operator = NeptuneStopDbClusterOperator(
             task_id="task_test",

@@ -72,13 +72,15 @@ class TestSSHOperator:
         ssh_client = mock.create_autospec(SSHClient)
         # `with ssh_client` should return itself.
         ssh_client.__enter__.return_value = ssh_client
-        hook.get_conn = mock.MagicMock(return_value=ssh_client)
+        hook.get_conn = mock.create_autospec(hook.get_conn, return_value=ssh_client)
         self.hook = hook
 
     # Make sure nothing in this test actually connects to SSH -- that's for hook tests.
     @pytest.fixture(autouse=True)
     def patch_exec_ssh_client(self):
-        with mock.patch.object(self.hook, "exec_ssh_client_command") as exec_ssh_client_command:
+        with mock.patch.object(
+            self.hook, "exec_ssh_client_command", autospec=True
+        ) as exec_ssh_client_command:
             self.exec_ssh_client_command = exec_ssh_client_command
             exec_ssh_client_command.return_value = (0, b"airflow", "")
             yield exec_ssh_client_command
@@ -128,8 +130,8 @@ class TestSSHOperator:
             )
 
     @mock.patch("os.environ", {"AIRFLOW_CONN_" + TEST_CONN_ID.upper(): "ssh://test_id@localhost"})
-    @mock.patch.object(SSHOperator, "run_ssh_client_command")
-    @mock.patch.object(SSHHook, "get_conn")
+    @mock.patch.object(SSHOperator, "run_ssh_client_command", autospec=True)
+    @mock.patch.object(SSHHook, "get_conn", autospec=True)
     def test_arg_checking(self, get_conn, run_ssh_client_command):
         run_ssh_client_command.return_value = b""
 
@@ -334,7 +336,7 @@ class TestSSHOperator:
             )
         dr = dag_maker.create_dagrun(run_id="test_timeout")
 
-        with mock.patch.object(SSHOperator, "on_kill") as mock_on_kill:
+        with mock.patch.object(SSHOperator, "on_kill", autospec=True) as mock_on_kill:
             with pytest.raises(AirflowTaskTimeout):
                 dag_maker.run_ti("test_timeout", dr)
 

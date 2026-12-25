@@ -41,7 +41,7 @@ class TestAppriseNotifier:
             )
         )
 
-    @mock.patch("airflow.providers.apprise.notifications.apprise.AppriseHook")
+    @mock.patch("airflow.providers.apprise.notifications.apprise.AppriseHook", autospec=True)
     def test_notifier(self, mock_apprise_hook, create_dag_without_db):
         notifier = send_apprise_notification(body="DISK at 99%", notify_type=NotifyType.FAILURE)
         notifier({"dag": create_dag_without_db("test_notifier")})
@@ -59,7 +59,7 @@ class TestAppriseNotifier:
         }
         mock_apprise_hook.return_value.notify.assert_called_once()
 
-    @mock.patch("airflow.providers.apprise.notifications.apprise.AppriseHook")
+    @mock.patch("airflow.providers.apprise.notifications.apprise.AppriseHook", autospec=True)
     def test_notifier_with_notifier_class(self, mock_apprise_hook, create_dag_without_db):
         notifier = AppriseNotifier(body="DISK at 99%", notify_type=NotifyType.FAILURE)
         notifier({"dag": create_dag_without_db("test_notifier")})
@@ -77,7 +77,7 @@ class TestAppriseNotifier:
         }
         mock_apprise_hook.return_value.notify.assert_called_once()
 
-    @mock.patch("airflow.providers.apprise.notifications.apprise.AppriseHook")
+    @mock.patch("airflow.providers.apprise.notifications.apprise.AppriseHook", autospec=True)
     def test_notifier_templated(self, mock_apprise_hook, create_dag_without_db):
         notifier = AppriseNotifier(
             notify_type=NotifyType.FAILURE,
@@ -100,10 +100,8 @@ class TestAppriseNotifier:
         mock_apprise_hook.return_value.notify.assert_called_once()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.apprise.notifications.apprise.AppriseHook")
+    @mock.patch("airflow.providers.apprise.notifications.apprise.AppriseHook", autospec=True)
     async def test_async_apprise_notifier(self, mock_apprise_hook, create_dag_without_db):
-        mock_apprise_hook.return_value.async_notify = mock.AsyncMock()
-
         notifier = send_apprise_notification(body="DISK at 99%", notify_type=NotifyType.FAILURE)
 
         await notifier.async_notify({"dag": create_dag_without_db("test_notifier")})

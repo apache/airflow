@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from io import TextIOWrapper
 from unittest import mock
 
 from airflow.providers.trino.transfers.gcs_to_trino import GCSToTrinoOperator
@@ -33,12 +34,12 @@ SCHEMA_JSON = "path/to/file.json"
 
 
 class TestGCSToTrinoOperator:
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.TrinoHook")
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.GCSHook")
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.NamedTemporaryFile")
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.TrinoHook", autospec=True)
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.NamedTemporaryFile", autospec=True)
     def test_execute_without_schema(self, mock_tempfile, mock_gcs_hook, mock_trino_hook):
         filename = "file://97g23r"
-        file_handle = mock.MagicMock()
+        file_handle = mock.MagicMock(spec=TextIOWrapper)
         mock_tempfile.return_value.__enter__.return_value = file_handle
         mock_tempfile.return_value.__enter__.return_value.name = filename
 
@@ -68,12 +69,12 @@ class TestGCSToTrinoOperator:
 
         mock_insert.assert_called_once()
 
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.TrinoHook")
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.GCSHook")
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.NamedTemporaryFile")
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.TrinoHook", autospec=True)
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.NamedTemporaryFile", autospec=True)
     def test_execute_schema_fields(self, mock_tempfile, mock_gcs_hook, mock_trino_hook):
         filename = "file://97g23r"
-        file_handle = mock.MagicMock()
+        file_handle = mock.MagicMock(spec=TextIOWrapper)
         mock_tempfile.return_value.__enter__.return_value = file_handle
         mock_tempfile.return_value.__enter__.return_value.name = filename
 
@@ -104,13 +105,13 @@ class TestGCSToTrinoOperator:
 
         mock_insert.assert_called_once()
 
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.json.loads")
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.TrinoHook")
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.GCSHook")
-    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.NamedTemporaryFile")
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.json.loads", autospec=True)
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.TrinoHook", autospec=True)
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.trino.transfers.gcs_to_trino.NamedTemporaryFile", autospec=True)
     def test_execute_schema_json(self, mock_tempfile, mock_gcs_hook, mock_trino_hook, mock_json_loader):
         filename = "file://97g23r"
-        file_handle = mock.MagicMock()
+        file_handle = mock.MagicMock(spec=TextIOWrapper)
         mock_tempfile.return_value.__enter__.return_value = file_handle
         mock_tempfile.return_value.__enter__.return_value.name = filename
         mock_json_loader.return_value = SCHEMA_FIELDS
