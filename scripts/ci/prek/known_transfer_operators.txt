@@ -1,0 +1,99 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# AIP-132 inventory at 7e176c79bc, filtered to the 78 classes with a local execute.
+# https://cwiki.apache.org/confluence/download/attachments/467436039/AIP-132-transfer-operator-inventory.md
+# Remove an entry when its class or local execute is removed.
+
+providers/amazon/src/airflow/providers/amazon/aws/transfers/azure_blob_to_s3.py::AzureBlobStorageToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/dynamodb_to_s3.py::DynamoDBToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/exasol_to_s3.py::ExasolToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/ftp_to_s3.py::FTPToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/gcs_to_s3.py::GCSToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/glacier_to_gcs.py::GlacierToGCSOperator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/google_api_to_s3.py::GoogleApiToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/hive_to_dynamodb.py::HiveToDynamoDBOperator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/http_to_s3.py::HttpToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/imap_attachment_to_s3.py::ImapAttachmentToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/local_to_s3.py::LocalFilesystemToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/mongo_to_s3.py::MongoToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/redshift_to_s3.py::RedshiftToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/s3_to_dynamodb.py::S3ToDynamoDBOperator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/s3_to_ftp.py::S3ToFTPOperator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/s3_to_redshift.py::S3ToRedshiftOperator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/s3_to_sftp.py::S3ToSFTPOperator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/s3_to_sql.py::S3ToSqlOperator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/salesforce_to_s3.py::SalesforceToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/sftp_to_s3.py::SFTPToS3Operator
+providers/amazon/src/airflow/providers/amazon/aws/transfers/sql_to_s3.py::SqlToS3Operator
+providers/apache/druid/src/airflow/providers/apache/druid/transfers/hive_to_druid.py::HiveToDruidOperator
+providers/apache/hive/src/airflow/providers/apache/hive/transfers/hive_to_mysql.py::HiveToMySqlOperator
+providers/apache/hive/src/airflow/providers/apache/hive/transfers/hive_to_samba.py::HiveToSambaOperator
+providers/apache/hive/src/airflow/providers/apache/hive/transfers/mssql_to_hive.py::MsSqlToHiveOperator
+providers/apache/hive/src/airflow/providers/apache/hive/transfers/mysql_to_hive.py::MySqlToHiveOperator
+providers/apache/hive/src/airflow/providers/apache/hive/transfers/s3_to_hive.py::S3ToHiveOperator
+providers/apache/hive/src/airflow/providers/apache/hive/transfers/vertica_to_hive.py::VerticaToHiveOperator
+providers/google/src/airflow/providers/google/ads/transfers/ads_to_gcs.py::GoogleAdsToGcsOperator
+providers/google/src/airflow/providers/google/cloud/transfers/adls_to_gcs.py::ADLSToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/azure_blob_to_gcs.py::AzureBlobStorageToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/azure_fileshare_to_gcs.py::AzureFileShareToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/bigquery_to_bigquery.py::BigQueryToBigQueryOperator
+providers/google/src/airflow/providers/google/cloud/transfers/bigquery_to_gcs.py::BigQueryToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/bigquery_to_mssql.py::BigQueryToMsSqlOperator
+providers/google/src/airflow/providers/google/cloud/transfers/bigquery_to_mysql.py::BigQueryToMySqlOperator
+providers/google/src/airflow/providers/google/cloud/transfers/bigquery_to_postgres.py::BigQueryToPostgresOperator
+providers/google/src/airflow/providers/google/cloud/transfers/bigquery_to_sql.py::BigQueryToSqlBaseOperator
+providers/google/src/airflow/providers/google/cloud/transfers/calendar_to_gcs.py::GoogleCalendarToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/cassandra_to_gcs.py::CassandraToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/facebook_ads_to_gcs.py::FacebookAdsReportToGcsOperator
+providers/google/src/airflow/providers/google/cloud/transfers/gcs_to_bigquery.py::GCSToBigQueryOperator
+providers/google/src/airflow/providers/google/cloud/transfers/gcs_to_gcs.py::GCSToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/gcs_to_local.py::GCSToLocalFilesystemOperator
+providers/google/src/airflow/providers/google/cloud/transfers/gcs_to_sftp.py::GCSToSFTPOperator
+providers/google/src/airflow/providers/google/cloud/transfers/gdrive_to_gcs.py::GoogleDriveToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/gdrive_to_local.py::GoogleDriveToLocalOperator
+providers/google/src/airflow/providers/google/cloud/transfers/http_to_gcs.py::HttpToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/local_to_gcs.py::LocalFilesystemToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/s3_to_gcs.py::S3ToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/salesforce_to_gcs.py::SalesforceToGcsOperator
+providers/google/src/airflow/providers/google/cloud/transfers/sftp_to_gcs.py::SFTPToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/sheets_to_gcs.py::GoogleSheetsToGCSOperator
+providers/google/src/airflow/providers/google/cloud/transfers/sql_to_gcs.py::BaseSQLToGCSOperator
+providers/google/src/airflow/providers/google/suite/transfers/gcs_to_gdrive.py::GCSToGoogleDriveOperator
+providers/google/src/airflow/providers/google/suite/transfers/gcs_to_sheets.py::GCSToGoogleSheetsOperator
+providers/google/src/airflow/providers/google/suite/transfers/local_to_drive.py::LocalFilesystemToGoogleDriveOperator
+providers/google/src/airflow/providers/google/suite/transfers/sql_to_sheets.py::SQLToGoogleSheetsOperator
+providers/microsoft/azure/src/airflow/providers/microsoft/azure/transfers/gcs_to_wasb.py::GCSToAzureBlobStorageOperator
+providers/microsoft/azure/src/airflow/providers/microsoft/azure/transfers/local_to_adls.py::LocalFilesystemToADLSOperator
+providers/microsoft/azure/src/airflow/providers/microsoft/azure/transfers/local_to_wasb.py::LocalFilesystemToWasbOperator
+providers/microsoft/azure/src/airflow/providers/microsoft/azure/transfers/oracle_to_azure_data_lake.py::OracleToAzureDataLakeOperator
+providers/microsoft/azure/src/airflow/providers/microsoft/azure/transfers/s3_to_wasb.py::S3ToAzureBlobStorageOperator
+providers/microsoft/azure/src/airflow/providers/microsoft/azure/transfers/sftp_to_wasb.py::SFTPToWasbOperator
+providers/mysql/src/airflow/providers/mysql/transfers/presto_to_mysql.py::PrestoToMySqlOperator
+providers/mysql/src/airflow/providers/mysql/transfers/s3_to_mysql.py::S3ToMySqlOperator
+providers/mysql/src/airflow/providers/mysql/transfers/trino_to_mysql.py::TrinoToMySqlOperator
+providers/mysql/src/airflow/providers/mysql/transfers/vertica_to_mysql.py::VerticaToMySqlOperator
+providers/oracle/src/airflow/providers/oracle/transfers/oracle_to_oracle.py::OracleToOracleOperator
+providers/presto/src/airflow/providers/presto/transfers/gcs_to_presto.py::GCSToPrestoOperator
+providers/samba/src/airflow/providers/samba/transfers/gcs_to_samba.py::GCSToSambaOperator
+providers/slack/src/airflow/providers/slack/transfers/sql_to_slack.py::SqlToSlackApiFileOperator
+providers/slack/src/airflow/providers/slack/transfers/sql_to_slack_webhook.py::SqlToSlackWebhookOperator
+providers/snowflake/src/airflow/providers/snowflake/transfers/copy_into_snowflake.py::CopyFromExternalStageToSnowflakeOperator
+providers/teradata/src/airflow/providers/teradata/transfers/azure_blob_to_teradata.py::AzureBlobStorageToTeradataOperator
+providers/teradata/src/airflow/providers/teradata/transfers/s3_to_teradata.py::S3ToTeradataOperator
+providers/teradata/src/airflow/providers/teradata/transfers/teradata_to_teradata.py::TeradataToTeradataOperator
+providers/trino/src/airflow/providers/trino/transfers/gcs_to_trino.py::GCSToTrinoOperator
