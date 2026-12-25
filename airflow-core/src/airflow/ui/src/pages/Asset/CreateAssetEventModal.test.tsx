@@ -122,6 +122,7 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
 const {
   useAssetServiceCreateAssetEvent,
+  useAssetServiceGetAssetGroupsUiKey,
   useAssetServiceGetAssetsUiKey,
   useAssetServiceMaterializeAsset,
   useDagServiceGetDagDetails,
@@ -276,7 +277,7 @@ describe("CreateAssetEventModal", () => {
     });
   });
 
-  it("invalidates the assets list cache after creating an event", async () => {
+  it("invalidates the assets and asset groups list caches after creating an event", async () => {
     const invalidateSpy = vi.spyOn(QueryClient.prototype, "invalidateQueries").mockResolvedValue();
 
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
@@ -288,6 +289,25 @@ describe("CreateAssetEventModal", () => {
     await onSuccess?.({ id: 1 } as unknown as AssetEventResponse);
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [useAssetServiceGetAssetsUiKey] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [useAssetServiceGetAssetGroupsUiKey] });
+    invalidateSpy.mockRestore();
+  });
+
+  it("does not invalidate the asset groups list cache when event creation fails", () => {
+    const invalidateSpy = vi.spyOn(QueryClient.prototype, "invalidateQueries").mockResolvedValue();
+
+    vi.mocked(useAssetServiceCreateAssetEvent).mockReturnValue({
+      error: { status: 500 },
+      isPending: false,
+      mutate: createAssetEvent,
+    } as unknown as ReturnType<typeof useAssetServiceCreateAssetEvent>);
+
+    render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
+    fireEvent.click(screen.getByText("createEvent.button"));
+
+    expect(createAssetEvent).toHaveBeenCalledOnce();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    invalidateSpy.mockRestore();
   });
 
   it("sends the entered manual partition key as-is", () => {
@@ -366,11 +386,14 @@ describe("CreateAssetEventModal", () => {
     await onSuccess?.({ dag_id: "upstream_dag", dag_run_id: "materialize__run" } as DAGRunResponse);
 
     for (const queryKey of [
+      [useAssetServiceGetAssetsUiKey],
+      [useAssetServiceGetAssetGroupsUiKey],
       UseDagServiceGetDagKeyFn({ dagId: "upstream_dag" }, [{ dagId: "upstream_dag" }]),
       UseDagServiceGetDagDetailsKeyFn({ dagId: "upstream_dag" }, [{ dagId: "upstream_dag" }]),
     ]) {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });
     }
+    invalidateSpy.mockRestore();
   });
 
   it("sends the materialize partition_key from the trigger form as-is", async () => {

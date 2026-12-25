@@ -2390,16 +2390,25 @@ export const usePartitionedDagRunServiceGetPendingPartitionedDagRun = <TData = C
 * Dependencies graph.
 * @param data The data for the request.
 * @param data.nodeId
-* @param data.nodeIds
 * @param data.dependencyType
 * @returns BaseGraphResponse Successful Response
 * @throws ApiError
 */
-export const useDependenciesServiceGetDependencies = <TData = Common.DependenciesServiceGetDependenciesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dependencyType, nodeId, nodeIds }: {
+export const useDependenciesServiceGetDependencies = <TData = Common.DependenciesServiceGetDependenciesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dependencyType, nodeId }: {
   dependencyType?: "scheduling" | "data" | undefined;
   nodeId?: string | null | undefined;
-  nodeIds?: string[] | null | undefined;
-} = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId, nodeIds }, queryKey), queryFn: () => DependenciesService.getDependencies({ dependencyType, nodeId, nodeIds }) as TData, ...options });
+} = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId }, queryKey), queryFn: () => DependenciesService.getDependencies({ dependencyType, nodeId }) as TData, ...options });
+/**
+* Get Asset Group Dependencies
+* Scheduling dependencies graph for all active readable assets in an asset group.
+* @param data The data for the request.
+* @param data.group Exact asset group name.
+* @returns AssetGroupGraphResponse Successful Response
+* @throws ApiError
+*/
+export const useDependenciesServiceGetAssetGroupDependencies = <TData = Common.DependenciesServiceGetAssetGroupDependenciesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ group }: {
+  group: string;
+}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseDependenciesServiceGetAssetGroupDependenciesKeyFn({ group }, queryKey), queryFn: () => DependenciesService.getAssetGroupDependencies({ group }) as TData, ...options });
 /**
 * Historical Metrics
 * Return cluster activity historical metrics.

@@ -19,17 +19,26 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { assetWithDependencies } from "src/mocks/handlers/assets";
 import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/assets"]));
+beforeAll(() => preloadAppRoutes(["/assets", "/asset_groups/:groupName"]));
 
 // The assets mock handler (see src/mocks/handlers/assets.ts) returns a single asset
 // with one consuming task, one alias and one watcher.
 describe("AssetsList columns", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
   it("shows the consuming tasks of an asset", async () => {
     render(<AppWrapper initialEntries={["/assets"]} />);
 
@@ -44,6 +53,60 @@ describe("AssetsList columns", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "1 alias" })).toBeInTheDocument());
 
     expect(screen.getByRole("button", { name: "1 watcher" })).toBeInTheDocument();
+  });
+
+  it("keeps the Name column visible even when persisted as hidden while preserving other column preferences", async () => {
+    localStorage.setItem(
+      "dataTable:common:asset:columnVisibility",
+      JSON.stringify({ name: false, uri: false }),
+    );
+
+    const { unmount } = render(<AppWrapper initialEntries={["/assets"]} />);
+
+    expect(await screen.findByRole("link", { name: "asset_with_dependencies" })).toHaveAttribute(
+      "href",
+      "/assets/1",
+    );
+    expect(screen.queryByText("s3://bucket/asset")).not.toBeInTheDocument();
+
+    // Simulate a page reload with the same persisted localStorage preferences.
+    unmount();
+    render(<AppWrapper initialEntries={["/assets"]} />);
+
+    expect(await screen.findByRole("link", { name: "asset_with_dependencies" })).toHaveAttribute(
+      "href",
+      "/assets/1",
+    );
+    expect(screen.queryByText("s3://bucket/asset")).not.toBeInTheDocument();
+  });
+
+  it("links empty and dot-segment group names safely to encoded asset group routes", async () => {
+    server.use(
+      http.get("/ui/assets", () =>
+        HttpResponse.json({
+          assets: [
+            { ...assetWithDependencies, group: "", id: 10, name: "empty_grp_asset" },
+            { ...assetWithDependencies, group: ".", id: 11, name: "dot_grp_asset" },
+            { ...assetWithDependencies, group: "..", id: 12, name: "dotdot_grp_asset" },
+            { ...assetWithDependencies, group: "g-custom", id: 13, name: "prefixed_grp_asset" },
+          ],
+          total_entries: 4,
+        }),
+      ),
+    );
+
+    render(<AppWrapper initialEntries={["/assets"]} />);
+
+    expect(await screen.findByRole("link", { name: "emptyGroup" })).toHaveAttribute(
+      "href",
+      "/asset_groups/g-",
+    );
+    expect(screen.getByRole("link", { name: "." })).toHaveAttribute("href", "/asset_groups/g-.");
+    expect(screen.getByRole("link", { name: ".." })).toHaveAttribute("href", "/asset_groups/g-..");
+    expect(screen.getByRole("link", { name: "g-custom" })).toHaveAttribute(
+      "href",
+      "/asset_groups/g-g-custom",
+    );
   });
 });
 
@@ -208,7 +271,7 @@ describe("AssetsList filtering", () => {
     expect(assetGroupsTab).toHaveAttribute("href", "/asset_groups");
     expect(screen.getByRole("link", { name: "asset_group" })).toHaveAttribute(
       "href",
-      "/asset_groups/asset_group",
+      "/asset_groups/g-asset_group",
     );
     expect(screen.getByText("s3://bucket/asset")).toBeInTheDocument();
   });

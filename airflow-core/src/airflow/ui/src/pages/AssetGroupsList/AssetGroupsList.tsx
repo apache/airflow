@@ -38,6 +38,7 @@ import Time from "src/components/Time";
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
 import { useAdvancedSearch } from "src/hooks/useAdvancedSearch";
 import { useDocumentTitle } from "src/utils";
+import { getAssetGroupPath } from "src/utils/assetGroup";
 
 type AssetGroupRow = { row: { original: AssetGroupResponse } };
 
@@ -45,8 +46,8 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
   {
     accessorKey: "group",
     cell: ({ row: { original } }: AssetGroupRow) => (
-      <RouterLink fontWeight="bold" to={`/asset_groups/${encodeURIComponent(original.group)}`}>
-        {original.group}
+      <RouterLink fontWeight="bold" to={getAssetGroupPath(original.group)}>
+        {original.group === "" ? translate("emptyGroup") : original.group}
       </RouterLink>
     ),
     header: () => translate("group"),

@@ -259,17 +259,24 @@ QueryUriExactMatch = Annotated[
     ),
 ]
 
-QueryAssetGroupExactMatch = Annotated[
-    FilterParam[str | None],
-    Depends(
-        filter_param_factory(
-            AssetModel.group,
-            str | None,
-            filter_name="group",
-            description="Exact-match filter on the asset group.",
-        )
-    ),
-]
+
+class _AssetGroupExactFilter(BaseParam[str]):
+    """Exact-match filter on ``AssetModel.group`` that preserves empty string ``""``."""
+
+    def to_orm(self, select: Select) -> Select:
+        if self.value is None and self.skip_none:
+            return select
+        return select.where(AssetModel.group == self.value)
+
+    @classmethod
+    def depends(
+        cls,
+        group: Annotated[str | None, Query(description="Exact-match filter on the asset group.")] = None,
+    ) -> _AssetGroupExactFilter:
+        return cls().set_value(group)
+
+
+QueryAssetGroupExactMatch = Annotated[_AssetGroupExactFilter, Depends(_AssetGroupExactFilter.depends)]
 
 QueryAssetGroupPatternSearch = Annotated[
     _SearchParam, Depends(search_param_factory(AssetModel.group, "group_pattern"))

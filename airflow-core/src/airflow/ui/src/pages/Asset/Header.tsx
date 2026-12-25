@@ -27,6 +27,8 @@ import { AliasesPopover, WatchersPopover } from "src/components/Assets/ListPopov
 import DisplayMarkdownButton from "src/components/DisplayMarkdownButton";
 import { HeaderCard } from "src/components/HeaderCard";
 
+import { getAssetGroupPath } from "src/utils/assetGroup";
+
 import { DependencyPopover } from "../AssetsList/DependencyPopover";
 
 export const Header = ({ asset }: { readonly asset?: AssetResponse }) => {
@@ -38,11 +40,12 @@ export const Header = ({ asset }: { readonly asset?: AssetResponse }) => {
   const stats = [
     {
       label: translate("group"),
-      value: asset?.group ? (
-        <RouterLink fontWeight="bold" to={`/asset_groups/${encodeURIComponent(asset.group)}`}>
-          {asset.group}
-        </RouterLink>
-      ) : undefined,
+      value:
+        asset === undefined ? undefined : (
+          <RouterLink fontWeight="bold" to={getAssetGroupPath(asset.group)}>
+            {asset.group === "" ? translate("emptyGroup") : asset.group}
+          </RouterLink>
+        ),
     },
     {
       label: translate("producingTasks"),

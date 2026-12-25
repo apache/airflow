@@ -1186,11 +1186,16 @@ export const UsePartitionedDagRunServiceGetPendingPartitionedDagRunKeyFn = ({ da
 export type DependenciesServiceGetDependenciesDefaultResponse = Awaited<ReturnType<typeof DependenciesService.getDependencies>>;
 export type DependenciesServiceGetDependenciesQueryResult<TData = DependenciesServiceGetDependenciesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useDependenciesServiceGetDependenciesKey = "DependenciesServiceGetDependencies";
-export const UseDependenciesServiceGetDependenciesKeyFn = ({ dependencyType, nodeId, nodeIds }: {
+export const UseDependenciesServiceGetDependenciesKeyFn = ({ dependencyType, nodeId }: {
   dependencyType?: "scheduling" | "data" | undefined;
   nodeId?: string | null | undefined;
-  nodeIds?: string[] | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDependenciesServiceGetDependenciesKey, ...(queryKey ?? [{ dependencyType, nodeId, nodeIds }])];
+} = {}, queryKey?: Array<unknown>) => [useDependenciesServiceGetDependenciesKey, ...(queryKey ?? [{ dependencyType, nodeId }])];
+export type DependenciesServiceGetAssetGroupDependenciesDefaultResponse = Awaited<ReturnType<typeof DependenciesService.getAssetGroupDependencies>>;
+export type DependenciesServiceGetAssetGroupDependenciesQueryResult<TData = DependenciesServiceGetAssetGroupDependenciesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useDependenciesServiceGetAssetGroupDependenciesKey = "DependenciesServiceGetAssetGroupDependencies";
+export const UseDependenciesServiceGetAssetGroupDependenciesKeyFn = ({ group }: {
+  group: string;
+}, queryKey?: Array<unknown>) => [useDependenciesServiceGetAssetGroupDependenciesKey, ...(queryKey ?? [{ group }])];
 export type DashboardServiceHistoricalMetricsDefaultResponse = Awaited<ReturnType<typeof DashboardService.historicalMetrics>>;
 export type DashboardServiceHistoricalMetricsQueryResult<TData = DashboardServiceHistoricalMetricsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useDashboardServiceHistoricalMetricsKey = "DashboardServiceHistoricalMetrics";

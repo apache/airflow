@@ -17,91 +17,310 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type * as ReactFlowModule from "@xyflow/react";
 import { http, HttpResponse } from "msw";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const capturedGraphNodes = vi.hoisted(() => ({
+  edges: [] as Array<{ data?: { rest?: { isSelected?: boolean } }; id: string }>,
+  nodes: [] as Array<{ data?: { isSelected?: boolean }; id: string }>,
+}));
+
+vi.mock("@xyflow/react", async (importOriginal) => {
+  const actual = await importOriginal<typeof ReactFlowModule>();
+
+  return {
+    ...actual,
+    ReactFlow: ({
+      edges = [],
+      nodes = [],
+    }: {
+      readonly edges?: Array<{ data?: { rest?: { isSelected?: boolean } }; id: string }>;
+      readonly nodes?: Array<{ data?: { isSelected?: boolean }; id: string }>;
+    }) => {
+      capturedGraphNodes.nodes = nodes;
+      capturedGraphNodes.edges = edges;
+
+      return <div data-testid="mock-react-flow" />;
+    },
+  };
+});
 
 vi.mock("src/components/Graph/useGraphLayout", () => ({
-  useGraphLayout: vi.fn(() => ({ data: { edges: [], nodes: [] } })),
+  useGraphLayout: vi.fn(
+    ({
+      edges,
+      nodes,
+    }: {
+      edges: Array<{ source_id: string; target_id: string }>;
+      nodes: Array<{ id: string; label: string; type: string }>;
+    }) => ({
+      data: {
+        edges: edges.map((edge) => ({
+          data: { rest: {} },
+          id: `${edge.source_id}-${edge.target_id}`,
+          source: edge.source_id,
+          target: edge.target_id,
+        })),
+        nodes: nodes.map((node) => ({
+          data: { label: node.label, type: node.type },
+          id: node.id,
+          position: { x: 0, y: 0 },
+        })),
+      },
+    }),
+  ),
 }));
 
 import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
+import { getAssetGroupPath } from "src/utils/assetGroup";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/asset_groups/:groupName"]));
+beforeAll(() => preloadAppRoutes(["/assets", "/asset_groups", "/asset_groups/:groupName"]));
+
+const makeAsset = (assetId: number, group: string) => ({
+  aliases: [],
+  consuming_tasks: [],
+  created_at: "2025-05-01T00:00:00Z",
+  extra: {},
+  group,
+  id: assetId,
+  last_asset_event: { id: assetId, timestamp: "2025-05-01T12:00:00Z" },
+  name: `asset_${assetId}`,
+  producing_tasks: [],
+  scheduled_dags: [],
+  updated_at: "2025-05-01T00:00:00Z",
+  uri: `gs://bucket/${group || "empty"}/${assetId}`,
+  watchers: [],
+});
 
 describe("AssetGroup", () => {
-  it("loads exact-match group assets and requests their combined dependency graph", async () => {
-    const requestedGroups: Array<string | null> = [];
-    const requestedNodeIds: Array<Array<string>> = [];
+  beforeEach(() => {
+    localStorage.clear();
+    capturedGraphNodes.nodes = [];
+    capturedGraphNodes.edges = [];
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("loads exact-match group assets and requests the full group dependency graph independently of pagination and sorting", async () => {
+    const assetRequests: Array<{ limit: string | null; offset: string | null; orderBy: string | null }> = [];
+    const graphGroups: Array<string | null> = [];
+    const allAssets = Array.from({ length: 51 }, (_, index) => makeAsset(index + 1, "large_group"));
 
     server.use(
+      http.get("/ui/config", () => HttpResponse.json({ fallback_page_limit: 50 })),
       http.get("/ui/assets", ({ request }) => {
-        requestedGroups.push(new URL(request.url).searchParams.get("group"));
+        const params = new URL(request.url).searchParams;
+        const limit = Number(params.get("limit") ?? "50");
+        const offset = Number(params.get("offset") ?? "0");
+        const orderBy = params.get("order_by");
+
+        assetRequests.push({
+          limit: params.get("limit"),
+          offset: params.get("offset"),
+          orderBy,
+        });
+
+        const sortedAssets =
+          orderBy === "name"
+            ? [...allAssets].sort((first, second) => first.name.localeCompare(second.name))
+            : allAssets;
 
         return HttpResponse.json({
-          assets: [
-            {
-              aliases: [],
-              consuming_tasks: [],
-              created_at: "2025-05-01T00:00:00Z",
-              extra: {},
-              group: "gitlab",
-              id: 11,
-              last_asset_event: { id: 1, timestamp: "2025-05-01T12:00:00Z" },
-              name: "gitlab_bronze",
-              producing_tasks: [],
-              scheduled_dags: [],
-              updated_at: "2025-05-01T00:00:00Z",
-              uri: "gs://bucket/gitlab/bronze",
-              watchers: [],
-            },
-          ],
-          total_entries: 1,
+          assets: sortedAssets.slice(offset, offset + limit),
+          total_entries: allAssets.length,
         });
       }),
-      http.get("/ui/dependencies", ({ request }) => {
-        requestedNodeIds.push(new URL(request.url).searchParams.getAll("node_ids"));
+      http.get("/ui/asset_groups/dependencies", ({ request }) => {
+        graphGroups.push(new URL(request.url).searchParams.get("group"));
 
-        return HttpResponse.json({ edges: [], nodes: [] });
+        return HttpResponse.json({
+          asset_node_ids: ["asset:1", "asset:51"],
+          edges: [
+            { source_id: "dag:producer_page_one", target_id: "asset:1" },
+            { source_id: "dag:producer_page_two", target_id: "asset:51" },
+          ],
+          nodes: [
+            { id: "dag:producer_page_one", label: "producer_page_one", type: "dag" },
+            { id: "asset:1", label: "asset_1", type: "asset" },
+            { id: "dag:producer_page_two", label: "producer_page_two", type: "dag" },
+            { id: "asset:51", label: "asset_51", type: "asset" },
+          ],
+        });
       }),
     );
 
-    render(<AppWrapper initialEntries={["/asset_groups/gitlab"]} />);
+    render(<AppWrapper initialEntries={[getAssetGroupPath("large_group")]} />);
 
-    await waitFor(() => expect(requestedGroups.at(-1)).toBe("gitlab"));
-    expect(await screen.findByRole("link", { name: "gitlab_bronze" })).toHaveAttribute("href", "/assets/11");
-    expect(screen.getByText("gs://bucket/gitlab/bronze")).toBeInTheDocument();
-    await waitFor(() => expect(requestedNodeIds.at(-1)).toEqual(["asset:11"]));
+    expect(await screen.findByRole("link", { name: "asset_1" })).toHaveAttribute("href", "/assets/1");
+    expect(screen.queryByRole("link", { name: "asset_51" })).not.toBeInTheDocument();
+
+    // Even on page 1 (items 1..50), the graph includes and highlights asset:51's disconnected component.
+    await waitFor(() =>
+      expect(capturedGraphNodes.nodes.map((node) => node.id)).toEqual([
+        "dag:producer_page_one",
+        "asset:1",
+        "dag:producer_page_two",
+        "asset:51",
+      ]),
+    );
+    expect(capturedGraphNodes.nodes.filter((node) => node.data?.isSelected).map((node) => node.id)).toEqual([
+      "asset:1",
+      "asset:51",
+    ]);
+    expect(graphGroups).toEqual(["large_group"]);
+
+    // Sorting and navigating to page 2 refetch /ui/assets without altering graph membership or highlighting.
+    fireEvent.click(screen.getByText("name"));
+    await waitFor(() =>
+      expect(assetRequests.some((req) => req.orderBy === "name" || req.orderBy === "-name")).toBe(true),
+    );
+
+    fireEvent.click(screen.getByTestId("next"));
+    await waitFor(() => expect(assetRequests.some((req) => req.offset === "50")).toBe(true));
+
+    expect(capturedGraphNodes.nodes.map((node) => node.id)).toEqual([
+      "dag:producer_page_one",
+      "asset:1",
+      "dag:producer_page_two",
+      "asset:51",
+    ]);
+    expect(capturedGraphNodes.nodes.filter((node) => node.data?.isSelected).map((node) => node.id)).toEqual([
+      "asset:1",
+      "asset:51",
+    ]);
+    expect(graphGroups).toEqual(["large_group"]);
+  });
+
+  it("preserves full group graph membership when table page size changes", async () => {
+    const requestedLimits: Array<string | null> = [];
+    const graphGroups: Array<string | null> = [];
+    const allAssets = Array.from({ length: 25 }, (_, index) => makeAsset(index + 1, "sized_group"));
+
+    server.use(
+      http.get("/ui/config", () => HttpResponse.json({ fallback_page_limit: 50 })),
+      http.get("/ui/assets", ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const limit = Number(params.get("limit") ?? "50");
+
+        requestedLimits.push(params.get("limit"));
+
+        return HttpResponse.json({
+          assets: allAssets.slice(0, limit),
+          total_entries: allAssets.length,
+        });
+      }),
+      http.get("/ui/asset_groups/dependencies", ({ request }) => {
+        graphGroups.push(new URL(request.url).searchParams.get("group"));
+
+        return HttpResponse.json({
+          asset_node_ids: ["asset:1", "asset:25"],
+          edges: [{ source_id: "dag:producer_tail", target_id: "asset:25" }],
+          nodes: [
+            { id: "dag:producer_tail", label: "producer_tail", type: "dag" },
+            { id: "asset:25", label: "asset_25", type: "asset" },
+          ],
+        });
+      }),
+    );
+
+    render(<AppWrapper initialEntries={[`${getAssetGroupPath("sized_group")}?offset=0&limit=10`]} />);
+
+    expect(await screen.findByRole("link", { name: "asset_1" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "asset_25" })).not.toBeInTheDocument();
+    expect(requestedLimits.at(-1)).toBe("10");
+    await waitFor(() =>
+      expect(capturedGraphNodes.nodes.map((node) => node.id)).toEqual(["dag:producer_tail", "asset:25"]),
+    );
+    expect(graphGroups).toEqual(["sized_group"]);
   });
 
   it.each([
-    { decoded: "team/data", encoded: "team%2Fdata" },
-    { decoded: "my group", encoded: "my%20group" },
-    { decoded: "100%real", encoded: "100%25real" },
-    { decoded: "asset.v1+test", encoded: "asset.v1%2Btest" },
-  ])("decodes special characters in groupName ($decoded)", async ({ decoded, encoded }) => {
-    const requestedGroups: Array<string | null> = [];
+    { expectedLabel: "team/data", group: "team/data", path: getAssetGroupPath("team/data") },
+    { expectedLabel: "my group", group: "my group", path: getAssetGroupPath("my group") },
+    { expectedLabel: "100%real", group: "100%real", path: getAssetGroupPath("100%real") },
+    { expectedLabel: "a%2Fb", group: "a%2Fb", path: getAssetGroupPath("a%2Fb") },
+    { expectedLabel: "asset.v1+test", group: "asset.v1+test", path: getAssetGroupPath("asset.v1+test") },
+    { expectedLabel: ".", group: ".", path: getAssetGroupPath(".") },
+    { expectedLabel: "..", group: "..", path: getAssetGroupPath("..") },
+    { expectedLabel: "emptyGroup", group: "", path: getAssetGroupPath("") },
+    { expectedLabel: "g-foo", group: "g-foo", path: getAssetGroupPath("g-foo") },
+    { expectedLabel: "gitlab", group: "gitlab", path: "/asset_groups/gitlab" },
+  ])("decodes route '$path' to exact group '$group'", async ({ expectedLabel, group, path }) => {
+    const requestedAssetGroups: Array<string | null> = [];
+    const requestedGraphGroups: Array<string | null> = [];
 
     server.use(
       http.get("/ui/assets", ({ request }) => {
-        requestedGroups.push(new URL(request.url).searchParams.get("group"));
+        requestedAssetGroups.push(new URL(request.url).searchParams.get("group"));
 
         return HttpResponse.json({ assets: [], total_entries: 0 });
       }),
+      http.get("/ui/asset_groups/dependencies", ({ request }) => {
+        requestedGraphGroups.push(new URL(request.url).searchParams.get("group"));
+
+        return HttpResponse.json({ asset_node_ids: [], edges: [], nodes: [] });
+      }),
     );
 
-    render(<AppWrapper initialEntries={[`/asset_groups/${encoded}`]} />);
+    render(<AppWrapper initialEntries={[path]} />);
 
-    await waitFor(() => expect(requestedGroups.at(-1)).toBe(decoded));
+    await waitFor(() => expect(requestedAssetGroups.at(-1)).toBe(group));
+    await waitFor(() => expect(requestedGraphGroups.at(-1)).toBe(group));
+    expect(await screen.findByRole("heading", { name: expectedLabel })).toBeInTheDocument();
+    expect(screen.getByTestId("asset-group-breadcrumb")).toHaveTextContent(expectedLabel);
   });
 
-  it("handles nonexistent groups without crashing", async () => {
-    server.use(http.get("/ui/assets", () => HttpResponse.json({ assets: [], total_entries: 0 })));
+  it("renders an empty graph for nonexistent groups", async () => {
+    server.use(
+      http.get("/ui/assets", () => HttpResponse.json({ assets: [], total_entries: 0 })),
+      http.get("/ui/asset_groups/dependencies", () =>
+        HttpResponse.json({ asset_node_ids: [], edges: [], nodes: [] }),
+      ),
+    );
 
-    render(<AppWrapper initialEntries={["/asset_groups/does_not_exist"]} />);
+    render(<AppWrapper initialEntries={[getAssetGroupPath("does_not_exist")]} />);
 
     expect(await screen.findByRole("heading", { name: "does_not_exist" })).toBeInTheDocument();
+    expect(capturedGraphNodes.nodes).toEqual([]);
+    expect(capturedGraphNodes.edges).toEqual([]);
+  });
+
+  it("keeps Name navigation links and isolates column visibility when navigating from Assets to Asset Group", async () => {
+    localStorage.setItem(
+      "dataTable:common:asset:columnVisibility",
+      JSON.stringify({ name: false, uri: false }),
+    );
+    localStorage.setItem("dataTable:assetGroup:assets:columnVisibility", JSON.stringify({ name: false }));
+
+    server.use(
+      http.get("/ui/assets", () =>
+        HttpResponse.json({
+          assets: [makeAsset(11, "gitlab")],
+          total_entries: 1,
+        }),
+      ),
+      http.get("/ui/asset_groups/dependencies", () =>
+        HttpResponse.json({ asset_node_ids: [], edges: [], nodes: [] }),
+      ),
+    );
+
+    render(<AppWrapper initialEntries={["/assets"]} />);
+
+    // On AssetsList, Name stays visible despite stored name: false while URI respects the user's preference.
+    expect(await screen.findByRole("link", { name: "asset_11" })).toHaveAttribute("href", "/assets/11");
+    expect(screen.queryByText("gs://bucket/gitlab/11")).not.toBeInTheDocument();
+
+    // Navigating to the Asset Group detail page keeps Name visible and does not inherit URI hidden state.
+    fireEvent.click(screen.getByRole("link", { name: "gitlab" }));
+
+    expect(await screen.findByRole("heading", { name: "gitlab" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "asset_11" })).toHaveAttribute("href", "/assets/11");
+    expect(screen.getByText("gs://bucket/gitlab/11")).toBeInTheDocument();
   });
 });

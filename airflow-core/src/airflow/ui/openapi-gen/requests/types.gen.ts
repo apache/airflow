@@ -3087,6 +3087,15 @@ export type AssetGroupCollectionResponse = {
 };
 
 /**
+ * Dependency graph for an asset group, including member asset node IDs.
+ */
+export type AssetGroupGraphResponse = {
+    edges: Array<BaseEdgeResponse>;
+    nodes: Array<BaseNodeResponse>;
+    asset_node_ids: Array<(string)>;
+};
+
+/**
  * Summary of a single asset group.
  */
 export type AssetGroupResponse = {
@@ -6187,10 +6196,18 @@ export type GetPendingPartitionedDagRunResponse = PartitionedDagRunDetailRespons
 export type GetDependenciesData = {
     dependencyType?: 'scheduling' | 'data';
     nodeId?: string | null;
-    nodeIds?: Array<(string)> | null;
 };
 
 export type GetDependenciesResponse = BaseGraphResponse;
+
+export type GetAssetGroupDependenciesData = {
+    /**
+     * Exact asset group name.
+     */
+    group: string;
+};
+
+export type GetAssetGroupDependenciesResponse = AssetGroupGraphResponse;
 
 export type HistoricalMetricsData = {
     endDate?: string | null;
@@ -10784,6 +10801,21 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/asset_groups/dependencies': {
+        get: {
+            req: GetAssetGroupDependenciesData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetGroupGraphResponse;
                 /**
                  * Validation Error
                  */

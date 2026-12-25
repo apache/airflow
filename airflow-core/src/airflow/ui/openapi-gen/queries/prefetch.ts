@@ -2390,16 +2390,25 @@ export const prefetchUsePartitionedDagRunServiceGetPendingPartitionedDagRun = (q
 * Dependencies graph.
 * @param data The data for the request.
 * @param data.nodeId
-* @param data.nodeIds
 * @param data.dependencyType
 * @returns BaseGraphResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseDependenciesServiceGetDependencies = (queryClient: QueryClient, { dependencyType, nodeId, nodeIds }: {
+export const prefetchUseDependenciesServiceGetDependencies = (queryClient: QueryClient, { dependencyType, nodeId }: {
   dependencyType?: "scheduling" | "data" | undefined;
   nodeId?: string | null | undefined;
-  nodeIds?: string[] | null | undefined;
-} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId, nodeIds }), queryFn: () => DependenciesService.getDependencies({ dependencyType, nodeId, nodeIds }) });
+} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId }), queryFn: () => DependenciesService.getDependencies({ dependencyType, nodeId }) });
+/**
+* Get Asset Group Dependencies
+* Scheduling dependencies graph for all active readable assets in an asset group.
+* @param data The data for the request.
+* @param data.group Exact asset group name.
+* @returns AssetGroupGraphResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseDependenciesServiceGetAssetGroupDependencies = (queryClient: QueryClient, { group }: {
+  group: string;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseDependenciesServiceGetAssetGroupDependenciesKeyFn({ group }), queryFn: () => DependenciesService.getAssetGroupDependencies({ group }) });
 /**
 * Historical Metrics
 * Return cluster activity historical metrics.

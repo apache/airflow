@@ -12147,6 +12147,36 @@ export const $AssetGroupCollectionResponse = {
     description: 'Collection of asset groups.'
 } as const;
 
+export const $AssetGroupGraphResponse = {
+    properties: {
+        edges: {
+            items: {
+                '$ref': '#/components/schemas/BaseEdgeResponse'
+            },
+            type: 'array',
+            title: 'Edges'
+        },
+        nodes: {
+            items: {
+                '$ref': '#/components/schemas/BaseNodeResponse'
+            },
+            type: 'array',
+            title: 'Nodes'
+        },
+        asset_node_ids: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Asset Node Ids'
+        }
+    },
+    type: 'object',
+    required: ['edges', 'nodes', 'asset_node_ids'],
+    title: 'AssetGroupGraphResponse',
+    description: 'Dependency graph for an asset group, including member asset node IDs.'
+} as const;
+
 export const $AssetGroupResponse = {
     properties: {
         group: {

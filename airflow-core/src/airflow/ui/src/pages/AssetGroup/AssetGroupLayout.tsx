@@ -23,7 +23,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { FiDatabase } from "react-icons/fi";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
-import { useParams } from "react-router-dom";
+import { useLocation, useParams } from "react-router-dom";
 
 import { useAssetServiceGetAssetsUi } from "openapi/queries";
 import type { AssetResponse } from "openapi/requests/types.gen";
@@ -42,6 +42,7 @@ import Time from "src/components/Time";
 
 import { GroupsProvider } from "src/context/groups";
 import { useDocumentTitle } from "src/utils";
+import { decodeAssetGroupFromPathname } from "src/utils/assetGroup";
 
 import { AssetGroupGraph } from "./AssetGroupGraph";
 
@@ -55,6 +56,7 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
         {original.name}
       </RouterLink>
     ),
+    enableHiding: false,
     header: () => translate("name"),
   },
   {
@@ -82,10 +84,13 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
 
 export const AssetGroupLayout = () => {
   const { i18n, t: translate } = useTranslation(["assets", "common"]);
-  const { groupName = "" } = useParams();
+  const { pathname } = useLocation();
+  const { groupName: rawGroupName } = useParams();
+  const groupName = decodeAssetGroupFromPathname(pathname, rawGroupName);
+  const displayGroupName = groupName === "" ? translate("emptyGroup") : (groupName ?? "");
   const direction = i18n.dir();
 
-  useDocumentTitle(groupName);
+  useDocumentTitle(displayGroupName);
 
   const { setTableURLState, tableURLState } = useTableURLState();
   const { pagination, sorting } = tableURLState;
@@ -101,14 +106,13 @@ export const AssetGroupLayout = () => {
     },
     undefined,
     {
-      enabled: Boolean(groupName),
+      enabled: groupName !== undefined,
       placeholderData: (prev) => prev,
     },
   );
 
   const assets = data?.assets ?? [];
   const totalEntries = data?.total_entries ?? 0;
-  const assetIds = assets.map((asset) => asset.id);
 
   const { fitView, getZoom } = useReactFlow();
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: `asset-group-${direction}` });
@@ -128,7 +132,7 @@ export const AssetGroupLayout = () => {
             />
           </CrumbLink>
           <CrumbText shape={{ hasNotch: true, hasPoint: false }}>
-            <CrumbStack caption={translate("common:assetGroup_one")} isCurrent value={groupName} />
+            <CrumbStack caption={translate("common:assetGroup_one")} isCurrent value={displayGroupName} />
           </CrumbText>
         </BreadcrumbRow>
       </HStack>
@@ -158,7 +162,7 @@ export const AssetGroupLayout = () => {
               position="relative"
             >
               <GroupsProvider dagId="~">
-                <AssetGroupGraph assetIds={assetIds} groupName={groupName} />
+                {groupName === undefined ? undefined : <AssetGroupGraph groupName={groupName} />}
               </GroupsProvider>
             </Box>
           </Panel>
@@ -183,9 +187,10 @@ export const AssetGroupLayout = () => {
               overflow="auto"
               paddingInlineStart={2}
             >
-              <HeaderCard icon={<FiDatabase />} stats={stats} title={groupName} type="assetGroup" />
+              <HeaderCard icon={<FiDatabase />} stats={stats} title={displayGroupName} type="assetGroup" />
               <DataTable
                 columns={columns}
+                columnVisibilityKey="assetGroup:assets"
                 data={assets}
                 errorMessage={<ErrorAlert error={error} />}
                 initialState={tableURLState}

@@ -17,15 +17,25 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("src/components/Graph/useGraphLayout", () => ({
+  useGraphLayout: vi.fn(() => ({ data: { edges: [], nodes: [] } })),
+}));
+
+vi.mock("src/components/JsonEditor", () => ({
+  JsonEditor: ({ value = "{}" }: { readonly value?: string }) => (
+    <textarea aria-label="Extra JSON" readOnly value={value} />
+  ),
+}));
 
 import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/asset_groups"]));
+beforeAll(() => preloadAppRoutes(["/asset_groups", "/asset_groups/:groupName"]));
 
 describe("AssetGroupsList", () => {
   it("lists asset groups with links to group detail pages and asset counts", async () => {
@@ -48,8 +58,39 @@ describe("AssetGroupsList", () => {
 
     const groupLink = await screen.findByRole("link", { name: "gitlab_commits" });
 
-    expect(groupLink).toHaveAttribute("href", "/asset_groups/gitlab_commits");
+    expect(groupLink).toHaveAttribute("href", "/asset_groups/g-gitlab_commits");
     expect(screen.getByText("3")).toBeInTheDocument();
+  });
+
+  it("renders safe encoded links for empty, dot-segment, prefixed, and special group names", async () => {
+    server.use(
+      http.get("/ui/asset_groups", () =>
+        HttpResponse.json({
+          asset_groups: [
+            { asset_count: 1, group: "", last_asset_event_timestamp: null },
+            { asset_count: 2, group: ".", last_asset_event_timestamp: null },
+            { asset_count: 3, group: "..", last_asset_event_timestamp: null },
+            { asset_count: 4, group: "g-foo", last_asset_event_timestamp: null },
+            { asset_count: 5, group: "team/data", last_asset_event_timestamp: null },
+          ],
+          total_entries: 5,
+        }),
+      ),
+    );
+
+    render(<AppWrapper initialEntries={["/asset_groups"]} />);
+
+    expect(await screen.findByRole("link", { name: "emptyGroup" })).toHaveAttribute(
+      "href",
+      "/asset_groups/g-",
+    );
+    expect(screen.getByRole("link", { name: "." })).toHaveAttribute("href", "/asset_groups/g-.");
+    expect(screen.getByRole("link", { name: ".." })).toHaveAttribute("href", "/asset_groups/g-..");
+    expect(screen.getByRole("link", { name: "g-foo" })).toHaveAttribute("href", "/asset_groups/g-g-foo");
+    expect(screen.getByRole("link", { name: "team/data" })).toHaveAttribute(
+      "href",
+      "/asset_groups/g-team%2Fdata",
+    );
   });
 
   it("passes group_prefix_pattern when initialized with a search query", async () => {
@@ -66,5 +107,114 @@ describe("AssetGroupsList", () => {
     render(<AppWrapper initialEntries={["/asset_groups?group_pattern=gitlab"]} />);
 
     await waitFor(() => expect(requestedPrefixes.at(-1)).toBe("gitlab"));
+  });
+
+  it("refreshes group timestamps and ordering after creating an asset event and returning via breadcrumb", async () => {
+    let eventCreated = false;
+    let groupListFetches = 0;
+
+    server.use(
+      http.get("/ui/asset_groups", () => {
+        groupListFetches += 1;
+
+        return HttpResponse.json({
+          asset_groups: eventCreated
+            ? [
+                {
+                  asset_count: 1,
+                  group: "alpha",
+                  last_asset_event_timestamp: "2025-05-03T15:00:00Z",
+                },
+                {
+                  asset_count: 1,
+                  group: "beta",
+                  last_asset_event_timestamp: "2025-05-02T12:00:00Z",
+                },
+              ]
+            : [
+                {
+                  asset_count: 1,
+                  group: "beta",
+                  last_asset_event_timestamp: "2025-05-02T12:00:00Z",
+                },
+                {
+                  asset_count: 1,
+                  group: "alpha",
+                  last_asset_event_timestamp: "2025-05-01T12:00:00Z",
+                },
+              ],
+          total_entries: 2,
+        });
+      }),
+      http.get("/ui/assets", () =>
+        HttpResponse.json({
+          assets: [
+            {
+              aliases: [],
+              consuming_tasks: [],
+              created_at: "2025-05-01T00:00:00Z",
+              extra: {},
+              group: "alpha",
+              id: 7,
+              last_asset_event: { id: 1, timestamp: "2025-05-01T12:00:00Z" },
+              name: "alpha_asset",
+              producing_tasks: [],
+              scheduled_dags: [],
+              updated_at: "2025-05-01T00:00:00Z",
+              uri: "s3://bucket/alpha",
+              watchers: [],
+            },
+          ],
+          total_entries: 1,
+        }),
+      ),
+      http.get("/ui/asset_groups/dependencies", () =>
+        HttpResponse.json({ asset_node_ids: [], edges: [], nodes: [] }),
+      ),
+      http.get("/ui/dependencies", () => HttpResponse.json({ edges: [], nodes: [] })),
+      http.post("/api/v2/assets/events", () => {
+        eventCreated = true;
+
+        return HttpResponse.json({
+          asset_id: 7,
+          created_dagruns: [],
+          extra: {},
+          group: "alpha",
+          id: 99,
+          name: "alpha_asset",
+          timestamp: "2025-05-03T15:00:00Z",
+          uri: "s3://bucket/alpha",
+        });
+      }),
+    );
+
+    render(<AppWrapper initialEntries={["/asset_groups"]} />);
+
+    await screen.findByRole("link", { name: "alpha" });
+    const initialRowTexts = screen.getAllByRole("row").map((row) => row.textContent);
+
+    expect(initialRowTexts[1]).toContain("beta");
+    expect(initialRowTexts[2]).toContain("alpha");
+    expect(groupListFetches).toBe(1);
+
+    fireEvent.click(screen.getByRole("link", { name: "alpha" }));
+    await screen.findByRole("link", { name: "alpha_asset" });
+
+    fireEvent.click(screen.getByRole("button", { name: "createEvent.button" }));
+    fireEvent.click(await screen.findByRole("button", { name: "createEvent.button" }));
+
+    await waitFor(() => expect(eventCreated).toBe(true));
+
+    // Return via breadcrumb: because staleTime is Infinity in BaseWrapper, only cache invalidation triggers a refetch.
+    fireEvent.click(screen.getByRole("link", { name: /assetGroup_other/iu }));
+
+    await waitFor(() => expect(groupListFetches).toBe(2));
+    await waitFor(() => {
+      const updatedRowTexts = screen.getAllByRole("row").map((row) => row.textContent);
+
+      expect(updatedRowTexts[1]).toContain("alpha");
+      expect(updatedRowTexts[1]).toContain("2025-05-03");
+      expect(updatedRowTexts[2]).toContain("beta");
+    });
   });
 });

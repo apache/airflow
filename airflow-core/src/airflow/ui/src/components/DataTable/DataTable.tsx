@@ -47,6 +47,11 @@ import { formatNumber } from "src/utils";
 type DataTableProps<TData extends RowData> = {
   readonly cardDef?: CardDef<TData>;
   readonly columns: Array<MetaColumn<TData>>;
+  /**
+   * Optional localStorage key suffix for persisted column visibility. Defaults to `modelName`,
+   * allowing multiple tables listing the same model with different columns to isolate visibility state.
+   */
+  readonly columnVisibilityKey?: string;
   readonly data: Array<TData>;
   readonly displayMode?: "card" | "table";
   /** Lets shift-click on a column header add it as a secondary sort; the page must send every sort to its endpoint. */
@@ -75,8 +80,9 @@ type DataTableProps<TData extends RowData> = {
    * count. Both variants must exist, and `_other` is also read on its own for tables with no `total`
    * — `modelName.test.ts` checks this for every call site.
    *
-   * It also keys the persisted column visibility, so tables sharing a `modelName` share hidden
-   * columns, and changing it resets that state for existing users.
+   * It also keys the persisted column visibility (unless `columnVisibilityKey` is provided), so
+   * tables sharing a `modelName` share hidden columns, and changing it resets that state for
+   * existing users.
    */
   readonly modelName: string;
   readonly nextCursor?: string | null;
@@ -138,6 +144,7 @@ const buildColumnVisibility = <TData extends RowData>(
 export const DataTable = <TData extends RowData>({
   cardDef,
   columns,
+  columnVisibilityKey,
   data,
   displayMode = "table",
   enableMultiSort = false,
@@ -212,7 +219,7 @@ export const DataTable = <TData extends RowData>({
   );
 
   const [storedColumnVisibility, setColumnVisibility] = useLocalStorage<ColumnVisibilityState>(
-    `dataTable:${modelName}:columnVisibility`,
+    `dataTable:${columnVisibilityKey ?? modelName}:columnVisibility`,
     initialState?.columnVisibility ?? {},
   );
   // Stored visibility only covers columns that existed when it was saved, so columns added

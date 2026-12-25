@@ -43,6 +43,7 @@ import Time from "src/components/Time";
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
 import { isPrefixSearch, useAdvancedSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { useDocumentTitle, useFiltersHandler, type FilterableSearchParamsKeys } from "src/utils";
+import { getAssetGroupPath } from "src/utils/assetGroup";
 
 import { DependencyPopover } from "./DependencyPopover";
 
@@ -64,6 +65,7 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
         {original.name}
       </RouterLink>
     ),
+    enableHiding: false,
     header: () => translate("name"),
   },
   {
@@ -83,12 +85,11 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
   },
   {
     accessorKey: "group",
-    cell: ({ row: { original } }: AssetRow) =>
-      original.group ? (
-        <RouterLink fontWeight="bold" to={`/asset_groups/${encodeURIComponent(original.group)}`}>
-          {original.group}
-        </RouterLink>
-      ) : undefined,
+    cell: ({ row: { original } }: AssetRow) => (
+      <RouterLink fontWeight="bold" to={getAssetGroupPath(original.group)}>
+        {original.group === "" ? translate("emptyGroup") : original.group}
+      </RouterLink>
+    ),
     header: () => translate("group"),
   },
   {

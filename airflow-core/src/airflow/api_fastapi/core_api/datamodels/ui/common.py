@@ -117,3 +117,9 @@ class BaseGraphResponse(BaseModel, Generic[E, N]):
 
     edges: list[E]
     nodes: list[N]
+
+
+class AssetGroupGraphResponse(BaseGraphResponse):
+    """Dependency graph for an asset group, including member asset node IDs."""
+
+    asset_node_ids: list[str]

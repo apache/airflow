@@ -904,16 +904,48 @@ class TestGetAssetsUi:
         assert response.status_code == 200
         assert [a["name"] for a in response.json()["assets"]] == ["billing_asset"]
 
-    def test_filter_by_exact_group(self, test_client, session):
-        model = AssetModel(name="model_asset", uri="s3://bucket/model", group="model")
-        model_v2 = AssetModel(name="model_v2_asset", uri="s3://bucket/model_v2", group="model_v2")
-        session.add_all([model, model_v2])
-        session.add_all([AssetActive.for_asset(model), AssetActive.for_asset(model_v2)])
+    @pytest.mark.parametrize(
+        ("group_param", "expected_names"),
+        [
+            pytest.param("model", ["model_asset"], id="exact-normal"),
+            pytest.param("", ["empty_group_asset"], id="exact-empty"),
+            pytest.param(".", ["dot_group_asset"], id="exact-dot"),
+            pytest.param("..", ["dotdot_group_asset"], id="exact-dotdot"),
+            pytest.param("g-prefixed", ["prefixed_group_asset"], id="exact-g-prefix"),
+            pytest.param(
+                None,
+                [
+                    "dot_group_asset",
+                    "dotdot_group_asset",
+                    "empty_group_asset",
+                    "model_asset",
+                    "model_v2_asset",
+                    "prefixed_group_asset",
+                ],
+                id="omitted-returns-all",
+            ),
+        ],
+    )
+    def test_filter_by_exact_group(self, test_client, session, group_param, expected_names):
+        assets = [
+            AssetModel(name="model_asset", uri="s3://bucket/model", group="model"),
+            AssetModel(name="model_v2_asset", uri="s3://bucket/model_v2", group="model_v2"),
+            AssetModel(name="empty_group_asset", uri="s3://bucket/empty", group=""),
+            AssetModel(name="dot_group_asset", uri="s3://bucket/dot", group="."),
+            AssetModel(name="dotdot_group_asset", uri="s3://bucket/dotdot", group=".."),
+            AssetModel(name="prefixed_group_asset", uri="s3://bucket/prefixed", group="g-prefixed"),
+        ]
+        session.add_all(assets)
+        session.add_all([AssetActive.for_asset(a) for a in assets])
         session.commit()
 
-        response = test_client.get("/assets", params={"group": "model"})
+        params: dict[str, str] = {"order_by": "name"}
+        if group_param is not None:
+            params["group"] = group_param
+
+        response = test_client.get("/assets", params=params)
         assert response.status_code == 200
-        assert [a["name"] for a in response.json()["assets"]] == ["model_asset"]
+        assert [a["name"] for a in response.json()["assets"]] == expected_names
 
     def test_filter_by_last_asset_event_timestamp_range(self, test_client, session):
         older = AssetModel(name="older", uri="s3://bucket/older_range", group="asset")

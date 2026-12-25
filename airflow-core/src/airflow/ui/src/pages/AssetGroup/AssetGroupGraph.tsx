@@ -20,6 +20,8 @@ import { useToken } from "@chakra-ui/react";
 import { Background, Controls, MiniMap, ReactFlow, type Node as ReactFlowNode } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
+import { useDependenciesServiceGetAssetGroupDependencies } from "openapi/queries";
+
 import { DownloadButton } from "src/components/Graph/DownloadButton";
 import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
 import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
@@ -27,26 +29,26 @@ import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
 import { useColorMode } from "src/context/colorMode";
 import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
-import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { getReactFlowThemeStyle } from "src/theme";
 
 type AssetGroupGraphProps = {
-  readonly assetIds: Array<number>;
   readonly groupName: string;
 };
 
-export const AssetGroupGraph = ({ assetIds, groupName }: AssetGroupGraphProps) => {
+export const AssetGroupGraph = ({ groupName }: AssetGroupGraphProps) => {
   const { colorMode = "light" } = useColorMode();
-  const nodeIds = [...assetIds].sort((first, second) => first - second).map((id) => `asset:${id}`);
-  const nodeIdSet = new Set(nodeIds);
 
-  const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(nodeIds);
+  const { data: graphData = { asset_node_ids: [], edges: [], nodes: [] } } =
+    useDependenciesServiceGetAssetGroupDependencies({ group: groupName });
+
+  const nodeIdSet = new Set(graphData.asset_node_ids);
 
   const [direction] = useDefaultGraphDirection();
 
   const { data: layoutData } = useGraphLayout({
-    ...graphData,
     direction,
+    edges: graphData.edges,
+    nodes: graphData.nodes,
     openGroupIds: [],
   });
 
