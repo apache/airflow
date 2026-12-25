@@ -871,6 +871,16 @@ class TestBaseDatabricksHook:
         exception = ClientConnectorError(connection_key=mock.Mock(), os_error=OSError())
         assert BaseDatabricksHook._retryable_error(exception)
 
+    @pytest.mark.parametrize(
+        "exception",
+        [
+            pytest.param(aiohttp.ServerDisconnectedError(), id="server_disconnected"),
+            pytest.param(aiohttp.ClientOSError(104, "Connection reset by peer"), id="connection_reset"),
+        ],
+    )
+    def test_aiohttp_dropped_connection_is_retryable(self, exception):
+        assert BaseDatabricksHook._retryable_error(exception)
+
     def test_generic_exception_is_not_retryable(self):
         exception = ValueError()
         assert not BaseDatabricksHook._retryable_error(exception)

@@ -2230,6 +2230,22 @@ class TestDatabricksHookAsyncMethods:
                 assert response == {"run_id": "1"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exception",
+        [
+            pytest.param(aiohttp.ServerDisconnectedError(), id="server_disconnected"),
+            pytest.param(aiohttp.ClientOSError(104, "Connection reset by peer"), id="connection_reset"),
+        ],
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks_base.aiohttp.ClientSession.get")
+    async def test_do_api_call_succeeds_after_dropped_connection(self, mock_get, exception):
+        mock_get.side_effect = [exception, create_valid_response_mock({"run_id": "1"})]
+        async with self.hook:
+            response = await self.hook._a_do_api_call(GET_RUN_ENDPOINT, {})
+        assert response == {"run_id": "1"}
+        assert mock_get.call_count == 2
+
+    @pytest.mark.asyncio
     @mock.patch("airflow.providers.databricks.hooks.databricks_base.aiohttp.ClientSession.get")
     async def test_do_api_call_waits_between_retries(self, mock_get):
         self.hook = DatabricksHook(retry_args=DEFAULT_RETRY_ARGS)
