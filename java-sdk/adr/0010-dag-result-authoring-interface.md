@@ -38,10 +38,10 @@ This ADR records the Java spelling.
    `@Airflow.Teardown`. The build fails when it stands alone, beside `@Airflow.If`, `@Airflow.Switch` or
    `@Airflow.Until`, or on an `@Airflow.TaskHandler` method, whose task a Python Dag marks with `@result`.
 2. **The interface style calls `result()` on the task's handle.** `TaskRef` and `TaskDef` have it;
-   `ConditionRef` and `SwitchRef` do not, and `result()` on the `TaskDef` of a condition or a switch throws
-   `IllegalStateException`. Only the interface style offers it. In an annotation-style wiring class,
-   `result()` throws `IllegalStateException` naming `@Airflow.Result`, so an annotation-style Dag has one
-   spelling.
+   `ConditionRef` and `SwitchRef` do not, and `result()` on a condition, a switch or the gate a loop's
+   `until` returns throws `IllegalStateException`. Only the interface style offers it. In an
+   annotation-style wiring class, `result()` throws `IllegalStateException` naming `@Airflow.Result`, so
+   an annotation-style Dag has one spelling.
 3. **`returns_dag_result` stays in `excludedTaskKeys`**, so it is neither an `@Airflow.Task`
    attribute nor a `config()` key. Each style has one spelling.
 4. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`

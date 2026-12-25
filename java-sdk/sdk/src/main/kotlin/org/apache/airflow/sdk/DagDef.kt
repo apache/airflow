@@ -842,17 +842,22 @@ class TaskDef(
    * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait` then returns it under the task's ID.
    *
    * This is the spelling of a Dag built with [DagDef]. An `@Airflow.Deps` wiring class marks the
-   * task method with [Airflow.Result] instead, so calling this while one runs throws. A condition
-   * or a switch cannot be a result.
+   * task method with [Airflow.Result] instead, so calling this while one runs throws. A condition,
+   * a switch or a loop's gate cannot be a result.
    *
    * @return This task definition, for chaining.
-   * @throws IllegalStateException if this task is a condition or a switch, or if an `@Airflow.Deps`
-   *    wiring class is running.
+   * @throws IllegalStateException if this task is a condition, a switch or a loop's gate, or if an
+   *    `@Airflow.Deps` wiring class is running.
    */
   fun result(): TaskDef {
-    check(decider == null) {
-      val kind = if (decider is ConditionDef) "condition" else "switch"
-      "Cannot call result() on $kind '$id'; only a task, a setup or a teardown can be a Dag result"
+    check(decider == null && loopGate == null) {
+      val what =
+        when {
+          loopGate != null -> "gate '$id' of loop '${loopGate?.id}'"
+          decider is ConditionDef -> "condition '$id'"
+          else -> "switch '$id'"
+        }
+      "Cannot call result() on $what; only a task, a setup or a teardown can be a Dag result"
     }
     check(!Refs.isRecording()) {
       "Cannot call result() on task '$id' in an @Airflow.Deps wiring class; " +

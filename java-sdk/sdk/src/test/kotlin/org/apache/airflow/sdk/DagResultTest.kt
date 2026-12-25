@@ -72,6 +72,22 @@ internal class DagResultTest {
   }
 
   @Test
+  @DisplayName("Should refuse result() on a loop's gate, which cannot be a Dag result")
+  fun shouldRefuseResultOnLoopGate() {
+    val loop = DagDef("d").loop("refine", 2)
+    loop.task<Void>("improve", NoopTask::class.java)
+    val gate = loop.until("accurate_enough", LoopUntil::class.java)
+
+    val error = assertThrows(IllegalStateException::class.java) { gate.result() }
+
+    assertEquals(
+      "Cannot call result() on gate 'refine.accurate_enough' of loop 'refine'; " +
+        "only a task, a setup or a teardown can be a Dag result",
+      error.message,
+    )
+  }
+
+  @Test
   @DisplayName("Should refuse result() while an @Airflow.Deps wiring class runs, naming @Airflow.Result")
   fun shouldRefuseResultInWiring() {
     val dag = DagDef("d")
