@@ -214,7 +214,7 @@ class SFTPClientPool(LoggingMixin):
 
             state.in_use.add(pair)
             return pair
-        except Exception:
+        except BaseException:
             state.semaphore.release()
             raise
 

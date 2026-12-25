@@ -459,7 +459,7 @@ class TestSFTPClientPool:
     )
     @pytest.mark.asyncio
     @mock.patch.object(SFTPHookAsync, "_get_conn", autospec=True)
-    async def test_acquire_closes_ssh_connection_when_sftp_fails_to_start(
+    async def test_acquire_closes_ssh_connection_and_frees_slot_when_sftp_fails_to_start(
         self, mock_get_conn, error, monkeypatch
     ):
         ssh_conns = []
@@ -480,3 +480,6 @@ class TestSFTPClientPool:
         assert ssh_conns
         for ssh_conn in ssh_conns:
             ssh_conn.close.assert_called_once_with()
+        state = pool._get_loop_state()
+        assert state.semaphore is not None
+        assert state.semaphore._value == pool.pool_size
