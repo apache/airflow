@@ -403,7 +403,7 @@ def test_validate_failure(timetable: Timetable, error_message: str) -> None:
 
 def test_cron_interval_serialize():
     data = HOURLY_CRON_TIMETABLE.serialize()
-    assert data == {"expression": "0 * * * *", "timezone": "UTC"}
+    assert data == {"expression": "0 * * * *", "timezone": "UTC", "run_immediately": True}
     tt = CronDataIntervalTimetable.deserialize(data)
     assert isinstance(tt, CronDataIntervalTimetable)
     assert tt._expression == HOURLY_CRON_TIMETABLE._expression
@@ -413,8 +413,8 @@ def test_cron_interval_serialize():
 @pytest.mark.parametrize(
     ("timetable", "expected_data"),
     [
-        (HOURLY_RELATIVEDELTA_TIMETABLE, {"delta": {"hours": 1}}),
-        (HOURLY_TIMEDELTA_TIMETABLE, {"delta": 3600.0}),
+        (HOURLY_RELATIVEDELTA_TIMETABLE, {"delta": {"hours": 1}, "run_immediately": True}),
+        (HOURLY_TIMEDELTA_TIMETABLE, {"delta": 3600.0, "run_immediately": True}),
     ],
 )
 def test_delta_interval_serialize(timetable, expected_data):
@@ -989,3 +989,121 @@ def test_fold_scheduling():
         pendulum.datetime(2023, 10, 29, 1, 30, tz=utc),
         pendulum.datetime(2023, 10, 29, 2, 0, tz=utc),  # Locally 3am (not DST).
     )
+
+
+class TestRunImmediately:
+    """
+    Regression tests for ``run_immediately`` on ``CronDataIntervalTimetable`` and
+    ``DeltaDataIntervalTimetable``.
+
+    Mirrors the pause/resume scenario from apache/airflow#79500 and #79142: a
+    DAG with a ``start_date`` in the past, ``catchup=False``, and a cron tick
+    that was missed while paused. Before this fix, ``run_immediately`` had no
+    effect at all on these timetables (the parameter didn't exist); after the
+    fix, ``run_immediately=False`` must defer to the next future tick instead
+    of firing the missed one immediately.
+    """
+
+    # Fixed "now": 21:05 UTC. The 21:00 tick just fired 5 minutes ago.
+    NOW = pendulum.DateTime(2026, 6, 15, 21, 5, tzinfo=utc)
+    PAST_START_DATE = pendulum.DateTime(2026, 1, 1, tzinfo=utc)
+
+    MISSED_TICK_START = pendulum.DateTime(2026, 6, 14, 21, 0, tzinfo=utc)
+    MISSED_TICK_END = pendulum.DateTime(2026, 6, 15, 21, 0, tzinfo=utc)
+    NEXT_TICK_END = pendulum.DateTime(2026, 6, 16, 21, 0, tzinfo=utc)
+
+    @time_machine.travel(NOW)
+    def test_cron_run_immediately_true_default_fires_missed_tick(self) -> None:
+        """Default behavior (run_immediately=True) is unchanged: fires the missed tick."""
+        timetable = CronDataIntervalTimetable("0 21 * * *", utc, run_immediately=True)
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=None,
+            restriction=TimeRestriction(earliest=self.PAST_START_DATE, latest=None, catchup=False),
+        )
+        assert next_info == DagRunInfo.interval(start=self.MISSED_TICK_START, end=self.MISSED_TICK_END)
+
+    @time_machine.travel(NOW)
+    def test_cron_run_immediately_false_defers_to_next_tick(self) -> None:
+        """This is the actual regression test: run_immediately=False with a past
+        start_date must NOT fire the missed tick -- it must wait for tomorrow's 21:00."""
+        timetable = CronDataIntervalTimetable("0 21 * * *", utc, run_immediately=False)
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=None,
+            restriction=TimeRestriction(earliest=self.PAST_START_DATE, latest=None, catchup=False),
+        )
+        assert next_info == DagRunInfo.interval(start=self.MISSED_TICK_END, end=self.NEXT_TICK_END)
+
+    @time_machine.travel(NOW)
+    def test_cron_run_immediately_timedelta_within_buffer_fires(self) -> None:
+        """run_immediately=timedelta(minutes=10): the missed tick was 5 min ago, within
+        the 10-minute buffer, so it should still fire immediately."""
+        timetable = CronDataIntervalTimetable(
+            "0 21 * * *", utc, run_immediately=datetime.timedelta(minutes=10)
+        )
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=None,
+            restriction=TimeRestriction(earliest=self.PAST_START_DATE, latest=None, catchup=False),
+        )
+        assert next_info == DagRunInfo.interval(start=self.MISSED_TICK_START, end=self.MISSED_TICK_END)
+
+    @time_machine.travel(NOW)
+    def test_cron_run_immediately_timedelta_outside_buffer_defers(self) -> None:
+        """run_immediately=timedelta(minutes=1): the missed tick was 5 min ago, OUTSIDE
+        the 1-minute buffer, so it should defer to the next tick."""
+        timetable = CronDataIntervalTimetable(
+            "0 21 * * *", utc, run_immediately=datetime.timedelta(minutes=1)
+        )
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=None,
+            restriction=TimeRestriction(earliest=self.PAST_START_DATE, latest=None, catchup=False),
+        )
+        assert next_info == DagRunInfo.interval(start=self.MISSED_TICK_END, end=self.NEXT_TICK_END)
+
+    @time_machine.travel(NOW)
+    def test_cron_run_immediately_false_pause_resume_defers(self) -> None:
+        """The exact pause/resume scenario: a DAG that already had a run long ago,
+        then was paused across a missed tick, then unpaused. With run_immediately=False
+        it must still defer, not just on first activation."""
+        timetable = CronDataIntervalTimetable("0 21 * * *", utc, run_immediately=False)
+        old_run_end = pendulum.DateTime(2026, 6, 10, 21, 0, tzinfo=utc)
+        last_automated_data_interval = DataInterval(
+            start=pendulum.DateTime(2026, 6, 9, 21, 0, tzinfo=utc),
+            end=old_run_end,
+        )
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=last_automated_data_interval,
+            restriction=TimeRestriction(earliest=self.PAST_START_DATE, latest=None, catchup=False),
+        )
+        assert next_info == DagRunInfo.interval(start=self.MISSED_TICK_END, end=self.NEXT_TICK_END)
+
+    @time_machine.travel(NOW)
+    def test_delta_run_immediately_false_defers_to_next_tick(self) -> None:
+        """Same regression, but for DeltaDataIntervalTimetable (e.g. schedule=timedelta(days=1))."""
+        timetable = DeltaDataIntervalTimetable(datetime.timedelta(days=1), run_immediately=False)
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=None,
+            restriction=TimeRestriction(earliest=self.PAST_START_DATE, latest=None, catchup=False),
+        )
+        assert next_info is not None
+        assert next_info.data_interval.end > self.NOW
+
+    def test_cron_run_immediately_serialization_roundtrip(self) -> None:
+        for value in (True, False, datetime.timedelta(minutes=7)):
+            timetable = CronDataIntervalTimetable("0 21 * * *", utc, run_immediately=value)
+            data = timetable.serialize()
+            restored = CronDataIntervalTimetable.deserialize(data)
+            assert restored._run_immediately == value
+
+    def test_delta_run_immediately_serialization_roundtrip(self) -> None:
+        for value in (True, False, datetime.timedelta(minutes=7)):
+            timetable = DeltaDataIntervalTimetable(datetime.timedelta(hours=1), run_immediately=value)
+            data = timetable.serialize()
+            restored = DeltaDataIntervalTimetable.deserialize(data)
+            assert restored._run_immediately == value
+
+    def test_deserialize_missing_run_immediately_defaults_true(self) -> None:
+        """Old serialized DAGs (pre-fix) have no 'run_immediately' key at all.
+        They must deserialize as True, preserving their old behavior exactly."""
+        old_data = {"expression": "0 21 * * *", "timezone": "UTC"}
+        restored = CronDataIntervalTimetable.deserialize(old_data)
+        assert restored._run_immediately is True
