@@ -16,13 +16,31 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
+import json
+import subprocess
+import sys
+import uuid
 from unittest.mock import MagicMock, patch
 
+import pyarrow as pa
 import pytest
 import requests_mock
+from pyiceberg.expressions import AlwaysTrue
+from pyiceberg.expressions.parser import parse as parse_expression
+from pyiceberg.table import Table
 
 from airflow.models import Connection
 from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
+
+from unit.apache.iceberg.conftest import (
+    NESTED_TABLE_NAME,
+    TABLE_NAME,
+    TYPED_TABLE_NAME,
+    make_rows,
+    read_rows,
+)
 
 LOAD_CATALOG = "airflow.providers.apache.iceberg.hooks.iceberg.load_catalog"
 
@@ -567,3 +585,424 @@ class TestIcebergHookToken:
 
         assert success is False
         assert "Connection refused" in message
+
+
+class TestIcebergHookAwsCredentials:
+    """Test passing credentials from an AWS connection to the catalog."""
+
+    @pytest.mark.parametrize(
+        ("token", "region", "expected_extra"),
+        [
+            pytest.param(
+                "session-token",
+                "eu-west-1",
+                {"client.session-token": "session-token", "client.region": "eu-west-1"},
+                id="temporary-credentials",
+            ),
+            pytest.param(None, None, {}, id="static-credentials-default-region"),
+        ],
+    )
+    @patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook", autospec=True)
+    def test_aws_conn_id_sets_client_properties(
+        self, mock_aws_hook, create_connection_without_db, token, region, expected_extra
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="iceberg_default",
+                conn_type="iceberg",
+                extra='{"type": "glue", "client.access-key-id": "from-extra"}',
+            )
+        )
+        mock_aws_hook.return_value.region_name = region
+        credentials = mock_aws_hook.return_value.get_credentials.return_value
+        credentials.access_key = "AKIA_TEST"
+        credentials.secret_key = "secret"
+        credentials.token = token
+
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
+            IcebergHook(aws_conn_id="aws_test").get_conn()
+
+        mock_aws_hook.assert_called_once_with(aws_conn_id="aws_test", client_type="sts")
+        mock_aws_hook.return_value.get_credentials.assert_called_once_with(region_name=region)
+        mock_load.assert_called_once_with(
+            "iceberg_default",
+            type="glue",
+            **{"client.access-key-id": "AKIA_TEST", "client.secret-access-key": "secret"},
+            **expected_extra,
+        )
+
+    def test_aws_conn_id_without_amazon_provider(self, create_connection_without_db):
+        create_connection_without_db(
+            Connection(conn_id="iceberg_default", conn_type="iceberg", extra='{"type": "glue"}')
+        )
+        with (
+            patch.dict(sys.modules, {"airflow.providers.amazon.aws.hooks.base_aws": None}),
+            patch(LOAD_CATALOG, autospec=True) as mock_load,
+            pytest.raises(AirflowOptionalProviderFeatureException, match=r"apache-iceberg\[amazon\]"),
+        ):
+            IcebergHook(aws_conn_id="aws_test").get_conn()
+        mock_load.assert_not_called()
+
+    @patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook", autospec=True)
+    def test_aws_conn_id_replaces_credential_keys_from_extra(
+        self, mock_aws_hook, create_connection_without_db, caplog
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="iceberg_default",
+                conn_type="iceberg",
+                extra=json.dumps(
+                    {
+                        "type": "glue",
+                        "s3.region": "us-east-1",
+                        "s3.access-key-id": "extra-key",
+                        "s3.secret-access-key": "extra-secret",
+                        "client.session-token": "stale-token",
+                        "glue.profile-name": "extra-profile",
+                    }
+                ),
+            )
+        )
+        mock_aws_hook.return_value.region_name = None
+        credentials = mock_aws_hook.return_value.get_credentials.return_value
+        credentials.access_key = "AKIA_TEST"
+        credentials.secret_key = "secret"
+        credentials.token = None
+
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
+            IcebergHook(aws_conn_id="aws_test").get_conn()
+
+        mock_load.assert_called_once_with(
+            "iceberg_default",
+            type="glue",
+            **{
+                "s3.region": "us-east-1",
+                "client.access-key-id": "AKIA_TEST",
+                "client.secret-access-key": "secret",
+            },
+        )
+        assert (
+            "credential keys from the connection extra are ignored: client.session-token, "
+            "glue.profile-name, s3.access-key-id, s3.secret-access-key" in caplog.text
+        )
+
+
+class TestIcebergHookWriteTable:
+    """Test write_table and delete_rows against a real SQL catalog."""
+
+    def test_append(self, iceberg_table):
+        result = iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [1, 2]))
+
+        assert result == {
+            "rows_written": 2,
+            "snapshot_id": iceberg_table.load_table(TABLE_NAME).current_snapshot().snapshot_id,
+            "table": TABLE_NAME,
+        }
+        assert [row["id"] for row in read_rows(iceberg_table)] == [1, 2]
+
+    @pytest.mark.parametrize(
+        "overwrite_filter",
+        [
+            pytest.param("booking_date = '2026-11-30'", id="string"),
+            pytest.param(parse_expression("booking_date = '2026-11-30'"), id="expression"),
+        ],
+    )
+    def test_overwrite_replaces_only_filtered_slice(self, iceberg_table, overwrite_filter):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-29", [1]))
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [2, 3]))
+
+        result = iceberg_table.write_table(
+            TABLE_NAME,
+            make_rows("2026-11-30", [4]),
+            "overwrite",
+            overwrite_filter=overwrite_filter,
+            snapshot_properties={"airflow.run_id": "rerun"},
+        )
+
+        assert result["rows_written"] == 1
+        assert [(row["booking_date"], row["id"]) for row in read_rows(iceberg_table)] == [
+            ("2026-11-29", 1),
+            ("2026-11-30", 4),
+        ]
+        summary = iceberg_table.load_table(TABLE_NAME).current_snapshot().summary
+        assert summary["airflow.run_id"] == "rerun"
+
+    @pytest.mark.parametrize("overwrite_filter", [None, "", "  ", AlwaysTrue()])
+    def test_overwrite_without_filter_is_refused(self, iceberg_table, overwrite_filter):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-29", [1]))
+
+        with pytest.raises(ValueError, match="refusing to overwrite the whole table"):
+            iceberg_table.write_table(
+                TABLE_NAME, make_rows("2026-11-30", [2]), "overwrite", overwrite_filter=overwrite_filter
+            )
+        assert [row["id"] for row in read_rows(iceberg_table)] == [1]
+
+    def test_overwrite_rejects_rows_outside_filter(self, iceberg_table):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-29", [1]))
+        snapshot_before = iceberg_table.load_table(TABLE_NAME).current_snapshot().snapshot_id
+        data = pa.concat_tables([make_rows("2026-11-29", [2]), make_rows("2026-11-30", [3])])
+
+        with pytest.raises(ValueError, match="1 of 2 row.* do not match overwrite_filter"):
+            iceberg_table.write_table(
+                TABLE_NAME, data, "overwrite", overwrite_filter="booking_date = '2026-11-30'"
+            )
+        assert iceberg_table.load_table(TABLE_NAME).current_snapshot().snapshot_id == snapshot_before
+
+    def test_dynamic_partition_overwrite(self, iceberg_table):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-29", [1]))
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [2, 3]))
+
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [4]), "dynamic_partition_overwrite")
+
+        assert [row["id"] for row in read_rows(iceberg_table)] == [1, 4]
+
+    def test_upsert(self, iceberg_table):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [1, 2]))
+        changed = pa.table(
+            {
+                "booking_date": ["2026-11-30", "2026-11-30"],
+                "id": [2, 3],
+                "amount": [20.0, 3.0],
+                "_batch_id": ["b2", "b2"],
+            }
+        )
+
+        result = iceberg_table.write_table(TABLE_NAME, changed, "upsert", upsert_keys=["id"])
+
+        assert result["rows_written"] == 2
+        assert [(row["id"], row["amount"]) for row in read_rows(iceberg_table)] == [
+            (1, 1.0),
+            (2, 20.0),
+            (3, 3.0),
+        ]
+
+    def test_upsert_with_missing_column_is_refused(self, iceberg_table):
+        iceberg_table.write_table(
+            TABLE_NAME, make_rows("2026-11-30", [1]).append_column("_batch_id", pa.array(["keep"]))
+        )
+
+        with pytest.raises(ValueError, match="missing column.*: _batch_id"):
+            iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [1]), "upsert", upsert_keys=["id"])
+        assert read_rows(iceberg_table)[0]["_batch_id"] == "keep"
+
+    def test_upsert_without_changes_reports_no_snapshot(self, iceberg_table):
+        rows = make_rows("2026-11-30", [1]).append_column("_batch_id", pa.array(["b1"]))
+        iceberg_table.write_table(TABLE_NAME, rows)
+
+        result = iceberg_table.write_table(TABLE_NAME, rows, "upsert", upsert_keys=["id"])
+
+        assert result == {"rows_written": 0, "snapshot_id": None, "table": TABLE_NAME}
+
+    def test_snapshot_id_is_the_one_this_write_created(self, iceberg_table):
+        original_append = Table.append
+
+        def append_then_concurrent_writer(table, data, snapshot_properties):
+            original_append(table, data, snapshot_properties=snapshot_properties)
+            other = iceberg_table.load_table(TABLE_NAME)
+            rows = IcebergHook.cast_to_schema(make_rows("2026-11-29", [9]), other)
+            # A sibling writer, such as another mapped task instance, with the same properties.
+            original_append(other, rows, snapshot_properties={"airflow.run_id": "mine"})
+
+        with patch.object(Table, "append", autospec=True, side_effect=append_then_concurrent_writer):
+            result = iceberg_table.write_table(
+                TABLE_NAME, make_rows("2026-11-30", [1]), snapshot_properties={"airflow.run_id": "mine"}
+            )
+
+        snapshots = {
+            snapshot.snapshot_id: snapshot.summary
+            for snapshot in iceberg_table.load_table(TABLE_NAME).snapshots()
+        }
+        assert len(snapshots) == 2
+        assert snapshots[result["snapshot_id"]]["added-records"] == "1"
+        assert "airflow.write_id" in snapshots[result["snapshot_id"]]
+        current = iceberg_table.load_table(TABLE_NAME).current_snapshot()
+        assert current.snapshot_id != result["snapshot_id"]
+
+    def test_upsert_into_table_with_nested_column(self, nested_table):
+        rows = pa.table(
+            {
+                "id": [1],
+                "info": [{"a": 1, "b": 2, "day": datetime.date(2026, 11, 30)}],
+                "tags": [["x"]],
+                "attrs": pa.array([[("k", 1)]], type=pa.map_(pa.string(), pa.int64())),
+            }
+        )
+
+        result = nested_table.write_table(NESTED_TABLE_NAME, rows, "upsert")
+
+        assert result["rows_written"] == 1
+
+    def test_upsert_with_missing_struct_field_is_refused(self, nested_table):
+        nested_table.write_table(NESTED_TABLE_NAME, pa.table({"id": [1], "info": [{"a": 1, "b": 2}]}))
+        rows = pa.table({"id": [1], "info": [{"a": 9}], "tags": [["x"]], "attrs": [None]})
+
+        with pytest.raises(ValueError, match=r"missing column\(s\) of landing.nested: info.b, info.day"):
+            nested_table.write_table(NESTED_TABLE_NAME, rows, "upsert")
+        assert nested_table.load_table(NESTED_TABLE_NAME).scan().to_arrow().to_pylist()[0]["info"]["b"] == 2
+
+    def test_cast_fills_missing_struct_fields_and_converts_nested_values(self, nested_table):
+        rows = pa.table(
+            {
+                "id": pa.array([1, 2], type=pa.int32()),
+                "info": [{"a": 1, "day": "2026-11-30"}, None],
+                "tags": pa.array([["x", "y"], None], type=pa.list_(pa.string())),
+            }
+        )
+
+        nested_table.write_table(NESTED_TABLE_NAME, rows)
+
+        written = sorted(
+            nested_table.load_table(NESTED_TABLE_NAME).scan().to_arrow().to_pylist(), key=lambda r: r["id"]
+        )
+        assert written == [
+            {
+                "id": 1,
+                "info": {"a": 1, "b": None, "day": datetime.date(2026, 11, 30)},
+                "tags": ["x", "y"],
+                "attrs": None,
+            },
+            {"id": 2, "info": None, "tags": None, "attrs": None},
+        ]
+
+    def test_required_column_with_nulls_is_refused(self, iceberg_table):
+        data = pa.table({"booking_date": ["2026-11-30", "2026-11-30"], "id": pa.array([1, None])})
+
+        with pytest.raises(ValueError, match="Required column id of landing.transactions has 1 null"):
+            iceberg_table.write_table(TABLE_NAME, data)
+        assert iceberg_table.load_table(TABLE_NAME).current_snapshot() is None
+
+    def test_cast_parses_strings_into_types_readers_cannot(self, typed_table):
+        key = uuid.uuid4()
+        data = pa.table(
+            {
+                "id": [1, 2],
+                "day": ["2026-11-30", None],
+                "at": ["10:15:30.5", None],
+                "ts": ["2026-11-30 10:00:00", "2026-11-30T10:00:00+02:00"],
+                "key": [str(key), None],
+                "code": ["abcd", None],
+            }
+        )
+
+        typed_table.write_table(TYPED_TABLE_NAME, data)
+
+        rows = read_rows_by_id(typed_table)
+        utc = datetime.UTC
+        assert rows[0]["day"] == datetime.date(2026, 11, 30)
+        assert rows[0]["at"] == datetime.time(10, 15, 30, 500000)
+        assert rows[0]["ts"] == datetime.datetime(2026, 11, 30, 10, tzinfo=utc)
+        assert rows[1]["ts"] == datetime.datetime(2026, 11, 30, 8, tzinfo=utc)
+        assert rows[0]["key"] == key
+        assert rows[0]["code"] == b"abcd"
+        assert rows[1]["day"] is None
+
+    @pytest.mark.parametrize("downcast", [False, True])
+    def test_nanosecond_timestamps_follow_pyiceberg_downcast_setting(
+        self, typed_table, monkeypatch, downcast
+    ):
+        if downcast:
+            monkeypatch.setenv("PYICEBERG_DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE", "true")
+        data = pa.table({"id": [1], "local_ts": pa.array([1_500], type=pa.timestamp("ns"))})
+
+        if not downcast:
+            with pytest.raises(pa.ArrowInvalid, match="would lose data"):
+                typed_table.write_table(TYPED_TABLE_NAME, data)
+            return
+        typed_table.write_table(TYPED_TABLE_NAME, data)
+        assert read_rows_by_id(typed_table)[0]["local_ts"] == datetime.datetime(1970, 1, 1, 0, 0, 0, 1)
+
+    @pytest.mark.parametrize("method", ["write_table", "delete_rows"])
+    def test_old_pyiceberg_points_to_write_extra(self, iceberg_table, method):
+        args = (make_rows("2026-11-30", [1]),) if method == "write_table" else ("id = 1",)
+
+        with patch("pyiceberg.__version__", "0.11.1"):
+            with pytest.raises(
+                AirflowOptionalProviderFeatureException, match=r"0.11.1 is installed.*\[write\]"
+            ):
+                getattr(iceberg_table, method)(TABLE_NAME, *args)
+
+    def test_missing_pyarrow_points_to_write_extra(self):
+        from airflow.providers.apache.iceberg.hooks.iceberg import require_write_dependencies
+
+        with patch.dict(sys.modules, {"pyarrow": None}):
+            with pytest.raises(AirflowOptionalProviderFeatureException, match=r"needs pyarrow.*\[write\]"):
+                require_write_dependencies()
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            pytest.param({"mode": "truncate"}, "Unsupported write mode", id="unknown-mode"),
+            pytest.param(
+                {"mode": "append", "overwrite_filter": "id = 1"},
+                "overwrite_filter is only supported",
+                id="filter-without-overwrite",
+            ),
+            pytest.param(
+                {"mode": "append", "upsert_keys": ["id"]},
+                "upsert_keys is only supported",
+                id="keys-without-upsert",
+            ),
+        ],
+    )
+    def test_invalid_arguments(self, kwargs, match):
+        hook = _make_hook_with_mock_catalog(_make_mock_catalog())
+
+        with pytest.raises(ValueError, match=match):
+            hook.write_table(TABLE_NAME, make_rows("2026-11-30", [1]), **kwargs)
+        hook.catalog.load_table.assert_not_called()
+
+    def test_cast_drops_unknown_columns_and_fills_optional_ones(self, iceberg_table, caplog):
+        data = pa.table({"id": pa.array([1], type=pa.int16()), "booking_date": ["2026-11-30"], "amnt": [1.0]})
+
+        iceberg_table.write_table(TABLE_NAME, data)
+
+        assert read_rows(iceberg_table) == [
+            {"booking_date": "2026-11-30", "id": 1, "amount": None, "_batch_id": None}
+        ]
+        assert "Dropping column(s) that are not in landing.transactions: amnt" in caplog.text
+
+    def test_missing_required_column_fails_before_commit(self, iceberg_table):
+        with pytest.raises(ValueError, match="missing required column.*: id"):
+            iceberg_table.write_table(TABLE_NAME, pa.table({"booking_date": ["2026-11-30"]}))
+        assert iceberg_table.load_table(TABLE_NAME).current_snapshot() is None
+
+    def test_delete_rows(self, iceberg_table):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-29", [1]))
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [2]))
+
+        snapshot_id = iceberg_table.delete_rows(
+            TABLE_NAME, "booking_date = '2026-11-30'", snapshot_properties={"airflow.task_id": "t"}
+        )
+
+        table = iceberg_table.load_table(TABLE_NAME)
+        assert snapshot_id == table.current_snapshot().snapshot_id
+        assert table.current_snapshot().summary["airflow.task_id"] == "t"
+        assert [row["id"] for row in read_rows(iceberg_table)] == [1]
+
+    def test_delete_rows_matching_nothing_reports_no_snapshot(self, iceberg_table):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-29", [1]))
+
+        assert iceberg_table.delete_rows(TABLE_NAME, "booking_date = '2026-11-30'") is None
+        assert [row["id"] for row in read_rows(iceberg_table)] == [1]
+
+    @pytest.mark.parametrize("delete_filter", ["", AlwaysTrue()])
+    def test_delete_rows_without_filter_is_refused(self, iceberg_table, delete_filter):
+        with pytest.raises(ValueError, match="refusing to delete the whole table"):
+            iceberg_table.delete_rows(TABLE_NAME, delete_filter)
+
+
+def read_rows_by_id(hook: IcebergHook) -> list[dict]:
+    rows = hook.load_table(TYPED_TABLE_NAME).scan().to_arrow().to_pylist()
+    return sorted(rows, key=lambda row: row["id"])
+
+
+def test_hook_imports_without_pyarrow():
+    """Catalog-only users do not install the write extra, so the hook must not need pyarrow."""
+    code = (
+        "import sys; sys.modules['pyarrow'] = None; "
+        "from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook; print('ok')"
+    )
+
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+
+    assert result.stdout.strip() == "ok", result.stderr

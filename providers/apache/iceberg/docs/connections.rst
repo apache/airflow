@@ -20,10 +20,12 @@
 Connecting to Iceberg
 =====================
 
-The Iceberg connection type connects to an Iceberg REST catalog using ``pyiceberg``.
+The Iceberg connection type connects to an Iceberg catalog using ``pyiceberg``.
+The catalog is a REST catalog by default; any other catalog type pyiceberg supports,
+such as AWS Glue, SQL or Hive, can be selected in the connection extra.
 The hook provides catalog introspection (list namespaces, list tables, read schemas,
-inspect partitions and snapshots) and OAuth2 token generation for external engines
-like Spark, Trino, and Flink.
+inspect partitions and snapshots), table writes, and OAuth2 token generation for
+external engines like Spark, Trino, and Flink.
 
 After installing the Iceberg provider in your Airflow environment, the corresponding
 connection type of ``iceberg`` will be available.
@@ -65,6 +67,49 @@ Extra (Optional)
 
     For AWS/GCP/Azure deployments, prefer using IAM roles or environment-based
     credentials and pass only the ``warehouse`` path in extra.
+
+    Set ``type`` to use a catalog other than REST. For example, for the AWS Glue catalog:
+
+    .. code-block:: json
+
+        {
+            "type": "glue",
+            "warehouse": "s3://my-warehouse/"
+        }
+
+    The Catalog URI, Client ID and Client Secret fields apply to REST catalogs; leave them empty
+    for Glue. Other catalog types take their settings from extra as documented by pyiceberg.
+
+    Catalog types other than REST need a package that the provider does not install by default.
+    Without it, ``load_catalog`` raises ``NotInstalledError``:
+
+    * ``glue``: ``boto3``, which the ``amazon`` extra installs (see below).
+    * ``hive``: ``pyiceberg[hive]``.
+    * ``sql``: ``pyiceberg[sql-sqlite]`` or ``pyiceberg[sql-postgres]``.
+    * ``dynamodb``: ``pyiceberg[dynamodb]``.
+
+Using credentials from an AWS connection
+----------------------------------------
+
+``IcebergHook`` and ``IcebergWriteOperator`` accept an optional ``aws_conn_id``. When it is set,
+the hook fetches credentials (including temporary session credentials from an assumed role) and
+the region from that AWS connection and passes them to the catalog and its S3 FileIO as
+``client.access-key-id``, ``client.secret-access-key``, ``client.session-token`` and
+``client.region``. Credential keys in extra are then ignored as a set and a warning is logged:
+the ``client.*``, ``s3.*``, ``glue.*`` and ``dynamodb.*`` access keys, secret keys, session tokens
+and profile names. pyiceberg prefers the ``s3.*`` and ``glue.*`` keys over ``client.*``, so leaving
+them in place would silently mix credentials from two sources. Other keys in extra, such as
+``s3.region`` or ``s3.endpoint``, still apply.
+
+This needs the Amazon provider, installed with the ``amazon`` extra:
+
+.. code-block:: bash
+
+    pip install 'apache-airflow-providers-apache-iceberg[amazon]'
+
+.. code-block:: python
+
+    IcebergHook(iceberg_conn_id="iceberg_glue", aws_conn_id="aws_default")
 
 Migration from 1.x
 -------------------
