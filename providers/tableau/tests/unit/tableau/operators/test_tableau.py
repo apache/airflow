@@ -19,14 +19,24 @@ from __future__ import annotations
 from unittest.mock import Mock, patch
 
 import pytest
-from tableauserverclient import ServerResponseError
+from tableauserverclient import (
+    GroupItem,
+    ProjectItem,
+    Server,
+    ServerResponseError,
+    SiteItem,
+    SubscriptionItem,
+    Target,
+    UserItem,
+    WorkbookItem,
+)
 
 from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowOptionalProviderFeatureException,
     AirflowSkipException,
 )
-from airflow.providers.tableau.hooks.tableau import TableauJobFinishCode
+from airflow.providers.tableau.hooks.tableau import TableauHook, TableauJobFinishCode
 from airflow.providers.tableau.operators.tableau import TableauOperator
 
 
@@ -292,6 +302,97 @@ class TestTableauOperator:
         resource_id = "res_id"
         operator = TableauOperator(resource="tasks", find=resource_id, method="run", task_id="t", dag=None)
         assert operator._get_resource_id(Mock()) == resource_id
+
+    @pytest.mark.parametrize(
+        ("resource", "match_with", "item"),
+        [
+            pytest.param("groups", "name", GroupItem("thing"), id="groups"),
+            pytest.param("projects", "name", ProjectItem("thing"), id="projects"),
+            pytest.param("sites", "name", SiteItem("thing", "thing"), id="sites"),
+            pytest.param(
+                "subscriptions",
+                "subject",
+                SubscriptionItem("thing", "schedule-id", "user-id", Target("view-id", "view")),
+                id="subscriptions",
+            ),
+            pytest.param("users", "name", UserItem("thing", "Viewer"), id="users"),
+        ],
+    )
+    def test_get_resource_id_without_project_or_url(self, resource, match_with, item):
+        item._id = "thing-id"
+        hook = Mock(spec=TableauHook)
+        hook.get_all.return_value = [item]
+        operator = TableauOperator(
+            resource=resource, find="thing", match_with=match_with, method="delete", task_id="t"
+        )
+
+        assert operator._get_resource_id(hook) == "thing-id"
+
+    @pytest.mark.parametrize(
+        ("resource", "method", "items"),
+        [
+            ("projects", "delete", [ProjectItem("thing"), ProjectItem("other"), ProjectItem("thing")]),
+            ("users", "remove", [UserItem("thing"), UserItem("other"), UserItem("thing")]),
+        ],
+    )
+    @patch("airflow.providers.tableau.operators.tableau.TableauHook", autospec=True)
+    def test_delete_and_remove_fail_for_several_matches(self, mock_tableau_hook, resource, method, items):
+        for number, item in enumerate(items, start=1):
+            item._id = f"id-{number}"
+        server = Server("http://tableau")
+        hook = mock_tableau_hook.return_value.__enter__.return_value
+        hook.server = server
+        hook.get_all.return_value = iter(items)
+        operator = TableauOperator(
+            resource=resource, method=method, find="thing", match_with="name", task_id="t"
+        )
+
+        with patch.object(getattr(server, resource), method, autospec=True) as mock_client_method:
+            with pytest.raises(ValueError, match="id-1, id-3"):
+                operator.execute(context={})
+
+        mock_client_method.assert_not_called()
+
+    def test_refresh_uses_the_first_match(self):
+        items = [WorkbookItem("project-id", name="thing"), WorkbookItem("project-id", name="thing")]
+        items[0]._id = "id-1"
+        items[1]._id = "id-2"
+        resources = iter(items)
+        hook = Mock(spec=TableauHook)
+        hook.get_all.return_value = resources
+        operator = TableauOperator(
+            resource="workbooks", method="refresh", find="thing", match_with="name", task_id="t"
+        )
+
+        assert operator._get_resource_id(hook) == "id-1"
+        assert next(resources) is items[1]
+
+    @pytest.mark.parametrize(
+        ("resource", "method"),
+        [
+            ("datasources", "delete"),
+            ("groups", "delete"),
+            ("projects", "delete"),
+            ("schedules", "delete"),
+            ("sites", "delete"),
+            ("subscriptions", "delete"),
+            ("tasks", "delete"),
+            ("users", "remove"),
+            ("workbooks", "delete"),
+        ],
+    )
+    @patch("airflow.providers.tableau.operators.tableau.TableauHook", autospec=True)
+    def test_execute_delete_and_remove(self, mock_tableau_hook, resource, method):
+        server = Server("http://tableau")
+        mock_tableau_hook.return_value.__enter__.return_value.server = server
+        operator = TableauOperator(resource=resource, method=method, find="thing-id", task_id="t")
+
+        with patch.object(
+            getattr(server, resource), method, autospec=True, return_value=None
+        ) as mock_client_method:
+            assert operator.execute(context={}) is None
+
+        mock_client_method.assert_called_once_with("thing-id")
 
     @patch("airflow.providers.tableau.operators.tableau.TableauHook")
     def test_execute_datasources_incremental_refresh(self, mock_tableau_hook):
