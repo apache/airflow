@@ -21,6 +21,7 @@ import errno
 import logging
 import os
 import socket
+import stat
 from base64 import b64encode
 from unittest import mock
 
@@ -496,6 +497,31 @@ class TestSFTPOperator:
         args1, _ = mock_put.call_args_list[1]
         assert args0 == (remote_filepath[0], local_filepath[0])
         assert args1 == (remote_filepath[1], local_filepath[1])
+
+    @pytest.mark.parametrize("operation", [SFTPOperation.GET, SFTPOperation.PUT, SFTPOperation.DELETE])
+    @mock.patch("airflow.providers.ssh.hooks.ssh.SSHHook.get_conn", autospec=True)
+    def test_multiple_paths_share_one_connection(self, mock_get_conn, operation, tmp_path):
+        sftp_client = mock_get_conn.return_value.open_sftp.return_value
+        sftp_client.stat.return_value.st_mode = stat.S_IFREG
+        local_filepath = [str(tmp_path / name) for name in ("a", "b", "c")]
+        remote_filepath = ["/remote/a", "/remote/b", "/remote/c"]
+
+        SFTPOperator(
+            task_id="test_multiple_paths_share_one_connection",
+            sftp_hook=SFTPHook(ssh_conn_id="ssh_default"),
+            local_filepath=None if operation == SFTPOperation.DELETE else local_filepath,
+            remote_filepath=remote_filepath,
+            operation=operation,
+        ).execute(None)
+
+        transfer = {
+            SFTPOperation.GET: sftp_client.get,
+            SFTPOperation.PUT: sftp_client.put,
+            SFTPOperation.DELETE: sftp_client.remove,
+        }[operation]
+        assert transfer.call_count == 3
+        mock_get_conn.assert_called_once()
+        sftp_client.close.assert_called_once_with()
 
     @mock.patch("airflow.providers.sftp.operators.sftp.SFTPHook.store_directory")
     def test_str_dirpaths_put(self, mock_get):
