@@ -79,8 +79,10 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import (
     DAG,
+    AssetOrTimeSchedule,
     BaseOperator,
     CronPartitionTimetable,
+    CronTriggerTimetable,
     PartitionedAtRuntime,
     TaskGroup,
     Variable as SdkVariable,
@@ -3173,6 +3175,37 @@ class TestDagModel:
         query, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == [dag_model]
+
+    def test_dags_needing_dagruns_assets_ignores_backfill_runs_for_max_active_runs(self, dag_maker, session):
+        asset = Asset(uri="test://asset", group="test-group")
+        with dag_maker(
+            session=session,
+            dag_id="my_dag",
+            max_active_runs=1,
+            schedule=AssetOrTimeSchedule(
+                timetable=CronTriggerTimetable("0 0 * * *", timezone="UTC"), assets=[asset]
+            ),
+            start_date=DEFAULT_DATE,
+        ):
+            EmptyOperator(task_id="dummy")
+        dag_model = dag_maker.dag_model
+        asset_id = session.scalar(select(AssetModel.id).where(AssetModel.uri == asset.uri))
+        event = AssetEvent(asset_id=asset_id, timestamp=timezone.utcnow())
+        session.add(event)
+        session.flush()
+        session.add(
+            AssetDagRunQueue(asset_id=asset_id, target_dag_id=dag_model.dag_id, asset_event_id=event.id)
+        )
+        dag_maker.create_dagrun(
+            run_type=DagRunType.BACKFILL_JOB,
+            state=DagRunState.QUEUED,
+            logical_date=DEFAULT_DATE,
+        )
+
+        query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
+
+        assert query.all() == [dag_model]
+        assert set(triggered_date_by_dag) == {dag_model.dag_id}
 
     def test_dags_needing_dagruns_ignores_consumed_adrq(self, dag_maker, session):
         asset_a = Asset(uri="test://asset-a", group="test-group")
