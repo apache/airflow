@@ -40,7 +40,7 @@ from sqlalchemy import and_, exists, func, or_, tuple_, union, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import DataError, NoResultFound, SQLAlchemyError
 from sqlalchemy.orm import Session, contains_eager, joinedload
-from sqlalchemy.sql import select
+from sqlalchemy.sql import ColumnElement, select
 from sqlalchemy.sql.dml import Update
 from structlog.contextvars import bind_contextvars
 
@@ -100,7 +100,10 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
     get_task,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
-from airflow.api_fastapi.execution_api.versions.v2027_02_28 import get_mapped_task_need_newer_client_message
+from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
+    ReturnNotFoundForTasksUnknownToRuns,
+    get_mapped_task_need_newer_client_message,
+)
 from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
 from airflow.models.asset import AssetActive
@@ -123,10 +126,11 @@ from airflow.models.taskreschedule import TaskReschedule
 from airflow.models.trigger import Trigger, handle_event_submit
 from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, build_xcom_read_query, xcom_entity
 from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetUniqueKey
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.state import get_state_backend
 from airflow.triggers.base import TriggerEvent
 from airflow.utils.sqlalchemy import get_dialect_name, is_deadlock_error
-from airflow.utils.state import DagRunState, IntermediateTIState, TaskInstanceState, TerminalTIState
+from airflow.utils.state import DagRunState, IntermediateTIState, State, TaskInstanceState, TerminalTIState
 
 if TYPE_CHECKING:
     from airflow.serialization.serialized_objects import SerializedOperator
@@ -1851,7 +1855,7 @@ def _has_loop_iterations(resolver: TaskCoordinateResolver, ti: TI, iterations: l
     dependencies=[ExecutionOrDagParseToken, DagInGrantedBundle],
     responses=create_openapi_http_exception_doc(
         [
-            (status.HTTP_404_NOT_FOUND, "Task group not found"),
+            (status.HTTP_404_NOT_FOUND, "Task or task group not found"),
             (status.HTTP_409_CONFLICT, "Multiple live task instances share a task slot"),
         ]
     ),
@@ -1882,6 +1886,13 @@ def get_task_instance_states(
         query = query.where(TI.run_id.in_(run_ids))
 
     results = session.execute(query).tuples().all()
+
+    if task_ids and (logical_dates or run_ids) and ReturnNotFoundForTasksUnknownToRuns.is_applied:
+        found = {task.task_id for task, _ in results}
+        if not_found := [task_id for task_id in task_ids if task_id not in found]:
+            _raise_if_tasks_unknown_to_runs(
+                dag_id, not_found, session, dag_bag, logical_dates, run_ids, map_index
+            )
 
     if task_group_id:
         group_tasks = _get_group_tasks(
@@ -1963,23 +1974,13 @@ def _get_group_tasks(
     run_ids=None,
     map_index: int | None = None,
 ):
-    # Get all tasks in the task group
-    dag = get_latest_version_of_dag(dag_bag, dag_id, session, include_reason=True)
-    task_group = dag.task_group_dict.get(task_group_id)
-    if not task_group:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail={
-                "reason": "not_found",
-                "message": f"Task group {task_group_id} not found in DAG {dag_id}",
-            },
-        )
+    group_filter = _get_group_filter(dag_id, task_group_id, session, dag_bag, logical_dates, run_ids)
 
     # First get all task instances to get the task_id, map_index pairs
     group_tasks = session.scalars(
         select(TI).where(
             TI.dag_id == dag_id,
-            TI.task_id.in_(task.task_id for task in task_group.iter_tasks()),
+            group_filter,
             *([TI.logical_date.in_(logical_dates)] if logical_dates else []),
             *([TI.run_id.in_(run_ids)] if run_ids else []),
             *([public_map_index_expression(TI) == map_index] if map_index is not None else []),
@@ -1987,6 +1988,156 @@ def _get_group_tasks(
     ).all()
 
     return group_tasks
+
+
+def _get_dags_for_named_runs(
+    dag_id: str,
+    session: SessionDep,
+    dag_bag: DagBagDep,
+    logical_dates=None,
+    run_ids=None,
+) -> list[tuple[ColumnElement[bool], SerializedDAG]]:
+    """
+    Return the Dag versions of the named runs, each with the filter for the task instances it applies to.
+
+    A run of a versioned bundle has the version it was created from. An unfinished run of an unversioned
+    bundle has the latest version, which the scheduler moves it to. Once finished it is not moved any more,
+    and its task instances can come from several versions, so each of them has the version it ran with.
+    Runs that do not exist yet, or whose version cannot be loaded, are left out.
+    """
+    runs = session.scalars(
+        select(DR).where(
+            DR.dag_id == dag_id,
+            *([DR.logical_date.in_(logical_dates)] if logical_dates else []),
+            *([DR.run_id.in_(run_ids)] if run_ids else []),
+        )
+    ).all()
+    versions: list[tuple[ColumnElement[bool], UUID | None]] = []
+    finished_unversioned: list[str] = []
+    for run in runs:
+        if run.bundle_version and run.created_dag_version_id:
+            versions.append((TI.run_id == run.run_id, run.created_dag_version_id))
+        elif run.state in State.finished_dr_states:
+            finished_unversioned.append(run.run_id)
+        else:
+            versions.append((TI.run_id == run.run_id, None))
+    if finished_unversioned:
+        # Task instances from before Airflow 3 have no version and get the latest one.
+        versions.extend(
+            (and_(TI.run_id == run_id, TI.dag_version_id == version_id), version_id)
+            for run_id, version_id in session.execute(
+                select(TI.run_id, TI.dag_version_id)
+                .where(TI.dag_id == dag_id, TI.run_id.in_(finished_unversioned))
+                .distinct()
+            )
+        )
+
+    dags = {
+        version_id: dag_bag.get_dag(version_id, session=session)
+        if version_id
+        else dag_bag.get_latest_version_of_dag(dag_id, session=session)
+        for version_id in {version_id for _, version_id in versions}
+    }
+    return [(ti_filter, dag) for ti_filter, version_id in versions if (dag := dags[version_id]) is not None]
+
+
+def _task_ids_in_group(dag: SerializedDAG, task_group_id: str) -> set[str] | None:
+    """Return the ids of the tasks in the group, None if the Dag does not have the group."""
+    task_group = dag.task_group_dict.get(task_group_id)
+    return {task.task_id for task in task_group.iter_tasks()} if task_group is not None else None
+
+
+def _get_group_filter(
+    dag_id: str,
+    task_group_id: str,
+    session: SessionDep,
+    dag_bag: DagBagDep,
+    logical_dates=None,
+    run_ids=None,
+) -> ColumnElement[bool]:
+    """
+    Return the filter for the task instances of a task group.
+
+    The group is looked up in the Dag versions of the named runs. A group renamed or removed after a run was
+    created is still found for that run, a group that only a newer version has is not, and a task that is in
+    the group in one version is not attributed to the runs of another. Without a named run, or while none of
+    the named runs exists, the latest version is used.
+    """
+    dags = (
+        _get_dags_for_named_runs(dag_id, session, dag_bag, logical_dates, run_ids)
+        if logical_dates or run_ids
+        else []
+    )
+    group_filters = [
+        and_(ti_filter, TI.task_id.in_(task_ids))
+        for ti_filter, dag in dags
+        if (task_ids := _task_ids_in_group(dag, task_group_id)) is not None
+    ]
+    if group_filters:
+        return or_(*group_filters)
+
+    # Older clients keep getting the task instances of a group that only the latest version has, usually none.
+    if not dags or not ReturnNotFoundForTasksUnknownToRuns.is_applied:
+        latest_dag = get_latest_version_of_dag(dag_bag, dag_id, session, include_reason=True)
+        task_ids = _task_ids_in_group(latest_dag, task_group_id)
+        if task_ids is not None:
+            return TI.task_id.in_(task_ids)
+
+    raise HTTPException(
+        status.HTTP_404_NOT_FOUND,
+        detail={
+            "reason": "not_found",
+            "message": f"Task group {task_group_id} not found in DAG {dag_id}",
+        },
+    )
+
+
+def _raise_if_tasks_unknown_to_runs(
+    dag_id: str,
+    task_ids: list[str],
+    session: SessionDep,
+    dag_bag: DagBagDep,
+    logical_dates=None,
+    run_ids=None,
+    map_index: int | None = None,
+) -> None:
+    """
+    Answer 404 if one of the tasks, for which no task instance was found, is in no Dag version of the named runs.
+
+    A task that such a version has exists before its task instance is created, which the scheduler does on a
+    later pass when a newly parsed task joins an unfinished run of an unversioned bundle. A task removed from
+    the Dag exists for a run that has a task instance of it, also when that is not the requested
+    ``map_index``. Nothing is known about a run that does not exist yet, so a request that names only such
+    runs is not validated.
+    """
+    if map_index is not None:
+        with_task_instance = set(
+            session.scalars(
+                select(TI.task_id)
+                .where(
+                    TI.dag_id == dag_id,
+                    TI.task_id.in_(task_ids),
+                    *([TI.logical_date.in_(logical_dates)] if logical_dates else []),
+                    *([TI.run_id.in_(run_ids)] if run_ids else []),
+                )
+                .distinct()
+            )
+        )
+        task_ids = [task_id for task_id in task_ids if task_id not in with_task_instance]
+        if not task_ids:
+            return
+
+    dags = _get_dags_for_named_runs(dag_id, session, dag_bag, logical_dates, run_ids)
+    unknown = [task_id for task_id in task_ids if not any(dag.has_task(task_id) for _, dag in dags)]
+    if dags and unknown:
+        label = "Task" if len(unknown) == 1 else "Tasks"
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail={
+                "reason": "not_found",
+                "message": f"{label} {', '.join(unknown)} not found in DAG {dag_id}",
+            },
+        )
 
 
 @ti_id_router.get(

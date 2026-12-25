@@ -30,7 +30,8 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
 )
 from airflow.models import TaskInstance
 from airflow.models.log import Log
-from airflow.sdk import Param, result, task, task_group
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import Param, TaskGroup, result, task, task_group
 from airflow.utils.state import State
 
 from tests_common.test_utils.db import clear_db_runs
@@ -425,3 +426,46 @@ class TestReturnsDagResultBackwardCompat:
         response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
         assert response.status_code == 200
         assert response.json()["returns_dag_result"] is True
+
+
+@pytest.mark.parametrize(
+    ("version", "params", "expected_states"),
+    [
+        pytest.param(
+            "2026-12-01", {"task_ids": ["task1", "missing"]}, {"task1": None}, id="old-unknown-task"
+        ),
+        pytest.param("2027-02-28", {"task_ids": ["task1", "missing"]}, None, id="new-unknown-task"),
+        pytest.param("2026-12-01", {"task_group_id": "group2"}, {}, id="old-group-of-newer-version"),
+        pytest.param("2027-02-28", {"task_group_id": "group2"}, None, id="new-group-of-newer-version"),
+        pytest.param("2026-12-01", {"task_group_id": "missing"}, None, id="old-unknown-group"),
+        pytest.param(
+            "2026-12-01", {"task_group_id": "group1"}, {"group1.task2": None}, id="old-group-of-run"
+        ),
+    ],
+)
+def test_task_states_of_tasks_unknown_to_run(client, session, dag_maker, version, params, expected_states):
+    """A client from before the change gets 404 only for a group that no Dag version of the request has."""
+    dag_id = "test_task_states_of_tasks_unknown_to_run"
+    with dag_maker(dag_id=dag_id, serialized=True, bundle_version="v1"):
+        EmptyOperator(task_id="task1")
+        with TaskGroup("group1"):
+            EmptyOperator(task_id="task2")
+    dag_maker.create_dagrun(run_id="pinned", session=session)
+    session.commit()
+    with dag_maker(dag_id=dag_id, serialized=True, bundle_version="v2"):
+        EmptyOperator(task_id="task1")
+        with TaskGroup("group2"):
+            EmptyOperator(task_id="task2")
+    session.commit()
+    client.headers["Airflow-API-Version"] = version
+
+    response = client.get(
+        "/execution/task-instances/states", params={"dag_id": dag_id, "run_ids": ["pinned"], **params}
+    )
+
+    if expected_states is None:
+        assert response.status_code == 404
+        assert response.json()["detail"]["reason"] == "not_found"
+    else:
+        assert response.status_code == 200
+        assert response.json() == {"task_states": {"pinned": expected_states} if expected_states else {}}
