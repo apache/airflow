@@ -89,7 +89,7 @@ class TestCustomDynamoDBServiceWaiters:
 
     def test_export_table_to_point_in_time_failed(self, mock_describe_export):
         """Test state transition from `in progress` to `failed` during init."""
-        with mock.patch("boto3.client") as client:
+        with mock.patch("boto3.client", autospec=True) as client:
             client.return_value = self.client
             mock_describe_export.side_effect = [
                 self.describe_export(self.EXPORT_STATUS_IN_PROGRESS),

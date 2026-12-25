@@ -77,8 +77,6 @@ class TestSnsNotifier:
     async def test_async_notify(self):
         notifier = SnsNotifier(**PUBLISH_KWARGS)
         with mock.patch("airflow.providers.amazon.aws.notifications.sns.SnsHook", autospec=True) as mock_hook:
-            mock_hook.return_value.apublish_to_target = mock.AsyncMock()
-
             await notifier.async_notify({})
 
             mock_hook.return_value.apublish_to_target.assert_called_once_with(**PUBLISH_KWARGS)

@@ -19,7 +19,7 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
-from airbyte_api.api import GetJobRequest
+from airbyte_api.api import GetJobRequest, GetJobResponse
 from airbyte_api.models import JobResponse, JobStatusEnum, JobTypeEnum
 
 from airflow.models import Connection
@@ -34,7 +34,7 @@ class TestAirbyteJobSensor:
     timeout = 120
 
     def get_job(self, status):
-        response = mock.Mock()
+        response = mock.Mock(spec=GetJobResponse)
         response.job_response = JobResponse(
             connection_id="connection-mock",
             job_id=self.job_id,
@@ -50,7 +50,7 @@ class TestAirbyteJobSensor:
             Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="http://test-airbyte")
         )
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_done(self, mock_get_job):
         mock_get_job.return_value = self.get_job(JobStatusEnum.SUCCEEDED)
 
@@ -60,10 +60,10 @@ class TestAirbyteJobSensor:
             airbyte_conn_id=self.airbyte_conn_id,
         )
         ret = sensor.poke(context={})
-        mock_get_job.assert_called_once_with(request=GetJobRequest(job_id=self.job_id))
+        mock_get_job.assert_called_once_with(mock.ANY, request=GetJobRequest(job_id=self.job_id))
         assert ret
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_failed(self, mock_get_job):
         mock_get_job.return_value = self.get_job(JobStatusEnum.FAILED)
 
@@ -75,9 +75,9 @@ class TestAirbyteJobSensor:
         with pytest.raises(AirflowException, match="Job failed"):
             sensor.poke(context={})
 
-        mock_get_job.assert_called_once_with(request=GetJobRequest(job_id=self.job_id))
+        mock_get_job.assert_called_once_with(mock.ANY, request=GetJobRequest(job_id=self.job_id))
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_running(self, mock_get_job):
         mock_get_job.return_value = self.get_job(JobStatusEnum.RUNNING)
 
@@ -88,11 +88,11 @@ class TestAirbyteJobSensor:
         )
         ret = sensor.poke(context={})
 
-        mock_get_job.assert_called_once_with(request=GetJobRequest(job_id=self.job_id))
+        mock_get_job.assert_called_once_with(mock.ANY, request=GetJobRequest(job_id=self.job_id))
 
         assert not ret
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_cancelled(self, mock_get_job):
         mock_get_job.return_value = self.get_job(JobStatusEnum.CANCELLED)
 
@@ -104,7 +104,7 @@ class TestAirbyteJobSensor:
         with pytest.raises(AirflowException, match="Job was cancelled"):
             sensor.poke(context={})
 
-        mock_get_job.assert_called_once_with(request=GetJobRequest(job_id=self.job_id))
+        mock_get_job.assert_called_once_with(mock.ANY, request=GetJobRequest(job_id=self.job_id))
 
     def test_airbyte_job_sensor_init(self):
         """Test initializing AirbyteJobSensor with `poke_interval`."""

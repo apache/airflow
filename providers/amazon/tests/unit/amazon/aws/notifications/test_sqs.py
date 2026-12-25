@@ -97,8 +97,6 @@ class TestSqsNotifier:
     async def test_async_notify(self):
         notifier = SqsNotifier(**SEND_MSG_KWARGS)
         with mock.patch("airflow.providers.amazon.aws.notifications.sqs.SqsHook", autospec=True) as mock_hook:
-            mock_hook.return_value.asend_message = mock.AsyncMock()
-
             await notifier.async_notify({})
 
             mock_hook.return_value.asend_message.assert_called_once_with(**SEND_MSG_KWARGS)

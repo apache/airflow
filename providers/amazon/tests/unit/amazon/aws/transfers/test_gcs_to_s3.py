@@ -316,8 +316,7 @@ class TestGCSToS3Operator:
     def test_execute_should_handle_with_default_dest_s3_extra_args(self, s3_mock_hook, mock_hook):
         mock_hook.return_value.list.return_value = MOCK_FILES
         mock_hook.return_value.download.return_value = b"testing"
-        s3_mock_hook.return_value = mock.Mock()
-        s3_mock_hook.parse_s3_url.return_value = mock.Mock()
+        s3_mock_hook.parse_s3_url.return_value = ("bucket", "")
 
         operator = GCSToS3Operator(
             task_id=TASK_ID,
@@ -337,8 +336,7 @@ class TestGCSToS3Operator:
         with NamedTemporaryFile() as f:
             gcs_provide_file = mock_hook.return_value.provide_file
             gcs_provide_file.return_value.__enter__.return_value.name = f.name
-            s3_mock_hook.return_value = mock.Mock()
-            s3_mock_hook.parse_s3_url.return_value = mock.Mock()
+            s3_mock_hook.parse_s3_url.return_value = ("bucket", "")
 
             operator = GCSToS3Operator(
                 task_id=TASK_ID,

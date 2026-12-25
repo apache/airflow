@@ -20,6 +20,7 @@ from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 from sagemaker_studio.models.execution import ExecutionClient
+from sagemaker_studio.sagemaker_studio_api import SageMakerStudioAPI
 
 from airflow.models import TaskInstance
 from airflow.providers.amazon.aws.hooks.sagemaker_unified_studio import (
@@ -104,7 +105,7 @@ class TestSageMakerNotebookHook:
         assert config == expected_config
 
     def test_start_notebook_execution(self):
-        self.hook._sagemaker_studio = MagicMock()
+        self.hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
         self.hook._sagemaker_studio.execution_client = MagicMock(spec=ExecutionClient)
 
         self.hook._sagemaker_studio.execution_client.start_execution.return_value = {"executionId": "123456"}
@@ -115,7 +116,7 @@ class TestSageMakerNotebookHook:
     @patch("time.sleep", return_value=None, autospec=True)  # To avoid actual sleep during tests
     def test_wait_for_execution_completion(self, mock_sleep):
         execution_id = "123456"
-        self.hook._sagemaker_studio = MagicMock()
+        self.hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
         self.hook._sagemaker_studio.execution_client = MagicMock(spec=ExecutionClient)
         self.hook._sagemaker_studio.execution_client.get_execution.return_value = {"status": "COMPLETED"}
 
@@ -127,7 +128,7 @@ class TestSageMakerNotebookHook:
     @patch("time.sleep", return_value=None, autospec=True)
     def test_wait_for_execution_completion_failed(self, mock_sleep):
         execution_id = "123456"
-        self.hook._sagemaker_studio = MagicMock()
+        self.hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
         self.hook._sagemaker_studio.execution_client = MagicMock(spec=ExecutionClient)
         self.hook._sagemaker_studio.execution_client.get_execution.return_value = {
             "status": "FAILED",
@@ -215,7 +216,7 @@ class TestSageMakerNotebookHook:
             waiter_delay=10,
             compute=custom_compute,
         )
-        hook_with_compute._sagemaker_studio = MagicMock()
+        hook_with_compute._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
         hook_with_compute._sagemaker_studio.execution_client = MagicMock(spec=ExecutionClient)
         hook_with_compute._sagemaker_studio.execution_client.start_execution.return_value = {
             "executionId": "123456"
@@ -235,7 +236,7 @@ class TestSageMakerNotebookHook:
             project_id="proj-example123456",
             domain_region="us-east-1",
         )
-        hook._sagemaker_studio = MagicMock()
+        hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
 
         assert hook.domain_id == "dzd-example123456"
         assert hook.project_id == "proj-example123456"
@@ -247,7 +248,7 @@ class TestSageMakerNotebookHook:
             execution_name="test-execution",
             input_config={"input_path": "path/to/notebook.ipynb"},
         )
-        hook._sagemaker_studio = MagicMock()
+        hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
 
         assert hook.domain_id is None
         assert hook.project_id is None
@@ -261,7 +262,7 @@ class TestSageMakerNotebookHook:
             domain_id="dzd-example123456",
             project_id="proj-example123456",
         )
-        hook._sagemaker_studio = MagicMock()
+        hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
         hook._sagemaker_studio.execution_client = MagicMock(spec=ExecutionClient)
         hook._sagemaker_studio.execution_client.start_execution.return_value = {"execution_id": "abc"}
 
@@ -278,7 +279,7 @@ class TestSageMakerNotebookHook:
             input_config={"input_path": "path/to/notebook.ipynb"},
             domain_region="eu-west-1",
         )
-        hook._sagemaker_studio = MagicMock()
+        hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
         hook._sagemaker_studio.execution_client = MagicMock(spec=ExecutionClient)
         hook._sagemaker_studio.execution_client.start_execution.return_value = {"execution_id": "abc"}
 
@@ -293,7 +294,7 @@ class TestSageMakerNotebookHook:
             execution_name="test-execution",
             input_config={"input_path": "path/to/notebook.ipynb"},
         )
-        hook._sagemaker_studio = MagicMock()
+        hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
         hook._sagemaker_studio.execution_client = MagicMock(spec=ExecutionClient)
         hook._sagemaker_studio.execution_client.start_execution.return_value = {"execution_id": "abc"}
 
