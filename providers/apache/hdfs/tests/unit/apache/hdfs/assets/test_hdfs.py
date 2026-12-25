@@ -99,19 +99,17 @@ def test_create_asset(path: str, expected_uri: str) -> None:
 def test_convert_asset_to_openlineage(expected_name, uri) -> None:
     asset = Asset(uri=uri)
     ol_dataset = convert_asset_to_openlineage(asset=asset, lineage_context=None)
+    assert ol_dataset is not None
     assert ol_dataset.namespace == "hdfs://namenode:8020"
     assert ol_dataset.name == expected_name
 
 
 @pytest.mark.parametrize(
-    ("expected_name", "uri"),
+    "uri",
     [
-        pytest.param("apps/myapp/data.parquet", "hdfs:///apps/myapp/data.parquet", id="default-fs"),
-        pytest.param("data/file.csv", "hdfs:///data/file.csv", id="default-fs-short"),
+        pytest.param("hdfs:///apps/myapp/data.parquet", id="default-fs"),
+        pytest.param("hdfs:/data/file.csv", id="default-fs-single-slash"),
     ],
 )
-def test_convert_asset_to_openlineage_default_fs(expected_name, uri) -> None:
-    asset = Asset(uri=uri)
-    ol_dataset = convert_asset_to_openlineage(asset=asset, lineage_context=None)
-    assert ol_dataset.namespace == "hdfs://"
-    assert ol_dataset.name == expected_name
+def test_convert_asset_to_openlineage_default_fs_is_not_translated(uri) -> None:
+    assert convert_asset_to_openlineage(asset=Asset(uri=uri), lineage_context=None) is None

@@ -42,11 +42,17 @@ def create_asset(*, host: str, path: str, port: int = 8020, extra: dict | None =
     return Asset(uri=f"hdfs://{host}:{port}/{path}", extra=extra)
 
 
-def convert_asset_to_openlineage(asset: Asset, lineage_context) -> OpenLineageDataset:
-    """Translate Asset with valid AIP-60 uri to OpenLineage with assistance from the hook."""
+def convert_asset_to_openlineage(asset: Asset, lineage_context) -> OpenLineageDataset | None:
+    """
+    Translate Asset with valid AIP-60 uri to OpenLineage with assistance from the hook.
+
+    A URI without a host has no namenode to use as the OpenLineage namespace, so it is not translated.
+    """
     from urllib.parse import urlsplit
 
     from airflow.providers.common.compat.openlineage.facet import Dataset as OpenLineageDataset
 
     parsed = urlsplit(asset.uri)
+    if not parsed.netloc:
+        return None
     return OpenLineageDataset(namespace=f"hdfs://{parsed.netloc}", name=parsed.path.lstrip("/") or "/")
