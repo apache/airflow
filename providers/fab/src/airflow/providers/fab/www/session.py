@@ -16,11 +16,18 @@
 # under the License.
 from __future__ import annotations
 
+import logging
+from datetime import UTC, datetime
+
 import msgspec
 from flask import request
 from flask.sessions import SecureCookieSessionInterface
 from flask_babel import LazyString
-from flask_session.sqlalchemy import SqlAlchemySessionInterface
+from flask_session.sqlalchemy import SqlAlchemySession, SqlAlchemySessionInterface
+
+from airflow.utils.retries import run_with_db_retries
+
+log = logging.getLogger(__name__)
 
 
 class _LazySafeSerializer:
@@ -55,12 +62,59 @@ class SessionExemptMixin:
         return super().save_session(*args, **kwargs)
 
 
+class AirflowDatabaseSession(SqlAlchemySession):
+    """
+    Session that knows which database row it was loaded from.
+
+    ``stored_sid`` is the id of that row, or ``None`` for a session that has no row yet.
+    """
+
+    stored_sid: str | None = None
+
+
 class AirflowDatabaseSessionInterface(SessionExemptMixin, SqlAlchemySessionInterface):
     """Session interface that exempts some routes and stores session data in the database."""
+
+    session_class = AirflowDatabaseSession
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.serializer = _LazySafeSerializer()
+
+    def open_session(self, app, request):
+        """Open the session and note the row it was loaded from, if any."""
+        session = super().open_session(app, request)
+        # Empty sessions are never stored, so a session with content was loaded from a row.
+        if session:
+            session.stored_sid = session.sid
+        return session
+
+    def _upsert_session(self, session_lifetime, session, store_id):
+        """
+        Update the row the session was loaded from, or insert a row for a new session.
+
+        Only a new session creates a row. A loaded session whose row is gone is not saved. A session
+        that was given a new id during the request counts as new.
+        """
+        if session.stored_sid != session.sid:
+            super()._upsert_session(session_lifetime, session, store_id)
+            return
+
+        values = {
+            "data": self.serializer.encode(session),
+            # flask-session compares the expiry with naive UTC datetimes.
+            "expiry": datetime.now(tz=UTC).replace(tzinfo=None) + session_lifetime,
+        }
+        # Retry on any error, as flask-session does for inserts. The default leaves out some temporary
+        # errors, such as a connection pool timeout.
+        for attempt in run_with_db_retries(logger=log).copy(retry=lambda state: state.outcome.failed):
+            with attempt:
+                try:
+                    self.sql_session_model.query.filter_by(session_id=store_id).update(values)
+                    self.client.session.commit()
+                except Exception:
+                    self.client.session.rollback()
+                    raise
 
 
 class AirflowSecureCookieSessionInterface(SessionExemptMixin, SecureCookieSessionInterface):
