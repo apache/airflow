@@ -101,9 +101,9 @@ When specifying conditions, equal_to is not compatible with other conditions. Bo
 bound condition may be specified in the same check. The tolerance is a percentage that the result may
 be out of bounds but still considered successful.
 
-The partition clauses may be given at the operator level as a parameter where it partitions all checks,
-at the column level in the column mapping where it partitions all checks for that column, or at the
-check level for a column where it partitions just that check.
+Set ``partition_clause`` on the operator to filter all checks or in a check's dictionary to filter
+only that check. To apply the same filter to several checks on one column, include
+``partition_clause`` in each of those checks' dictionaries.
 
 A database may also be specified if not using the database from the supplied connection.
 
