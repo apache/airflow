@@ -23,7 +23,7 @@ import type { FlexibleFormElementProps } from ".";
 import { FieldRow } from "./FieldRow";
 import { HiddenInput } from "./HiddenInput";
 
-const isHidden = (fieldSchema: ParamSchema) => Boolean(fieldSchema.const);
+const isHidden = (fieldSchema: ParamSchema) => fieldSchema.const !== undefined;
 
 /** Generates a form row */
 export const Row = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
