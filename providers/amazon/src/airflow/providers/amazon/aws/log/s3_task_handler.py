@@ -167,13 +167,31 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
         :param log: the contents to write to the remote_log_location
         :param remote_log_location: the log's location in remote storage
         :param append: if False, any existing log file is overwritten. If True,
-            the new log is appended to any existing logs.
+            the new log is appended to any existing logs; if the existing log cannot be
+            read, nothing is written and ``False`` is returned. The local log is then
+            left untouched, but it is not retried later: upload only runs when the task
+            ends, so on an ephemeral worker the un-uploaded log is lost with the worker
+            rather than risk destroying the stored log history.
         :param max_retry: Maximum number of times to retry on upload failure
         :return: whether the log is successfully written to remote location or not.
         """
         try:
             if append and self.s3_log_exists(remote_log_location):
-                old_log = self.s3_read(remote_log_location)
+                # Not s3_read(): it returns "" on error, which is indistinguishable from an
+                # empty stored log, and uploading then would replace the stored history.
+                try:
+                    old_log = self.hook.read_key(remote_log_location)
+                except Exception as e:
+                    self.log.warning(
+                        "Refusing to overwrite remote log %s: could not read existing content (%s). "
+                        "The local log is left untouched, but upload only runs when the task ends, "
+                        "so on an ephemeral worker (e.g. a Kubernetes pod) it is lost with the "
+                        "worker; the stored log history is preserved.",
+                        remote_log_location,
+                        e,
+                        exc_info=True,
+                    )
+                    return False
                 if old_log:
                     sep = "" if old_log.endswith("\n") else "\n"
                     log = f"{old_log}{sep}{log}"
