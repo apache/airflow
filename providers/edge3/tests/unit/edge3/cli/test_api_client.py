@@ -62,7 +62,8 @@ class _MockRequestContext:
     async def __aenter__(self) -> MockAiohttpClientResponse:
         if self._exc:
             raise self._exc
-        return self._response  # type: ignore[return-value]
+        assert self._response is not None
+        return self._response
 
     async def __aexit__(self, exc_type, exc, tb) -> bool:
         return False

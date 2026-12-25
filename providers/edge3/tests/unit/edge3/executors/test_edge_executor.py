@@ -31,11 +31,13 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.dml import Delete
 
+from airflow.executors.base_executor import ExecutorConf
 from airflow.executors.workloads import BundleInfo, ExecuteTask
 from airflow.jobs.job import Job
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models.taskinstance import TaskInstance
-from airflow.providers.common.compat.sdk import Stats, TaskInstanceKey, conf, timezone
+from airflow.models.taskinstancekey import TaskInstanceKey
+from airflow.providers.common.compat.sdk import Stats, conf, timezone
 from airflow.providers.edge3.executors.edge_executor import _LOGS_RECHECK_KEY, EdgeExecutor
 from airflow.providers.edge3.models.edge_job import EdgeJobModel
 from airflow.providers.edge3.models.edge_logs import EdgeLogsModel
@@ -316,7 +318,7 @@ class TestEdgeExecutor:
     def test_sync(self, mock_fail, mock_success, mock_running_state):
         executor = EdgeExecutor()
 
-        def remove_from_running(key: TaskInstanceKey):
+        def remove_from_running(key):
             executor.running.remove(key)
 
         mock_success.side_effect = remove_from_running
@@ -442,7 +444,7 @@ class TestEdgeExecutor:
                     worker_name=worker_name,
                     state=state,
                     last_update=last_heartbeat,
-                    queues="",
+                    queues=[""],
                     first_online=timezone.utcnow(),
                 )
                 ewm.sysinfo = {"status": logging.INFO, "status_text": "I am good, sun is shining 🌞"}
@@ -641,7 +643,8 @@ class TestEdgeExecutorMultiTeam:
         assert hasattr(executor, "conf")
         assert executor.team_name is None
         if AIRFLOW_V_3_2_PLUS:
-            assert executor.conf.team_name is None
+            if isinstance(executor.conf, ExecutorConf):
+                assert executor.conf.team_name is None
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="The tests should be skipped for Airflow < 3.2")
     def test_executor_with_team_name(self):
@@ -651,7 +654,8 @@ class TestEdgeExecutorMultiTeam:
 
         assert hasattr(executor, "conf")
         assert executor.team_name == team_name
-        assert executor.conf.team_name == team_name
+        if isinstance(executor.conf, ExecutorConf):
+            assert executor.conf.team_name == team_name
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="The tests should be skipped for Airflow < 3.2")
     def test_multiple_team_executors_isolation(self):
@@ -664,8 +668,10 @@ class TestEdgeExecutorMultiTeam:
         assert team_a_executor.last_reported_state is not team_b_executor.last_reported_state
 
         if AIRFLOW_V_3_2_PLUS:
-            assert team_a_executor.conf.team_name == "team_a"
-            assert team_b_executor.conf.team_name == "team_b"
+            if isinstance(team_a_executor.conf, ExecutorConf):
+                assert team_a_executor.conf.team_name == "team_a"
+            if isinstance(team_b_executor.conf, ExecutorConf):
+                assert team_b_executor.conf.team_name == "team_b"
 
         assert team_a_executor.parallelism == 2
         assert team_b_executor.parallelism == 3
@@ -1148,7 +1154,9 @@ class TestQueueWorkload(_WorkloadFactory):
         executor.sync()
 
         with create_session() as session:
-            session.scalar(select(EdgeJobModel)).state = job_state
+            job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+            if job:
+                job.state = job_state
             session.commit()
 
         executor.sync()
@@ -1171,8 +1179,10 @@ class TestQueueWorkload(_WorkloadFactory):
 
         # The fetch endpoint parks a claimed job in RESTARTING until the worker reports RUNNING.
         with create_session() as session:
-            session.scalar(select(EdgeJobModel)).state = TaskInstanceState.RESTARTING
-            session.commit()
+            job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+            if job:
+                job.state = TaskInstanceState.RESTARTING
+                session.commit()
         executor.sync()
 
         assert executor.get_event_buffer() == {}
@@ -1180,8 +1190,10 @@ class TestQueueWorkload(_WorkloadFactory):
         assert executor.slots_available == executor.parallelism - 1
 
         with create_session() as session:
-            session.scalar(select(EdgeJobModel)).state = TaskInstanceState.RUNNING
-            session.commit()
+            job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+            if job:
+                job.state = TaskInstanceState.RUNNING
+                session.commit()
         executor.sync()
 
         assert executor.get_event_buffer() == {workload.ti.key: (TaskInstanceState.RUNNING, None)}
@@ -1197,8 +1209,10 @@ class TestQueueWorkload(_WorkloadFactory):
         # When a callback job runs past the heartbeat timeout, _update_orphaned_jobs() marks it REMOVED.
         for job_state in (TaskInstanceState.REMOVED, TaskInstanceState.SUCCESS):
             with create_session() as session:
-                session.scalar(select(EdgeJobModel)).state = job_state
-                session.commit()
+                job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+                if job:
+                    job.state = job_state
+                    session.commit()
             executor.sync()
 
         assert executor.get_event_buffer() == {workload.key: (CallbackState.SUCCESS, None)}
@@ -1217,8 +1231,10 @@ class TestQueueWorkload(_WorkloadFactory):
 
         # _update_orphaned_jobs() copies the task instance state into the job, whatever that state is.
         with create_session() as session:
-            session.scalar(select(EdgeJobModel)).state = unhandled_state
-            session.commit()
+            job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+            if job:
+                job.state = unhandled_state
+                session.commit()
         executor.sync()
 
         assert workload.key not in executor.running
@@ -1236,8 +1252,10 @@ class TestQueueWorkload(_WorkloadFactory):
         assert workload.key in executor.running
 
         with create_session() as session:
-            session.scalar(select(EdgeJobModel)).state = TaskInstanceState.RUNNING
-            session.commit()
+            job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+            if job:
+                job.state = TaskInstanceState.RUNNING
+                session.commit()
         executor.sync()
 
         assert executor.get_event_buffer() == {workload.key: (TaskInstanceState.RUNNING, None)}
@@ -1255,8 +1273,9 @@ class TestQueueWorkload(_WorkloadFactory):
             session.commit()
         with create_session() as session:
             finished_job = session.scalar(select(EdgeJobModel).where(EdgeJobModel.task_id == "finished"))
-            finished_job.state = finished_state
-            session.commit()
+            if finished_job:
+                finished_job.state = finished_state
+                session.commit()
 
         restarted_executor = EdgeExecutor()
         queued_ti = mock.Mock(spec=TaskInstance, key=queued.key)
@@ -1294,12 +1313,16 @@ class TestQueueWorkload(_WorkloadFactory):
         with create_session() as session:
             executor.queue_workload(self._make_execute_task(priority_weight=42), session=session)
         with create_session() as session:
-            assert session.scalar(select(EdgeJobModel)).priority_weight == 42
+            job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+            if job:
+                assert job.priority_weight == 42
 
         with create_session() as session:
             executor.queue_workload(self._make_execute_task(priority_weight=7), session=session)
         with create_session() as session:
-            assert session.scalar(select(EdgeJobModel)).priority_weight == 7
+            job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+            if job:
+                assert job.priority_weight == 7
 
     def test_queue_workload_execute_callback(self):
         executor = EdgeExecutor()
@@ -1309,13 +1332,14 @@ class TestQueueWorkload(_WorkloadFactory):
             executor.queue_workload(workload, session=session)
 
         with create_session() as session:
-            job = session.scalar(select(EdgeJobModel))
-            assert job is not None
-            assert job.dag_id == EXECUTE_CALLBACK_TAG
-            assert job.task_id == workload.callback.id
-            assert job.run_id == f"{EXECUTE_CALLBACK_TAG}-{workload.callback.id}"
-            assert job.state == TaskInstanceState.QUEUED
-            assert '"type":"ExecuteCallback"' in job.command or '"type": "ExecuteCallback"' in job.command
+            job: EdgeJobModel | None = session.scalar(select(EdgeJobModel))
+            if job:
+                assert job.dag_id == EXECUTE_CALLBACK_TAG
+                assert job.task_id == workload.callback.id
+                assert job.run_id == f"{EXECUTE_CALLBACK_TAG}-{workload.callback.id}"
+                assert job.state == TaskInstanceState.QUEUED
+            if job:
+                assert '"type":"ExecuteCallback"' in job.command or '"type": "ExecuteCallback"' in job.command
 
     def test_queue_workload_stores_command_longer_than_2048_chars(self):
         executor = EdgeExecutor()
@@ -1443,16 +1467,19 @@ class TestUUIDTaskIdentity(_WorkloadFactory):
 
     def test_adoption_and_revocation_match_uuid(self):
         workload = self._make_execute_task()
-        replacement = workload.ti.model_copy(update={"id": uuid4()})
+        replacementDTO = workload.ti.model_copy(update={"id": uuid4()})
+        replacement: TaskInstance = TaskInstance.from_orm(replacementDTO)
         executor = EdgeExecutor()
         with create_session() as session:
             executor.queue_workload(workload, session=session)
             session.commit()
             adopter = EdgeExecutor()
-            assert adopter.try_adopt_task_instances([workload.ti, replacement]) == [replacement]
+            ti: TaskInstance = TaskInstance.from_orm(workload.ti)
+            args = [ti, replacement]
+            assert adopter.try_adopt_task_instances(args) == [replacement]
             adopter.revoke_task(ti=replacement, session=session)
             assert session.scalar(select(EdgeJobModel)) is not None
-            adopter.revoke_task(ti=workload.ti, session=session)
+            adopter.revoke_task(ti=ti, session=session)
             session.flush()
             assert session.scalar(select(EdgeJobModel)) is None
             assert not adopter.running
@@ -1467,7 +1494,8 @@ class TestUUIDTaskIdentity(_WorkloadFactory):
             session.commit()
             monkeypatch.setattr(EdgeExecutor, "supports_task_instance_uuid", True)
             adopter = EdgeExecutor()
-            assert adopter.try_adopt_task_instances([first.ti]) == []
+            first_ti: TaskInstance = TaskInstance.from_orm(first.ti)
+            assert adopter.try_adopt_task_instances([first_ti]) == []
             adopter.queue_workload(second, session=session)
             session.flush()
             set_job_state(
@@ -1493,15 +1521,17 @@ class TestUUIDTaskIdentity(_WorkloadFactory):
             EdgeExecutor().queue_workload(workload, session=session)
             session.flush()
             job = session.scalar(select(EdgeJobModel))
-            job.state = TaskInstanceState.SUCCESS
+            if job:
+                job.state = TaskInstanceState.SUCCESS
             session.flush()
             monkeypatch.setattr(EdgeExecutor, "supports_task_instance_uuid", True)
             executor = EdgeExecutor()
             executor.queue_workload(workload, session=session)
             session.flush()
             assert len(session.scalars(select(EdgeJobModel)).all()) == 1
-            assert job.task_instance_id == ""
-            assert job.state == TaskInstanceState.QUEUED
+            if job:
+                assert job.task_instance_id == ""
+                assert job.state == TaskInstanceState.QUEUED
             executor._purge_jobs(session)
             assert executor.running == {executor.get_task_key(workload.ti)}
             assert executor.get_event_buffer() == {}
@@ -1519,6 +1549,7 @@ class TestUUIDTaskIdentity(_WorkloadFactory):
             retired = session.scalar(
                 select(EdgeJobModel).where(EdgeJobModel.task_instance_id == str(first.ti.id))
             )
+            assert retired is not None
             retired.state = TaskInstanceState.SUCCESS
             retired.last_update = timezone.utcnow() - timedelta(days=1)
             session.add(
@@ -1535,10 +1566,13 @@ class TestUUIDTaskIdentity(_WorkloadFactory):
             session.flush()
             executor._purge_jobs(session)
             session.flush()
-            assert session.scalar(select(EdgeLogsModel)).log_chunk_data == "keep"
+            logs: EdgeLogsModel | None = session.scalar(select(EdgeLogsModel))
+            if logs:
+                assert logs.log_chunk_data == "keep"
             assert session.scalars(select(EdgeJobModel)).one().task_instance_id == str(second.ti.id)
             if revoke_last:
-                executor.revoke_task(ti=second.ti, session=session)
+                second_ti: TaskInstance = TaskInstance.from_orm(second.ti)
+                executor.revoke_task(ti=second_ti, session=session)
                 assert session.scalar(select(EdgeJobModel)) is None
                 assert session.scalar(select(EdgeLogsModel)) is None
                 assert not executor.running

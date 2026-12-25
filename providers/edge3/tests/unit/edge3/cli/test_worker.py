@@ -37,6 +37,7 @@ import anyio
 import pytest
 import time_machine
 from aiohttp import ClientResponseError, RequestInfo
+from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
 from airflow.cli import cli_parser
@@ -108,11 +109,11 @@ MOCK_CALLBACK_COMMAND = {
     "type": "ExecuteCallback",
 }
 
-MOCK_TEST_CONNECTION_COMMAND = {
+MOCK_TEST_CONNECTION_COMMAND: dict[str, str] = {
     "token": "mock",
     "connection_test_id": "12345678-1234-5678-1234-567812345678",
     "connection_id": "test_conn",
-    "timeout": 60,
+    "timeout": "60",
     "type": "TestConnection",
 }
 
@@ -482,17 +483,17 @@ class TestEdgeWorker:
         error_file_path = tmp_path / "fork-error.log"
 
         # Use the fork context explicitly so the child inherits the patched run_workload in memory.
-        process = multiprocessing.get_context("fork").Process(
+        process: Process = multiprocessing.get_context("fork").Process(
             target=worker_with_job._run_job_via_supervisor,
             kwargs={"workload": edge_job.command, "error_file_path": error_file_path},
-        )
+        )  # type: ignore
         process.start()
         process.join(timeout=30)
 
         # With ``return 1`` this would have been 0; ``sys.exit(1)`` propagates the non-zero code.
         assert process.exitcode == 1
         # And the parent's success check therefore reports failure instead of a false success.
-        job = Job(edge_job=edge_job, process=process, logfile=tmp_path / "file.log")  # type: ignore[arg-type]
+        job = Job(edge_job=edge_job, process=process, logfile=tmp_path / "file.log")
         assert job.is_success is False
         # Confirm the non-zero exit came from the supervisor failure path (not an unrelated early error).
         assert error_file_path.exists()
@@ -872,7 +873,9 @@ class TestEdgeWorker:
         worker_with_job: EdgeWorker,
     ):
         mock_logs_push.side_effect = ClientResponseError(
-            request_info=RequestInfo(url=URL("mock.com"), method="POST", headers=None),  # type:ignore[arg-type]
+            request_info=RequestInfo(
+                url=URL("mock.com"), method="POST", headers=CIMultiDictProxy(CIMultiDict())
+            ),
             message="Internal Server Error",
             status=500,
             history=(),
@@ -1141,7 +1144,9 @@ class TestEdgeWorker:
         self, mock_register_worker, http_error, worker_with_job: EdgeWorker
     ):
         mock_register_worker.side_effect = ClientResponseError(
-            request_info=RequestInfo(url=URL("mock.com"), method="GET", headers=None),  # type:ignore[arg-type]
+            request_info=RequestInfo(
+                url=URL("mock.com"), method="GET", headers=CIMultiDictProxy(CIMultiDict())
+            ),
             message=f"Something with {http_error}: Means API is not active",
             status=http_error,
             history=(),
@@ -1152,7 +1157,9 @@ class TestEdgeWorker:
     @patch("airflow.providers.edge3.cli.worker.worker_register")
     async def test_start_server_error(self, mock_register_worker, worker_with_job: EdgeWorker):
         mock_register_worker.side_effect = ClientResponseError(
-            request_info=RequestInfo(url=URL("mock.com"), method="GET", headers=None),  # type:ignore[arg-type]
+            request_info=RequestInfo(
+                url=URL("mock.com"), method="GET", headers=CIMultiDictProxy(CIMultiDict())
+            ),
             message="Something other error not FourhundretFour",
             status=500,
             history=(),
@@ -1507,7 +1514,7 @@ class TestEdgeJobFetchedSerialization:
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
     def test_serialize_with_test_connection(self):
-        connection_test_id = MOCK_TEST_CONNECTION_COMMAND["connection_test_id"]
+        connection_test_id: str = MOCK_TEST_CONNECTION_COMMAND["connection_test_id"]
         fetched = EdgeJobFetched(
             dag_id=TEST_CONNECTION_TAG,
             task_id=connection_test_id,

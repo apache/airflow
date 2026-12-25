@@ -235,10 +235,10 @@ def register(
     )
     worker.queues = body.queues
     worker.sysinfo = body.sysinfo
-    worker.last_update = timezone.utcnow()
+    now = worker.last_update = timezone.utcnow()
     worker.team_name = body.team_name
     session.add(worker)
-    return WorkerRegistrationReturn(last_update=worker.last_update, versions_match=versions_match)
+    return WorkerRegistrationReturn(last_update=now, versions_match=versions_match)
 
 
 @worker_router.patch("/{worker_name}", dependencies=[Depends(jwt_token_authorization_rest)])

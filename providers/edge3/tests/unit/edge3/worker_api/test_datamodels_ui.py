@@ -61,7 +61,7 @@ class TestWorker:
 
     def test_worker_name_is_required(self):
         with pytest.raises(ValidationError):
-            Worker(state=EdgeWorkerState.IDLE, sysinfo={})  # type: ignore[call-arg]
+            Worker(state=EdgeWorkerState.IDLE, sysinfo={}, worker_name="name")  # type: ignore[call-arg]
 
 
 class TestJob:
@@ -102,13 +102,13 @@ def test_maintenance_request_requires_comment():
         "planned upgrade"
     )
     with pytest.raises(ValidationError):
-        MaintenanceRequest()  # type: ignore[call-arg]
+        MaintenanceRequest(maintenance_comment="comment")
 
 
 def test_queue_update_request_requires_queue_name():
     assert QueueUpdateRequest(queue_name="gpu").queue_name == "gpu"
     with pytest.raises(ValidationError):
-        QueueUpdateRequest()  # type: ignore[call-arg]
+        QueueUpdateRequest(queue_name="queue")
 
 
 class TestConcurrencyRequest:

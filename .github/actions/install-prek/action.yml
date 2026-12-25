@@ -44,13 +44,16 @@ runs:
       run: |
         UV_VERSION=$(sed -n '/^name = "uv"$/{n;s/^version = "\(.*\)"$/\1/p;}' uv.lock)
         PREK_VERSION=$(sed -n '/^name = "prek"$/{n;s/^version = "\(.*\)"$/\1/p;}' uv.lock)
-        if [[ -z "${UV_VERSION}" || -z "${PREK_VERSION}" ]]; then
-          echo "Failed to extract uv (${UV_VERSION}) or prek (${PREK_VERSION}) version from uv.lock" >&2
+        TY_VERSION=$(sed -n '/^name = "ty"$/{n;s/^version = "\(.*\)"$/\1/p;}' uv.lock)
+        if [[ -z "${UV_VERSION}" || -z "${PREK_VERSION}"|| -z "${TY_VERSION}" ]]; then
+          echo -e "Failed to extract uv (${UV_VERSION})" >&2
+          echo " or prek (${PREK_VERSION}) or ty (${TY_VERSION}) version from uv.lock" >&2
           exit 1
         fi
         echo "Extracted uv==${UV_VERSION}, prek==${PREK_VERSION}"
         echo "uv-version=${UV_VERSION}" >> "${GITHUB_OUTPUT}"
         echo "prek-version=${PREK_VERSION}" >> "${GITHUB_OUTPUT}"
+        echo "ty-version=${TY_VERSION}" >> "${GITHUB_OUTPUT}"
     - name: "Compute prek cache key"
       id: cache-key
       shell: bash
@@ -79,6 +82,14 @@ runs:
         PREK_VERSION: ${{ steps.versions.outputs.prek-version }}
       run: |
         uv tool install prek==${PREK_VERSION} --with uv==${UV_VERSION}
+      working-directory: ${{ github.workspace }}
+    - name: Install ty
+      shell: bash
+      env:
+        UV_VERSION: ${{ steps.versions.outputs.uv-version }}
+        TY_VERSION: ${{ steps.versions.outputs.ty-version }}
+      run: |
+        uv tool install ty==${TY_VERSION} --with uv==${UV_VERSION}
       working-directory: ${{ github.workspace }}
     # The stash contains only prek's cache. Preserve unrelated host caches (uv/pip/etc.) so later
     # setup in the same job does not needlessly download them again.

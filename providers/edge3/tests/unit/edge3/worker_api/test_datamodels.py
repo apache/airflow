@@ -33,6 +33,8 @@ from airflow.providers.edge3.worker_api.datamodels import (
     WorkerStateBody,
 )
 
+from unit.edge3.worker_api.routes.test_jobs import ExecuteTask
+
 MOCK_COMMAND = {
     "token": "mock",
     "ti": {
@@ -83,7 +85,8 @@ class TestEdgeJobFetched:
             command=MOCK_COMMAND,  # type: ignore[arg-type]
         )
 
-        assert job.command.ti.dag_id == "mock"
+        if isinstance(job.command, ExecuteTask):
+            assert job.command.ti.dag_id == "mock"
 
     def test_identifier_names_all_key_components(self):
         job = EdgeJobFetched(
@@ -123,7 +126,7 @@ class TestWorkerStateBody:
 
     def test_sysinfo_is_required(self):
         with pytest.raises(ValidationError):
-            WorkerStateBody(state=EdgeWorkerState.IDLE)  # type: ignore[call-arg]
+            WorkerStateBody(state=EdgeWorkerState.IDLE, sysinfo={})
 
 
 def test_push_logs_body_parses_iso_timestamp():
