@@ -247,7 +247,7 @@ WALKTHROUGH_REQUIRED_TAGS = {"example", "tutorial"}
 WALKTHROUGH_LEVEL_TAGS = {"basic", "scenario"}
 WALKTHROUGH_STORYLINE_TAGS = {"readings-pipeline", "city-reporting"}
 # Each walk-through step adds the feature tag it teaches.
-WALKTHROUGH_FEATURE_TAGS = {"scheduling"}
+WALKTHROUGH_FEATURE_TAGS = {"scheduling", "retries"}
 
 
 def test_walkthrough_examples_found():
