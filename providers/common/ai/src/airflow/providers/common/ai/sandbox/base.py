@@ -52,6 +52,11 @@ NETWORK_TAG = "airflow_network"
 WORKDIR_TAG = "airflow_workdir"
 """The working directory the sandbox was provisioned with, when the creator chose one."""
 
+_CLAIM_READ_DELAYS = (0.0, 0.25, 0.5, 1.0)
+"""Seconds to wait before each read that looks for a claim that was just written."""
+_CLAIM_WRITES = 2
+"""How often to write a claim that none of those reads can see before giving up on it."""
+
 
 def is_sandbox_handle(value: object) -> TypeGuard[str]:
     """
@@ -639,9 +644,10 @@ class AttachableSandboxBackend(SandboxBackend):
       while the first is attached. The same holder may attach again, so a retry of
       the agent task finds its files after an attempt that died without releasing.
       The claim is a plain read-then-write over the vendor's tags, re-read after the
-      write to catch a competing writer, so two tasks attaching in the same instant
-      can both pass; it stops the sequential mistakes, not a race, and a Dag that
-      needs a workspace per task provisions one per task.
+      write to catch a competing writer, so two tasks attaching at once, or within
+      the few seconds a vendor may take to show a write, can both pass; it stops the
+      sequential mistakes, not a race, and a Dag that needs a workspace per task
+      provisions one per task.
     * **The lifetime is the creator's.** ``create`` stamps :data:`EXPIRES_AT_TAG`,
       and :meth:`attach` reports what is left so the toolset can bound its commands
       and tell the model the clock it is on. ``create`` also records the network
@@ -669,7 +675,8 @@ class AttachableSandboxBackend(SandboxBackend):
 
         Raises :class:`SandboxTerminalError` if the sandbox is not owned by ``owner``
         or is held by someone else; either is a fact about the Dag that no retry of
-        the agent task can change.
+        the agent task can change. Raises it too if the vendor never shows the claim
+        after it was written, which a retry of the agent task can get past.
         """
         tags = self.read_tags(sandbox)
         actual_owner = tags.get(OWNER_TAG)
@@ -689,21 +696,52 @@ class AttachableSandboxBackend(SandboxBackend):
                 "tasks run in sequence."
             )
         if held_by != holder:
-            # A claim already in our name (a retry after an attempt that died) needs no
-            # write. Otherwise write, then re-read: the vendor offers no conditional
-            # write, so a competing attach that landed between our read and our write
-            # shows up here, and one of the two backs off instead of both proceeding.
-            self.write_tags(sandbox, {**tags, HOLDER_TAG: holder})
-            written = self.read_tags(sandbox).get(HOLDER_TAG)
-            if written != holder:
-                raise SandboxTerminalError(
-                    f"Sandbox {sandbox!r} was claimed by {written!r} while {holder!r} was attaching to "
-                    "it. Two agent runs asked for the same sandbox at once; provision one per task."
-                )
+            # A claim already in our name (a retry after an attempt that died) needs no write.
+            self._claim(sandbox, tags, holder)
         return AttachedSandbox(
             remaining_lifetime=self._remaining(tags.get(EXPIRES_AT_TAG)),
             network=self._stamped_network(sandbox, tags.get(NETWORK_TAG)),
             workdir=tags.get(WORKDIR_TAG) or None,
+        )
+
+    def _claim(self, sandbox: str, tags: Mapping[str, str], holder: str) -> None:
+        """
+        Write ``holder``'s claim and return once a read shows it.
+
+        The vendor offers no conditional write, so a competing attach that landed between
+        our read and our write shows up in the read back, and one of the two backs off
+        instead of both proceeding. A read that shows no holder is not a competitor: the
+        vendor has not made the write visible yet, or has lost it. Reading again settles
+        the first, and writing again the second.
+        """
+        for write in range(1, _CLAIM_WRITES + 1):
+            self.write_tags(sandbox, {**tags, HOLDER_TAG: holder})
+            for read, delay in enumerate(_CLAIM_READ_DELAYS, start=1):
+                time.sleep(delay)
+                current = self.read_tags(sandbox)
+                held_by = current.get(HOLDER_TAG)
+                if held_by == holder:
+                    return
+                if held_by:
+                    raise SandboxTerminalError(
+                        f"Sandbox {sandbox!r} was claimed by {held_by!r} while {holder!r} was attaching to "
+                        "it. Two agent runs asked for the same sandbox at once; provision one per task."
+                    )
+                log.warning(
+                    "Sandbox %s on backend %s shows no holder after the claim was written "
+                    "(write %d of %d, read %d of %d). Tags it shows: %s",
+                    sandbox,
+                    self.name,
+                    write,
+                    _CLAIM_WRITES,
+                    read,
+                    len(_CLAIM_READ_DELAYS),
+                    sorted(current),
+                )
+        raise SandboxTerminalError(
+            f"Could not confirm the claim of {holder!r} on sandbox {sandbox!r}: backend {self.name!r} "
+            f"accepted it {_CLAIM_WRITES} times and still shows no holder. No other run was seen holding the "
+            "sandbox, so a retry of this task may attach to it."
         )
 
     @staticmethod
