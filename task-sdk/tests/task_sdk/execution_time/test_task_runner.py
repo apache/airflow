@@ -87,6 +87,7 @@ from airflow.sdk.api.datamodels._generated import (
     TIRunContext,
 )
 from airflow.sdk.bases.operator import ExecutorSafeguard
+from airflow.sdk.bases.sensor import BaseSensorOperator
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.coordinators._subprocess import SubprocessCoordinator
@@ -1397,6 +1398,92 @@ def test_run_deferred_basic(time_machine, create_runtime_ti, mock_supervisor_com
         mock_supervisor_comms.send.assert_any_call(expected_defer_task)
 
 
+@pytest.mark.parametrize(
+    ("operator_class", "deferral_timeout", "seconds_since_first_try", "expected_trigger_timeout"),
+    [
+        pytest.param(BaseSensorOperator, 600, 100, timedelta(seconds=500), id="sensor-gets-what-is-left"),
+        pytest.param(BaseSensorOperator, 60, 100, timedelta(seconds=60), id="sensor-with-shorter-deferral"),
+        pytest.param(BaseSensorOperator, 600, 700, timedelta(0), id="sensor-with-nothing-left"),
+        # A sensor may allow itself a margin over its timeout, e.g. for a last poll.
+        pytest.param(BaseSensorOperator, 630, 0, timedelta(seconds=630), id="sensor-resumed-in-first-try"),
+        pytest.param(BaseSensorOperator, 600, None, timedelta(seconds=600), id="sensor-first-run"),
+        pytest.param(BaseSensorOperator, None, 100, None, id="sensor-without-deferral-timeout"),
+        pytest.param(BaseOperator, 600, 100, timedelta(seconds=600), id="not-a-sensor"),
+    ],
+)
+def test_run_deferred_sensor_timeout_counts_time_since_first_try(
+    time_machine,
+    create_runtime_ti,
+    mock_supervisor_comms,
+    operator_class,
+    deferral_timeout,
+    seconds_since_first_try,
+    expected_trigger_timeout,
+):
+    """Test that a deferring sensor only gets what is left of its timeout since the first try started."""
+    from airflow.providers.standard.triggers.temporal import TimeDeltaTrigger
+
+    class DeferringOperator(operator_class):
+        def execute(self, context):
+            self.defer(
+                trigger=TimeDeltaTrigger(timedelta(seconds=1)),
+                method_name="execute_complete",
+                timeout=deferral_timeout and timedelta(seconds=deferral_timeout),
+            )
+
+    kwargs = {"timeout": 600} if operator_class is BaseSensorOperator else {}
+    instant = timezone.datetime(2024, 11, 22)
+    time_machine.move_to(instant, tick=False)
+    ti = create_runtime_ti(
+        dag_id="deferred_sensor_run",
+        task=DeferringOperator(task_id="async", **kwargs),
+        start_date=instant,
+    )
+    if seconds_since_first_try is not None:
+        ti._ti_context_from_server.first_try_start_date = instant - timedelta(seconds=seconds_since_first_try)
+
+    state, msg, _ = run(ti, context=ti.get_template_context(), log=structlog.get_logger())
+
+    assert state == TaskInstanceState.DEFERRED
+    assert msg.trigger_timeout == expected_trigger_timeout
+
+
+@pytest.mark.parametrize(
+    ("own_timeout", "expected_trigger_timeout"),
+    [
+        pytest.param(timedelta(seconds=600), timedelta(seconds=500), id="timedelta"),
+        pytest.param(None, timedelta(seconds=600), id="no-limit"),
+    ],
+)
+def test_run_deferred_sensor_that_sets_its_own_timeout(
+    time_machine, create_runtime_ti, mock_supervisor_comms, own_timeout, expected_trigger_timeout
+):
+    """A sensor may replace the timeout BaseSensorOperator validated, which must not break its deferral."""
+    from airflow.providers.standard.triggers.temporal import TimeDeltaTrigger
+
+    class OwnTimeoutSensor(BaseSensorOperator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.timeout = own_timeout
+
+        def execute(self, context):
+            self.defer(
+                trigger=TimeDeltaTrigger(timedelta(seconds=1)),
+                method_name="execute_complete",
+                timeout=timedelta(seconds=600),
+            )
+
+    instant = timezone.datetime(2024, 11, 22)
+    time_machine.move_to(instant, tick=False)
+    ti = create_runtime_ti(task=OwnTimeoutSensor(task_id="async"), start_date=instant)
+    ti._ti_context_from_server.first_try_start_date = instant - timedelta(seconds=100)
+
+    state, msg, _ = run(ti, context=ti.get_template_context(), log=structlog.get_logger())
+
+    assert state == TaskInstanceState.DEFERRED
+    assert msg.trigger_timeout == expected_trigger_timeout
+
+
 class FakeEventTrigger(BaseEventTrigger):
     """Fake event trigger class for testing"""
 
@@ -1959,6 +2046,23 @@ def test_retry_policy_reschedule_does_not_use_a_retry(
 
     assert state == TaskInstanceState.UP_FOR_RESCHEDULE
     assert msg == RescheduleTask(reschedule_date=now + timedelta(minutes=10), end_date=now)
+
+
+def test_retry_policy_reschedule_timeout_counts_this_try_only(
+    time_machine, create_runtime_ti, mock_supervisor_comms
+):
+    """Unlike a sensor's timeout, reschedule_timeout starts afresh on a retry."""
+    now = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
+    time_machine.move_to(now, tick=False)
+    policy = _reschedule_policy(reschedule_timeout=timedelta(hours=1))
+    task = _NoCapacityTask(task_id="no_capacity", retries=1, retry_policy=policy)
+    ti = create_runtime_ti(task=task, try_number=2, task_reschedule_count=1)
+    ti._ti_context_from_server.first_task_reschedule_start_date = now - timedelta(minutes=10)
+    ti._ti_context_from_server.first_try_start_date = now - timedelta(hours=5)
+
+    state, _, _ = run(ti, ti.get_template_context(), structlog.get_logger())
+
+    assert state == TaskInstanceState.UP_FOR_RESCHEDULE
 
 
 def test_retry_policy_reschedule_without_delay_uses_the_task_retry_delay(

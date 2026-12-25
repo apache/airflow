@@ -1092,6 +1092,100 @@ class TestTIRunState:
         assert result["task_reschedule_count"] == 2
         assert result["first_task_reschedule_start_date"] == "2024-09-30T10:00:00Z"
 
+    def test_ti_run_state_keeps_first_try_start_date_across_runs_of_a_try(
+        self, client, session, create_task_instance
+    ):
+        """Test that a later run of the same try, as after a reschedule, keeps the first start."""
+        ti = create_task_instance(
+            task_id="test_ti_run_state_keeps_first_try_start_date_across_runs_of_a_try",
+            state=State.QUEUED,
+            dagrun_state=DagRunState.RUNNING,
+            session=session,
+            dag_id=str(uuid4()),
+        )
+        session.commit()
+        body = {"state": "running", "hostname": "random-hostname", "unixname": "random-unixname", "pid": 100}
+
+        first = client.patch(
+            f"/execution/task-instances/{ti.id}/run", json={**body, "start_date": "2024-09-30T12:00:00Z"}
+        )
+        session.expire_all()
+        ti.state = State.QUEUED
+        session.commit()
+        second = client.patch(
+            f"/execution/task-instances/{ti.id}/run", json={**body, "start_date": "2024-09-30T12:05:00Z"}
+        )
+
+        assert "first_try_start_date" not in first.json()
+        assert second.json()["first_try_start_date"] == "2024-09-30T12:00:00Z"
+
+    def test_ti_run_state_keeps_first_try_start_date_on_retry(self, client, session, create_task_instance):
+        """Test that a retry reports when the first try started, not when the retry did."""
+        ti = create_task_instance(
+            task_id="test_ti_run_state_keeps_first_try_start_date_on_retry",
+            state=State.RUNNING,
+            dagrun_state=DagRunState.RUNNING,
+            session=session,
+            dag_id=str(uuid4()),
+        )
+        ti.first_try_start_date = timezone.datetime(2024, 9, 30, 10)
+        session.commit()
+        client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={"state": State.UP_FOR_RETRY, "end_date": "2024-09-30T11:00:00Z"},
+        )
+        session.expire_all()
+        retry = session.scalar(select(TaskInstance).filter_by(dag_id=ti.dag_id, task_id=ti.task_id))
+        retry.state = State.QUEUED
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{retry.id}/run",
+            json={
+                "state": "running",
+                "hostname": "random-hostname",
+                "unixname": "random-unixname",
+                "pid": 100,
+                "start_date": "2024-09-30T12:00:00Z",
+            },
+        )
+
+        assert retry.id != ti.id
+        assert response.json()["first_try_start_date"] == "2024-09-30T10:00:00Z"
+
+    def test_ti_run_state_resets_first_try_start_date_after_clear(
+        self, client, session, create_task_instance
+    ):
+        """Test that the first run after a clear reports its own start, not the cleared try's."""
+        ti = create_task_instance(
+            task_id="test_ti_run_state_resets_first_try_start_date_after_clear",
+            state=State.FAILED,
+            dagrun_state=DagRunState.RUNNING,
+            session=session,
+            dag_id=str(uuid4()),
+        )
+        ti.first_try_start_date = timezone.datetime(2024, 9, 30, 10)
+        session.commit()
+        (cleared,) = clear_task_instances([ti], session, dag_run_state=False)
+        cleared.state = State.QUEUED
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{cleared.id}/run",
+            json={
+                "state": "running",
+                "hostname": "random-hostname",
+                "unixname": "random-unixname",
+                "pid": 100,
+                "start_date": "2024-09-30T12:00:00Z",
+            },
+        )
+
+        assert cleared.id != ti.id
+        assert "first_try_start_date" not in response.json()
+        session.refresh(cleared)
+        assert cleared.first_try_start_date == timezone.datetime(2024, 9, 30, 12)
+
     def test_ti_run_returns_execution_token(
         self, client, exec_app, session, create_task_instance, time_machine
     ):
@@ -2221,6 +2315,8 @@ class TestTIRunState:
         assert response.status_code == 200
         result = response.json()
         assert timezone.parse(result["start_date"]) == orig_task_start_time
+        session.refresh(ti)
+        assert ti.first_try_start_date == orig_task_start_time
         result.pop("start_date")
         assert result == {
             "dag_run": mock.ANY,
@@ -2231,6 +2327,7 @@ class TestTIRunState:
             "connections": [],
             "xcom_keys_to_clear": [],
             "multi_team": False,
+            "first_try_start_date": "2024-09-30T12:00:05Z",
             "next_method": "execute_complete",
             "next_kwargs": expected_next_kwargs,
         }
@@ -4432,6 +4529,7 @@ class TestTIUpdateState:
                             try_number=1,
                             max_tries=0,
                             start_date=None,
+                            first_try_start_date=None,
                             queue="default",
                             queued_dttm=timezone.utcnow(),
                             next_method=None,

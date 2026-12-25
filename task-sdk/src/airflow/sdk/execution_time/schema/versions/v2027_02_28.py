@@ -87,6 +87,21 @@ class AddDescriptionToAssetResult(VersionChange):
     )
 
 
+class AddFirstTryStartDateToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``first_try_start_date`` field so a sensor's timeout spans its retries.
+
+    The supervisor-schema mirror of the execution API's ``AddFirstTryStartDateToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("first_try_start_date").didnt_exist,
+    )
+
+
 class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
     """
     Add the ``execution_timeout`` field carrying the task's timeout, which the supervisor enforces.

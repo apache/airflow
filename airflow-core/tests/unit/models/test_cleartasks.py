@@ -594,6 +594,25 @@ class TestClearTasks:
         assert (successors["0"].state, successors["0"].try_number, successors["0"].max_tries) == (None, 2, 1)
         assert (successors["1"].state, successors["1"].try_number, successors["1"].max_tries) == (None, 2, 3)
 
+    @pytest.mark.parametrize(
+        "state", [TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY, TaskInstanceState.RUNNING]
+    )
+    def test_clear_task_instances_resets_first_try_start_date(self, dag_maker, session, state):
+        with dag_maker("test_clear_task_instances_resets_first_try_start_date", session=session):
+            EmptyOperator(task_id="0", retries=2)
+        ti = dag_maker.create_dagrun(state=DagRunState.RUNNING).get_task_instance("0", session=session)
+        ti.state = state
+        ti.try_number = 1
+        ti.first_try_start_date = DEFAULT_DATE
+        session.flush()
+
+        (cleared,) = clear_task_instances([ti], session)
+        if state == TaskInstanceState.RUNNING:
+            cleared = cleared.complete_restart(session=session)
+
+        assert cleared.state is None
+        assert cleared.first_try_start_date is None
+
     @pytest.mark.parametrize("keep_task_state", [False, True])
     def test_clear_task_instances_task_state(self, dag_maker, session, keep_task_state):
         with dag_maker("test_clear_task_instances_task_state", session=session):

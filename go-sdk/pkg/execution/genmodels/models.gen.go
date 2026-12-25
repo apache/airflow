@@ -1925,6 +1925,9 @@ type TIRunContext struct {
 	// "first_task_reschedule_start_date".
 	FirstTaskRescheduleStartDate *Time `msgpack:"first_task_reschedule_start_date,omitempty"`
 
+	// FirstTryStartDate corresponds to the JSON schema field "first_try_start_date".
+	FirstTryStartDate *Time `msgpack:"first_try_start_date,omitempty"`
+
 	// Loop corresponds to the JSON schema field "loop".
 	Loop *LoopContext `msgpack:"loop,omitempty"`
 
@@ -2015,8 +2018,6 @@ type TaskCallbackRequest struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
-type TaskIds []string
-
 // Schema for TaskInstance model with minimal required fields needed for Runtime.
 type TaskInstance struct {
 	// ContextCarrier corresponds to the JSON schema field "context_carrier".
@@ -2056,6 +2057,38 @@ type TaskInstance struct {
 	TryNumber int `msgpack:"try_number"`
 }
 
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
+type TaskInstanceState string
+
+const TaskInstanceStateRemoved TaskInstanceState = "removed"
+
+const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
+const TaskInstanceStateQueued TaskInstanceState = "queued"
+const TaskInstanceStateRunning TaskInstanceState = "running"
+
+const TaskInstanceStateSuccess TaskInstanceState = "success"
+const TaskInstanceStateRestarting TaskInstanceState = "restarting"
+const TaskInstanceStateFailed TaskInstanceState = "failed"
+
+type Warnings []interface{}
+
+const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
+const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
+const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
+const TaskInstanceStateSkipped TaskInstanceState = "skipped"
+const TaskInstanceStateDeferred TaskInstanceState = "deferred"
+const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
+
+type TaskParams map[string]TaskParam
+
 // One param of a stub task, as its serialized Dag stores it.
 type TaskParam struct {
 	// Description corresponds to the JSON schema field "description".
@@ -2076,44 +2109,17 @@ type TaskParam struct {
 
 const TaskParamSourceTask TaskParamSource = "task"
 
-type TaskParams map[string]TaskParam
-
-const TaskParamSourceDag TaskParamSource = "dag"
-
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
-type TaskParamSource string
-
-const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
-const TaskInstanceStateDeferred TaskInstanceState = "deferred"
-const TaskInstanceStateSkipped TaskInstanceState = "skipped"
-const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
-const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
-const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
-const TaskInstanceStateFailed TaskInstanceState = "failed"
-const TaskInstanceStateRestarting TaskInstanceState = "restarting"
-const TaskInstanceStateSuccess TaskInstanceState = "success"
-const TaskInstanceStateRunning TaskInstanceState = "running"
-const TaskInstanceStateQueued TaskInstanceState = "queued"
-const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
-const TaskInstanceStateRemoved TaskInstanceState = "removed"
-
-type TaskInstanceState string
-
-type TaskOutlets []AssetProfile
+type TriggerKwargs map[string]interface{}
 
 type VersionData map[string]interface{}
 
-type Warnings []interface{}
+const TaskParamSourceDag TaskParamSource = "dag"
 
-type TriggerKwargs map[string]interface{}
+type TaskParamSource string
+
+type TaskOutlets []AssetProfile
+
+type TaskIds []string
 
 // Response containing the first reschedule date for a task instance.
 type TaskRescheduleStartDate struct {

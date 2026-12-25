@@ -65,6 +65,7 @@ from airflow.sdk.api.datamodels._generated import (
     TIRunContext,
 )
 from airflow.sdk.bases.operator import BaseAsyncOperator, BaseOperator, ExecutorSafeguard
+from airflow.sdk.bases.sensor import BaseSensorOperator
 from airflow.sdk.bases.xcom import (
     BaseXCom,
     XComIterable,
@@ -320,6 +321,13 @@ class RuntimeTaskInstance(TaskInstance):
         if self._ti_context_from_server is None:
             return None
         return self._ti_context_from_server.expanded_ti_count
+
+    @property
+    def first_try_start_date(self) -> AwareDatetime | None:
+        """When the first try since the last clear started, None on the very first run or from an older server."""
+        if self._ti_context_from_server is None:
+            return None
+        return self._ti_context_from_server.first_try_start_date
 
     @property
     def stats_tags(self) -> dict[str, str]:
@@ -2486,6 +2494,13 @@ def _defer_task(
         next_method=defer.method_name,
         next_kwargs=next_kwargs,
     )
+    # Nothing left becomes a zero timeout, so the sensor still fails (or skips) through resume_execution.
+    if (
+        msg.trigger_timeout is not None
+        and isinstance(ti.task, BaseSensorOperator)
+        and (remaining := ti.task._get_timeout_left_by_earlier_tries(ti)) is not None
+    ):
+        msg.trigger_timeout = min(msg.trigger_timeout, remaining)
     state = TaskInstanceState.DEFERRED
 
     return msg, state
