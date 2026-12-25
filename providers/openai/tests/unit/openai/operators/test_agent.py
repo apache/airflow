@@ -16,9 +16,11 @@
 # under the License.
 from __future__ import annotations
 
+import copy
 import json
+from collections.abc import Iterator
 from datetime import timedelta
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -27,11 +29,12 @@ from openai.types.beta.agent_session import Outcome
 from openai.types.beta.agents.sessions.outcome_evaluation import Error, OutcomeEvaluation
 from openai.types.beta.token_usage import TokenUsage
 
-from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+from airflow.providers.common.compat.sdk import DAG, AirflowException, TaskDeferred
 from airflow.providers.openai.exceptions import OpenAIAgentSessionError
 from airflow.providers.openai.hooks.openai import OpenAIHook
 from airflow.providers.openai.operators.agent import OpenAIAgentSessionOperator
 from airflow.providers.openai.triggers.agent import OpenAIAgentSessionTrigger
+from airflow.serialization.helpers import serialize_template_field
 
 httpx2 = pytest.importorskip("httpx2")
 AgentSession = pytest.importorskip("openai.types.beta.agent_session").AgentSession
@@ -513,8 +516,13 @@ def test_outcome_is_sent_as_set_outcome_event(operator):
         pytest.param({"model": "m", "max_iterations": 3}, {}, "input", id="no-input"),
         pytest.param({"model": "m", "input": "a"}, {}, "max_iterations", id="no-max-iterations"),
         pytest.param({**OUTCOME, "max_iterations": "3"}, {}, "render_template_as_native_obj", id="str"),
-        pytest.param({**OUTCOME, "max_iterations": True}, {}, "positive int", id="bool"),
-        pytest.param({**OUTCOME, "max_iterations": 0}, {}, "positive int", id="zero"),
+        pytest.param({**OUTCOME, "max_iterations": True}, {}, "from 1 to 10", id="bool"),
+        pytest.param({**OUTCOME, "max_iterations": 0}, {}, "from 1 to 10", id="zero"),
+        pytest.param({**OUTCOME, "max_iterations": 11}, {}, "from 1 to 10", id="above-maximum"),
+        pytest.param(None, {}, "outcome is None", id="none"),
+        pytest.param({**OUTCOME, "input": ""}, {}, "input.*must not be empty", id="empty-input"),
+        pytest.param({**OUTCOME, "input": None}, {}, "input.*must not be empty", id="none-input"),
+        pytest.param({**OUTCOME, "model": ""}, {}, "model.*must not be empty", id="empty-model"),
         pytest.param(OUTCOME, {"events": []}, "events", id="with-events"),
     ],
 )
@@ -524,6 +532,98 @@ def test_invalid_outcome_rejected_before_creation(operator, outcome, session_kwa
     with pytest.raises(ValueError, match=match):
         operator.execute({})
     operator.hook.create_agent_session.assert_not_called()
+
+
+def _render_none_outcome():
+    with DAG("test_dag", schedule=None, render_template_as_native_obj=True):
+        operator = OpenAIAgentSessionOperator(
+            task_id="agent",
+            input="Hello",
+            environment={"type": "none"},
+            agent_id="agent",
+            outcome="{{ params.outcome }}",
+        )
+    operator.render_template_fields({"params": {"outcome": None}})
+    return operator
+
+
+def _unmap_none_outcome():
+    mapped = OpenAIAgentSessionOperator.partial(
+        task_id="agent", input="Hello", environment={"type": "none"}, agent_id="agent"
+    ).expand(outcome=[None])
+    return mapped.unmap({"outcome": None})
+
+
+@pytest.mark.parametrize(
+    "build_operator",
+    [
+        pytest.param(_render_none_outcome, id="template"),
+        pytest.param(_unmap_none_outcome, id="mapped"),
+    ],
+)
+def test_none_outcome_from_template_or_mapping_rejected(build_operator):
+    operator = build_operator()
+    operator.hook = MagicMock(spec=OpenAIHook)
+    with pytest.raises(ValueError, match="outcome is None"):
+        operator.execute({})
+    operator.hook.create_agent_session.assert_not_called()
+
+
+MESSAGE_EVENT = {
+    "type": "agent.session.input.message",
+    "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
+}
+SET_OUTCOME_EVENT = {"type": "agent.session.input.set_outcome", "outcome": OUTCOME}
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        pytest.param([SET_OUTCOME_EVENT], id="only"),
+        pytest.param([MESSAGE_EVENT, SET_OUTCOME_EVENT], id="after-message"),
+        pytest.param([MappingProxyType(SET_OUTCOME_EVENT)], id="non-dict-mapping"),
+    ],
+)
+def test_set_outcome_event_without_outcome_rejected(operator, events):
+    operator.session_kwargs = {"events": events}
+    with pytest.raises(ValueError, match="Use the outcome argument"):
+        operator.execute({})
+    operator.hook.create_agent_session.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        pytest.param([MESSAGE_EVENT], id="message"),
+        pytest.param([], id="empty"),
+        pytest.param(None, id="none"),
+        pytest.param(iter([MESSAGE_EVENT]), id="iterator"),
+    ],
+)
+def test_events_without_set_outcome_passed_through(operator, events):
+    operator.session_kwargs = {"events": events}
+    operator.hook.poll_agent_session.return_value = {"status": "success", "session_id": "session"}
+    assert operator.execute({}) == "session"
+    assert operator.hook.create_agent_session.call_args.kwargs["events"] is events
+    if isinstance(events, Iterator):
+        assert next(events) == MESSAGE_EVENT
+
+
+def test_omitted_outcome_after_copy_and_serialization():
+    operator = OpenAIAgentSessionOperator(
+        task_id="agent", input="Hello", environment={"type": "none"}, agent_id="agent", do_xcom_push=False
+    )
+    assert serialize_template_field(operator.outcome, "outcome") == "NOTSET"
+    copied = copy.deepcopy(operator)
+    copied.hook = MagicMock(spec=OpenAIHook)
+    copied.hook.create_agent_session.return_value = AgentSession.model_construct(id="session")
+    copied.hook.poll_agent_session.return_value = {"status": "success", "session_id": "session"}
+    assert copied.execute({}) == "session"
+    copied.hook.create_agent_session.assert_called_once_with(
+        input="Hello", environment={"type": "none"}, agent_id="agent"
+    )
+    copied.on_kill()
+    copied.hook.cancel_agent_session.assert_called_once_with("session")
 
 
 def test_outcome_failure_clears_outcome(operator):

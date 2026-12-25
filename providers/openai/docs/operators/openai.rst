@@ -285,9 +285,11 @@ Parameters
 * ``session_kwargs``: SDK session creation options, including agent overrides,
   ``vault_ids`` and ``metadata``. The keys ``input``, ``environment``, ``agent_id``
   and ``stream`` are reserved, and ``events`` cannot be combined with ``outcome``.
+  ``events`` must not contain a ``set_outcome`` event; use ``outcome`` instead.
 * ``outcome``: What the session's work is evaluated against, as a dict with the keys
   ``model``, ``input`` (the evaluation criteria) and ``max_iterations`` (the maximum
-  number of evaluations). Templated. See :ref:`Outcomes
+  number of evaluations). Templated. Omit it to run without an evaluation; ``None``,
+  including a template that renders to ``None``, fails the task. See :ref:`Outcomes
   <howto/operator:OpenAIAgentSessionOperator:outcomes>`.
 * ``conn_id``: OpenAI connection, defaulting to ``openai_default``.
 * ``deferrable``: Whether to release the worker while waiting. Defaults to the
@@ -345,7 +347,8 @@ The task fails when:
 
 To render ``max_iterations`` from a template, set ``render_template_as_native_obj=True``
 on the Dag. Use the ``outcome`` argument rather than a ``set_outcome`` event in
-``session_kwargs["events"]``: with the event alone, the task does not wait for the verdict.
+``session_kwargs["events"]``: the operator rejects the event with a ``ValueError``,
+because the task would not wait for the verdict.
 
 The operator does not check for ``budget_reached``, so a session paused by its spend
 control can keep the task waiting until ``timeout``.
