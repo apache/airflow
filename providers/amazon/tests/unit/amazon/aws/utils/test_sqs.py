@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import jsonpath_ng
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
 from airflow.providers.amazon.aws.utils.sqs import (
     build_delete_entries,
+    delete_was_rejected,
     extract_deleted_messages,
     filter_messages,
     filter_messages_jsonpath,
@@ -151,3 +153,36 @@ def test_extract_deleted_messages():
     response = {"Successful": [{"Id": "0"}, {"Id": "2"}], "Failed": failed}
 
     assert extract_deleted_messages(messages, response) == ([messages[0], messages[2]], failed)
+
+
+@pytest.mark.parametrize(
+    ("error", "rejected"),
+    [
+        pytest.param(
+            ClientError({"Error": {"Code": "RequestThrottled"}}, "DeleteMessageBatch"),
+            True,
+            id="client-error",
+        ),
+        pytest.param(
+            ClientError(
+                {"Error": {"Code": "RequestThrottled"}, "ResponseMetadata": {"RetryAttempts": 0}},
+                "DeleteMessageBatch",
+            ),
+            True,
+            id="client-error-not-retried",
+        ),
+        pytest.param(
+            ClientError(
+                {"Error": {"Code": "RequestThrottled"}, "ResponseMetadata": {"RetryAttempts": 2}},
+                "DeleteMessageBatch",
+            ),
+            False,
+            id="client-error-after-retries",
+        ),
+        pytest.param(ReadTimeoutError(endpoint_url="https://sqs"), False, id="read-timeout"),
+        pytest.param(EndpointConnectionError(endpoint_url="https://sqs"), False, id="connection-error"),
+        pytest.param(RuntimeError("boom"), False, id="other-error"),
+    ],
+)
+def test_delete_was_rejected(error, rejected):
+    assert delete_was_rejected(error) is rejected

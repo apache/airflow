@@ -20,12 +20,11 @@ import asyncio
 from collections.abc import AsyncIterator, Collection
 from typing import TYPE_CHECKING, Any
 
-from botocore.exceptions import ClientError
-
 from airflow.providers.amazon.aws.exceptions import SqsDeleteMessagesError
 from airflow.providers.amazon.aws.hooks.sqs import SqsHook
 from airflow.providers.amazon.aws.utils.sqs import (
     build_delete_entries,
+    delete_was_rejected,
     extract_deleted_messages,
     process_response,
 )
@@ -69,8 +68,8 @@ class SqsSensorTrigger(BaseEventTrigger):
     :param delete_message_on_reception: Default to `True`, the messages are deleted from the queue
         as soon as being consumed. Otherwise, the messages remain in the queue after consumption and
         should be deleted manually. A message SQS refuses to delete stays in the queue and is left out, so
-        it is received again later. If the delete call times out or loses its connection, the message is
-        kept in the output, because SQS may already have deleted it.
+        it is received again later. If the delete call times out, loses its connection or fails after
+        botocore retried it, the message is kept in the output, because SQS may already have deleted it.
     :param waiter_delay: The time in seconds to wait between calls to the SQS API to receive messages.
     """
 
@@ -203,10 +202,11 @@ class SqsSensorTrigger(BaseEventTrigger):
         # leaves the earlier ones in the queue instead of losing them.
         if self.delete_message_on_reception:
             # A message SQS refused to delete stays in the queue and comes back later, so it is left out.
-            # When the outcome is unknown (timeout, lost connection), SQS may already have deleted it,
-            # so it goes out: SQS is at-least-once anyway, and a duplicate beats a lost message.
+            # When the outcome is unknown (timeout, lost connection, a retried call), SQS may already
+            # have deleted it, so it goes out: SQS is at-least-once anyway, and a duplicate beats a
+            # lost message.
             deleted: list[Any] = []
-            delete_error: ClientError | None = None
+            delete_error: Exception | None = None
             for start in range(0, len(message_batch), 10):
                 messages = message_batch[start : start + 10]
                 self.log.info("Deleting %d messages from queue '%s'", len(messages), self.sqs_queue)
@@ -214,7 +214,16 @@ class SqsSensorTrigger(BaseEventTrigger):
                     response = await client.delete_message_batch(
                         QueueUrl=self.sqs_queue, Entries=build_delete_entries(messages)
                     )
-                except ClientError as e:
+                except Exception as e:
+                    if not delete_was_rejected(e):
+                        self.log.exception(
+                            "Could not confirm the delete of %d message(s) from queue '%s'; "
+                            "they are kept in the output because SQS may have deleted them",
+                            len(messages),
+                            self.sqs_queue,
+                        )
+                        deleted.extend(messages)
+                        continue
                     delete_error = e
                     self.log.exception(
                         "Could not delete %d message(s) from queue '%s'; "
@@ -222,15 +231,6 @@ class SqsSensorTrigger(BaseEventTrigger):
                         len(messages),
                         self.sqs_queue,
                     )
-                    continue
-                except Exception:
-                    self.log.exception(
-                        "Could not confirm the delete of %d message(s) from queue '%s'; "
-                        "they are kept in the output because SQS may have deleted them",
-                        len(messages),
-                        self.sqs_queue,
-                    )
-                    deleted.extend(messages)
                     continue
 
                 deleted_messages, failed = extract_deleted_messages(messages, response)

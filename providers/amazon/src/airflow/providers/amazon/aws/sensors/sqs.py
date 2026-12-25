@@ -23,8 +23,6 @@ from collections.abc import Collection, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from botocore.exceptions import ClientError
-
 from airflow.providers.amazon.aws.exceptions import SqsDeleteMessagesError
 from airflow.providers.amazon.aws.hooks.sqs import SqsHook
 from airflow.providers.amazon.aws.sensors.base_aws import AwsBaseSensor
@@ -33,6 +31,7 @@ from airflow.providers.amazon.aws.utils import validate_execute_complete_event
 from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
 from airflow.providers.amazon.aws.utils.sqs import (
     build_delete_entries,
+    delete_was_rejected,
     extract_deleted_messages,
     process_response,
 )
@@ -79,8 +78,8 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
     :param delete_message_on_reception: Default to `True`, the messages are deleted from the queue
         as soon as being consumed. Otherwise, the messages remain in the queue after consumption and
         should be deleted manually. A message SQS refuses to delete stays in the queue and is left out, so
-        it is received again later. If the delete call times out or loses its connection, the message is
-        kept in the output, because SQS may already have deleted it.
+        it is received again later. If the delete call times out, loses its connection or fails after
+        botocore retried it, the message is kept in the output, because SQS may already have deleted it.
     :param deferrable: If True, the sensor will operate in deferrable mode. This mode requires aiobotocore
         module to be installed.
         (default: False, but can be overridden in config file by setting default_deferrable to True)
@@ -222,10 +221,11 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
         # leaves the earlier ones in the queue instead of losing them.
         if self.delete_message_on_reception:
             # A message SQS refused to delete stays in the queue and comes back later, so it is left out.
-            # When the outcome is unknown (timeout, lost connection), SQS may already have deleted it,
-            # so it goes out: SQS is at-least-once anyway, and a duplicate beats a lost message.
+            # When the outcome is unknown (timeout, lost connection, a retried call), SQS may already
+            # have deleted it, so it goes out: SQS is at-least-once anyway, and a duplicate beats a
+            # lost message.
             deleted: list[Any] = []
-            delete_error: ClientError | None = None
+            delete_error: Exception | None = None
             for start in range(0, len(message_batch), 10):
                 messages = message_batch[start : start + 10]
                 self.log.info("Deleting %d messages", len(messages))
@@ -233,20 +233,20 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
                     response = self.hook.conn.delete_message_batch(
                         QueueUrl=self.sqs_queue, Entries=build_delete_entries(messages)
                     )
-                except ClientError as e:
+                except Exception as e:
+                    if not delete_was_rejected(e):
+                        self.log.exception(
+                            "Could not confirm the delete of %d message(s); "
+                            "they are kept in the output because SQS may have deleted them",
+                            len(messages),
+                        )
+                        deleted.extend(messages)
+                        continue
                     delete_error = e
                     self.log.exception(
                         "Could not delete %d message(s); they stay in the queue and are left out",
                         len(messages),
                     )
-                    continue
-                except Exception:
-                    self.log.exception(
-                        "Could not confirm the delete of %d message(s); "
-                        "they are kept in the output because SQS may have deleted them",
-                        len(messages),
-                    )
-                    deleted.extend(messages)
                     continue
 
                 deleted_messages, failed = extract_deleted_messages(messages, response)

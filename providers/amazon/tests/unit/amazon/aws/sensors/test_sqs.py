@@ -39,6 +39,17 @@ def _throttled():
     return ClientError({"Error": {"Code": "RequestThrottled", "Message": "throttled"}}, "DeleteMessageBatch")
 
 
+def _retried_then_throttled():
+    """A delete call that botocore retried, so an earlier attempt may have deleted the chunk."""
+    return ClientError(
+        {
+            "Error": {"Code": "ThrottlingException", "Message": "throttled"},
+            "ResponseMetadata": {"RetryAttempts": 2},
+        },
+        "DeleteMessageBatch",
+    )
+
+
 @pytest.fixture
 def mocked_context():
     return mock.MagicMock(name="FakeContext")
@@ -466,6 +477,7 @@ class TestSqsSensor:
         [
             pytest.param(ReadTimeoutError(endpoint_url=QUEUE_URL), id="read-timeout"),
             pytest.param(EndpointConnectionError(endpoint_url=QUEUE_URL), id="connection-error"),
+            pytest.param(_retried_then_throttled(), id="retried-then-throttled"),
         ],
     )
     @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)

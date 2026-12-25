@@ -50,6 +50,17 @@ def _throttled():
     return ClientError({"Error": {"Code": "RequestThrottled", "Message": "throttled"}}, "DeleteMessageBatch")
 
 
+def _retried_then_throttled():
+    """A delete call that botocore retried, so an earlier attempt may have deleted the chunk."""
+    return ClientError(
+        {
+            "Error": {"Code": "ThrottlingException", "Message": "throttled"},
+            "ResponseMetadata": {"RetryAttempts": 2},
+        },
+        "DeleteMessageBatch",
+    )
+
+
 class TestSqsTriggers:
     @pytest.fixture(autouse=True)
     def _setup_test_cases(self, cleanup_providers_manager):
@@ -193,6 +204,7 @@ class TestSqsTriggers:
         [
             pytest.param(ReadTimeoutError(endpoint_url=TEST_SQS_QUEUE), id="read-timeout"),
             pytest.param(EndpointConnectionError(endpoint_url=TEST_SQS_QUEUE), id="connection-error"),
+            pytest.param(_retried_then_throttled(), id="retried-then-throttled"),
         ],
     )
     @pytest.mark.asyncio

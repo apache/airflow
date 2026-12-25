@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import jsonpath_ng
 import jsonpath_ng.ext
+from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -76,6 +77,19 @@ def extract_deleted_messages(messages: list[Any], response: Any) -> tuple[list[A
     deleted_ids = {entry["Id"] for entry in response.get("Successful", [])}
     deleted = [message for message in messages if message["MessageId"] in deleted_ids]
     return deleted, response.get("Failed", [])
+
+
+def delete_was_rejected(error: Exception) -> bool:
+    """
+    Tell whether a failed ``delete_message_batch`` call surely deleted none of its messages.
+
+    Only a ``ClientError`` from a call that botocore did not retry means that. A timeout or a lost
+    connection can come after SQS deleted the messages, and botocore retries such a call, so a
+    ``ClientError`` after a retry may follow an earlier attempt that deleted them.
+    """
+    if not isinstance(error, ClientError):
+        return False
+    return not error.response.get("ResponseMetadata", {}).get("RetryAttempts")
 
 
 def filter_messages(
