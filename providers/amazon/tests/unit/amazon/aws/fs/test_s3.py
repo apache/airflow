@@ -68,8 +68,15 @@ class TestFilesystem:
                 id="request-parameters",
             ),
             pytest.param(
-                {"s3_additional_kwargs": {"StorageClass": "GLACIER"}, "ServerSideEncryption": "AES256"},
-                {"StorageClass": "GLACIER", "ServerSideEncryption": "AES256"},
+                {"StorageClass": "GLACIER", "Metadata": {"team": "data"}, "MetadataDirective": "REPLACE"},
+                {"StorageClass": "GLACIER", "Metadata": {"team": "data"}, "MetadataDirective": "REPLACE"},
+                {},
+                {},
+                id="upload-and-copy-arguments",
+            ),
+            pytest.param(
+                {"s3_additional_kwargs": {"VersionId": "v1"}, "ServerSideEncryption": "AES256"},
+                {"VersionId": "v1", "ServerSideEncryption": "AES256"},
                 {},
                 {},
                 id="explicit-mapping",
@@ -93,6 +100,30 @@ class TestFilesystem:
         assert fs.s3_additional_kwargs == expected_additional
         assert fs.client_kwargs == expected_client
         assert fs.config_kwargs == expected_config
+
+    @pytest.mark.parametrize(
+        ("storage_options", "expected_client"),
+        [
+            pytest.param({}, {"verify": False}, id="connection-verify"),
+            pytest.param({"verify": "/certs/ca.pem"}, {"verify": "/certs/ca.pem"}, id="storage-option-wins"),
+        ],
+    )
+    def test_get_s3fs_verify_defaults_to_connection(self, storage_options, expected_client, monkeypatch):
+        from airflow.providers.amazon.aws.fs.s3 import get_fs
+
+        conn = {"conn_type": "aws", "extra": {"verify": False}}
+        monkeypatch.setenv(f"AIRFLOW_CONN_{TEST_CONN}".upper(), json.dumps(conn))
+
+        fs = cast("s3fs.S3FileSystem", get_fs(conn_id=TEST_CONN, storage_options=storage_options))
+
+        assert fs.client_kwargs == expected_client
+
+    @pytest.mark.parametrize("name", ["ServersideEncryption", "Prefix"])
+    def test_get_s3fs_rejects_unknown_request_parameter(self, name):
+        from airflow.providers.amazon.aws.fs.s3 import get_fs
+
+        with pytest.raises(ValueError, match=f"Storage options {name} are not upload or copy arguments"):
+            get_fs(conn_id=TEST_CONN, storage_options={name: "value"})
 
     @patch("s3fs.S3FileSystem", autospec=True)
     def test_get_s3fs_anonymous(self, s3fs, monkeypatch):
