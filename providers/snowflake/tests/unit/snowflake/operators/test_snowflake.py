@@ -369,8 +369,82 @@ class TestSnowflakeSqlApiOperator:
         )
         mock_execute_query.return_value = ["uuid1", "uuid2"]
         mock_get_sql_api_query_status.side_effect = [{"status": "error"}, {"status": "success"}]
-        with pytest.raises(RuntimeError):
+        with pytest.raises(
+            RuntimeError,
+            match=r"Snowflake statement uuid1 \(statement 1 of 2\) failed: Unknown error occurred\nSQL: create or replace",
+        ):
             operator.execute(context=None)
+
+    def test_poll_until_complete_reports_multiple_failed_statements(self, mock_get_sql_api_query_status):
+        operator = SnowflakeSqlApiOperator(
+            task_id=TASK_ID,
+            snowflake_conn_id=CONN_ID,
+            sql="select 1; select 2",
+            statement_count=2,
+            do_xcom_push=False,
+            durable=False,
+        )
+        mock_get_sql_api_query_status.side_effect = [
+            {"status": "error", "message": "first failure"},
+            {"status": "error", "message": "second failure"},
+        ]
+
+        with pytest.raises(RuntimeError) as exc_info:
+            operator.poll_until_complete(["uuid1", "uuid2"], context=None)
+
+        assert str(exc_info.value) == (
+            "Snowflake statement uuid1 (statement 1 of 2) failed: first failure\nSQL: select 1;\n"
+            "Snowflake statement uuid2 (statement 2 of 2) failed: second failure\nSQL: select 2"
+        )
+
+    def test_poll_until_complete_reports_only_failed_statements(self, mock_get_sql_api_query_status):
+        operator = SnowflakeSqlApiOperator(
+            task_id=TASK_ID,
+            snowflake_conn_id=CONN_ID,
+            sql="select 1; select 2",
+            statement_count=2,
+            do_xcom_push=False,
+            durable=False,
+        )
+        mock_get_sql_api_query_status.side_effect = [
+            {"status": "success"},
+            {"status": "error", "message": "second failure"},
+        ]
+
+        with pytest.raises(RuntimeError) as exc_info:
+            operator.poll_until_complete(["uuid1", "uuid2"], context=None)
+
+        assert str(exc_info.value) == (
+            "Snowflake statement uuid2 (statement 2 of 2) failed: second failure\nSQL: select 2"
+        )
+
+    def test_failed_query_error_does_not_include_bindings(
+        self, mock_execute_query, mock_get_sql_api_query_status
+    ):
+        operator = SnowflakeSqlApiOperator(
+            task_id=TASK_ID,
+            snowflake_conn_id=CONN_ID,
+            sql="insert into user_test (i) values (:secret);",
+            statement_count=1,
+            bindings={"secret": "super-secret-value"},
+            do_xcom_push=False,
+            durable=False,
+        )
+        mock_execute_query.return_value = ["uuid1"]
+        mock_get_sql_api_query_status.return_value = {
+            "status": "error",
+            "message": "constraint violated",
+        }
+
+        with pytest.raises(RuntimeError) as exc_info:
+            operator.execute(context=None)
+
+        message = str(exc_info.value)
+        assert message == (
+            "Snowflake statement uuid1 failed: constraint violated\n"
+            "SQL: insert into user_test (i) values (:secret);"
+        )
+        assert "super-secret-value" not in message
 
     def test_poll_on_queries_raises_runtime_error_on_status_check_failure(
         self, mock_execute_query, mock_get_sql_api_query_status
@@ -528,11 +602,33 @@ class TestSnowflakeSqlApiOperator:
             statement_count=4,
             deferrable=True,
         )
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="error: Test failure message"):
             operator.execute_complete(
                 context=None,
                 event={"status": "error", "message": "Test failure message", "type": "FAILED_WITH_ERROR"},
             )
+
+    def test_snowflake_sql_api_execute_complete_failure_with_statement_context(self):
+        operator = SnowflakeSqlApiOperator(
+            task_id=TASK_ID,
+            snowflake_conn_id=CONN_ID,
+            sql="select 1; select 2",
+            statement_count=2,
+            deferrable=True,
+        )
+        event = {
+            "status": "error",
+            "message": "SQL compilation error",
+            "query_id": "uuid2",
+            "statement_query_ids": ["uuid1", "uuid2"],
+        }
+
+        with pytest.raises(RuntimeError) as exc_info:
+            operator.execute_complete(context=None, event=event)
+
+        assert str(exc_info.value) == (
+            "Snowflake statement uuid2 (statement 2 of 2) failed: SQL compilation error\nSQL: select 2"
+        )
 
     @pytest.mark.parametrize(
         "mock_event",
@@ -615,7 +711,10 @@ class TestSnowflakeSqlApiOperator:
         )
         mock_execute_query.return_value = ["uuid1"]
         mock_get_sql_api_query_status.side_effect = [{"status": "error"}]
-        with pytest.raises(RuntimeError):
+        with pytest.raises(
+            RuntimeError,
+            match=r"Snowflake statement uuid1 failed: Unknown error occurred\nSQL: create or replace",
+        ):
             operator.execute(create_context(operator))
         assert not mock_defer.called
 
@@ -976,6 +1075,26 @@ class TestSnowflakeSqlApiOperatorDurable:
         assert mock_defer.called
         task_store.get.assert_not_called()
         assert get_non_reserved_task_state_writes(task_store) == []
+
+    def test_reconnect_failure_reports_statement_context(
+        self, mock_execute_query, mock_get_sql_api_query_status, mock_check_query_output
+    ):
+        operator = self._make_operator()
+        mock_get_sql_api_query_status.side_effect = [
+            {"status": "running"},
+            {"status": "error", "message": "Connection refused"},
+        ]
+        task_store = MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = ["uuid1"]
+
+        with pytest.raises(
+            RuntimeError,
+            match=r"Snowflake statement uuid1 failed: Connection refused\nSQL: create or replace",
+        ):
+            operator.execute(self._context(task_store))
+
+        mock_execute_query.assert_not_called()
+        mock_check_query_output.assert_not_called()
 
     def test_get_job_status_error_takes_priority_over_running(self, mock_get_sql_api_query_status):
         operator = self._make_operator()

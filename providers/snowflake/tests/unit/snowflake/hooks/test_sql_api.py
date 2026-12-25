@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import uuid
 from collections.abc import Mapping
 from datetime import timedelta
@@ -398,11 +399,30 @@ class TestSnowflakeSqlApiHook:
         """
         # status_code, json payload without statementHandle
         mock_conn_param.return_value = CONN_PARAMS
+        mock_make_api_call.return_value = (
+            422,
+            {"message": "SQL compilation error", "code": "000904", "sqlState": "42000"},
+        )
+        hook = SnowflakeSqlApiHook("mock_conn_id")
+
+        with pytest.raises(
+            RuntimeError,
+            match=r"SQL compilation error \(Code: 000904, SQL State: 42000\)",
+        ):
+            hook.execute_query(sql, statement_count)
+
+    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
+    def test_execute_query_exception_without_statement_handle_and_message(
+        self, mock_get_header, mock_conn_param, mock_make_api_call
+    ):
+        mock_conn_param.return_value = CONN_PARAMS
         mock_make_api_call.return_value = (None, {"foo": "bar"})
         hook = SnowflakeSqlApiHook("mock_conn_id")
 
-        with pytest.raises(RuntimeError):
-            hook.execute_query(sql, statement_count)
+        with pytest.raises(RuntimeError, match="No statementHandle/statementHandles present in response"):
+            hook.execute_query(SINGLE_STMT, 1)
 
     @pytest.mark.parametrize(
         ("sql", "statement_count", "bindings"),
@@ -919,6 +939,17 @@ class TestSnowflakeSqlApiHook:
                 },
             ),
             (404, {"status": "error", "message": "test"}, {"status": "error", "message": "test"}),
+            (
+                400,
+                {"status": "error", "message": "test", "code": "390000"},
+                {"status": "error", "message": "test (Code: 390000)"},
+            ),
+            (
+                500,
+                {"code": "X", "sqlState": "42"},
+                {"status": "error", "message": "Unknown error occurred (Code: X, SQL State: 42)"},
+            ),
+            (200, {}, {"status": "success", "message": "", "statement_handles": []}),
         ],
     )
     @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
@@ -1379,7 +1410,7 @@ class TestSnowflakeSqlApiHook:
 
         with pytest.raises(RuntimeError) as excinfo:
             hook.wait_for_query("qid-789", raise_error=True)
-        assert str(excinfo.value) == "oh no!"
+        assert str(excinfo.value) == "Snowflake statement qid-789 failed: oh no!"
         sleep_mock.assert_not_called()
 
     @mock.patch(f"{MODULE_PATH}.time.sleep")
@@ -1492,21 +1523,39 @@ class TestSnowflakeSqlApiHook:
             200, {"data": [[1, 2]], "resultSetMetaData": {"rowType": []}}
         )
 
+    @pytest.mark.parametrize(
+        ("processed_response", "expected_message"),
+        [
+            pytest.param(
+                {"status": "failed", "message": "some error message"},
+                "Query `qid-3` must have status `success` to retrieve data; got `failed`. some error message",
+                id="with-message",
+            ),
+            pytest.param(
+                {"status": "failed"},
+                "Query `qid-3` must have status `success` to retrieve data; got `failed`.",
+                id="without-message",
+            ),
+        ],
+    )
     @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries")
     @mock.patch(f"{HOOK_PATH}._process_response")
     @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
     def test_get_result_from_successful_sql_api_query_raises_error(
-        self, mock_get_url, mock_process_response, mock_api_call
+        self,
+        mock_get_url,
+        mock_process_response,
+        mock_api_call,
+        processed_response,
+        expected_message,
     ):
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
 
         mock_get_url.return_value = ("header", "params", "url")
-        mock_process_response.return_value = {"status": "failed"}
+        mock_process_response.return_value = processed_response
         mock_api_call.return_value = (400, {"some": "response"})
 
-        with pytest.raises(
-            RuntimeError, match="Query must have status `success` to retrieve data; got `failed`."
-        ):
+        with pytest.raises(RuntimeError, match=re.escape(expected_message)):
             hook.get_result_from_successful_sql_api_query(query_id="qid-3")
 
         mock_get_url.assert_called_once_with("qid-3")
@@ -2038,3 +2087,128 @@ class TestSnowflakeSqlApiHook:
 
         response.raise_for_status.assert_called_once()
         response.json.assert_not_called()
+
+
+class TestFormatStatementError:
+    @pytest.mark.parametrize(
+        ("sql", "query_id", "statement_handles", "expected"),
+        [
+            pytest.param(
+                "select 1",
+                None,
+                None,
+                "Snowflake statement failed: boom\nSQL: select 1",
+                id="no-query-id",
+            ),
+            pytest.param(
+                "select 1;",
+                "h1",
+                ["h1"],
+                "Snowflake statement h1 failed: boom\nSQL: select 1;",
+                id="single-statement",
+            ),
+            pytest.param(
+                "select 1; select 2",
+                "h2",
+                ["h1", "h2"],
+                "Snowflake statement h2 (statement 2 of 2) failed: boom\nSQL: select 2",
+                id="second-statement",
+            ),
+            pytest.param(
+                "select 'a;b' as x; select 2",
+                "h1",
+                ["h1", "h2"],
+                "Snowflake statement h1 (statement 1 of 2) failed: boom\nSQL: select 'a;b' as x;",
+                id="semicolon-in-quotes",
+            ),
+            pytest.param(
+                "-- comment;\nselect 1; select 2",
+                "h2",
+                ["h1", "h2"],
+                "Snowflake statement h2 (statement 2 of 2) failed: boom\nSQL: select 2",
+                id="semicolon-in-comment",
+            ),
+            pytest.param(
+                'select "a;b" from t; select 2',
+                "h1",
+                ["h1", "h2"],
+                'Snowflake statement h1 (statement 1 of 2) failed: boom\nSQL: select "a;b" from t;',
+                id="semicolon-in-quoted-identifier",
+            ),
+            pytest.param(
+                "execute immediate $$ begin select ';'; end; $$; select 2",
+                "h1",
+                ["h1", "h2"],
+                "Snowflake statement h1 (statement 1 of 2) failed: boom\n"
+                "SQL: execute immediate $$ begin select ';'; end; $$;",
+                id="semicolon-in-dollar-quoted-body",
+            ),
+            pytest.param(
+                "begin\n select 1;\nend;",
+                "h1",
+                ["h1"],
+                "Snowflake statement h1 failed: boom\nSQL: begin\n select 1;\nend;",
+                id="fallback-bare-scripting-block",
+            ),
+            pytest.param(
+                "select 1;;select 2",
+                "h2",
+                ["h1", "h2"],
+                "Snowflake statement h2 (statement 2 of 2) failed: boom\nSQL: select 1;;select 2",
+                id="fallback-empty-statement",
+            ),
+            pytest.param(
+                "select 1; select 2",
+                "other",
+                ["h1", "h2"],
+                "Snowflake statement other failed: boom\nSQL: select 1; select 2",
+                id="query-id-not-in-handles",
+            ),
+            pytest.param(
+                "select 1; select 2",
+                "h1",
+                None,
+                "Snowflake statement h1 failed: boom\nSQL: select 1; select 2",
+                id="no-statement-handles",
+            ),
+            pytest.param(
+                "select 1; select 2",
+                None,
+                ["h1", "h2"],
+                "Snowflake statement failed: boom\nSQL: select 1; select 2",
+                id="handles-without-query-id",
+            ),
+        ],
+    )
+    def test_format_statement_error_selects_statement_sql(self, sql, query_id, statement_handles, expected):
+        message = SnowflakeSqlApiHook.format_statement_error(
+            "boom", query_id=query_id, sql=sql, statement_handles=statement_handles
+        )
+        assert message == expected
+
+    @mock.patch(
+        f"{MODULE_PATH}.util_text.split_statements",
+        autospec=True,
+        side_effect=RuntimeError("parse error"),
+    )
+    def test_format_statement_error_falls_back_to_whole_sql_when_split_fails(self, mock_split):
+        message = SnowflakeSqlApiHook.format_statement_error(
+            "boom", query_id="h1", sql="select 1; select 2", statement_handles=["h1", "h2"]
+        )
+        assert message == ("Snowflake statement h1 (statement 1 of 2) failed: boom\nSQL: select 1; select 2")
+
+    @pytest.mark.parametrize(
+        ("sql_length", "expected_sql"),
+        [
+            pytest.param(500, "a" * 500, id="at-limit"),
+            pytest.param(501, "a" * 500 + "...", id="truncated"),
+        ],
+    )
+    def test_format_statement_error_truncates_sql(self, sql_length, expected_sql):
+        message = SnowflakeSqlApiHook.format_statement_error("boom", sql="a" * sql_length)
+        assert message == f"Snowflake statement failed: boom\nSQL: {expected_sql}"
+
+    def test_format_statement_error_without_sql(self):
+        assert SnowflakeSqlApiHook.format_statement_error("boom", query_id="h1") == (
+            "Snowflake statement h1 failed: boom"
+        )

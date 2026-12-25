@@ -208,7 +208,15 @@ class TestSnowflakeSqlApiTrigger:
 
         events = [event async for event in trigger.run()]
 
-        assert events == [TriggerEvent(error)]
+        assert events == [
+            TriggerEvent(
+                {
+                    **error,
+                    "query_id": "q2",
+                    "statement_query_ids": ["q1", "q2", "q3"],
+                }
+            )
+        ]
         assert [c.args[1] for c in mock_get_query_status.call_args_list] == ["q1", "q2"]
 
     @pytest.mark.asyncio
@@ -242,7 +250,7 @@ class TestSnowflakeSqlApiTrigger:
 
         generator = self.TRIGGER.run()
         actual = await generator.asend(None)
-        assert TriggerEvent(mock_response) == actual
+        assert TriggerEvent({**mock_response, "query_id": "uuid", "statement_query_ids": ["uuid"]}) == actual
 
     @pytest.mark.asyncio
     @mock.patch(f"{MODULE}.hooks.sql_api.SnowflakeSqlApiHook.get_sql_api_query_status_async")

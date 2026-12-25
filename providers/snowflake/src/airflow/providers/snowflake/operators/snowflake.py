@@ -498,7 +498,14 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
             if statement_status.get("status") == "success":
                 succeeded_query_ids.append(query_id)
             else:
-                raise RuntimeError(f"{statement_status.get('status')}: {statement_status.get('message')}")
+                raise RuntimeError(
+                    self._hook.format_statement_error(
+                        str(statement_status.get("message", "Unknown error occurred")),
+                        query_id=query_id,
+                        sql=self.sql,
+                        statement_handles=self.query_ids,
+                    )
+                )
 
         if len(self.query_ids) == len(succeeded_query_ids):
             self.log.info("%s completed successfully.", self.task_id)
@@ -618,7 +625,18 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         while True:
             statement_status = self.poll_on_queries()
             if statement_status["error"]:
-                raise RuntimeError(str(statement_status["error"]))
+                error_statuses = statement_status["error"]
+                errors = [
+                    self._hook.format_statement_error(
+                        str(error_statuses[query_id].get("message", "Unknown error occurred")),
+                        query_id=query_id,
+                        sql=self.sql,
+                        statement_handles=self.query_ids,
+                    )
+                    for query_id in self.query_ids
+                    if query_id in error_statuses
+                ]
+                raise RuntimeError("\n".join(errors))
             if not statement_status["running"]:
                 break
         # On reconnect, the mixin calls poll_until_complete alone -- get_job_result is never
@@ -649,7 +667,15 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         """
         if event:
             if "status" in event and event["status"] == "error":
-                msg = f"{event['status']}: {event['message']}"
+                if query_id := cast("str | None", event.get("query_id")):
+                    msg = self._hook.format_statement_error(
+                        str(event.get("message", "Unknown error occurred")),
+                        query_id=query_id,
+                        sql=self.sql,
+                        statement_handles=cast("list[str] | None", event.get("statement_query_ids")),
+                    )
+                else:
+                    msg = f"{event['status']}: {event.get('message')}"
                 raise RuntimeError(msg)
             if "status" in event and event["status"] == "success":
                 self.query_ids = cast("list[str]", event["statement_query_ids"])
