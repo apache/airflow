@@ -53,6 +53,7 @@ from airflow.models.deadline import (
     DAGRUN_QUEUED_TIMING,
     EVALUATION_TIMING_FIELD,
     Deadline,
+    DeadlineDagRunSnapshot,
 )
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.task_coordinates import public_map_index_expression
@@ -62,7 +63,11 @@ from airflow.serialization.decoders import (
     decode_timetable,
     resolve_deadline_alert_interval,
 )
-from airflow.serialization.definitions.deadline import DeadlineAlertFields, SerializedReferenceModels
+from airflow.serialization.definitions.deadline import (
+    DeadlineAlertFields,
+    SerializedReferenceModels,
+    get_recent_run_durations,
+)
 from airflow.serialization.definitions.param import SerializedParamsDict
 from airflow.serialization.helpers import TimetableNotRegistered
 from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction
@@ -853,12 +858,23 @@ class SerializedDAG:
                     deserialized_deadline_alert.reference,
                     SerializedReferenceModels.TYPES.DAGRUN,
                 ):
+                    evaluate_kwargs: dict[str, Any] = {
+                        "dagrun": DeadlineDagRunSnapshot.from_dagrun(orm_dagrun),
+                        "dag_id": dagrun_dag_id,
+                        "run_id": run_id,
+                    }
+                    if isinstance(
+                        deserialized_deadline_alert.reference,
+                        SerializedReferenceModels.AverageRuntimeDeadline,
+                    ):
+                        evaluate_kwargs["durations"] = get_recent_run_durations(
+                            dagrun_dag_id,
+                            deserialized_deadline_alert.reference.max_runs,
+                            session=session,
+                        )
                     deadline_time = deserialized_deadline_alert.reference.evaluate_with(
-                        session=session,
                         interval=interval,
-                        dagrun=orm_dagrun,
-                        dag_id=dagrun_dag_id,
-                        run_id=run_id,
+                        **evaluate_kwargs,
                     )
 
                     if deadline_time is not None:
