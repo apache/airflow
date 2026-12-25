@@ -257,34 +257,49 @@ Use a pydantic-ai harness sandbox
 they go in ``capabilities=`` without a ``SandboxToolset``, next to the capability that
 gives the model its tools. ``DockerContainer``, for example, runs the agent's commands in
 a container on the worker host, which needs only the ``docker`` CLI and a daemon, not the
-KVM support that ``sbx`` needs on Linux:
+KVM support that ``sbx`` needs on Linux. ``pydantic-ai-harness`` is not a required
+dependency of this provider, so install it where Dags are parsed and run. Without it, the
+example file skips the Dag below, and a Dag of your own that imports ``DockerContainer``
+fails with ``ModuleNotFoundError``:
 
-.. code-block:: python
+.. code-block:: bash
 
-    from pydantic_ai_harness.docker_container import DockerContainer
-    from pydantic_ai_harness.shell import Shell
+    pip install "pydantic-ai-harness>=0.69.0"
 
-    from airflow.providers.common.ai.operators.agent import AgentOperator
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_harness_import]
+    :end-before: [END howto_sandbox_harness_import]
 
-    AgentOperator(
-        task_id="run_script",
-        prompt="Write and run a script that prints the first 20 prime numbers.",
-        llm_conn_id="pydanticai_default",
-        capabilities=[
-            DockerContainer(image="python:3.12-slim", allow_internet_access=False),
-            Shell(),
-        ],
-    )
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_sandbox_harness_docker]
+    :end-before: [END howto_sandbox_harness_docker]
 
-``DockerContainer`` needs ``pydantic-ai-harness`` 0.69.0 or later; from 0.60.0 it was
-called ``DockerSandbox``. A container shares the host's kernel, so it isolates less than
-an ``sbx`` microVM does.
+A container shares the host's kernel, so it isolates less than an ``sbx`` microVM does.
 
 Without ``SandboxToolset``, you give up what it adds for Airflow:
 
 - **Cleanup.** Ending the run does not delete a harness sandbox. It stays until you call
-  the capability's ``destroy()`` or a timeout of the provider's removes it, and each task
-  retry creates another one.
+  the capability's ``destroy()`` or a timeout of the provider's removes it, and every
+  attempt that creates one, successful ones included, leaves its own behind.
+  ``DockerContainer`` has no such timeout, and a failed attempt leaves you no ref to pass
+  to ``destroy()``. Its containers carry the label ``ai.pydantic.workspace=true``, so on
+  the worker host you can list them and remove one by name:
+
+  .. code-block:: bash
+
+      docker ps --all --filter label=ai.pydantic.workspace=true
+      docker rm --force --volumes <container-name>
+
+  ``--volumes`` also removes the container's anonymous volumes; named volumes and bind
+  mounts stay. The list holds every such container of that Docker daemon, and it does not
+  show which are in use: a leftover keeps running just like one that is needed. A
+  container can belong to a running task, to a run waiting for tool approval or HITL
+  review, or to a conversation a later run continues from ``message_history``. Check when
+  it was created, and remove it only when none of these can still need it. A run that
+  comes back for a removed container fails with ``WorkspaceUnavailableError``.
 - **Network refusals.** A ``SandboxSpec`` blocks egress by default, and a backend that cannot
   enforce that refuses to run. ``DockerContainer`` and ``E2BSandbox``, among others, leave the
   network open unless you pass ``allow_internet_access=False``, and an open
@@ -306,7 +321,7 @@ the review and be reachable from the worker that resumes the task, which can be 
 than the one a ``DockerContainer`` runs on. If it is not, the task fails with
 ``WorkspaceUnavailableError``.
 
-The harness also has an ``OpenSandbox`` capability (0.66.0 or later) for the same server as
+The harness also has an ``OpenSandbox`` capability for the same server as
 :doc:`OpenSandboxBackend <backends/opensandbox>`. Its ``allow_internet_access=False`` asks the
 server for deny-all egress but does not read the policy back, so a server that does not enforce
 it goes unnoticed; ``OpenSandboxBackend`` checks the enforced policy and destroys the sandbox
@@ -351,7 +366,8 @@ you picked in advance; the opening of this page lists what to use instead.
 
 **A real example.** ``example_sandbox_toolset.py`` in this provider's example Dags
 has the two agents in the quick start, a ``@task`` producing a file through a
-sandbox, an agent attaching to a task-owned sandbox, and an agent exporting a file.
+sandbox, an agent attaching to a task-owned sandbox, an agent exporting a file, and the
+harness ``DockerContainer`` agent above.
 Each backend also has a system test, ``example_sandbox_toolset_<backend>.py``, that runs
 against the real service and is reachable from the System Tests entry in the sidebar.
 
