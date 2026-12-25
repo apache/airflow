@@ -176,6 +176,7 @@ class GlueCatalogCreateTableOperator(AwsBaseOperator[AwsBaseHook]):
         "database_name",
         "table_name",
         "catalog_id",
+        "table_input",
     )
     template_fields_renderers = {"table_input": "json"}
 
@@ -295,6 +296,7 @@ class GlueCatalogCreatePartitionOperator(AwsBaseOperator[AwsBaseHook]):
         "database_name",
         "table_name",
         "catalog_id",
+        "partition_input",
     )
     template_fields_renderers = {"partition_input": "json"}
 
