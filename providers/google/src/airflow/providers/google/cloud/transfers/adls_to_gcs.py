@@ -180,10 +180,10 @@ class ADLSToGCSOperator(ADLSListOperator):
         if not self.replace:
             # if we are not replacing -> list all files in the ADLS path
             # and only keep those files which are present in
-            # ADLS and not in Google Cloud Storage
+            # ADLS and not in Google Cloud Storage, where their names start with the destination prefix
             bucket_name, prefix = _parse_gcs_url(self.dest_gcs)
-            existing_files = g_hook.list(bucket_name=bucket_name, prefix=prefix)
-            files = list(set(files) - set(existing_files))
+            existing_files = set(g_hook.list(bucket_name=bucket_name, prefix=prefix))
+            files = [file for file in files if posixpath.join(prefix, file) not in existing_files]
 
         destination_uris = []
         if files:
