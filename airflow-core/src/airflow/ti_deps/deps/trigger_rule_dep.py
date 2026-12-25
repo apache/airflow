@@ -411,7 +411,31 @@ class TriggerRuleDep(BaseTIDep):
                 )
                 if _is_relevant_upstream(upstream=finished_ti, relevant_ids=task.upstream_task_ids)
             )
+            finished_upstream_tis = list(finished_upstream_tis)
             upstream_states = _UpstreamTIStates.calculate(finished_upstream_tis)
+
+            # An edge from a branch that did not choose this task counts as skipped.
+            if map_index < 0 and trigger_rule in (TR.NONE_FAILED_MIN_ONE_SUCCESS, TR.ONE_DONE):
+                unchosen = 0
+                for upstream_ti in finished_upstream_tis:
+                    parent = upstream_tasks[upstream_ti.task_id]
+                    if upstream_ti.state != TaskInstanceState.SUCCESS:
+                        continue
+                    if not parent.inherits_from_skipmixin or parent.get_needs_expansion():
+                        continue
+                    decision = ti.xcom_pull(
+                        task_ids=parent.task_id,
+                        key="skipmixin_key",
+                        session=session,
+                        map_indexes=-1,
+                        full=False,
+                    )
+                    if isinstance(decision, dict) and isinstance(decision.get("chosen"), list):
+                        unchosen += ti.task_id not in decision["chosen"]
+                upstream_states = upstream_states._replace(
+                    success=upstream_states.success - unchosen,
+                    skipped=upstream_states.skipped + unchosen,
+                )
 
             success = upstream_states.success
             skipped = upstream_states.skipped
