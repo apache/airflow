@@ -121,6 +121,12 @@ again. Whether a capability's work is replayed depends on where it runs:
     * - pydantic-ai-harness ``CodeMode``
       - Each ``run_code`` snippet runs again, and the tool calls it makes are replayed; see
         :ref:`durable-code-mode`.
+    * - A capability that creates a sandbox for each run, such as pydantic-ai-harness
+        ``DockerContainer``
+      - Nothing is replayed: the default leaves durable execution off for the whole task, so
+        every step runs again, and ``durable=True`` is refused. Not so when the last response
+        in ``message_history`` names an existing sandbox. See :ref:`sandbox-harness`. One declared
+        in an agent spec file is not detected (:ref:`durable-not-journaled`).
 
 See :doc:`durable_execution` for how replay works.
 

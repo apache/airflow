@@ -260,7 +260,7 @@ a container on the worker host, which needs only the ``docker`` CLI and a daemon
 KVM support that ``sbx`` needs on Linux. ``pydantic-ai-harness`` is not a required
 dependency of this provider, so install it where Dags are parsed and run. Without it, the
 example file skips the Dag below, and a Dag of your own that imports ``DockerContainer``
-fails with ``ModuleNotFoundError``:
+fails with ``ModuleNotFoundError``. Install it with:
 
 .. code-block:: bash
 
@@ -314,12 +314,22 @@ a capability that creates a sandbox for each run, and the default leaves durable
 (:ref:`durable-not-journaled`). A capability is not refused when the last response in
 ``message_history`` names an existing sandbox, which the run continues in; a ``SandboxToolset``
 is refused whatever the history holds. With ``message_history`` set, ``durable=True`` refuses
-such a capability when the task runs rather than when the Dag loads.
-``enable_hitl_review=True`` is allowed, because the saved
-conversation names the sandbox and a regeneration continues in it. The sandbox has to outlast
-the review and be reachable from the worker that resumes the task, which can be another host
-than the one a ``DockerContainer`` runs on. If it is not, the task fails with
-``WorkspaceUnavailableError``.
+such a capability when the task runs rather than when the Dag loads. Tool metadata does not
+change this: it holds even when every tool that uses the sandbox has ``{"airflow": False}``.
+The operator does not see a sandbox declared in an agent spec file, so durable execution stays
+on for it (:ref:`durable-not-journaled`).
+
+A capability that attaches to an existing sandbox by id, such as ``ModalSandbox`` with its
+deprecated ``sandbox_id=``, keeps durable execution on: a retry reaches the same sandbox, so
+the files the failed attempt wrote are still there. A ``SandboxToolset`` is refused even when
+it is attached, which is stricter than this case needs.
+
+``enable_hitl_review=True`` is allowed, because the saved conversation names the sandbox and
+a regeneration continues in it. Tool approval resumes in that sandbox the same way
+(:doc:`/tool_approval`). For both, the sandbox has to outlast the wait and be reachable from
+the worker that resumes the task, which can be another host than the one a
+``DockerContainer`` runs on. If it is not, the task fails with ``WorkspaceUnavailableError``
+when the resumed run next uses the sandbox.
 
 The harness also has an ``OpenSandbox`` capability for the same server as
 :doc:`OpenSandboxBackend <backends/opensandbox>`. Its ``allow_internet_access=False`` asks the

@@ -140,8 +140,9 @@ as a task failure.
 
 ``durable execution cannot be used with the DockerContainer capability, which creates a new sandbox for each run``
     The capability named here gives every attempt a new sandbox, so a retry would replay the
-    commands of the failed attempt and carry on without the files they wrote. Drop
-    ``durable=True``, or move the sandbox work into its own task. See :ref:`sandbox-harness`.
+    recorded commands of the failed attempt without running them, then carry on without the
+    files they wrote. Drop ``durable=True``, or move the sandbox work into its own task. See
+    :ref:`sandbox-harness`.
 
 ``durable execution names the steps of a toolset built per run after the function that builds it, but ... has no __qualname__``
     A function that builds a toolset is named by its module and qualified name, and a
@@ -162,10 +163,11 @@ as a task failure.
     The message names the sandbox: a ``SandboxToolset``, or a capability that creates a new
     sandbox for each run. The ``AirflowDurability`` capability journals whatever ``durable``
     is, so a retry would replay the recorded sandbox commands without running them. Remove
-    the ``AirflowDurability`` capability, or set ``retries=0`` with no ``retry_policy``. For a capability that
-    creates a sandbox, attaching it to an existing one also works; a ``SandboxToolset`` is
-    refused even when attached. A templated ``agent_params`` or a ``message_history`` is only
-    known when the task runs, so the error can also surface there. See :ref:`sandbox-harness`.
+    the ``AirflowDurability`` capability, or set ``retries=0`` with no ``retry_policy``. For a
+    capability that creates a sandbox, a ``message_history`` whose last response names an
+    existing sandbox also works; a ``SandboxToolset`` is refused even when attached. A
+    templated ``agent_params`` or a ``message_history`` is only known when the task runs, so
+    the error can also surface there. See :ref:`sandbox-harness`.
 
 ``... does not support decision_policy yet``
     Only ``LLMOperator`` and ``LLMBranchOperator`` honor a ``DecisionPolicy`` with a

@@ -325,6 +325,11 @@ Requirements and limits
   attached to a sandbox another task owns keeps its files through the pause, so it
   is allowed; the wait spends that sandbox's lifetime
   (:ref:`sandbox-attach`).
+- A capability that creates a sandbox for each run, such as the pydantic-ai-harness
+  ``DockerContainer`` (:ref:`sandbox-harness`), is allowed. The resumed run continues in the
+  sandbox the saved conversation names, so that sandbox has to still be there and be
+  reachable from the worker that resumes the task. If it is not, the task fails with
+  ``WorkspaceUnavailableError`` when the resumed run next uses it.
 - Tools that hand work to an external system (pydantic-ai's ``CallDeferred``) are
   not supported; the task fails without retrying.
 - Under durable execution, a tool that needs approval has to be called by the task's agent
