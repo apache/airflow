@@ -24,7 +24,7 @@ import { useTranslation } from "react-i18next";
 import { FiUploadCloud } from "react-icons/fi";
 import { LuFileUp } from "react-icons/lu";
 
-import type { BulkActionOnExistence, BulkBody_VariableBody_ } from "openapi/requests/types.gen";
+import type { BulkActionOnExistence, BulkBody_VariableBody_, VariableBody } from "openapi/requests/types.gen";
 
 import { RadioCardItem, RadioCardLabel, RadioCardRoot } from "src/system-components";
 
@@ -60,6 +60,16 @@ const actionIfExistsOptions = (translate: TFunction) => [
     value: "skip",
   },
 ];
+
+// `airflow variables export` writes {"value": ..., "description": ...} for a variable that has a description
+// or whose value is an object with a "value" key. Any other object is the value itself.
+const isExportedVariable = (content: unknown): content is Pick<VariableBody, "description" | "value"> =>
+  typeof content === "object" &&
+  content !== null &&
+  Object.keys(content).length === 2 &&
+  "value" in content &&
+  "description" in content &&
+  (typeof content.description === "string" || content.description === null);
 
 const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
   const { t: translate } = useTranslation("admin");
@@ -111,10 +121,11 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
           {
             action: "create" as const,
             action_on_existence: actionIfExists,
-            entities: Object.entries(fileContent).map(([key, value]) => ({
-              key,
-              value,
-            })),
+            entities: Object.entries(fileContent).map(([key, content]) =>
+              isExportedVariable(content)
+                ? { description: content.description, key, value: content.value }
+                : { key, value: content },
+            ),
           },
         ],
       };
