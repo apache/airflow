@@ -23,6 +23,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
+import attrs
 import pytest
 from azure.common import AzureHttpError
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
@@ -625,3 +626,9 @@ def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(tmp
         subject.upload(root_log)
         assert not root_log.exists()
         assert tmp_path.exists()
+
+
+def test_wasbremotelogio_clears_local_copy_class_var():
+    """ClassVar flag tells FileTaskHandler that non-empty local files remain only on upload failure."""
+    assert WasbRemoteLogIO.clears_local_copy is True
+    assert "clears_local_copy" not in {field.name for field in attrs.fields(WasbRemoteLogIO)}
