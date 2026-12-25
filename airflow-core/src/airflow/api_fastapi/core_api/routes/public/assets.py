@@ -90,8 +90,8 @@ from airflow.api_fastapi.core_api.security import (
 from airflow.api_fastapi.core_api.services.public.assets import load_source_region, serialize_asset_events
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.assets.manager import (
+    AssetEventConsumerConflict,
     AssetEventConsumerNotEligible,
-    AssetEventConsumerStale,
     asset_manager,
 )
 from airflow.configuration import conf
@@ -544,6 +544,7 @@ def get_asset_events(
             status.HTTP_400_BAD_REQUEST,
             status.HTTP_403_FORBIDDEN,
             status.HTTP_404_NOT_FOUND,
+            status.HTTP_409_CONFLICT,
             HTTP_422_UNPROCESSABLE_CONTENT,
         ]
     ),
@@ -613,8 +614,8 @@ def create_asset_event(
             consumer_dag_id=body.consumer_dag_id,
             session=session,
         )
-    except AssetEventConsumerStale as e:
-        raise HTTPException(HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
+    except AssetEventConsumerConflict as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
     except AssetEventConsumerNotEligible as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
 
