@@ -16,38 +16,32 @@
 # under the License.
 from __future__ import annotations
 
-import re
+import sys
 import threading
-from datetime import UTC, datetime
-from unittest import mock
-from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
 
-from airflow.sdk.api._in_memory import InMemoryExecutionAPI
+from airflow.sdk.api._in_memory import InMemoryExecutionAPI, Refusal
 from airflow.sdk.api.client import ServerResponseError
-from airflow.sdk.api.datamodels._generated import DagRun, TIRunContext
+from airflow.sdk.api.datamodels._generated import DagRun, DagRunState, TIRunContext
 
 from tests_common.test_utils.config import conf_vars
 
-COUNTS_OTHERS = "counts task instances other than those of its own mapped task in this Dag run"
-PREVIOUS_ITERATION = "reads the result of the previous iteration of a task loop"
 XCOM_ROUTE = "/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}"
+COUNT_ROUTE = "GET /task-instances/count"
+MORE_DIGITS_THAN_PYTHON_CONVERTS = "9" * (sys.get_int_max_str_digits() + 1)
 
 
-def build_api(
-    own_task: str = "mapped", map_index: int | None = None, logical_date: datetime | None = None, **kwargs
-) -> InMemoryExecutionAPI:
+def build_api(own_task: str = "mapped", map_index: int | None = None, **run_context) -> InMemoryExecutionAPI:
     if map_index is None:
         map_index = -1 if own_task == "single" else 0
-    dag_run = DagRun.model_construct(dag_id="d", run_id="r", logical_date=logical_date)
+    dag_run = DagRun.model_construct(dag_id="d", run_id="r", logical_date=None, state=DagRunState.QUEUED)
     return InMemoryExecutionAPI(
-        TIRunContext(dag_run=dag_run, max_tries=0),
+        TIRunContext(dag_run=dag_run, max_tries=0, **run_context),
         task_id=own_task,
         map_index=map_index,
         map_indexes={"mapped": range(3), "other": range(3), "single": [-1], "unknown": None},
-        **kwargs,
     )
 
 
@@ -56,75 +50,78 @@ def send(api: InMemoryExecutionAPI, method: str, path: str, **kwargs) -> httpx2.
 
 
 @pytest.mark.parametrize(
-    ("method", "path", "body", "message"),
+    ("method", "path", "body", "route", "reason", "query_param"),
     [
-        pytest.param(
-            "GET", "/nope", None, "the request GET /nope, a route it does not declare", id="undeclared-route"
-        ),
-        pytest.param(
-            "GET",
-            "/dags/d",
-            None,
-            "a task that reads the details of a Dag (request: GET /dags/{dag_id})",
-            id="refused-route",
-        ),
+        pytest.param("GET", "/nope", None, None, "route", None, id="undeclared-route"),
+        pytest.param("GET", "/dags/d", None, "GET /dags/{dag_id}", "route", None, id="refused-route"),
         pytest.param(
             "GET",
             "/variables/k?team=a",
             None,
-            "the request GET /variables/{variable_key:path} with the query parameter team",
-            id="undeclared-query-parameter",
+            "GET /variables/{variable_key:path}",
+            "query_parameter",
+            "team",
+            id="query-parameter",
         ),
         pytest.param(
             "PUT",
             "/variables/k",
             {"value": "v"},
-            "the request PUT /variables/{variable_key:path} with a body that its type rejects",
+            "PUT /variables/{variable_key:path}",
+            "body",
+            None,
             id="body",
-        ),
-        *(
-            pytest.param(
-                method,
-                f"/xcoms/d/r/mapped/k{path}?{name}=1",
-                None,
-                f"a task that {action} (request: {method} {XCOM_ROUTE}{route})",
-                id=f"{method}{path}-{name}",
-            )
-            for method, path, route, name, action in [
-                ("GET", "", "", "previous_iteration", PREVIOUS_ITERATION),
-                ("GET", "", "", "offset", "reads a value of a mapped task by its position"),
-                ("GET", "", "", "region_id", "reads an XCom of a given iteration of a task loop"),
-                ("GET", "", "", "region_index", "reads an XCom of a given iteration of a task loop"),
-                ("GET", "/slice", "/slice", "previous_iteration", PREVIOUS_ITERATION),
-                ("GET", "/item/0", "/item/{offset}", "previous_iteration", PREVIOUS_ITERATION),
-                ("HEAD", "", "", "previous_iteration", PREVIOUS_ITERATION),
-                ("HEAD", "", "", "map_index", "counts the XComs of one map index"),
-            ]
         ),
         *(
             pytest.param(
                 method,
                 f"/xcoms/{run}/mapped/k{path}",
                 None,
-                f"a task that {action} an XCom of another Dag run (request: {method} {XCOM_ROUTE}{route})",
+                f"{method} {XCOM_ROUTE}{route}",
+                "other_dag_run",
+                None,
                 id=f"{method}{path}-{run}",
             )
-            for method, path, route, action in [
-                ("GET", "", "", "reads"),
-                ("GET", "/slice", "/slice", "reads"),
-                ("GET", "/item/0", "/item/{offset}", "reads"),
-                ("HEAD", "", "", "reads"),
-                ("POST", "", "", "writes or deletes"),
-                ("DELETE", "", "", "writes or deletes"),
+            for method, path, route in [
+                ("GET", "", ""),
+                ("GET", "/slice", "/slice"),
+                ("GET", "/item/0", "/item/{offset}"),
+                ("HEAD", "", ""),
+                ("POST", "", ""),
+                ("DELETE", "", ""),
             ]
             for run in ("d/r2", "e/r")
         ),
         *(
             pytest.param(
                 "GET",
+                f"/dag-runs/{run}{suffix}",
+                None,
+                f"GET /dag-runs/{{dag_id}}/{{run_id}}{suffix}",
+                "other_dag_run",
+                None,
+                id=f"dag-run{suffix}-{run}",
+            )
+            for suffix in ("", "/state")
+            for run in ("d/r2", "e/r")
+        ),
+        pytest.param(
+            "GET",
+            "/task-instances/ti/previous-successful-dagrun",
+            None,
+            "GET /task-instances/{task_instance_id}/previous-successful-dagrun",
+            "other_dag_run",
+            None,
+            id="previous-success-that-is-not-supplied",
+        ),
+        *(
+            pytest.param(
+                "GET",
                 f"/task-instances/count?{query}",
                 None,
-                f"a task that {COUNTS_OTHERS} (request: GET /task-instances/count)",
+                COUNT_ROUTE,
+                "other_task_instances",
+                None,
                 id=query,
             )
             for query in (
@@ -132,73 +129,76 @@ def send(api: InMemoryExecutionAPI, method: str, path: str, **kwargs) -> httpx2.
                 "dag_id=d&run_ids=r&task_ids=mapped&task_ids=other",
                 "dag_id=d&run_ids=r2&task_ids=mapped",
                 "dag_id=e&run_ids=r&task_ids=mapped",
-                "dag_id=d&run_ids=r&task_ids=mapped&states=success",
-                "dag_id=d&run_ids=r&task_ids=mapped&map_index=0",
-                "dag_id=d&run_ids=r&task_group_id=g",
             )
+        ),
+        pytest.param(
+            "POST",
+            "/xcoms/d/r/unknown/k?map_index=9",
+            1,
+            f"POST {XCOM_ROUTE}",
+            "unknown_expansion",
+            None,
+            id="write-for-an-instance-of-an-unknown-expansion",
+        ),
+        *(
+            pytest.param(
+                "PATCH",
+                "/task-instances/ti/state",
+                {"state": state, "end_date": "2026-03-05T00:00:00Z", "loop_decision": {"stop": True}},
+                "PATCH /task-instances/{task_instance_id}/state",
+                "loop_decision",
+                None,
+                id=f"loop-decision-of-a-{state}",
+            )
+            for state in ("success", "failed")
+        ),
+        pytest.param(
+            "PATCH",
+            "/task-instances/ti/state",
+            {"state": "awaiting_input", "next_method": "execute_complete"},
+            "PATCH /task-instances/{task_instance_id}/state",
+            "awaiting_input",
+            None,
+            id="report-of-a-task-that-waits-for-input",
         ),
     ],
 )
-def test_refusal_says_what_the_task_did(method, path, body, message):
+def test_refused_request_is_recorded(method, path, body, route, reason, query_param):
     api = build_api()
 
-    for _ in range(2):
-        response = send(api, method, path, json=body)
-        assert (response.status_code, response.json()["detail"]["reason"]) == (501, "not_implemented")
+    response = send(api, method, path, json=body)
 
-    with pytest.raises(
-        NotImplementedError, match=f"^{re.escape(f'The in-memory Execution API does not support {message}')}"
-    ) as refused:
-        api.raise_if_unhandled()
-    assert str(refused.value).count(message) == 1
+    assert (response.status_code, response.json()["detail"]["reason"]) == (501, "not_implemented")
+    assert api.refusals == [Refusal(method, path.partition("?")[0], route, reason, query_param)]
+    assert not api.state_updates
+
+
+def test_refused_report_is_recorded_each_time_it_is_sent():
+    api = build_api()
+    path = "/task-instances/ti/state"
+    body = {"state": "awaiting_input", "next_method": "execute_complete"}
+
+    for _ in range(2):
+        assert send(api, "PATCH", path, json=body).status_code == 501
+
+    refusal = Refusal("PATCH", path, "PATCH /task-instances/{task_instance_id}/state", "awaiting_input", None)
+    assert api.refusals == [refusal, refusal]
+    assert api.state_updates == []
 
 
 @pytest.mark.parametrize(
-    ("own_task", "action"),
+    ("own_task", "reason"),
     [
-        pytest.param("single", COUNTS_OTHERS, id="unmapped"),
-        pytest.param(
-            "unknown",
-            "counts the instances of its own mapped task, whose number is not known",
-            id="unknown-instances",
-        ),
+        pytest.param("single", "other_task_instances", id="unmapped"),
+        pytest.param("unknown", "unknown_expansion", id="unknown-instances"),
     ],
 )
-def test_count_of_a_task_without_known_map_indexes_is_refused(own_task, action):
+def test_count_of_a_task_without_known_map_indexes_is_refused(own_task, reason):
     api = build_api(own_task)
 
     send(api, "GET", f"/task-instances/count?dag_id=d&run_ids=r&task_ids={own_task}")
 
-    with pytest.raises(NotImplementedError, match=action):
-        api.raise_if_unhandled()
-
-
-@pytest.mark.parametrize(
-    "query", ["dag_id=d", "dag_id=d&run_ids=r&states=success", "dag_id=d&run_ids=r&logical_dates=2026-03-05"]
-)
-def test_count_of_dag_runs_not_named_by_their_id_is_refused(query):
-    api = build_api(record_dag_run_triggers=True)
-
-    send(api, "GET", f"/dag-runs/count?{query}")
-
-    with pytest.raises(NotImplementedError, match=r"counts runs of a Dag \(request: GET /dag-runs/count\)"):
-        api.raise_if_unhandled()
-
-
-def test_dag_run_counted_and_never_triggered_is_reported():
-    api = build_api(record_dag_run_triggers=True)
-
-    for query in ("dag_id=d&run_ids=r&run_ids=later", "dag_id=target&run_ids=r&run_ids=later"):
-        send(api, "GET", f"/dag-runs/count?{query}")
-    send(api, "POST", "/dag-runs/target/later", json={})
-
-    with pytest.raises(NotImplementedError) as reported:
-        api.raise_if_unhandled()
-    assert str(reported.value).splitlines() == [
-        f"The in-memory Execution API does not support a task that counts the run {run_id!r} of the Dag"
-        f" {dag_id!r} without triggering it (request: GET /dag-runs/count)"
-        for dag_id, run_id in [("d", "later"), ("target", "r")]
-    ]
+    assert [refusal.reason for refusal in api.refusals] == [reason]
 
 
 @pytest.mark.parametrize(
@@ -206,17 +206,25 @@ def test_dag_run_counted_and_never_triggered_is_reported():
     [("absent", 0), ("mapped", 5), ("single", 0), ("unknown", -1)],
 )
 def test_own_task_instance_must_be_in_map_indexes(own_task, map_index):
-    with pytest.raises(ValueError, match=f"map_indexes.*map index {map_index} of the task '{own_task}'"):
+    with pytest.raises(ValueError, match="map_indexes must include the map index"):
         build_api(own_task, map_index)
 
 
-def test_start_sends_the_fields_that_are_set_and_those_the_server_always_sends():
-    api = build_api("single")
+@pytest.mark.parametrize(
+    "run_context",
+    [
+        pytest.param({}, id="left-out"),
+        pytest.param({"task_reschedule_count": None, "should_retry": None}, id="null-from-the-caller"),
+    ],
+)
+def test_start_sends_the_fields_that_are_set_and_those_the_server_always_sends(run_context):
+    api = build_api("single", **run_context)
     body = {"hostname": "h", "unixname": "u", "pid": 1, "start_date": "2026-03-05T00:00:00Z"}
 
-    started = send(api, "PATCH", "/task-instances/ti/run", json=body)
+    started = send(api, "PATCH", "/task-instances/ti/run", json=body).json()
 
-    assert started.json().keys() == {
+    assert (started["task_reschedule_count"], started["should_retry"]) == (0, False)
+    assert started.keys() == {
         "dag_run",
         "task_reschedule_count",
         "max_tries",
@@ -228,24 +236,38 @@ def test_start_sends_the_fields_that_are_set_and_those_the_server_always_sends()
     }
 
 
-@mock.patch.object(InMemoryExecutionAPI, "_set_variable", autospec=True)
-@mock.patch.object(InMemoryExecutionAPI, "_get_variable", autospec=True)
-def test_requests_from_two_threads_are_answered_one_at_a_time(get_variable, set_variable):
+@conf_vars({("core", "multi_team"): "True"})
+@pytest.mark.parametrize(
+    ("run_context", "expected"),
+    [
+        pytest.param({}, True, id="configuration"),
+        pytest.param({"multi_team": False}, False, id="caller"),
+        pytest.param({"multi_team": None}, True, id="null-from-the-caller"),
+    ],
+)
+def test_multi_team_comes_from_the_caller_before_the_configuration(run_context, expected):
+    api = build_api("single", **run_context)
+    body = {"hostname": "h", "unixname": "u", "pid": 1, "start_date": "2026-03-05T00:00:00Z"}
+
+    assert send(api, "PATCH", "/task-instances/ti/run", json=body).json()["multi_team"] is expected
+
+
+def test_requests_from_two_threads_are_answered_one_at_a_time():
     api = build_api()
     reading, writing = threading.Event(), threading.Event()
     overlapped = []
 
-    def read(*_):
-        reading.set()
-        overlapped.append(writing.wait(timeout=0.5))
-        return httpx2.Response(404)
+    class BlockingVariables(dict):
+        def get(self, key, default=None):
+            reading.set()
+            overlapped.append(writing.wait(timeout=0.5))
+            return super().get(key, default)
 
-    def write(*_):
-        writing.set()
-        return httpx2.Response(201)
+        def __setitem__(self, key, value):
+            writing.set()
+            super().__setitem__(key, value)
 
-    get_variable.side_effect = read
-    set_variable.side_effect = write
+    api.variables = BlockingVariables()
     reader = threading.Thread(target=send, args=(api, "GET", "/variables/k"))
     reader.start()
     assert reading.wait(timeout=10)
@@ -254,17 +276,17 @@ def test_requests_from_two_threads_are_answered_one_at_a_time(get_variable, set_
     reader.join(timeout=10)
 
     assert overlapped == [False]
+    assert api.variables == {"k": "v"}
 
 
-def test_prior_date_read_of_an_undated_run_cannot_use_the_current_value():
+def test_xcom_read_that_includes_prior_dates_is_refused_even_when_the_run_has_the_key():
     api = build_api()
     api.xcoms["d", "r", "single", "k", -1] = "current"
 
     response = send(api, "GET", "/xcoms/d/r/single/k?map_index=-1&include_prior_dates=true")
 
     assert response.status_code == 501
-    with pytest.raises(NotImplementedError, match="includes earlier Dag runs in an XCom lookup"):
-        api.raise_if_unhandled()
+    assert [refusal.query_param for refusal in api.refusals] == ["include_prior_dates"]
 
 
 def test_empty_xcom_slice_records_only_a_missing_key():
@@ -322,6 +344,52 @@ def test_reads_answered_with_not_found_are_recorded():
     assert api.missing_connections == {"warehouse"}
 
 
+def test_variable_with_an_empty_value_is_found():
+    api = build_api()
+    api.variables["empty"] = ""
+
+    with api.build_client() as client:
+        assert client.variables.get("empty").value == ""
+
+    assert api.missing_variables == set()
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        pytest.param("GET", "/xcoms/d/r/mapped/k?map_index=abc", id="map-index"),
+        pytest.param("POST", "/xcoms/d/r/mapped/k?mapped_length=abc", id="mapped-length"),
+        pytest.param("GET", "/xcoms/d/r/mapped/k/slice?start=1.5", id="slice-start"),
+        pytest.param("GET", "/xcoms/d/r/mapped/k/slice?stop=abc", id="slice-stop"),
+        pytest.param("GET", "/xcoms/d/r/mapped/k/slice?step=abc", id="slice-step"),
+        pytest.param("GET", "/variables/keys?limit=abc", id="variable-keys-limit"),
+        pytest.param("GET", "/variables/keys?offset=abc", id="variable-keys-offset"),
+    ],
+)
+def test_query_parameter_that_is_not_an_integer_is_rejected(method, path):
+    api = build_api()
+
+    assert send(api, method, path).status_code == 422
+    assert api.refusals == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(
+            f"/xcoms/d/r/mapped/k?map_index={MORE_DIGITS_THAN_PYTHON_CONVERTS}", id="query-parameter"
+        ),
+        pytest.param(f"/xcoms/d/r/mapped/k/item/{MORE_DIGITS_THAN_PYTHON_CONVERTS}", id="xcom-position"),
+    ],
+)
+@pytest.mark.skipif(sys.get_int_max_str_digits() == 0, reason="Python converts any number of digits")
+def test_integer_of_more_digits_than_python_converts_is_rejected(path):
+    api = build_api()
+
+    assert send(api, "GET", path).status_code == 422
+    assert api.missing_xcoms == set()
+
+
 def test_read_without_a_map_index_returns_the_value_of_a_task_that_is_not_mapped():
     api = build_api()
     api.xcoms["d", "r", "single", "k", -1] = "value"
@@ -351,17 +419,15 @@ def test_client_sends_a_refused_request_once():
         client.dags.get("d")
 
     assert refused.value.response.status_code == 501
-    assert len(api.unhandled) == 1
+    assert len(api.refusals) == 1
 
 
 @pytest.mark.parametrize(
     ("path", "status"),
     [
-        pytest.param("r/unknown/k?map_index=9", 201, id="unknown-instances"),
-        pytest.param("r/unknown/k", 404, id="unknown-instances-without-map-index"),
+        pytest.param("r/unknown/k", 501, id="unknown-instances-without-map-index"),
         pytest.param("r/nope/k", 404, id="unknown-task"),
         pytest.param("r/single/return_value?mapped_length=3", 201, id="mapped-length-at-the-limit"),
-        pytest.param("r/single/k?mapped_length=1", 400, id="mapped-length-of-another-key"),
         pytest.param("r2/single/_airflow_loop_k", 400, id="reserved-key-of-another-run"),
     ],
 )
@@ -370,64 +436,69 @@ def test_xcom_write(path, status):
     assert send(build_api(), "POST", f"/xcoms/d/{path}", json=[1, 2, 3]).status_code == status
 
 
+def test_xcom_of_an_unknown_expansion_is_stored_only_for_the_instance_that_runs():
+    api = build_api("unknown", 4)
+
+    statuses = [
+        send(api, "POST", f"/xcoms/d/r/unknown/k?map_index={map_index}", json=1).status_code
+        for map_index in (4, 9)
+    ]
+
+    assert statuses == [201, 501]
+    assert api.xcoms == {("d", "r", "unknown", "k", 4): 1}
+    assert [refusal.reason for refusal in api.refusals] == ["unknown_expansion"]
+
+
+@pytest.mark.parametrize(
+    ("method", "body"),
+    [
+        pytest.param("POST", 2, id="overwrite"),
+        pytest.param("DELETE", None, id="delete"),
+    ],
+)
+def test_dag_result_flag_follows_the_last_write_of_the_xcom(method, body):
+    api = build_api("single")
+    with api.build_client() as client:
+        client.xcoms.set("d", "r", "single", "return_value", 1, dag_result=True)
+    flagged = set(api.dag_result_xcoms)
+
+    send(api, method, "/xcoms/d/r/single/return_value", json=body)
+
+    assert flagged == {("d", "r", "single", "return_value", -1)}
+    assert api.dag_result_xcoms == set()
+
+
+def test_read_of_the_own_dag_run_returns_what_the_caller_supplied():
+    api = build_api()
+
+    response = send(api, "GET", "/dag-runs/d/r")
+
+    assert response.status_code == 200
+    assert response.json() == api.run_context.dag_run.model_dump(mode="json")
+    assert api.refusals == []
+
+
+def test_read_of_the_state_of_the_own_dag_run_returns_what_the_caller_supplied():
+    api = build_api()
+
+    response = send(api, "GET", "/dag-runs/d/r/state")
+
+    assert (response.status_code, response.json()) == (200, {"state": "queued"})
+    assert api.refusals == []
+
+
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
-        pytest.param("", slice(0, 1000), id="defaults-of-the-server"),
-        pytest.param("?limit=1&offset=1", slice(1, 2), id="given"),
+        pytest.param("", ["a", "b", "c"], id="every-key-without-a-limit"),
+        pytest.param("?limit=1&offset=1", ["b"], id="given"),
     ],
 )
 def test_variable_keys_are_paged(query, expected):
-    keys = [f"{number:04}" for number in range(1001)]
     api = build_api()
-    api.variables.update(dict.fromkeys(reversed(keys), "value"))
+    api.variables.update(dict.fromkeys("cba", "value"))
 
-    assert send(api, "GET", f"/variables/keys{query}").json() == {
-        "keys": keys[expected],
-        "total_entries": 1001,
-    }
-
-
-def test_runs_without_logical_dates_are_unique_by_run_id():
-    api = build_api(record_dag_run_triggers=True)
-
-    statuses = [
-        send(api, "POST", f"/dag-runs/target/{run_id}", json={}).status_code
-        for run_id in ("run", "run", "another")
-    ]
-
-    assert statuses == [204, 409, 204]
-    assert send(api, "POST", "/dag-runs/another/run", json={}).status_code == 204
-    assert send(api, "GET", "/dag-runs/count?dag_id=target&run_ids=run&run_ids=nope").json() == 1
-
-
-def test_trigger_checks_logical_date_within_each_dag():
-    api = build_api(logical_date=datetime(2026, 3, 5, tzinfo=UTC), record_dag_run_triggers=True)
-    body = {"logical_date": "2026-03-05T00:00:00Z"}
-
-    assert send(api, "POST", "/dag-runs/target/first", json=body).status_code == 204
-    assert send(api, "POST", "/dag-runs/another/second", json=body).status_code == 204
-    assert send(api, "GET", "/dag-runs/count?dag_id=target&run_ids=third").json() == 0
-    conflict = send(api, "POST", "/dag-runs/target/third", json=body)
-    assert conflict.status_code == 409
-    assert "logical_date" in conflict.json()["detail"]["message"]
-    assert send(api, "POST", "/dag-runs/d/fourth", json=body).status_code == 409
-    api.raise_if_unhandled()
-    assert [run_id for _, run_id, _ in api.triggered_dag_runs] == ["first", "second"]
-
-
-@pytest.mark.parametrize(
-    ("logical_date", "status"),
-    [
-        pytest.param("2026-11-01T05:30:00Z", 409, id="same-instant"),
-        pytest.param("2026-11-01T06:30:00Z", 204, id="an-hour-later"),
-    ],
-)
-def test_trigger_compares_logical_dates_in_the_hour_that_a_clock_change_repeats(logical_date, status):
-    own = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"))
-    api = build_api(logical_date=own, record_dag_run_triggers=True)
-
-    assert send(api, "POST", "/dag-runs/d/other", json={"logical_date": logical_date}).status_code == status
+    assert send(api, "GET", f"/variables/keys{query}").json() == {"keys": expected, "total_entries": 3}
 
 
 def test_heartbeat_is_accepted_and_not_kept():
@@ -439,42 +510,11 @@ def test_heartbeat_is_accepted_and_not_kept():
     assert api.state_updates == []
 
 
-@pytest.mark.parametrize("state", ["success", "failed"])
-@pytest.mark.parametrize("reason", ["converged", None])
-def test_loop_decision_is_refused_before_recording_a_state(state, reason):
-    api = build_api()
-    body = {
-        "state": state,
-        "end_date": "2026-03-05T00:00:00Z",
-        "loop_decision": {"stop": True, "reason": reason},
-    }
-
-    response = send(api, "PATCH", "/task-instances/ti/state", json=body)
-
-    assert response.status_code == 501
-    with pytest.raises(NotImplementedError, match="reports the decision of a task loop"):
-        api.raise_if_unhandled()
-    assert not api.state_updates
-
-
-def test_empty_map_label_is_rejected():
-    api = build_api()
-    path = "/task-instances/ti/rendered-map-index"
-    send(api, "PATCH", path, json="first")
-
-    response = send(api, "PATCH", path, json="")
-
-    assert response.status_code == 422
-    assert response.json()["detail"] == "rendered_map_index cannot be empty"
-    assert api.rendered_map_index == "first"
-
-
 @pytest.mark.parametrize(
     ("update", "expected"),
     [
-        ({"state": "success"}, "first"),
-        ({"state": "server_terminated", "rendered_map_index": "ignored"}, "first"),
-        ({"state": "failed", "rendered_map_index": None}, None),
+        pytest.param({"state": "success"}, "first", id="report-without-a-label"),
+        pytest.param({"state": "failed", "rendered_map_index": None}, None, id="report-with-a-null-label"),
     ],
 )
 def test_state_update_preserves_or_clears_map_label(update, expected):
@@ -492,24 +532,3 @@ def test_zero_slice_step_uses_the_server_default():
 
     with api.build_client() as client:
         assert client.xcoms.get_sequence_slice("d", "r", "mapped", "k", None, None, 0).root == ["first"]
-
-
-@pytest.mark.parametrize(
-    ("method", "path", "body", "location", "error"),
-    [
-        ("POST", "/dag-runs/target/run", {"conf": None}, ["body", "conf"], "dict_type"),
-        ("GET", "/dag-runs/count?run_ids=r", None, ["query", "dag_id"], "missing"),
-        ("GET", "/variables/keys?limit=0", None, ["query", "limit"], "greater_than_equal"),
-        ("GET", "/variables/keys?limit=10001", None, ["query", "limit"], "less_than_equal"),
-        ("GET", "/variables/keys?offset=-1", None, ["query", "offset"], "greater_than_equal"),
-    ],
-)
-def test_invalid_request_returns_validation_error(method, path, body, location, error):
-    api = build_api(record_dag_run_triggers=True)
-
-    response = send(api, method, path, json=body)
-
-    assert response.status_code == 422
-    [detail] = response.json()["detail"]
-    assert (detail["loc"], detail["type"]) == (location, error)
-    assert not api.triggered_dag_runs
