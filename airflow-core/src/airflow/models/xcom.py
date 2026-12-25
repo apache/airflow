@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Row
     from sqlalchemy.orm import Session
     from sqlalchemy.orm.util import AliasedClass
-    from sqlalchemy.sql.expression import CompoundSelect, Subquery
+    from sqlalchemy.sql.expression import ColumnElement, CompoundSelect, Subquery
 
     from airflow.models.dagrun import DagRun
     from airflow.models.taskinstance import TaskInstance
@@ -397,7 +397,10 @@ class _XComOperations:
             )
         statement = build_xcom_read_query(producer_ids=producer_ids, key=key)
         entity = xcom_entity(statement)
-        statement = statement.order_by(entity.logical_date.desc(), entity.timestamp.desc())
+        if include_prior_dates:
+            statement = statement.order_by(*build_xcom_run_order(entity))
+        else:
+            statement = statement.order_by(entity.logical_date.desc(), entity.timestamp.desc())
         if limit:
             statement = statement.limit(limit)
         if try_number is not None:
@@ -643,6 +646,16 @@ def xcom_entity(statement: Select) -> AliasedClass:
     return statement.column_descriptions[0]["entity"]
 
 
+def _get_run_date(entity: AliasedClass | type[DagRun]) -> ColumnElement[datetime]:
+    return func.coalesce(entity.logical_date, entity.run_after)
+
+
+def build_xcom_run_order(entity: AliasedClass, *, newest_first: bool = True) -> tuple[ColumnElement, ...]:
+    """Order XComs by run date, then write time and Dag run ID, newest first by default."""
+    columns = (_get_run_date(entity), entity.timestamp, entity.dag_run_id)
+    return tuple(column.desc() if newest_first else column.asc() for column in columns)
+
+
 def select_producers(
     *,
     run_id=None,
@@ -688,7 +701,7 @@ def select_producers(
     if include_prior_dates:
         requested_run = aliased(DagRun)
         cutoff = (
-            select(func.coalesce(requested_run.logical_date, requested_run.run_after))
+            select(_get_run_date(requested_run))
             .where(
                 requested_run.dag_id == TaskInstance.dag_id,
                 requested_run.run_id == run_id,
@@ -698,7 +711,7 @@ def select_producers(
         )
         query = query.join(
             DagRun, and_(TaskInstance.dag_id == DagRun.dag_id, TaskInstance.run_id == DagRun.run_id)
-        ).where(func.coalesce(DagRun.logical_date, DagRun.run_after) <= cutoff)
+        ).where(_get_run_date(DagRun) <= cutoff)
     elif run_id is not None:
         query = query.where(TaskInstance.run_id == run_id)
     return query
