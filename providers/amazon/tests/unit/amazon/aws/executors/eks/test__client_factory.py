@@ -41,6 +41,7 @@ from airflow.providers.amazon.aws.executors.eks._client_factory import (
     _get_eks_async_kube_client,
     _get_eks_kube_client,
 )
+from airflow.providers.amazon.aws.hooks.eks import EksHook
 from airflow.providers.amazon.aws.utils.eks_get_token import (
     TOKEN_EXPIRATION_MINUTES,
     fetch_access_token_for_cluster,
@@ -551,7 +552,7 @@ async def test_retry_after_401_reads_the_connection_again(mock_time, _, mock_aws
     """Keys stored in the Airflow connection, such as in a secrets backend, may have rotated."""
     mock_time.monotonic.return_value = 1000.0
     core_v1 = factory()
-    rebuilt_hook = mock_aws["eks_hook_cls"].return_value = mock.MagicMock()
+    rebuilt_hook = mock_aws["eks_hook_cls"].return_value = mock.MagicMock(spec=EksHook)
     pods = _make_api_response(api_exception_cls)
     responses = [_make_api_response(api_exception_cls, 401), pods, pods]
 

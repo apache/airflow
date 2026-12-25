@@ -20,9 +20,13 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+from botocore.client import ClientMeta
+from botocore.hooks import BaseEventHooks
 from botocore.waiter import Waiter, WaiterModel
 
 from airflow.providers.amazon.aws.waiters.base_waiter import BaseBotoWaiter
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 SAMPLE_WAITER_MODEL_CONFIG = {
     "version": 2,
@@ -47,7 +51,8 @@ SAMPLE_WAITER_MODEL_CONFIG = {
 class TestBaseBotoWaiter:
     @pytest.fixture
     def mock_client(self):
-        client = mock.MagicMock()
+        client = mock.MagicMock(spec=get_client_class("ec2"))
+        client.meta = mock.Mock(spec=ClientMeta, events=mock.Mock(spec=BaseEventHooks))
         client.meta.service_model.metadata = {"serviceFullName": "EC2"}
         return client
 

@@ -69,8 +69,8 @@ class TestBedrockCustomizeModelCompletedTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = BedrockCustomizeModelCompletedTrigger(job_name=self.JOB_NAME)
 
         generator = trigger.run()
@@ -98,8 +98,8 @@ class TestBedrockProvisionModelThroughputCompletedTrigger(TestBaseBedrockTrigger
     @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = BedrockProvisionModelThroughputCompletedTrigger(
             provisioned_model_id=self.PROVISIONED_MODEL_ID
         )
@@ -129,8 +129,8 @@ class TestBedrockKnowledgeBaseActiveTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockAgentHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockAgentHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = BedrockKnowledgeBaseActiveTrigger(knowledge_base_id=self.KNOWLEDGE_BASE_NAME)
 
         generator = trigger.run()
@@ -144,8 +144,9 @@ class TestBedrockKnowledgeBaseActiveTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockAgentHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockAgentHook, "get_async_conn", autospec=True)
     async def test_run_failure_message_includes_status(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
         mock_get_waiter.return_value.wait = AsyncMock(
+            spec=["__call__"],
             side_effect=WaiterError(
                 name=self.EXPECTED_WAITER_NAME,
                 reason='Waiter encountered a terminal failure state: For expression "knowledgeBase.status"',
@@ -156,7 +157,7 @@ class TestBedrockKnowledgeBaseActiveTrigger(TestBaseBedrockTrigger):
                         "failureReasons": [FAILURE_REASON],
                     }
                 },
-            )
+            ),
         )
         trigger = BedrockKnowledgeBaseActiveTrigger(knowledge_base_id=self.KNOWLEDGE_BASE_NAME)
 
@@ -193,8 +194,8 @@ class TestBedrockIngestionJobTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockAgentHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockAgentHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = BedrockIngestionJobTrigger(
             knowledge_base_id=self.KNOWLEDGE_BASE_ID,
             data_source_id=self.DATA_SOURCE_ID,
@@ -212,8 +213,9 @@ class TestBedrockIngestionJobTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockAgentHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockAgentHook, "get_async_conn", autospec=True)
     async def test_run_failure_message_includes_status(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
         mock_get_waiter.return_value.wait = AsyncMock(
+            spec=["__call__"],
             side_effect=WaiterError(
                 name=self.EXPECTED_WAITER_NAME,
                 reason='Waiter encountered a terminal failure state: For expression "ingestionJob.status"',
@@ -224,7 +226,7 @@ class TestBedrockIngestionJobTrigger(TestBaseBedrockTrigger):
                         "failureReasons": [FAILURE_REASON],
                     }
                 },
-            )
+            ),
         )
         trigger = BedrockIngestionJobTrigger(
             knowledge_base_id=self.KNOWLEDGE_BASE_ID,
@@ -265,8 +267,8 @@ class TestBedrockAgentRuntimeReadyTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockAgentCoreControlHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockAgentCoreControlHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = BedrockAgentRuntimeReadyTrigger(
             agent_runtime_id=self.AGENT_RUNTIME_ID,
             agent_runtime_version=self.AGENT_RUNTIME_VERSION,
@@ -297,8 +299,8 @@ class TestBedrockAgentRuntimeDeletedTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockAgentCoreControlHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockAgentCoreControlHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = BedrockAgentRuntimeDeletedTrigger(agent_runtime_id=self.AGENT_RUNTIME_ID)
 
         generator = trigger.run()
@@ -327,8 +329,8 @@ class TestBedrockBatchInferenceCompletedTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = BedrockBatchInferenceCompletedTrigger(job_arn=self.JOB_ARN)
 
         generator = trigger.run()
@@ -357,8 +359,8 @@ class TestBedrockBatchInferenceScheduledTrigger(TestBaseBedrockTrigger):
     @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
     @mock.patch.object(BedrockHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = BedrockBatchInferenceScheduledTrigger(job_arn=self.JOB_ARN)
 
         generator = trigger.run()

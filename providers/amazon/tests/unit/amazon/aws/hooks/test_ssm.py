@@ -25,6 +25,8 @@ from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.ssm import SsmHook
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 DEFAULT_CONN_ID: str = "aws_default"
 REGION: str = "us-east-1"
 
@@ -50,6 +52,11 @@ class TestSsmHook:
                 Type=self.param_type, Name=EXISTING_PARAM_NAME, Value=PARAM_VALUE, Overwrite=True
             )
             yield
+
+    @pytest.fixture
+    def mock_conn(self):
+        with mock.patch.object(self.hook, "conn", spec=get_client_class("ssm")) as m:
+            yield m
 
     def test_hook(self) -> None:
         assert self.hook.conn is not None
@@ -88,7 +95,6 @@ class TestSsmHook:
         assert error["Code"] == "ParameterNotFound"
         assert BAD_PARAM_NAME in error["Message"]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.ssm.SsmHook.conn", new_callable=mock.PropertyMock)
     def test_get_command_invocation(self, mock_conn):
         command_id = "12345678-1234-1234-1234-123456789012"
         instance_id = "i-1234567890abcdef0"
@@ -101,16 +107,13 @@ class TestSsmHook:
             "StandardErrorContent": "",
         }
 
-        mock_conn.return_value.get_command_invocation.return_value = expected_response
+        mock_conn.get_command_invocation.return_value = expected_response
 
         result = self.hook.get_command_invocation(command_id, instance_id)
 
-        mock_conn.return_value.get_command_invocation.assert_called_once_with(
-            CommandId=command_id, InstanceId=instance_id
-        )
+        mock_conn.get_command_invocation.assert_called_once_with(CommandId=command_id, InstanceId=instance_id)
         assert result == expected_response
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.ssm.SsmHook.conn", new_callable=mock.PropertyMock)
     def test_list_command_invocations(self, mock_conn):
         command_id = "12345678-1234-1234-1234-123456789012"
         expected_invocations = [
@@ -119,23 +122,22 @@ class TestSsmHook:
         ]
         expected_response = {"CommandInvocations": expected_invocations}
 
-        mock_conn.return_value.list_command_invocations.return_value = expected_response
+        mock_conn.list_command_invocations.return_value = expected_response
 
         result = self.hook.list_command_invocations(command_id)
 
-        mock_conn.return_value.list_command_invocations.assert_called_once_with(CommandId=command_id)
+        mock_conn.list_command_invocations.assert_called_once_with(CommandId=command_id)
         assert result == expected_response
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.ssm.SsmHook.conn", new_callable=mock.PropertyMock)
     def test_list_command_invocations_empty_response(self, mock_conn):
         command_id = "12345678-1234-1234-1234-123456789012"
         expected_response = {}  # No CommandInvocations key
 
-        mock_conn.return_value.list_command_invocations.return_value = expected_response
+        mock_conn.list_command_invocations.return_value = expected_response
 
         result = self.hook.list_command_invocations(command_id)
 
-        mock_conn.return_value.list_command_invocations.assert_called_once_with(CommandId=command_id)
+        mock_conn.list_command_invocations.assert_called_once_with(CommandId=command_id)
         assert result == expected_response
 
     @pytest.mark.parametrize(

@@ -23,6 +23,7 @@ from unittest.mock import ANY
 import boto3
 import pytest
 from moto import mock_aws
+from paramiko import SFTPClient
 
 from airflow.models import DAG
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
@@ -434,15 +435,15 @@ class TestS3ToSFTPOperatorInit:
             sftp_conn_id=SFTP_CONN_ID,
             fail_on_file_not_exist=fail_on_file_not_exist,
         )
-        mock_s3_hook = MagicMock()
+        mock_s3_hook = MagicMock(spec=S3Hook)
         mock_s3_hook.check_for_key.return_value = False
 
         if fail_on_file_not_exist:
             with pytest.raises(FileNotFoundError):
-                op._download_from_s3(MagicMock(), mock_s3_hook, S3_KEY, SFTP_PATH)
+                op._download_from_s3(MagicMock(spec=SFTPClient), mock_s3_hook, S3_KEY, SFTP_PATH)
         else:
             with patch.object(op.log, "info", autospec=True) as mock_log:
-                op._download_from_s3(MagicMock(), mock_s3_hook, S3_KEY, SFTP_PATH)
+                op._download_from_s3(MagicMock(spec=SFTPClient), mock_s3_hook, S3_KEY, SFTP_PATH)
             mock_log.assert_called_once()
 
     @pytest.mark.parametrize(

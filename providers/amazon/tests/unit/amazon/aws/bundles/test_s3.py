@@ -21,7 +21,7 @@ import shutil
 import tarfile
 from pathlib import Path
 from unittest import mock
-from unittest.mock import MagicMock, call
+from unittest.mock import call, create_autospec
 
 import boto3
 import pytest
@@ -194,14 +194,14 @@ class TestS3DagBundle:
         bundle.initialize()
         assert bundle.s3_hook.region_name == AWS_CONN_ID_REGION
 
-    def test_refresh(self, s3_bucket, s3_client):
+    def test_refresh(self, s3_bucket, s3_client, monkeypatch):
         bundle = S3DagBundle(
             name="test",
             aws_conn_id=AWS_CONN_ID_WITH_REGION,
             prefix=S3_BUCKET_PREFIX,
             bucket_name=S3_BUCKET_NAME,
         )
-        bundle._log.debug = MagicMock()
+        monkeypatch.setattr(bundle._log, "debug", create_autospec(bundle._log.debug))
         # Create a pytest Call object to compare against the call_args_list of the _log.debug mock
         download_log_call = call(
             "Downloading Dags from s3://%s/%s to %s", S3_BUCKET_NAME, S3_BUCKET_PREFIX, bundle.s3_dags_dir
@@ -216,13 +216,13 @@ class TestS3DagBundle:
         assert bundle._log.debug.call_count == 3
         assert bundle._log.debug.call_args_list == [download_log_call, download_log_call, download_log_call]
 
-    def test_refresh_without_prefix(self, s3_bucket, s3_client):
+    def test_refresh_without_prefix(self, s3_bucket, s3_client, monkeypatch):
         bundle = S3DagBundle(
             name="test",
             aws_conn_id=AWS_CONN_ID_WITH_REGION,
             bucket_name=S3_BUCKET_NAME,
         )
-        bundle._log.debug = MagicMock()
+        monkeypatch.setattr(bundle._log, "debug", create_autospec(bundle._log.debug))
         download_log_call = call(
             "Downloading Dags from s3://%s/%s to %s", S3_BUCKET_NAME, "", bundle.s3_dags_dir
         )

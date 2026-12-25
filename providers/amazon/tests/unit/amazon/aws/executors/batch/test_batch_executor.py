@@ -261,7 +261,7 @@ class TestAwsBatchExecutor:
         executor_key = (
             TaskInstanceUuid(workload.ti.id) if mock_executor.supports_task_instance_uuid else workload.ti.key
         )
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
 
@@ -323,10 +323,12 @@ class TestAwsBatchExecutor:
     def test_task_sdk_callback(self, running_state_mock, mock_airflow_key, mock_executor, mock_cmd):
         """Test task sdk execution for callbacks from end-to-end."""
         from airflow.executors.workloads import ExecuteCallback
+        from airflow.executors.workloads.callback import CallbackDTO
 
         workload = mock.Mock(spec=ExecuteCallback)
-        workload.callback = mock.Mock()
+        workload.callback = mock.Mock(spec=CallbackDTO)
         workload.callback.key = mock_airflow_key()
+        workload.callback.data = {}
         workload.key = workload.callback.key
         if AIRFLOW_V_3_4_PLUS:
             from airflow.executors.workloads.base import WorkloadType
@@ -335,7 +337,7 @@ class TestAwsBatchExecutor:
         ser_workload = json.dumps({"test_key": "test_value"})
         workload.model_dump_json.return_value = ser_workload
 
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
 
@@ -398,9 +400,10 @@ class TestAwsBatchExecutor:
     def test_task_sdk_callback_with_queue(self, running_state_mock, mock_airflow_key, mock_executor):
         """Test task sdk execution for callbacks with queue from end-to-end."""
         from airflow.executors.workloads import ExecuteCallback
+        from airflow.executors.workloads.callback import CallbackDTO
 
         workload = mock.Mock(spec=ExecuteCallback)
-        workload.callback = mock.Mock()
+        workload.callback = mock.Mock(spec=CallbackDTO)
         workload.callback.key = mock_airflow_key()
         workload.callback.data = {"queue": "fast-queue"}
         workload.key = workload.callback.key
@@ -409,7 +412,7 @@ class TestAwsBatchExecutor:
 
             workload.type = WorkloadType.EXECUTE_CALLBACK
 
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
 
@@ -1131,14 +1134,16 @@ class TestAwsBatchExecutor:
             task.priority_weight = 1
             task.context_carrier = {}
             task.queued_dttm = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
-            task.dag_model = mock.Mock()
+            task.dag_model = mock.Mock(spec=["bundle_name", "relative_fileloc"])
             task.dag_model.bundle_name = "test_bundle"
             task.dag_model.relative_fileloc = "test_dag.py"
-            task.dag_version = mock.Mock(version_data=None)
-            task.dag_run = mock.Mock()
+            task.dag_version = mock.Mock(spec=["version_data"], version_data=None)
+            task.dag_run = mock.Mock(spec=["bundle_version", "context_carrier", "created_dag_version"])
             task.dag_run.bundle_version = "1.0.0"
             # ExecuteTask.make() sources version_data from the run's pinned version.
-            task.dag_run.created_dag_version = mock.Mock(version_data=None)
+            task.dag_run.created_dag_version = mock.Mock(
+                spec=["bundle_version", "version_data"], bundle_version="1.0.0", version_data=None
+            )
             task.dag_run.context_carrier = {}
 
             if not AIRFLOW_V_3_0_PLUS:
@@ -1208,8 +1213,8 @@ class TestAwsBatchExecutor:
     def test_build_task_command_airflow3(self, mock_execute_task_class, mock_executor):
         """Test _build_task_command for Airflow 3.x+ using Task SDK."""
         mock_ti = mock.Mock(spec=TaskInstance)
-        mock_workload = mock.Mock()
         ser_workload = json.dumps({"task": "data"})
+        mock_workload = mock.Mock(spec=["model_dump_json"])
         mock_workload.model_dump_json.return_value = ser_workload
         mock_execute_task_class.make.return_value = mock_workload
 
