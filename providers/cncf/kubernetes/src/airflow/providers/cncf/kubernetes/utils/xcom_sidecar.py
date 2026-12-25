@@ -54,6 +54,22 @@ class PodDefaults:
     )
 
 
+def build_xcom_sidecar_container(
+    *,
+    sidecar_container_image: str | None = None,
+    sidecar_container_resources: k8s.V1ResourceRequirements | dict | None = None,
+    sidecar_container_security_context: k8s.V1SecurityContext | dict | None = None,
+) -> k8s.V1Container:
+    """Build the xcom sidecar container, applying the given image, resources and security context."""
+    sidecar = copy.deepcopy(PodDefaults.SIDECAR_CONTAINER)
+    sidecar.image = sidecar_container_image or PodDefaults.SIDECAR_CONTAINER.image
+    if sidecar_container_resources:
+        sidecar.resources = k8s.V1ResourceRequirements.model_validate(sidecar_container_resources)
+    if sidecar_container_security_context is not None:
+        sidecar.security_context = k8s.V1SecurityContext.model_validate(sidecar_container_security_context)
+    return sidecar
+
+
 def add_xcom_sidecar(
     pod: k8s.V1Pod,
     *,
@@ -68,12 +84,12 @@ def add_xcom_sidecar(
     pod_spec.volumes.insert(0, copy.deepcopy(PodDefaults.VOLUME))
     pod_spec.containers[0].volume_mounts = pod_spec.containers[0].volume_mounts or []
     pod_spec.containers[0].volume_mounts.insert(0, copy.deepcopy(PodDefaults.VOLUME_MOUNT))
-    sidecar = copy.deepcopy(PodDefaults.SIDECAR_CONTAINER)
-    sidecar.image = sidecar_container_image or PodDefaults.SIDECAR_CONTAINER.image
-    if sidecar_container_resources:
-        sidecar.resources = k8s.V1ResourceRequirements.model_validate(sidecar_container_resources)
-    if sidecar_container_security_context is not None:
-        sidecar.security_context = k8s.V1SecurityContext.model_validate(sidecar_container_security_context)
-    pod_spec.containers.append(sidecar)
+    pod_spec.containers.append(
+        build_xcom_sidecar_container(
+            sidecar_container_image=sidecar_container_image,
+            sidecar_container_resources=sidecar_container_resources,
+            sidecar_container_security_context=sidecar_container_security_context,
+        )
+    )
 
     return pod_cp
