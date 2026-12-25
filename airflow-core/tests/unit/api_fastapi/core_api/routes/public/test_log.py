@@ -257,6 +257,25 @@ class TestTaskInstancesLog:
     def teardown_method(self):
         clear_db_runs()
 
+    @mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler._read_remote_logs", autospec=True)
+    def test_returns_db_connection_before_reading_remote_logs(self, read_remote_logs, session):
+        pool = session.get_bind().pool
+        initial = pool.checkedout()
+        checked_out_during_read = []
+
+        def read_logs(*args, **kwargs):
+            checked_out_during_read.append(pool.checkedout())
+            return [], []
+
+        read_remote_logs.side_effect = read_logs
+        response = self.client.get(
+            f"/dags/{self.DAG_ID}/dagRuns/{self.RUN_ID}/taskInstances/{self.TASK_ID}/logs/1",
+            headers={"Accept": "application/json"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert checked_out_during_read == [initial]
+
     @pytest.mark.parametrize("try_number", [1, 2])
     def test_should_respond_200_json(self, try_number):
         key = self.app.state.secret_key
