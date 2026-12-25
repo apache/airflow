@@ -613,7 +613,7 @@ providers/databricks/tests/unit/databricks/operators/test_databricks_workflow.py
 providers/databricks/tests/unit/databricks/operators/test_warehouse.py::36
 providers/databricks/tests/unit/databricks/plugins/test_databricks_workflow.py::69
 providers/databricks/tests/unit/databricks/sensors/test_databricks.py::11
-providers/databricks/tests/unit/databricks/sensors/test_databricks_partition.py::10
+providers/databricks/tests/unit/databricks/sensors/test_databricks_partition.py::9
 providers/databricks/tests/unit/databricks/sensors/test_databricks_sql.py::5
 providers/databricks/tests/unit/databricks/triggers/test_databricks.py::48
 providers/databricks/tests/unit/databricks/utils/test_databricks.py::24
