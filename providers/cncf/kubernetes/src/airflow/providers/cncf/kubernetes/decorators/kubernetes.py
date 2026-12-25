@@ -27,6 +27,9 @@ from typing import TYPE_CHECKING
 import dill
 from kubernetes.client import models as k8s
 
+from airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters import (
+    convert_env_vars_or_raise_error,
+)
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 from airflow.providers.cncf.kubernetes.python_kubernetes_script import (
     write_python_script,
@@ -134,7 +137,7 @@ class _KubernetesDecoratedOperator(DecoratedOperator, KubernetesPodOperator):
             write_python_script(jinja_context=jinja_context, filename=script_filename)
 
             self.env_vars: list[k8s.V1EnvVar] = [
-                *self.env_vars,
+                *convert_env_vars_or_raise_error(self.env_vars or []),
                 k8s.V1EnvVar(name=_PYTHON_SCRIPT_ENV, value=_read_file_contents(script_filename)),
                 k8s.V1EnvVar(name=_PYTHON_INPUT_ENV, value=_read_file_contents(input_filename)),
             ]

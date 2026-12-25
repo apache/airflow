@@ -74,6 +74,51 @@ class TestKubernetesDecorator(TestKubernetesDecoratorsBase):
         decoded_input = pickle.loads(base64.b64decode(containers[0].env[1].value))
         assert decoded_input == {"args": [], "kwargs": {}}
 
+    def test_env_vars_template_rendered_as_dict(self):
+        """A template that renders to a native dict keeps its names and values in the pod."""
+        self.dag.render_template_as_native_obj = True
+        with self.dag_maker:
+
+            @task.kubernetes(
+                image="python:3.10-slim-buster",
+                in_cluster=False,
+                cluster_context="default",
+                config_file="/tmp/fake_file",
+                namespace="default",
+                env_vars="{{ {'ENV1': 'value1', 'ENV2': 'value2'} }}",
+            )
+            def f(): ...
+
+            k8s_task = f()
+
+        self.execute_task(k8s_task)
+
+        env = self.mock_create_pod.call_args.kwargs["pod"].spec.containers[0].env
+        assert [(e.name, e.value) for e in env[:2]] == [("ENV1", "value1"), ("ENV2", "value2")]
+        assert [e.name for e in env[2:]] == ["__PYTHON_SCRIPT", "__PYTHON_INPUT"]
+
+    def test_env_vars_template_rendered_as_none(self):
+        """A template that renders to None is treated as no variables, as in KubernetesPodOperator."""
+        self.dag.render_template_as_native_obj = True
+        with self.dag_maker:
+
+            @task.kubernetes(
+                image="python:3.10-slim-buster",
+                in_cluster=False,
+                cluster_context="default",
+                config_file="/tmp/fake_file",
+                namespace="default",
+                env_vars="{{ none }}",
+            )
+            def f(): ...
+
+            k8s_task = f()
+
+        self.execute_task(k8s_task)
+
+        env = self.mock_create_pod.call_args.kwargs["pod"].spec.containers[0].env
+        assert [e.name for e in env] == ["__PYTHON_SCRIPT", "__PYTHON_INPUT"]
+
     @pytest.mark.asyncio
     def test_kubernetes_with_input_output(self):
         """Verify @task.kubernetes will run XCom container if do_xcom_push is set."""
