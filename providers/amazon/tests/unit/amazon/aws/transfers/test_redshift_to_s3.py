@@ -265,6 +265,60 @@ class TestRedshiftToS3Transfer:
                 "SELECT ''Single Quotes '' || ''Break this Operator''",
                 "SELECT 'Single Quotes ' || 'Break this Operator'",
             ],
+            [
+                False,
+                "key",
+                "SELECT id FROM users WHERE name <> '' AND email <> ''",
+                "SELECT id FROM users WHERE name <> '' AND email <> ''",
+            ],
+            [
+                False,
+                "key",
+                "SELECT NULLIF(name, ''), NULLIF(email, '') FROM users",
+                "SELECT NULLIF(name, ''), NULLIF(email, '') FROM users",
+            ],
+            [
+                False,
+                "key",
+                "SELECT id FROM users WHERE name = 'O''Brien' OR name = 'O''Neil'",
+                "SELECT id FROM users WHERE name = 'O''Brien' OR name = 'O''Neil'",
+            ],
+            [
+                False,
+                "key",
+                "SELECT ''::varchar||name||''::varchar FROM users",
+                "SELECT ''::varchar||name||''::varchar FROM users",
+            ],
+            [
+                False,
+                "key",
+                "SELECT id FROM users WHERE name IN (''foo'', ''bar'') AND email LIKE ''%.com''",
+                "SELECT id FROM users WHERE name IN ('foo', 'bar') AND email LIKE '%.com'",
+            ],
+            [
+                False,
+                "key",
+                "SELECT id -- don't\nFROM users WHERE name = 'O''Brien' OR name = 'O''Neil'",
+                "SELECT id -- don't\nFROM users WHERE name = 'O''Brien' OR name = 'O''Neil'",
+            ],
+            [
+                False,
+                "key",
+                "SELECT split_part(name, '','', 1) FROM users",
+                "SELECT split_part(name, '','', 1) FROM users",
+            ],
+            [
+                False,
+                "key",
+                "SELECT id -- don't\nFROM users WHERE name = ''foo''",
+                "SELECT id -- don't\nFROM users WHERE name = 'foo'",
+            ],
+            [
+                False,
+                "key",
+                "SELECT first_name || '' '' || last_name || ''|'' FROM users",
+                "SELECT first_name || ' ' || last_name || '|' FROM users",
+            ],
         ],
     )
     @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
