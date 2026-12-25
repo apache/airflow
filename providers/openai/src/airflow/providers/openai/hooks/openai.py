@@ -783,7 +783,8 @@ class OpenAIHook(BaseHook):
             turn = turns.data[0] if turns.data else None
         else:
             turns = self._managed_agents.sessions.turns.list(session_id, order="desc", limit=100)
-            turn = next((item for item in turns.data if item.subagent_id is None), None)
+            # Iterate the page, not ``.data``: newer subagent turns can push the root turn to a later page.
+            turn = next((item for item in turns if item.subagent_id is None), None)
         result: dict[str, Any] = {"session_id": session_id}
         if turn is not None:
             result["turn_id"] = turn.id
