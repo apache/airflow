@@ -189,12 +189,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import structlog
+from cachetools import LRUCache
 
 from airflow.triggers.base import BaseEventTrigger
 
 if TYPE_CHECKING:
     from structlog.stdlib import BoundLogger
     from structlog.typing import FilteringBoundLogger
+
+    from airflow.triggers.base import TriggerEvent
 
 log = structlog.get_logger(__name__)
 
@@ -268,6 +271,10 @@ def reject_shared_stream_event() -> None:
         event_id=ctx.event_id,
     )
     ctx.group._reject_pending_event(trigger_id=ctx.trigger_id, event_id=ctx.event_id)
+
+
+_MAX_FILTER_ATTEMPTS = 3
+_MAX_CONSECUTIVE_FILTER_FAILURES = 3
 
 
 DEFAULT_SUBSCRIBER_QUEUE_MAX = 1024
@@ -1252,6 +1259,9 @@ class SharedStreamManager:
         self._cohort_grace_period = cohort_grace_period
         self._now = _now
         self._groups: dict[Hashable, _SharedStreamGroup] = {}
+        # Keep the guard across watcher restarts, even when the last subscriber
+        # leaves. Bound stale entries for watchers that never subscribe again.
+        self._filter_failures: LRUCache[int, int] = LRUCache(maxsize=4096)
         # Allocator for trigger-event persist-confirmation seqs; unique per
         # manager (= per runner process), shared across groups. Gaps are fine.
         self._seq_counter: Iterator[int] = itertools.count()
@@ -1289,6 +1299,79 @@ class SharedStreamManager:
             group.start()
             self.log.debug("Shared stream group started", key=key)
         return group.subscribe(trigger_id)
+
+    def subscribe_events(
+        self, *, trigger_id: int, trigger: BaseEventTrigger, key: Hashable
+    ) -> AsyncIterator[TriggerEvent]:
+        """Subscribe and run the trigger's filter, retrying only in ack mode."""
+        stream = self.subscribe(trigger_id=trigger_id, trigger=trigger, key=key)
+        group = self._groups[key]
+        if not group._ack_required:
+            return trigger.filter_shared_stream(stream)
+        return self._filter_with_retries(trigger_id, trigger, stream, group)
+
+    async def _filter_with_retries(
+        self,
+        trigger_id: int,
+        trigger: BaseEventTrigger,
+        stream: AsyncIterator[Any],
+        group: _SharedStreamGroup,
+    ) -> AsyncIterator[TriggerEvent]:
+        attempt = 0
+        failed = False
+
+        async def inputs() -> AsyncIterator[Any]:
+            nonlocal attempt, failed
+            async for raw in stream:
+                for number in range(1, _MAX_FILTER_ATTEMPTS + 1):
+                    attempt = number
+                    failed = False
+                    yield raw
+                    if not failed:
+                        self._filter_failures.pop(trigger_id, None)
+                        break
+                attempt = 0
+
+        # Keep the same iterator when restarting the filter. Pulling a new
+        # raw input would close the current window and implicitly accept it.
+        source = inputs()
+        while True:
+            try:
+                async for event in trigger.filter_shared_stream(source):
+                    # Never replay an input after emitting part of its output.
+                    attempt = 0
+                    yield event
+                return
+            except Exception as exc:
+                event_id = group._open_windows.get(trigger_id)
+                if not attempt or event_id is None:
+                    raise
+                entry = group._outstanding.get(event_id)
+                if entry is None or trigger_id not in entry.pending:
+                    raise
+                failed = True
+                retry = attempt < _MAX_FILTER_ATTEMPTS
+                attempt = 0
+                if retry:
+                    continue
+
+                consecutive = self._filter_failures.get(trigger_id, 0) + 1
+                self._filter_failures[trigger_id] = consecutive
+                if consecutive >= _MAX_CONSECUTIVE_FILTER_FAILURES:
+                    # Holding the input would replay it for every remaining watcher.
+                    if len(group._subscribers) == 1:
+                        group._resolve_subscriber(
+                            event_id=event_id, trigger_id=trigger_id, resolution="failed"
+                        )
+                    raise
+                self.log.warning(
+                    "Rejecting event after repeated filter errors",
+                    trigger_id=trigger_id,
+                    event_id=event_id,
+                    error_type=type(exc).__name__,
+                    consecutive=consecutive,
+                )
+                group._reject_pending_event(trigger_id=trigger_id, event_id=event_id)
 
     def bind_pending_event(self, *, trigger_id: int, key: Hashable) -> int | None:
         """

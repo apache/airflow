@@ -2737,13 +2737,12 @@ class TriggerRunner:
                     # serves several triggers.
                     subscribe_ctx = contextvars.copy_context()
                     subscribe_ctx.run(_current_trigger_ti.set, None)
-                    shared_stream = subscribe_ctx.run(
-                        self._shared_streams.subscribe,
+                    event_stream = subscribe_ctx.run(
+                        self._shared_streams.subscribe_events,
                         trigger_id=trigger_id,
                         trigger=event_trigger,
                         key=shared_key,
                     )
-                    event_stream = event_trigger.filter_shared_stream(shared_stream)
                 else:
                     event_stream = trigger.run()
 
