@@ -24,7 +24,8 @@ from airbyte_api.models import JobResponse, JobStatusEnum, JobTypeEnum
 
 from airflow.models import Connection
 from airflow.providers.airbyte.sensors.airbyte import AirbyteJobSensor
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.airbyte.triggers.airbyte import AirbyteSyncTrigger
+from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
 
 class TestAirbyteJobSensor:
@@ -117,6 +118,24 @@ class TestAirbyteJobSensor:
         )
         assert sensor.poke_interval == 10
         assert sensor.timeout == 3600
+
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
+    def test_execute_deferrable_passes_poke_interval_to_trigger(self, mock_get_job):
+        """The deferred trigger must poll at the sensor's ``poke_interval``."""
+        mock_get_job.return_value = self.get_job(JobStatusEnum.RUNNING)
+        sensor = AirbyteJobSensor(
+            task_id=self.task_id,
+            airbyte_job_id=self.job_id,
+            airbyte_conn_id=self.airbyte_conn_id,
+            deferrable=True,
+            poke_interval=10,
+        )
+
+        with pytest.raises(TaskDeferred) as exc:
+            sensor.execute(context={})
+
+        assert isinstance(exc.value.trigger, AirbyteSyncTrigger)
+        assert exc.value.trigger.poll_interval == 10
 
     @pytest.mark.parametrize(
         ("status", "message"),
