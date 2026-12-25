@@ -105,9 +105,7 @@ class AirflowDatabaseSessionInterface(SessionExemptMixin, SqlAlchemySessionInter
             # flask-session compares the expiry with naive UTC datetimes.
             "expiry": datetime.now(tz=UTC).replace(tzinfo=None) + session_lifetime,
         }
-        # Retry on any error, as flask-session does for inserts. The default leaves out some temporary
-        # errors, such as a connection pool timeout.
-        for attempt in run_with_db_retries(logger=log).copy(retry=lambda state: state.outcome.failed):
+        for attempt in run_with_db_retries(logger=log):
             with attempt:
                 try:
                     self.sql_session_model.query.filter_by(session_id=store_id).update(values)

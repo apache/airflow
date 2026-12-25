@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import datetime
+from unittest import mock
 
 import pytest
 import time_machine
 from flask import Flask, session as flask_session
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.exc import OperationalError
 
 from airflow.providers.fab.www.session import AirflowDatabaseSessionInterface
 
@@ -83,6 +85,20 @@ class TestAirflowDatabaseSessionInterface:
 
             self.client.get("/delete-row")
             assert list(self.get_stored_sessions().values()) == [other]
+
+    @time_machine.travel(START_TIME, tick=False)
+    def test_update_is_retried_after_a_lost_connection(self):
+        with mock.patch.object(
+            self.db.session,
+            "commit",
+            autospec=True,
+            wraps=self.db.session.commit,
+            side_effect=[OperationalError("UPDATE session", {}, Exception("connection lost")), mock.DEFAULT],
+        ):
+            response = self.client.get("/set/changed")
+
+        assert response.status_code == 200
+        assert [data for data, _ in self.get_stored_sessions().values()] == ["changed"]
 
     @time_machine.travel(START_TIME, tick=False)
     def test_session_with_a_new_id_gets_a_new_row(self):
