@@ -295,6 +295,18 @@ class TestJob:
             perform_heartbeat(job=job, heartbeat_callback=hb_callback, only_if_necessary=True)
             assert hb_callback.called is False
 
+    def test_heartbeat_stores_the_new_beat_of_a_detached_job(self, session, time_machine):
+        started_at = timezone.datetime(2026, 1, 1)
+        time_machine.move_to(started_at, tick=False)
+        job = Job(heartrate=10)
+        job.prepare_for_execution()
+
+        beat_at = started_at + datetime.timedelta(seconds=30)
+        time_machine.move_to(beat_at, tick=False)
+        job.heartbeat(heartbeat_callback=lambda session: None)
+
+        assert session.scalar(select(Job.latest_heartbeat).where(Job.id == job.id)) == beat_at
+
     @pytest.mark.parametrize(
         ("job_type", "config_section", "config_key", "threshold_value"),
         [
