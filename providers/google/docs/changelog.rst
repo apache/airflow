@@ -27,6 +27,14 @@
 Changelog
 ---------
 
+.. warning::
+    ``ComputeEngineSSHHook`` now also applies its ``impersonation_chain`` argument to the Cloud OS Login
+    API. With the default ``use_oslogin=True``, the SSH public key is imported into the impersonated
+    service account's OS Login profile and the instance is logged into with that account's POSIX user,
+    instead of the originating credentials'. Deployments that pass ``impersonation_chain`` to the hook
+    and granted the OS Login roles to the originating account must grant them to the impersonated
+    service account.
+
 23.2.0
 ......
 
