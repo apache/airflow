@@ -105,6 +105,8 @@ def get_provider_info():
             "airflow.providers.standard.operators.trigger_dagrun.TriggerDagRunLink",
             "airflow.providers.standard.sensors.external_task.ExternalDagLink",
         ],
+        "auth-managers": ["airflow.providers.standard.auth_manager.oidc.oidc_auth_manager.OidcAuthManager"],
+        "cli": ["airflow.providers.standard.cli.definition.get_standard_cli_commands"],
         "config": {
             "standard": {
                 "description": "Options for the standard provider operators.",
@@ -117,7 +119,118 @@ def get_provider_info():
                         "default": "auto",
                     }
                 },
-            }
+            },
+            "oidc_auth_manager": {
+                "description": "This section contains settings for the OpenID Connect auth manager. It is meant to work with any\nOpenID Connect provider that puts the user name and groups or roles in the ID token. It has been\nvalidated against Keycloak and, through the AD FS auth manager of the Microsoft identity provider,\nagainst Microsoft AD FS.\n",
+                "options": {
+                    "issuer": {
+                        "description": "Issuer URL of the OpenID Connect provider, for example\n``https://idp.example.com/realms/airflow``. The discovery document is read from\n``<issuer>/.well-known/openid-configuration`` and its ``issuer`` value must match this\nsetting. Must use ``https``.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": "https://idp.example.com/realms/airflow",
+                        "default": None,
+                    },
+                    "client_id": {
+                        "description": "Client identifier of Airflow in the OpenID Connect provider. The ID token audience must be\nthis value.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": None,
+                        "default": None,
+                    },
+                    "client_secret": {
+                        "description": "Client secret of Airflow in the OpenID Connect provider. Leave empty for a public client;\nPKCE is used in both cases.\n",
+                        "type": "string",
+                        "sensitive": True,
+                        "version_added": None,
+                        "example": None,
+                        "default": "",
+                    },
+                    "scope": {
+                        "description": "Space-separated scopes requested from the OpenID Connect provider.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": "openid profile email groups",
+                        "default": "openid profile email",
+                    },
+                    "username_claims": {
+                        "description": "Comma-separated list of ID token claims used to build the Airflow username. The first claim\nholding a non-empty string is used. A name missing from the claims is read as a\ndot-separated path in nested claims.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": None,
+                        "default": "preferred_username,email,sub",
+                    },
+                    "roles_claims": {
+                        "description": "Comma-separated list of ID token claims holding the group or role values matched against\n``role_mapping``, ``team_role_mapping`` and ``resource_role_mapping``. Values of all listed\nclaims are combined. Each claim may hold a single string or a list of strings. A name\nmissing from the claims is read as a dot-separated path in nested claims, for example\n``realm_access.roles``.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": "realm_access.roles,groups",
+                        "default": "roles,groups",
+                    },
+                    "role_mapping": {
+                        "description": "JSON object mapping group or role claim values to global Airflow roles. Keys are matched\ncase-insensitively. Allowed roles are ``VIEWER``, ``USER``, ``OP`` and ``ADMIN``. When several\nvalues match, the highest role is used. Optional when ``team_role_mapping`` or\n``resource_role_mapping`` is set.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": '{"Airflow Admins": "ADMIN", "Airflow Operators": "OP", "Airflow Users": "USER"}',
+                        "default": None,
+                    },
+                    "team_role_mapping": {
+                        "description": 'JSON object mapping group or role claim values to a role in a team, as ``"<team>:<role>"``\nstrings, in multi-team mode. Keys are matched case-insensitively. When several values match\nthe same team, the highest role is used. Only users with a global ``ADMIN`` role from\n``role_mapping`` access every team.\n',
+                        "type": "string",
+                        "version_added": None,
+                        "example": '{"Airflow team-a Operators": "team-a:OP", "Airflow team-b Viewers": "team-b:VIEWER"}',
+                        "default": "",
+                    },
+                    "resource_role_mapping": {
+                        "description": "JSON object mapping group or role claim values to lists of grants. Each grant is an object\nwith exactly one of ``dags``, ``connections``, ``variables`` or ``pools`` (an ID or an\n``fnmatch`` pattern, matched case-sensitively), a ``role`` and, in multi-team mode, a\n``team``. A grant only applies to the resources of its team, or to resources of no team when\n``team`` is omitted. Grants add to the global and team roles and never remove access.\nConnection and variable grants need the ``OP`` or ``ADMIN`` role. Grants on connections,\nvariables and pools require Airflow 3.2.0 or later. Grants are loaded when the API server\nstarts. After a restart, changed or removed grants apply to every session, current ones\nincluded. A claim value the user did not have when logging in only counts after their next\nlogin.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": '{"Finance Ops": [{"dags": "finance_*", "role": "USER"}, {"connections": "finance_*", "role": "OP"}]}',
+                        "default": "",
+                    },
+                    "default_role": {
+                        "description": "Airflow role given to an authenticated user whose claims do not match ``role_mapping``. When\nempty, such users are denied access.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": "VIEWER",
+                        "default": "",
+                    },
+                    "leeway_seconds": {
+                        "description": "Clock skew tolerated when validating the ``exp``, ``iat`` and ``nbf`` claims of tokens.\n",
+                        "type": "integer",
+                        "version_added": None,
+                        "example": None,
+                        "default": "30",
+                    },
+                    "ca_bundle_path": {
+                        "description": "Path to a CA bundle used to verify the TLS certificate of the OpenID Connect provider, when its\ncertificate is issued by an internal certificate authority. When empty, the ``REQUESTS_CA_BUNDLE``\nenvironment variable or the ``certifi`` bundle is used.\n",
+                        "type": "string",
+                        "version_added": None,
+                        "example": "/etc/ssl/certs/internal-ca.pem",
+                        "default": "",
+                    },
+                    "request_timeout_seconds": {
+                        "description": "Timeout of the HTTP requests made to the OpenID Connect provider (discovery, signing keys and\ntoken endpoint).\n",
+                        "type": "integer",
+                        "version_added": None,
+                        "example": None,
+                        "default": "10",
+                    },
+                    "jwks_cache_ttl_seconds": {
+                        "description": "Time during which the token signing keys of the OpenID Connect provider are cached. Keys are\nfetched again before this delay when a token is signed with an unknown key, for example after\na key rollover.\n",
+                        "type": "integer",
+                        "version_added": None,
+                        "example": None,
+                        "default": "300",
+                    },
+                    "logout_from_idp": {
+                        "description": "Redirect the user to the logout endpoint of the OpenID Connect provider (``end_session_endpoint``)\nwhen logging out of Airflow, which also ends its single sign-on session.\n",
+                        "type": "boolean",
+                        "version_added": None,
+                        "example": None,
+                        "default": "True",
+                    },
+                },
+            },
         },
         "connection-types": [
             {
