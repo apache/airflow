@@ -19,12 +19,14 @@ from __future__ import annotations
 from unittest.mock import Mock, patch
 
 import pytest
+from arango import ArangoClient
 from arango.cursor import Cursor
+from arango.database import StandardDatabase
 
 from airflow.models import Connection
 from airflow.providers.arangodb.hooks.arangodb import ArangoDBHook
 
-arangodb_client_mock = Mock(name="arangodb_client_for_test")
+arangodb_client_mock = Mock(name="arangodb_client_for_test", spec=ArangoClient)
 
 
 class TestArangoDBHook:
@@ -64,7 +66,7 @@ class TestArangoDBHook:
     )
     def test_query(self, arango_mock):
         arangodb_hook = ArangoDBHook()
-        with patch.object(arangodb_hook, "db_conn"):
+        with patch.object(arangodb_hook, "db_conn", spec=StandardDatabase):
             mock_cursor = Mock(spec=Cursor)
             arangodb_hook.db_conn.aql.execute.return_value = mock_cursor
 

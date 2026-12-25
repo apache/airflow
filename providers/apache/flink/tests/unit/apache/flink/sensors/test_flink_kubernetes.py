@@ -861,7 +861,7 @@ TASK_MANAGER_POD = V1Pod(
 TASK_MANAGER_POD_LIST = V1PodList(api_version="v1", items=[TASK_MANAGER_POD], kind="PodList")
 
 
-@patch("airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_conn")
+@patch("airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_conn", autospec=True)
 class TestFlinkKubernetesSensor:
     @pytest.fixture(autouse=True)
     def setup_connections(self, create_connection_without_db):
@@ -888,14 +888,16 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_READY_CLUSTER,
+        autospec=True,
     )
     def test_cluster_ready_state(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = FlinkKubernetesSensor(
             application_name="flink-stream-example", dag=self.dag, task_id="test_task_id"
         )
         assert sensor.poke(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             name="flink-stream-example",
             namespace="default",
@@ -906,6 +908,7 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_ERROR_CLUSTER,
+        autospec=True,
     )
     def test_cluster_error_state(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = FlinkKubernetesSensor(
@@ -913,8 +916,9 @@ class TestFlinkKubernetesSensor:
         )
         with pytest.raises(AirflowException):
             sensor.poke(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             name="flink-stream-example",
             namespace="default",
@@ -925,6 +929,7 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_NO_STATE_CLUSTER,
+        autospec=True,
     )
     def test_new_application(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = FlinkKubernetesSensor(
@@ -933,8 +938,9 @@ class TestFlinkKubernetesSensor:
 
         assert not sensor.poke(None)
 
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             name="flink-stream-example",
             namespace="default",
@@ -945,14 +951,16 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_DEPLOYED_NOT_READY_CLUSTER,
+        autospec=True,
     )
     def test_deployed_not_ready_cluster(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = FlinkKubernetesSensor(
             application_name="flink-stream-example", dag=self.dag, task_id="test_task_id"
         )
         assert not sensor.poke(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             name="flink-stream-example",
             namespace="default",
@@ -963,14 +971,16 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_DEPLOYING_CLUSTER,
+        autospec=True,
     )
     def test_deploying_cluster(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = FlinkKubernetesSensor(
             application_name="flink-stream-example", dag=self.dag, task_id="test_task_id"
         )
         assert not sensor.poke(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             name="flink-stream-example",
             namespace="default",
@@ -981,6 +991,7 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_MISSING_CLUSTER,
+        autospec=True,
     )
     def test_missing_cluster(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = FlinkKubernetesSensor(
@@ -988,8 +999,9 @@ class TestFlinkKubernetesSensor:
         )
         with pytest.raises(AirflowException):
             sensor.poke(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             name="flink-stream-example",
             namespace="default",
@@ -1000,6 +1012,7 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_READY_CLUSTER,
+        autospec=True,
     )
     def test_namespace_from_sensor(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = FlinkKubernetesSensor(
@@ -1010,8 +1023,9 @@ class TestFlinkKubernetesSensor:
             task_id="test_task_id",
         )
         sensor.poke(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             name="flink-stream-example",
             namespace="sensor_namespace",
@@ -1022,6 +1036,7 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_READY_CLUSTER,
+        autospec=True,
     )
     def test_api_group_and_version_from_sensor(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         api_group = "flink.apache.org"
@@ -1035,8 +1050,9 @@ class TestFlinkKubernetesSensor:
             api_version=api_version,
         )
         sensor.poke(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group=api_group,
             name="flink-stream-example",
             namespace="mock_namespace",
@@ -1047,6 +1063,7 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_READY_CLUSTER,
+        autospec=True,
     )
     def test_namespace_from_connection(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = FlinkKubernetesSensor(
@@ -1056,8 +1073,9 @@ class TestFlinkKubernetesSensor:
             task_id="test_task_id",
         )
         sensor.poke(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
         mock_get_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             name="flink-stream-example",
             namespace="mock_namespace",
@@ -1068,14 +1086,17 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_ERROR_CLUSTER,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
         return_value=TEST_POD_LOGS,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_namespaced_pod_list",
         return_value=TASK_MANAGER_POD_LIST,
+        autospec=True,
     )
     def test_driver_logging_failure(
         self, mock_namespaced_pod_list, mock_pod_logs, mock_namespaced_crd, mock_kube_conn, caplog
@@ -1089,11 +1110,15 @@ class TestFlinkKubernetesSensor:
         with pytest.raises(AirflowException):
             sensor.poke(None)
         mock_namespaced_pod_list.assert_called_once_with(
-            namespace="default", watch=False, label_selector="component=taskmanager,app=flink-stream-example"
+            ANY,
+            namespace="default",
+            watch=False,
+            label_selector="component=taskmanager,app=flink-stream-example",
         )
-        mock_pod_logs.assert_called_once_with("basic-example-taskmanager-1-1", namespace="default")
+        mock_pod_logs.assert_called_once_with(ANY, "basic-example-taskmanager-1-1", namespace="default")
         assert TEST_POD_LOG_RESULT in caplog.messages
         mock_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             version="v1beta1",
             namespace="default",
@@ -1104,14 +1129,17 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_READY_CLUSTER,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
         return_value=TEST_POD_LOGS,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_namespaced_pod_list",
         return_value=TASK_MANAGER_POD_LIST,
+        autospec=True,
     )
     def test_driver_logging_completed(
         self, mock_namespaced_pod_list, mock_pod_logs, mock_namespaced_crd, mock_kube_conn, caplog
@@ -1125,12 +1153,16 @@ class TestFlinkKubernetesSensor:
         sensor.poke(None)
 
         mock_namespaced_pod_list.assert_called_once_with(
-            namespace="default", watch=False, label_selector="component=taskmanager,app=flink-stream-example"
+            ANY,
+            namespace="default",
+            watch=False,
+            label_selector="component=taskmanager,app=flink-stream-example",
         )
-        mock_pod_logs.assert_called_once_with("basic-example-taskmanager-1-1", namespace="default")
+        mock_pod_logs.assert_called_once_with(ANY, "basic-example-taskmanager-1-1", namespace="default")
         assert TEST_POD_LOG_RESULT in caplog.messages
 
         mock_namespaced_crd.assert_called_once_with(
+            ANY,
             group="flink.apache.org",
             version="v1beta1",
             namespace="default",
@@ -1141,14 +1173,17 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_READY_CLUSTER,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
         return_value=TEST_POD_LOGS,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_namespaced_pod_list",
         return_value=TASK_MANAGER_POD_LIST,
+        autospec=True,
     )
     def test_logging_taskmanager_from_taskmanager_namespace_when_namespace_is_set(
         self, mock_namespaced_pod_list, mock_pod_logs, mock_namespaced_crd, mock_kube_conn
@@ -1168,6 +1203,7 @@ class TestFlinkKubernetesSensor:
         sensor.poke(context=None)
 
         mock_namespaced_pod_list.assert_called_once_with(
+            ANY,
             namespace=namespae_name,
             watch=False,
             label_selector="component=taskmanager,app=flink-stream-example",
@@ -1176,15 +1212,18 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_READY_CLUSTER,
+        autospec=True,
     )
-    @patch("logging.Logger.info")
+    @patch("logging.Logger.info", autospec=True)
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
         return_value=TEST_POD_LOGS,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_namespaced_pod_list",
         return_value=TASK_MANAGER_POD_LIST,
+        autospec=True,
     )
     def test_logging_taskmanager_from_non_default_namespace(
         self, mock_namespaced_pod_list, mock_pod_logs, mock_namespaced_crd, mock_kube_conn, caplog
@@ -1202,6 +1241,7 @@ class TestFlinkKubernetesSensor:
         sensor.poke(context=None)
 
         mock_namespaced_pod_list.assert_called_once_with(
+            ANY,
             namespace=namespae_name,
             watch=False,
             label_selector="component=taskmanager,app=flink-stream-example",
@@ -1210,14 +1250,17 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_READY_CLUSTER,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
         side_effect=ApiException("Test api exception"),
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_namespaced_pod_list",
         return_value=TASK_MANAGER_POD_LIST,
+        autospec=True,
     )
     def test_driver_logging_error(
         self, mock_namespaced_pod_list, mock_pod_logs, mock_namespaced_crd, mock_kube_conn, caplog
@@ -1234,14 +1277,17 @@ class TestFlinkKubernetesSensor:
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
         return_value=TEST_ERROR_CLUSTER,
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
         side_effect=ApiException("Test api exception"),
+        autospec=True,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_namespaced_pod_list",
         return_value=TASK_MANAGER_POD_LIST,
+        autospec=True,
     )
     def test_driver_logging_error_missing_state(
         self, mock_namespaced_pod_list, mock_pod_logs, mock_namespaced_crd, mock_kube_conn, caplog
