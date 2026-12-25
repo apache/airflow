@@ -19,6 +19,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
 from airflow.providers.amazon.aws.exceptions import SqsDeleteMessagesError
 
@@ -42,6 +43,11 @@ TEST_WAITER_DELAY = 1
 TEST_REGION_NAME = "eu-central-1"
 TEST_VERIFY = True
 TEST_BOTOCORE_CONFIG = {"region_name": "us-east-1"}
+
+
+def _throttled():
+    """A delete call that SQS rejects as a whole, so it deleted none of the chunk."""
+    return ClientError({"Error": {"Code": "RequestThrottled", "Message": "throttled"}}, "DeleteMessageBatch")
 
 
 class TestSqsTriggers:
@@ -177,15 +183,32 @@ class TestSqsTriggers:
     async def test_poke_keeps_deleted_messages_when_a_later_delete_fails(self, caplog):
         messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "test"} for i in range(11)]
         deleted = {"Successful": [{"Id": str(i)} for i in range(10)], "Failed": []}
-        mock_client = self._client_for([messages[:10], messages[10:]], [deleted, RuntimeError("throttled")])
+        mock_client = self._client_for([messages[:10], messages[10:]], [deleted, _throttled()])
 
         assert await self.sqs_trigger.poke(client=mock_client) == messages[:10]
         assert "throttled" in caplog.text
 
     @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ReadTimeoutError(endpoint_url=TEST_SQS_QUEUE), id="read-timeout"),
+            pytest.param(EndpointConnectionError(endpoint_url=TEST_SQS_QUEUE), id="connection-error"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_poke_keeps_messages_when_the_delete_outcome_is_unknown(self, error, caplog):
+        messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "test"} for i in range(11)]
+        mock_client = self._client_for(
+            [messages[:10], messages[10:]], [error, {"Successful": [{"Id": "10"}], "Failed": []}]
+        )
+
+        assert await self.sqs_trigger.poke(client=mock_client) == messages
+        assert "SQS may have deleted them" in caplog.text
+
+    @pytest.mark.parametrize(
         "first_delete",
         [
-            pytest.param(RuntimeError("throttled"), id="call-raises"),
+            pytest.param(_throttled(), id="call-raises"),
             pytest.param(
                 {
                     "Successful": [],
@@ -211,7 +234,7 @@ class TestSqsTriggers:
     @pytest.mark.parametrize(
         ("count", "deletes"),
         [
-            pytest.param(1, [RuntimeError("throttled")], id="call-raises"),
+            pytest.param(1, [_throttled()], id="call-raises"),
             pytest.param(
                 1,
                 [{"Successful": [], "Failed": [{"Id": "0", "SenderFault": True, "Code": "Denied"}]}],
@@ -219,7 +242,7 @@ class TestSqsTriggers:
             ),
             pytest.param(
                 11,
-                [RuntimeError("throttled"), {"Successful": [], "Failed": [{"Id": "10", "Code": "Denied"}]}],
+                [_throttled(), {"Successful": [], "Failed": [{"Id": "10", "Code": "Denied"}]}],
                 id="every-chunk-fails",
             ),
         ],

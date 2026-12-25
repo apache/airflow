@@ -21,6 +21,7 @@ import json
 from unittest import mock
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.exceptions import SqsDeleteMessagesError
@@ -31,6 +32,11 @@ from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 REGION_NAME = "eu-central-1"
 QUEUE_NAME = "test-queue"
 QUEUE_URL = f"https://{QUEUE_NAME}"
+
+
+def _throttled():
+    """A delete call that SQS rejects as a whole, so it deleted none of the chunk."""
+    return ClientError({"Error": {"Code": "RequestThrottled", "Message": "throttled"}}, "DeleteMessageBatch")
 
 
 @pytest.fixture
@@ -447,7 +453,7 @@ class TestSqsSensor:
         poll_sqs.side_effect = [{"Messages": messages[:10]}, {"Messages": messages[10:]}]
         mocked_client.delete_message_batch.side_effect = [
             {"Successful": [{"Id": str(i)} for i in range(10)], "Failed": []},
-            RuntimeError("throttled"),
+            _throttled(),
         ]
         context = {"ti": mock.MagicMock(spec=["xcom_push"])}
 
@@ -456,9 +462,30 @@ class TestSqsSensor:
         assert "throttled" in caplog.text
 
     @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ReadTimeoutError(endpoint_url=QUEUE_URL), id="read-timeout"),
+            pytest.param(EndpointConnectionError(endpoint_url=QUEUE_URL), id="connection-error"),
+        ],
+    )
+    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", spec=["delete_message_batch"])
+    def test_poke_keeps_messages_when_the_delete_outcome_is_unknown(
+        self, mocked_client, poll_sqs, error, caplog
+    ):
+        messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "hello"} for i in range(11)]
+        poll_sqs.side_effect = [{"Messages": messages[:10]}, {"Messages": messages[10:]}]
+        mocked_client.delete_message_batch.side_effect = [error, {"Successful": [{"Id": "10"}], "Failed": []}]
+        context = {"ti": mock.MagicMock(spec=["xcom_push"])}
+
+        assert SqsSensor(**self.default_op_kwargs, num_batches=2).poke(context=context) is True
+        context["ti"].xcom_push.assert_called_once_with(key="messages", value=messages)
+        assert "SQS may have deleted them" in caplog.text
+
+    @pytest.mark.parametrize(
         "first_delete",
         [
-            pytest.param(RuntimeError("throttled"), id="call-raises"),
+            pytest.param(_throttled(), id="call-raises"),
             pytest.param(
                 {
                     "Successful": [],
@@ -491,7 +518,7 @@ class TestSqsSensor:
     @pytest.mark.parametrize(
         ("count", "deletes"),
         [
-            pytest.param(1, [RuntimeError("throttled")], id="call-raises"),
+            pytest.param(1, [_throttled()], id="call-raises"),
             pytest.param(
                 1,
                 [{"Successful": [], "Failed": [{"Id": "0", "SenderFault": True, "Code": "Denied"}]}],
@@ -499,7 +526,7 @@ class TestSqsSensor:
             ),
             pytest.param(
                 11,
-                [RuntimeError("throttled"), {"Successful": [], "Failed": [{"Id": "10", "Code": "Denied"}]}],
+                [_throttled(), {"Successful": [], "Failed": [{"Id": "10", "Code": "Denied"}]}],
                 id="every-chunk-fails",
             ),
         ],
