@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import ast
+import zipfile
 from textwrap import dedent
 
 import pytest
@@ -27,7 +28,10 @@ from airflow.utils.dag_version_inflation_checker import (
     RuntimeVaryingValueAnalyzer,
     RuntimeVaryingValueWarning,
     WarningContext,
+    check_dag_file_stability,
 )
+
+from tests_common.test_utils.config import conf_vars
 
 
 class TestRuntimeVaryingValueAnalyzer:
@@ -939,3 +943,16 @@ class TestIntegrationScenarios:
         )
         warnings = self._check_code(code)
         assert len(warnings) == 0
+
+
+class TestCheckDagFileStability:
+    @conf_vars({("dag_processor", "dag_version_inflation_check_level"): "warning"})
+    def test_returns_empty_result_for_path_inside_zip_archive(self, tmp_path):
+        """A Dag file inside a zip archive cannot be read directly, so the check is skipped."""
+        zip_path = tmp_path / "my_dags.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("main.py", "from airflow import DAG\n\ndag = DAG(dag_id='my_dag')\n")
+
+        result = check_dag_file_stability(str(zip_path / "main.py"))
+
+        assert result.warnings == {}
