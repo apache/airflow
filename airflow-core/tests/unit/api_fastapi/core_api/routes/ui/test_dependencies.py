@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import sys
+from itertools import pairwise
 from unittest import mock
 
 import pendulum
@@ -1356,6 +1358,35 @@ class TestGetAssetGroupDependencies:
     def test_should_respond_403_without_asset_read_access(self, _, test_client):
         response = test_client.get("/asset_groups/dependencies", params={"group": "alpha"})
         assert response.status_code == 403
+
+    @pytest.mark.parametrize("connected", [False, True])
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.ui.dependencies.get_scheduling_dependencies", autospec=True
+    )
+    def test_deep_dependency_chain(self, get_dependencies, connected, session, test_client):
+        member = AssetModel(name="member", uri="s3://group/member", group="small")
+        session.add(member)
+        session.add(AssetActive.for_asset(member))
+        session.commit()
+
+        member_id = f"asset:{member.id}"
+        chain = [
+            f"dag:{i}" if i % 2 == 0 else f"asset:{member.id + i}" for i in range(sys.getrecursionlimit() + 1)
+        ]
+        ids = ["dag:producer", member_id, *chain]
+        nodes = [{"id": key, "type": key.split(":")[0], "label": key} for key in ids]
+        edges = [{"source_id": "dag:producer", "target_id": member_id}]
+        if connected:
+            edges.append({"source_id": member_id, "target_id": chain[0]})
+        edges.extend({"source_id": a, "target_id": b} for a, b in pairwise(chain))
+        get_dependencies.return_value = {"nodes": nodes, "edges": edges}
+
+        response = test_client.get("/asset_groups/dependencies", params={"group": "small"})
+        assert response.status_code == 200
+        graph = response.json()
+        assert graph["asset_node_ids"] == [member_id]
+        assert [node["id"] for node in graph["nodes"]] == (ids if connected else ids[:2])
+        assert len(graph["edges"]) == (len(edges) if connected else 1)
 
     def test_returns_full_group_graph_across_disconnected_components_beyond_one_page(
         self, dag_maker, test_client, session

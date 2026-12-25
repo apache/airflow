@@ -202,14 +202,15 @@ def extract_connected_components_for_nodes(
     node_ids: Sequence[str], nodes: list[dict], edges: list[dict]
 ) -> dict[str, list[dict]]:
     """Extract the union of connected components containing any of the given ``node_ids``."""
-    connected_components = extract_connected_components(_build_adjacency_matrix(edges))
-    requested_ids = set(node_ids)
+    adjacency = _build_adjacency_matrix(edges)
+    matched_node_ids = set(node_ids).intersection(adjacency)
+    pending = list(matched_node_ids)
 
-    matched_node_ids: set[str] = set()
-    for component in connected_components:
-        component_set = set(component)
-        if component_set & requested_ids:
-            matched_node_ids.update(component_set)
+    while pending:
+        for neighbor in adjacency[pending.pop()]:
+            if neighbor not in matched_node_ids:
+                matched_node_ids.add(neighbor)
+                pending.append(neighbor)
 
     if not matched_node_ids:
         raise ValueError(f"No connected components found for nodes: {', '.join(node_ids)}.")

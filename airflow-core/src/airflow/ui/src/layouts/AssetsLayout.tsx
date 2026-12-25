@@ -18,7 +18,6 @@
  */
 import type { PropsWithChildren } from "react";
 
-import { Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import { NavTabs } from "./Details/NavTabs";
@@ -32,9 +31,9 @@ export const AssetsLayout = ({ children }: PropsWithChildren) => {
   ];
 
   return (
-    <Box>
+    <>
       <NavTabs tabs={tabs} />
       {children}
-    </Box>
+    </>
   );
 };
