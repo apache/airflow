@@ -2685,10 +2685,10 @@ async def test_force_fail_clears_subscriber_from_all_outstanding_entries():
 
     t_dead, t_live = _GatedTrigger(), _GatedTrigger()
     key = t_dead.shared_stream_key()
-    # maxsize=2: the dead subscriber's queue fills with events 1-2 and overflows
-    # at event 3's fan-out. The default 300s ack timeout would stall the test
-    # if force-fail did not clear the dead subscriber from all entries.
-    manager = SharedStreamManager(max_subscriber_queue=2)
+    # maxsize=2 fills the dead subscriber's queue with events 1 and 2.
+    # Ack-mode polling waits for capacity until the short ack timeout removes
+    # the stalled subscriber from every outstanding entry.
+    manager = SharedStreamManager(max_subscriber_queue=2, ack_timeout=0.2)
     try:
         manager.subscribe(trigger_id=1, trigger=t_dead, key=key)
         s_live = manager.subscribe(trigger_id=2, trigger=t_live, key=key)
@@ -2699,9 +2699,16 @@ async def test_force_fail_clears_subscriber_from_all_outstanding_entries():
             await asyncio.sleep(0)
             assert _GatedTrigger.advanced == [], "events 1-2 still wait on the dead subscriber"
 
-            # Event 3 overflows the dead subscriber's queue → force-fail clears it
-            # from ALL outstanding entries, so events 1-2 advance without waiting
-            # for their ack timeouts.
+            # The real ack-timeout loop must fail the stalled subscriber and
+            # release the producer without requiring a queue overflow.
+            group = manager._groups[key]
+            deadline = asyncio.get_event_loop().time() + 2.0
+            while 1 not in group._failed_subscribers:
+                assert asyncio.get_event_loop().time() < deadline, (
+                    "ack timeout did not fail the stalled subscriber"
+                )
+                await asyncio.sleep(0)
+            assert 2 not in group._failed_subscribers
             gate.set()
             deadline = asyncio.get_event_loop().time() + 1.0
             while asyncio.get_event_loop().time() < deadline:
@@ -3498,3 +3505,96 @@ async def test_trickle_resolution_yields_singleton_batches():
     finally:
         await _cancel_quietly(next_task)
         await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_ack_mode_backpressure_pauses_for_all_subscribers_and_recovers():
+    """A full queue pauses the producer until every active subscriber can accept more events."""
+
+    events_with_payloads = [({"n": i}, f"p{i}") for i in range(1500)]
+    cls = _make_ack_required_trigger_class(events_with_payloads)
+    triggers = [cls(), cls()]
+    key = triggers[0].shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=2)
+
+    try:
+        streams = [
+            manager.subscribe(trigger_id=1, trigger=triggers[0], key=key),
+            manager.subscribe(trigger_id=2, trigger=triggers[1], key=key),
+        ]
+        group = manager._groups[key]
+        deadline = asyncio.get_event_loop().time() + 2.0
+        while any(group._subscribers[trigger_id].qsize() < 2 for trigger_id in (1, 2)):
+            assert asyncio.get_event_loop().time() < deadline, "producer did not fill both bounded queues"
+            await asyncio.sleep(0)
+
+        assert [group._subscribers[trigger_id].qsize() for trigger_id in (1, 2)] == [2, 2]
+        assert group._failed_subscribers == set()
+        assert cls.advanced == []
+
+        async with _consume_in_background(triggers[0].filter_shared_stream(streams[0])) as fast:
+            await fast.wait_for(2, timeout=2.0)
+            await asyncio.sleep(0)
+
+            # The second subscriber is still stalled. Its full queue must keep
+            # the shared producer paused even though the first queue has drained.
+            assert len(fast.items) == 2
+            assert group._subscribers[2].qsize() == 2
+            assert cls.advanced == []
+
+            async with _consume_in_background(triggers[1].filter_shared_stream(streams[1])) as slow:
+                await fast.wait_for(len(events_with_payloads), timeout=20.0)
+                await slow.wait_for(len(events_with_payloads), timeout=20.0)
+                deadline = asyncio.get_event_loop().time() + 20.0
+                while len(cls.advanced) < len(events_with_payloads):
+                    assert asyncio.get_event_loop().time() < deadline, (
+                        "producer did not advance the full backlog"
+                    )
+                    await asyncio.sleep(0)
+
+        assert cls.advanced == [payload for _, payload in events_with_payloads]
+        assert group._failed_subscribers == set()
+    finally:
+        await manager.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_ack_mode_backpressure_resumes_when_full_subscriber_unsubscribes():
+    """Unsubscribing a stalled subscriber releases the producer's capacity wait."""
+    events_with_payloads = [({"n": i}, f"p{i}") for i in range(10)]
+    cls = _make_ack_required_trigger_class(events_with_payloads)
+    stalled, live = cls(), cls()
+    key = stalled.shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=2)
+
+    try:
+        manager.subscribe(trigger_id=1, trigger=stalled, key=key)
+        live_stream = manager.subscribe(trigger_id=2, trigger=live, key=key)
+        group = manager._groups[key]
+
+        async with _consume_in_background(live.filter_shared_stream(live_stream)) as collector:
+            deadline = asyncio.get_event_loop().time() + 2.0
+            while group._subscribers[1].qsize() < 2:
+                assert asyncio.get_event_loop().time() < deadline, (
+                    "producer did not fill the stalled subscriber queue"
+                )
+                await asyncio.sleep(0)
+
+            assert len(collector.items) == 2
+            assert cls.advanced == []
+
+            await manager.unsubscribe(1, key)
+            await collector.wait_for(len(events_with_payloads), timeout=5.0)
+
+            deadline = asyncio.get_event_loop().time() + 5.0
+            while len(cls.advanced) < len(events_with_payloads):
+                assert asyncio.get_event_loop().time() < deadline, (
+                    "producer did not resume after the stalled subscriber unsubscribed"
+                )
+                await asyncio.sleep(0)
+
+        assert cls.advanced == [payload for _, payload in events_with_payloads]
+        assert cls.outcomes[:2] == [AdvanceOutcome(acked=1, failed=1)] * 2
+        assert cls.outcomes[2:] == [AdvanceOutcome(acked=1, failed=0)] * 8
+    finally:
+        await manager.stop_all()
