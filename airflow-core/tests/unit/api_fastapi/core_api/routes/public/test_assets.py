@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Generator
 from datetime import timedelta
 from unittest import mock
@@ -35,6 +36,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
 )
 from airflow.api_fastapi.core_api.security import PermittedAssetEventFilter
 from airflow.jobs.job import Job
+from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models import DagModel
 from airflow.models.asset import (
     AssetActive,
@@ -58,9 +60,20 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.models.trigger import Trigger
+from airflow.partition_mappers.allowed_key import AllowedKeyMapper as CoreAllowedKeyMapper
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import Asset, PartitionedAssetTimetable, task_group
+from airflow.sdk import (
+    AllowedKeyMapper,
+    Asset,
+    FanOutMapper,
+    IdentityMapper,
+    PartitionedAssetTimetable,
+    StartOfWeekMapper,
+    WeekWindow,
+    task_group,
+)
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.timetables.base import compute_rollup_fingerprint
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronPartitionTimetable
 from airflow.utils.session import provide_session
@@ -71,16 +84,19 @@ from tests_common.test_utils.api_fastapi import iter_api_routes
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
+    clear_db_apdr,
     clear_db_assets,
     clear_db_dag_bundles,
     clear_db_dags,
     clear_db_logs,
+    clear_db_pakl,
     clear_db_runs,
     clear_db_teams,
     clear_db_triggers,
 )
 from tests_common.test_utils.format_datetime import from_datetime_to_zulu_without_ms
 from tests_common.test_utils.logs import check_last_log
+from tests_common.test_utils.mock_executor import MockExecutor
 
 DEFAULT_DATE = timezone.datetime(2020, 6, 11, 18, 0, 0)
 
@@ -3084,6 +3100,511 @@ class TestPostAssetEvents(TestAssets):
             elif asset["id"] == asset2.id:
                 assert asset["last_asset_event"]["id"] is None
                 assert asset["last_asset_event"]["timestamp"] is None
+
+
+@pytest.mark.need_serialized_dag
+class TestPostAssetEventsForConsumer(TestAssets):
+    TARGET = "scoped-event-consumer"
+    SIBLING = "scoped-event-sibling"
+    KEY = "2026-11-12"
+
+    @pytest.fixture(autouse=True)
+    def clear_partition_queues(self, setup, dag_maker):
+        clear_db_pakl()
+        clear_db_apdr()
+        yield
+        clear_db_pakl()
+        clear_db_apdr()
+
+    @staticmethod
+    def _sync_consumer(dag_maker, session, dag_id, condition, *, mapper=None):
+        with dag_maker(
+            dag_id=dag_id,
+            schedule=PartitionedAssetTimetable(
+                assets=condition,
+                default_partition_mapper=mapper or IdentityMapper(),
+                batch_asset_events=True,
+            ),
+            is_paused_upon_creation=False,
+            session=session,
+        ):
+            EmptyOperator(task_id="consume")
+        session.expire_all()
+
+    def _publish(self, test_client, session, asset, *, consumer_dag_id=None):
+        asset_id = session.scalar(
+            select(AssetModel.id).where(AssetModel.name == asset.name, AssetModel.uri == asset.uri)
+        )
+        payload = {"asset_id": asset_id, "partition_key": self.KEY}
+        if consumer_dag_id is not None:
+            payload["consumer_dag_id"] = consumer_dag_id
+        response = test_client.post("/assets/events", json=payload)
+        assert response.status_code == 200, response.text
+        assert "consumer_dag_id" not in response.json()
+        session.expire_all()
+        return response.json()["id"]
+
+    @staticmethod
+    def _run_scheduler_tick(session):
+        runner = SchedulerJobRunner(
+            job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+        )
+        created = runner._create_dagruns_for_partitioned_asset_dags(session=session)
+        session.commit()
+        session.expire_all()
+        return created
+
+    @staticmethod
+    def _get_dag_runs(session, dag_id):
+        return session.scalars(select(DagRun).where(DagRun.dag_id == dag_id).order_by(DagRun.id)).all()
+
+    @staticmethod
+    def _get_event_fields(session, event_id):
+        event = session.get(AssetEvent, event_id)
+        return {column.name: getattr(event, column.name) for column in AssetEvent.__table__.columns}
+
+    def _complete_sibling(self, test_client, session, dag_maker, asset_a, asset_b):
+        self._sync_consumer(dag_maker, session, self.TARGET, asset_a)
+        self._sync_consumer(dag_maker, session, self.SIBLING, asset_b)
+        original_b_id = self._publish(test_client, session, asset_b)
+        assert self._run_scheduler_tick(session) == {self.SIBLING}
+        [sibling_run] = self._get_dag_runs(session, self.SIBLING)
+        assert {event.id for event in sibling_run.consumed_asset_events} == {original_b_id}
+        sibling_run.state = DagRunState.SUCCESS
+        sibling_run_id = sibling_run.id
+        session.commit()
+        return original_b_id, sibling_run_id
+
+    def _assert_sibling_unchanged(self, session, run_id, event_id):
+        [sibling_run] = self._get_dag_runs(session, self.SIBLING)
+        assert sibling_run.id == run_id
+        assert sibling_run.state == DagRunState.SUCCESS
+        assert {event.id for event in sibling_run.consumed_asset_events} == {event_id}
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(AssetPartitionDagRun)
+                .where(
+                    AssetPartitionDagRun.target_dag_id == self.SIBLING,
+                    AssetPartitionDagRun.created_dag_run_id.is_(None),
+                )
+            )
+            == 0
+        )
+
+    def _assert_logged_only_for_target(self, session, event_id):
+        # Checked before the next scheduler tick, which would discard a wrongly queued sibling partition.
+        assert set(
+            session.scalars(
+                select(PartitionedAssetKeyLog.target_dag_id).where(
+                    PartitionedAssetKeyLog.asset_event_id == event_id
+                )
+            )
+        ) == {self.TARGET}
+
+    def test_targeted_event_repairs_new_dependency_without_retriggering_sibling(
+        self, test_client, session, dag_maker
+    ):
+        asset_a = Asset(name="scoped-event-a")
+        asset_b = Asset(name="scoped-event-b")
+        original_b_id, sibling_run_id = self._complete_sibling(
+            test_client, session, dag_maker, asset_a, asset_b
+        )
+        original_b_fields = self._get_event_fields(session, original_b_id)
+        self._sync_consumer(dag_maker, session, self.TARGET, asset_a & asset_b)
+        a_id = self._publish(test_client, session, asset_a)
+        assert self._run_scheduler_tick(session) == set()
+        assert self._get_dag_runs(session, self.TARGET) == []
+
+        replacement_b_id = self._publish(test_client, session, asset_b, consumer_dag_id=self.TARGET)
+
+        assert replacement_b_id != original_b_id
+        self._assert_logged_only_for_target(session, replacement_b_id)
+        assert self._run_scheduler_tick(session) == {self.TARGET}
+        [target_run] = self._get_dag_runs(session, self.TARGET)
+        assert {event.id for event in target_run.consumed_asset_events} == {a_id, replacement_b_id}
+        self._assert_sibling_unchanged(session, sibling_run_id, original_b_id)
+        assert self._get_event_fields(session, original_b_id) == original_b_fields
+
+    def test_targeted_events_rebuild_cleared_stale_candidate_without_retriggering_sibling(
+        self, test_client, session, dag_maker
+    ):
+        asset_a = Asset(name="scoped-event-a")
+        asset_b = Asset(name="scoped-event-b")
+        original_b_id, sibling_run_id = self._complete_sibling(
+            test_client, session, dag_maker, asset_a, asset_b
+        )
+        original_a_id = self._publish(test_client, session, asset_a)
+        original_fields = {
+            event_id: self._get_event_fields(session, event_id) for event_id in (original_a_id, original_b_id)
+        }
+        stale_apdr = session.scalars(
+            select(AssetPartitionDagRun).where(AssetPartitionDagRun.target_dag_id == self.TARGET)
+        ).one()
+        stale_apdr_id = stale_apdr.id
+        old_fingerprint = stale_apdr.rollup_fingerprint
+        self._sync_consumer(dag_maker, session, self.TARGET, asset_a & asset_b)
+        current_dag = SerializedDagModel.get_dag(self.TARGET, session=session)
+        current_fingerprint = compute_rollup_fingerprint(current_dag.timetable)
+        assert old_fingerprint != current_fingerprint
+
+        asset_a_id = session.scalar(
+            select(AssetModel.id).where(AssetModel.name == asset_a.name, AssetModel.uri == asset_a.uri)
+        )
+        response = test_client.post(
+            "/assets/events",
+            json={"asset_id": asset_a_id, "partition_key": self.KEY, "consumer_dag_id": self.TARGET},
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == (
+            "Dag `scoped-event-consumer` still has pending inputs for partition `2026-11-12` from an "
+            "earlier partition definition, and the scheduler will discard them. Clear every queued asset "
+            "event that feeds that partition, passing the key each event was sent with as "
+            "`partition_key`, or wait until the scheduler has discarded them, then send every input of "
+            "the partition again."
+        )
+        session.expire_all()
+        assert set(session.scalars(select(AssetEvent.id))) == set(original_fields)
+        assert session.scalars(
+            select(PartitionedAssetKeyLog.asset_event_id).where(
+                PartitionedAssetKeyLog.asset_partition_dag_run_id == stale_apdr_id
+            )
+        ).all() == [original_a_id]
+
+        response = test_client.delete(
+            f"/dags/{self.TARGET}/assets/queuedEvents", params={"partition_key": self.KEY}
+        )
+        assert response.status_code == 204, response.text
+        session.expire_all()
+        assert (
+            session.scalar(
+                select(AssetPartitionDagRun.id).where(AssetPartitionDagRun.target_dag_id == self.TARGET)
+            )
+            is None
+        )
+        assert (
+            session.scalar(
+                select(PartitionedAssetKeyLog.id).where(
+                    PartitionedAssetKeyLog.asset_partition_dag_run_id == stale_apdr_id
+                )
+            )
+            is None
+        )
+        self._assert_sibling_unchanged(session, sibling_run_id, original_b_id)
+
+        replacement_a_id = self._publish(test_client, session, asset_a, consumer_dag_id=self.TARGET)
+        replacement_b_id = self._publish(test_client, session, asset_b, consumer_dag_id=self.TARGET)
+        assert {replacement_a_id, replacement_b_id}.isdisjoint(original_fields)
+        self._assert_logged_only_for_target(session, replacement_b_id)
+        assert self._run_scheduler_tick(session) == {self.TARGET}
+        [target_run] = self._get_dag_runs(session, self.TARGET)
+        assert {event.id for event in target_run.consumed_asset_events} == {
+            replacement_a_id,
+            replacement_b_id,
+        }
+        assert (
+            session.scalars(
+                select(AssetPartitionDagRun.rollup_fingerprint).where(
+                    AssetPartitionDagRun.target_dag_id == self.TARGET
+                )
+            ).one()
+            == current_fingerprint
+        )
+        self._assert_sibling_unchanged(session, sibling_run_id, original_b_id)
+        assert {
+            event_id: self._get_event_fields(session, event_id) for event_id in original_fields
+        } == original_fields
+
+    def test_null_consumer_scope_still_queues_all_consumers(self, test_client, session):
+        (asset,) = self.create_assets(num=1, session=session)
+        _ensure_dags(session, self.TARGET, self.SIBLING)
+        asset.scheduled_dags = [
+            DagScheduleAssetReference(dag_id=dag_id) for dag_id in (self.TARGET, self.SIBLING)
+        ]
+        for dag_id in (self.TARGET, self.SIBLING):
+            session.get(DagModel, dag_id).is_paused = False
+        session.commit()
+
+        response = test_client.post("/assets/events", json={"asset_id": asset.id, "consumer_dag_id": None})
+
+        assert response.status_code == 200
+        session.expire_all()
+        assert set(session.scalars(select(AssetDagRunQueue.target_dag_id))) == {self.TARGET, self.SIBLING}
+        assert set(session.scalars(select(AssetDagRunQueue.asset_event_id))) == {response.json()["id"]}
+
+    @pytest.mark.parametrize(
+        ("target_state", "expected_status", "detail"),
+        [
+            ("unknown", 404, "Dag with ID: `scoped-event-consumer` was not found"),
+            (
+                "not_consuming",
+                400,
+                "Dag `scoped-event-consumer` is not an eligible consumer of this asset event",
+            ),
+            (
+                "paused",
+                409,
+                "Dag `scoped-event-consumer` is paused, so it cannot receive this asset event. Whether "
+                "it is an eligible consumer is checked only once it is no longer paused.",
+            ),
+            (
+                "draining",
+                409,
+                "Dag `scoped-event-consumer` is draining, so it cannot receive this asset event. Whether "
+                "it is an eligible consumer is checked only once it is no longer draining.",
+            ),
+            (
+                "stale",
+                409,
+                "Dag `scoped-event-consumer` is stale. Wait until it has been parsed again, "
+                "then send the event again. If it stays stale, check for import errors, and that the "
+                "Dag file still exists, defines this Dag, and belongs to a configured Dag bundle.",
+            ),
+        ],
+    )
+    def test_rejects_invalid_target_without_publishing(
+        self, test_client, session, target_state, expected_status, detail
+    ):
+        (asset,) = self.create_assets(num=1, session=session)
+        if target_state != "unknown":
+            _ensure_dags(session, self.TARGET)
+            target = session.get(DagModel, self.TARGET)
+            target.is_paused = target_state == "paused"
+            target.is_draining = target_state == "draining"
+            target.is_stale = target_state == "stale"
+            if target_state != "not_consuming":
+                asset.scheduled_dags = [DagScheduleAssetReference(dag_id=self.TARGET)]
+            session.commit()
+
+        response = test_client.post(
+            "/assets/events", json={"asset_id": asset.id, "consumer_dag_id": self.TARGET}
+        )
+
+        assert response.status_code == expected_status, response.text
+        assert response.json()["detail"] == detail
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+        assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+
+    @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "2"})
+    @pytest.mark.parametrize(
+        ("mapper", "partition_key", "maps_to_nothing", "detail"),
+        [
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "not-allowed",
+                False,
+                "The partition mapper of Dag `scoped-event-consumer` could not process partition key "
+                "`not-allowed`. See the API server log for details.",
+                id="mapper_error",
+            ),
+            pytest.param(
+                FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow()),
+                "2024-06-03T00:00:00",
+                False,
+                "Partition key `2024-06-03T00:00:00` maps to 7 partitions in Dag `scoped-event-consumer`, "
+                "exceeding [scheduler] partition_mapper_max_downstream_keys=2",
+                id="fan_out_exceeded",
+            ),
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "ok-key",
+                True,
+                "The partition mapper of Dag `scoped-event-consumer` produced no partitions for "
+                "partition key `ok-key`",
+                id="no_partitions",
+            ),
+        ],
+    )
+    def test_rejects_partition_key_the_mapper_cannot_route(
+        self, test_client, session, dag_maker, mapper, partition_key, maps_to_nothing, detail
+    ):
+        asset = Asset(name="scoped-event-a")
+        self._sync_consumer(dag_maker, session, self.TARGET, asset, mapper=mapper)
+        asset_id = session.scalar(select(AssetModel.id).where(AssetModel.name == asset.name))
+        patch_mapping = (
+            mock.patch.object(CoreAllowedKeyMapper, "to_downstream", autospec=True, return_value=[])
+            if maps_to_nothing
+            else contextlib.nullcontext()
+        )
+
+        with patch_mapping:
+            response = test_client.post(
+                "/assets/events",
+                json={"asset_id": asset_id, "partition_key": partition_key, "consumer_dag_id": self.TARGET},
+            )
+
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == detail
+        assert "not in allowed keys" not in response.text
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+        assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+
+    @pytest.mark.parametrize(
+        ("consumer_dag_id", "error_type"),
+        [
+            ("", "string_pattern_mismatch"),
+            ("   ", "string_pattern_mismatch"),
+            ("a" * (ID_LEN + 1), "string_too_long"),
+            (123, "string_type"),
+        ],
+        ids=["empty", "whitespace_only", "too_long", "not_a_string"],
+    )
+    def test_consumer_scope_validation(self, test_client, session, consumer_dag_id, error_type):
+        (asset,) = self.create_assets(num=1, session=session)
+
+        response = test_client.post(
+            "/assets/events", json={"asset_id": asset.id, "consumer_dag_id": consumer_dag_id}
+        )
+
+        assert response.status_code == 422
+        # The permission dependency parses the body too, so the same error can be listed twice.
+        errors = {(tuple(error["loc"]), error["type"]) for error in response.json()["detail"]}
+        assert errors == {(("body", "consumer_dag_id"), error_type)}
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+
+    @pytest.mark.parametrize(
+        ("partitioned", "partition_key", "detail"),
+        [
+            (True, None, "Partitioned Dag `scoped-event-consumer` requires a partition key"),
+            (
+                False,
+                "partition-key",
+                "Non-partitioned Dag `scoped-event-consumer` does not accept a partition key",
+            ),
+        ],
+    )
+    def test_consumer_scope_rejects_partition_mode_mismatch(
+        self, test_client, session, partitioned, partition_key, detail
+    ):
+        (asset,) = self.create_assets(num=1, session=session)
+        _ensure_dags(session, self.TARGET)
+        target = session.get(DagModel, self.TARGET)
+        target.is_paused = False
+        target.is_stale = False
+        target.timetable_partitioned = partitioned
+        asset.scheduled_dags = [DagScheduleAssetReference(dag_id=self.TARGET)]
+        session.commit()
+
+        response = test_client.post(
+            "/assets/events",
+            json={"asset_id": asset.id, "consumer_dag_id": self.TARGET, "partition_key": partition_key},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == detail
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @pytest.mark.parametrize(
+        ("consumer_teams", "expected_status", "expected_detail", "expected_queued"),
+        [
+            pytest.param(["team_b"], 200, None, {TARGET}, id="consumer_team_allowed"),
+            # The same message as for a Dag that does not consume the asset, so team limits stay private.
+            pytest.param(
+                [],
+                400,
+                "Dag `scoped-event-consumer` is not an eligible consumer of this asset event",
+                set(),
+                id="consumer_team_excluded",
+            ),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_teams",
+        autospec=True,
+        return_value={"team_a"},
+    )
+    def test_consumer_scope_applies_team_filters(
+        self,
+        mock_get_authorized_teams,
+        test_client,
+        session,
+        consumer_teams,
+        expected_status,
+        expected_detail,
+        expected_queued,
+    ):
+        bundle = DagBundleModel(name="team-bundle-assets")
+        bundle.teams.append(Team(name="team_b"))
+        session.add(bundle)
+        session.flush()
+        (asset,) = self.create_assets(num=1, session=session)
+        for dag_id in (self.TARGET, self.SIBLING):
+            session.add(DagModel(dag_id=dag_id, bundle_name=bundle.name, is_paused=False, is_stale=False))
+            asset.scheduled_dags.append(
+                DagScheduleAssetReference(dag_id=dag_id, allow_producer_teams=["team_a"])
+            )
+        session.commit()
+
+        response = test_client.post(
+            "/assets/events",
+            json={
+                "asset_id": asset.id,
+                "consumer_dag_id": self.TARGET,
+                "access_control": {"consumer_teams": consumer_teams},
+            },
+        )
+
+        assert response.status_code == expected_status, response.text
+        assert response.json().get("detail") == expected_detail
+        assert set(session.scalars(select(AssetDagRunQueue.target_dag_id))) == expected_queued
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == len(expected_queued)
+
+    @mock.patch.object(DagModel, "get_team_name", autospec=True, return_value="consumer-team")
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        return_value=False,
+    )
+    def test_consumer_scope_requires_run_permission_for_target_team(
+        self, mock_authorized_dag, mock_get_team_name, test_client, session
+    ):
+        (asset,) = self.create_assets(num=1, session=session)
+        _ensure_dags(session, self.TARGET)
+
+        response = test_client.post(
+            "/assets/events", json={"asset_id": asset.id, "consumer_dag_id": self.TARGET}
+        )
+
+        assert response.status_code == 403
+        mock_authorized_dag.assert_called_once_with(
+            mock.ANY,
+            method="POST",
+            access_entity=DagAccessEntity.RUN,
+            details=DagDetails(id=self.TARGET, team_name="consumer-team"),
+            user=mock.ANY,
+        )
+        mock_get_team_name.assert_called_once_with(self.TARGET, session=mock.ANY)
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_asset",
+        autospec=True,
+        return_value=False,
+    )
+    def test_consumer_scope_still_requires_asset_permission(
+        self, mock_authorized_asset, test_client, session
+    ):
+        (asset,) = self.create_assets(num=1, session=session)
+        _ensure_dags(session, self.TARGET)
+
+        response = test_client.post(
+            "/assets/events", json={"asset_id": asset.id, "consumer_dag_id": self.TARGET}
+        )
+
+        assert response.status_code == 403
+        mock_authorized_asset.assert_called_once_with(
+            mock.ANY,
+            method="POST",
+            details=AssetDetails(id=str(asset.id), name=asset.name, uri=asset.uri),
+            user=mock.ANY,
+        )
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
 
 
 class TestPostAssetEventsTeamResolution(TestAssets):
