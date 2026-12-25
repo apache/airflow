@@ -288,9 +288,9 @@ Parameters
   ``events`` must not contain a ``set_outcome`` event; use ``outcome`` instead.
 * ``outcome``: What the session's work is evaluated against, as a dict with the keys
   ``model``, ``input`` (the evaluation criteria) and ``max_iterations`` (the maximum
-  number of evaluations). Templated. Omit it to run without an evaluation; ``None``,
-  including a template that renders to ``None``, fails the task. See :ref:`Outcomes
-  <howto/operator:OpenAIAgentSessionOperator:outcomes>`.
+  number of evaluations, from 1 to 10). Templated. Omit it to run without an
+  evaluation; ``None``, including a template that renders to ``None``, fails the task.
+  See :ref:`Outcomes <howto/operator:OpenAIAgentSessionOperator:outcomes>`.
 * ``conn_id``: OpenAI connection, defaulting to ``openai_default``.
 * ``deferrable``: Whether to release the worker while waiting. Defaults to the
   Airflow ``operators.default_deferrable`` setting.
@@ -311,6 +311,12 @@ ignored). A timeout or repeated polling errors write no ``turn_id`` or ``usage``
 across retries. Full message histories and artifacts are not stored in XCom.
 Retrieve them with ``OpenAIHook().get_conn().beta.agents.sessions.items`` and
 ``.artifacts`` using the returned session ID.
+
+With ``outcome`` and an OpenAI-hosted environment, each completed turn can publish its
+own version of a file as an artifact. For the version that passed, use the artifacts
+whose ``turn_id`` equals the ``turn_id`` XCom of the successful task. The SDK's
+``artifacts.list`` has no ``turn_id`` filter, so compare ``turn_id`` on each result.
+Iterate over the result itself, not its ``.data``, to get every page.
 
 Each attempt creates a fresh session. Do not submit additional turns to it while
 this task is running. An idle session without a visible turn is not treated as
@@ -335,6 +341,11 @@ Outcomes
 An outcome makes the service evaluate the agent's work, which can lead to revision turns.
 With ``outcome``, the task succeeds only when the evaluation verdict is ``pass``.
 
+The evaluator can read files in the shared workspace, but it cannot see the agent's
+conversation. Use an environment with a workspace, such as ``{"type": "openai_hosted"}``,
+tell the agent to write its work to a file, and name that file in the criteria
+(``outcome["input"]``). You can also include the facts to verify in the criteria.
+
 .. exampleinclude:: /../../openai/tests/system/openai/example_openai_agent_outcome.py
     :language: python
     :start-after: [START howto_operator_openai_agent_outcome]
@@ -353,8 +364,10 @@ on the Dag. Use the ``outcome`` argument rather than a ``set_outcome`` event in
 ``session_kwargs["events"]``: the operator rejects the event with a ``ValueError``,
 because the task would not wait for the verdict.
 
-The operator does not check for ``budget_reached``, so a session paused by its spend
-control can keep the task waiting until ``timeout``.
+The operator does not check for ``budget_reached``. A turn stopped by the budget fails
+with the error code ``session_budget_exceeded``, and the task fails as soon as polling
+sees that the latest root turn failed. A session paused at its limit can keep the task
+waiting until ``timeout`` only when that turn has not failed.
 
 Hook methods
 ^^^^^^^^^^^^

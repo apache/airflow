@@ -32,12 +32,18 @@ def example_openai_agent_outcome():
     # [START howto_operator_openai_agent_outcome]
     OpenAIAgentSessionOperator(
         task_id="run_agent",
-        input="Explain how Airflow retries affect a task that calls an external API.",
-        environment={"type": "none"},
+        input=(
+            "Explain how Airflow retries affect a task that calls an external API. "
+            "Write the explanation to /workspace/outputs/retries.md."
+        ),
+        environment={"type": "openai_hosted"},
         session_kwargs={"agent": {"model": "gpt-6-astra"}},
         outcome={
             "model": "gpt-6-astra",
-            "input": "The explanation names one risk of retrying the call and one way to avoid it.",
+            "input": (
+                "Read /workspace/outputs/retries.md. "
+                "Check that it names one risk of retrying the call and one way to avoid it."
+            ),
             "max_iterations": 3,
         },
         deferrable=True,
