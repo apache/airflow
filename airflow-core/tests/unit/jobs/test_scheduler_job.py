@@ -6169,6 +6169,42 @@ class TestSchedulerJob:
             mock.ANY, 123.0, self.job_runner._handle_callbacks_stuck_in_queued, non_fatal=True
         )
 
+    @conf_vars({("scheduler", "task_queued_timeout_check_interval"): "0"})
+    @mock.patch.object(EventScheduler, "run", autospec=True)
+    def test_failed_revoke_of_stuck_task_is_retried_on_the_next_check(self, mock_run, dag_maker, session):
+        def run_due_events_once(timers, blocking):
+            now = timers.timefunc()
+            for event in [event for event in timers.queue if event.time <= now]:
+                timers.cancel(event)
+                event.action(*event.argument, **event.kwargs)
+            return 0
+
+        mock_run.side_effect = run_due_events_once
+
+        scheduler_job = Job(job_type=SchedulerJobRunner.job_type, state=State.RUNNING)
+        session.add(scheduler_job)
+        session.flush()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        executor = MockExecutor(do_update=False)
+        self.job_runner = SchedulerJobRunner(job=scheduler_job, num_runs=2, executors=[executor])
+
+        with dag_maker("test_failed_revoke_of_stuck_task", schedule=None, session=session):
+            EmptyOperator(task_id="stuck")
+        ti = dag_maker.create_dagrun().get_task_instance("stuck", session=session)
+        ti.state = TaskInstanceState.QUEUED
+        ti.queued_dttm = timezone.utcnow() - timedelta(days=1)
+        ti.queued_by_job_id = scheduler_job.id
+        session.commit()
+
+        with mock.patch.object(
+            executor, "revoke_task", autospec=True, side_effect=[ConnectionError("API unreachable"), None]
+        ) as mock_revoke_task:
+            self.job_runner._run_scheduler_loop()
+
+        assert mock_revoke_task.call_count == 2
+        reschedule_logs = session.scalars(select(Log).where(Log.event == "stuck in queued reschedule")).all()
+        assert [log.task_id for log in reschedule_logs] == ["stuck"]
+
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
     def test_partition_cap_callback_registered_non_fatal(self, call_regular_interval):
         scheduler_job = Job()
