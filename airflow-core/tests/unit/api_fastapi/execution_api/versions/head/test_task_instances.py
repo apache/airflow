@@ -5882,6 +5882,8 @@ class TestTISkipDownstreamRaceCondition:
             State.RUNNING,
             State.SUCCESS,
             State.FAILED,
+            State.UPSTREAM_FAILED,
+            State.REMOVED,
         ],
     )
     def test_skip_downstream_does_not_overwrite_terminal_or_running_ti(
@@ -5909,6 +5911,35 @@ class TestTISkipDownstreamRaceCondition:
         session.expire_all()
         ti_downstream = dr.get_task_instance("downstream")
         assert ti_downstream.state == initial_state
+
+    def test_skip_downstream_keeps_run_failed_when_leaf_is_upstream_failed(self, client, session, dag_maker):
+        with dag_maker("skip_upstream_failed_leaf", session=session):
+            extract = EmptyOperator(task_id="extract")
+            branch = EmptyOperator(task_id="branch", trigger_rule="all_done")
+            load = EmptyOperator(task_id="load")
+            notify = EmptyOperator(task_id="notify")
+            extract >> branch >> [load, notify]
+            extract >> load
+        dr = dag_maker.create_dagrun(run_id="run")
+
+        for task_id, state in {
+            "extract": State.FAILED,
+            "branch": State.SUCCESS,
+            "load": State.UPSTREAM_FAILED,
+            "notify": State.SUCCESS,
+        }.items():
+            dr.get_task_instance(task_id).set_state(state)
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{dr.get_task_instance('branch').id}/skip-downstream",
+            json={"tasks": ["load"]},
+        )
+        assert response.status_code == 204
+
+        session.expire_all()
+        dr.update_state(session=session)
+        assert dr.state == DagRunState.FAILED
 
     def test_skip_downstream_does_skip_queued_ti(self, client, session, dag_maker):
         with dag_maker("skip_race_dag_queued", session=session):

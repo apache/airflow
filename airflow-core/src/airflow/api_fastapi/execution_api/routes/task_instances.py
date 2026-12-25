@@ -1277,6 +1277,8 @@ def ti_skip_downstream(
                 TaskInstanceState.RUNNING,
                 TaskInstanceState.SUCCESS,
                 TaskInstanceState.FAILED,
+                TaskInstanceState.UPSTREAM_FAILED,
+                TaskInstanceState.REMOVED,
             ]
         ),
     )
