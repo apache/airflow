@@ -38,6 +38,10 @@ ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, 
 
 export type ChartEvent = { timestamp: string | null };
 
+// "state" colors the line red when there are events and green when there are none.
+// "info" always uses blue, for counts that do not represent a state.
+export type TrendCountChartVariant = "info" | "state";
+
 const aggregateEventsIntoIntervals = (events: Array<ChartEvent>, startDate: string, endDate: string) => {
   const totalMinutes = dayjs(endDate).diff(startDate, "minutes");
   const intervalSize = Math.floor(totalMinutes / 10);
@@ -95,46 +99,26 @@ type Props = {
   readonly endDate: string;
   readonly events: Array<ChartEvent>;
   readonly startDate: string;
+  readonly variant?: TrendCountChartVariant;
 };
 
-export const TrendCountChart = ({ endDate, events, startDate }: Props) => {
+export const TrendCountChart = ({ endDate, events, startDate, variant = "state" }: Props) => {
   const { colorMode } = useColorMode();
   const chartRef = useRef<ChartJS<"line">>(null);
 
   // Get raw color values instead of CSS variables
-  const [bgLightGreen, bgDarkGreen, lineLightGreen, lineDarkGreen] = useToken("colors", [
-    "green.100",
-    "green.800",
-    "green.500",
-    "green.400",
-  ]);
-
-  const [bgLightRed, bgDarkRed, lineLightRed, lineDarkRed] = useToken("colors", [
-    "red.100",
-    "red.800",
-    "red.500",
-    "red.400",
-  ]);
+  const greenColors = useToken("colors", ["green.100", "green.800", "green.500", "green.400"]);
+  const redColors = useToken("colors", ["red.100", "red.800", "red.500", "red.400"]);
+  const blueColors = useToken("colors", ["blue.100", "blue.800", "blue.500", "blue.400"]);
 
   const intervalData = aggregateEventsIntoIntervals(events, startDate, endDate);
+  const hasEvents = intervalData.some((value) => value > 0);
 
-  const backgroundColor =
-    colorMode === "light"
-      ? intervalData.some((value) => value > 0)
-        ? bgLightRed
-        : bgLightGreen
-      : intervalData.some((value) => value > 0)
-        ? bgDarkRed
-        : bgDarkGreen;
+  const stateColors = hasEvents ? redColors : greenColors;
+  const [bgLight, bgDark, lineLight, lineDark] = variant === "info" ? blueColors : stateColors;
 
-  const lineColor =
-    colorMode === "light"
-      ? intervalData.some((value) => value > 0)
-        ? lineLightRed
-        : lineLightGreen
-      : intervalData.some((value) => value > 0)
-        ? lineDarkRed
-        : lineDarkGreen;
+  const backgroundColor = colorMode === "light" ? bgLight : bgDark;
+  const lineColor = colorMode === "light" ? lineLight : lineDark;
 
   // Cleanup chart instance on unmount
   useEffect(
