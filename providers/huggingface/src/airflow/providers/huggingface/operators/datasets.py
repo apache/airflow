@@ -251,6 +251,39 @@ def _load_artifact(
     return parts["dataset"] if list(parts) == ["dataset"] else DatasetDict(parts)
 
 
+def save_artifact(
+    dataset: Dataset | DatasetDict,
+    uri: str,
+    metadata: dict[str, Any] | None = None,
+    *,
+    storage_conn_id: str | None = None,
+) -> dict[str, Any]:
+    """
+    Write a dataset as an artifact that the Datasets operators can consume.
+
+    :param dataset: Dataset or DatasetDict to write.
+    :param uri: Object-storage URI of the JSON manifest.
+    :param metadata: Extra keys to store in the manifest and return in the reference.
+    :param storage_conn_id: Airflow connection ID for the storage of ``uri``.
+    :return: Artifact reference to pass to downstream tasks.
+    """
+    return _save(dataset, uri, metadata, storage_conn_id=storage_conn_id)
+
+
+def load_artifact(
+    reference: str | dict[str, Any], *, storage_conn_id: str | None = None
+) -> Dataset | DatasetDict:
+    """
+    Read a dataset artifact and verify its checksums.
+
+    :param reference: Artifact reference returned by an upstream task, or a manifest URI.
+        Only a full reference is checked against the manifest fingerprint.
+    :param storage_conn_id: Airflow connection ID for the storage of the artifact.
+    :return: The restored Dataset or DatasetDict.
+    """
+    return _load_artifact(reference, storage_conn_id=storage_conn_id)
+
+
 def _state_key(prefix: str, identity: str) -> str:
     """Build a path-safe task-state key that fits the task state store column."""
     digest = hashlib.sha256(identity.encode()).hexdigest()
