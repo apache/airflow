@@ -17,26 +17,32 @@
 
 from __future__ import annotations
 
+import json
 import re
 from unittest import mock
 
 import pytest
 import time_machine
+from anyio.to_thread import run_sync
 from fastapi import Request
-from sqlalchemy import select, update
+from sqlalchemy import event, null, select, update
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
+from airflow.api_fastapi.execution_api.routes import dag_runs
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.models import DagModel
 from airflow.models.asset import AssetActive, AssetEvent, AssetModel
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
+from airflow.models.team import Team
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.timetables.trigger import CronPartitionTimetable
 from airflow.utils.state import DagRunState, State
 from airflow.utils.types import DagRunType
 
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_assets, clear_db_runs
 
 pytestmark = pytest.mark.db_test
@@ -468,7 +474,8 @@ class TestDagRunDetail:
     def teardown_method(self):
         clear_db_runs()
 
-    def test_get_state(self, client, session, dag_maker):
+    @pytest.mark.parametrize("multi_team", ["False", "True"])
+    def test_get_state(self, client, session, dag_maker, multi_team):
         dag_id = "test_dag_id"
         # Named deliberately to check if this routes correctly.
         # See v2026_04_06.test_dag_runs::test_get_previous_dag_run_redirect
@@ -487,7 +494,8 @@ class TestDagRunDetail:
             )
         session.commit()
 
-        response = client.get(f"/execution/dag-runs/{dag_id}/{run_id}")
+        with conf_vars({("core", "multi_team"): multi_team}):
+            response = client.get(f"/execution/dag-runs/{dag_id}/{run_id}")
         assert response.url == f"{client.base_url}/execution/dag-runs/test_dag_id/previous"
         assert response.status_code == 200
         assert response.json() == {
@@ -544,9 +552,125 @@ class TestDagRunDetail:
         assert event["asset"] == {"name": "upstream", "uri": "s3://bucket/upstream", "extra": {}}
         assert (event["source_run_id"], event["partition_key"]) == ("r1", "p1")
 
-    def test_dag_run_not_found(self, client):
-        response = client.get("/execution/dag-runs/dag_not_found/test_run_id")
+    @conf_vars({("core", "multi_team"): "True"})
+    @mock.patch.object(DagModel, "get_team_name", autospec=True)
+    def test_get_team_owned_dag_run(self, mock_get_team_name, client, session, dag_maker, event_loop_queries):
+        dag_id = "test_team_owned_dag_run"
+        run_id = "test_run"
+        bundle_name = "detail-test-bundle"
+        with dag_maker(dag_id=dag_id, bundle_name=bundle_name, session=session):
+            EmptyOperator(task_id="task")
+        dag_maker.create_dagrun(run_id=run_id)
+
+        team = Team(name="detail-test-team")
+        bundle = session.get(DagBundleModel, bundle_name)
+        bundle.teams.append(team)
+        session.commit()
+
+        try:
+            event_loop_queries.clear()
+            response = client.get(f"/execution/dag-runs/{dag_id}/{run_id}")
+
+            assert response.status_code == 200
+            assert response.json()["team_name"] == "detail-test-team"
+            assert not event_loop_queries
+            mock_get_team_name.assert_not_called()
+        finally:
+            session.delete(team)
+            session.commit()
+
+    @pytest.mark.parametrize(
+        ("conf_value", "expected", "offload"),
+        [
+            pytest.param(null(), None, False, id="sql-null"),
+            pytest.param(None, None, False, id="json-null"),
+            pytest.param({}, {}, False, id="empty"),
+            pytest.param(
+                {"nested": ["Hello", {"emoji": "🚀"}]},
+                {"nested": ["Hello", {"emoji": "🚀"}]},
+                False,
+                id="unicode",
+            ),
+            pytest.param({"v": "x" * 131072}, {"v": "x" * 131072}, True, id="large"),
+        ],
+    )
+    @mock.patch.object(dag_runs, "run_sync", autospec=True)
+    def test_get_dag_run_conf(
+        self,
+        mock_run_sync,
+        client,
+        session,
+        dag_maker,
+        async_db_engine,
+        event_loop_queries,
+        conf_value,
+        expected,
+        offload,
+    ):
+        with dag_maker(dag_id="test_conf", session=session):
+            pass
+        dr = dag_maker.create_dagrun(run_id="test_run")
+        session.execute(update(DagRun).where(DagRun.id == dr.id).values(conf=conf_value))
+        session.commit()
+
+        pool = async_db_engine.sync_engine.pool
+        checked_out = set()
+        returned = []
+
+        def checkout(dbapi_connection, connection_record, connection_proxy):
+            checked_out.add(connection_record)
+
+        def record_return(dbapi_connection, connection_record):
+            checked_out.remove(connection_record)
+            returned.append(connection_record)
+
+        async def decode(func, text):
+            assert returned
+            assert not checked_out
+            assert func is json.loads
+            assert len(text) > 64 * 1024
+            return await run_sync(func, text)
+
+        mock_run_sync.side_effect = decode
+        event.listen(pool, "checkout", checkout)
+        event.listen(pool, "checkin", record_return)  # codespell:ignore checkin
+        try:
+            event_loop_queries.clear()
+            response = client.get("/execution/dag-runs/test_conf/test_run")
+        finally:
+            event.remove(pool, "checkin", record_return)  # codespell:ignore checkin
+            event.remove(pool, "checkout", checkout)
+
+        assert response.status_code == 200
+        assert response.json()["conf"] == expected
+        assert not event_loop_queries
+        assert mock_run_sync.await_count == int(offload)
+
+    @pytest.mark.parametrize(("dag_id", "run_id"), [("missing", "test_run"), ("test_dag", "missing")])
+    def test_dag_run_not_found(self, client, session, dag_maker, dag_id, run_id):
+        with dag_maker(dag_id="test_dag", session=session):
+            pass
+        dag_maker.create_dagrun(run_id="test_run")
+        session.commit()
+
+        response = client.get(f"/execution/dag-runs/{dag_id}/{run_id}")
         assert response.status_code == 404
+        assert response.json()["detail"] == {
+            "reason": "not_found",
+            "message": f"Dag run with dag_id '{dag_id}' and run_id '{run_id}' was not found",
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("length", "offload"), [(65536, False), (65537, True)])
+@mock.patch.object(dag_runs, "run_sync", autospec=True, side_effect=run_sync)
+async def test_decode_dag_run_conf_character_threshold(mock_run_sync, length, offload):
+    conf_text = '{"v":"☃"}'.ljust(length)
+    assert await dag_runs._decode_dag_run_conf(conf_text) == {"v": "☃"}
+    if offload:
+        mock_run_sync.assert_awaited_once_with(json.loads, conf_text)
+    else:
+        mock_run_sync.assert_not_called()
 
 
 class TestDagRunState:
