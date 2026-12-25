@@ -1253,10 +1253,11 @@ class TestLLMSQLQueryOperatorTableScope:
         with pytest.raises(error, match=match):
             _make_scoped_operator(**kwargs)
 
-    def test_explicit_allowed_tables_override_inferred_scope(self):
+    def test_explicit_allowed_tables_override_inferred_scope(self, caplog):
         op = _make_scoped_operator(table_names=["items"], allowed_tables=["orders"], default_schema="sales")
         assert "Only reference these tables: orders\n" in op._build_system_prompt("")
         op._check_sql("SELECT * FROM sales.orders")
+        assert _get_scope_warnings(caplog) == []
         with pytest.raises(SQLSafetyError, match="not in allowed_tables: items"):
             op._check_sql("SELECT * FROM items")
 
