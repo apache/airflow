@@ -655,9 +655,10 @@ Retries, durable runs and review
 
 When the toolset creates its own sandbox, a task retry gets a new, empty one, and an
 attached sandbox still has the earlier attempt's files. ``AgentOperator`` refuses the
-two features
-that would assume otherwise, when the Dag is parsed. It cannot see a toolset built per
-run from a callable, so check that case yourself. ``durable=True`` is refused with any
+features that would assume otherwise when the Dag is parsed; the ``durable=True`` and
+``AirflowDurability`` checks below run again when the task runs, for what only a templated
+value or the message history reveals. It cannot see a toolset built per run from a
+callable, so check that case yourself. ``durable=True`` is refused with any
 ``SandboxToolset`` (under the default, the operator turns durable execution off for that
 task and logs why instead):
 
@@ -666,6 +667,11 @@ task and logs why instead):
     ValueError: durable execution cannot be used with a SandboxToolset: cached tool
     results would be replayed without touching the sandbox, so the workspace would not
     match the transcript. Move the sandbox work into its own task. Or drop durable=True.
+
+An ``AirflowDurability`` capability you pass in ``capabilities`` journals whatever
+``durable`` is, so it is also refused with any ``SandboxToolset`` on a task that can retry
+(``retries`` above 0, or from Airflow 3.4 a ``retry_policy``): a retry would replay the
+recorded commands without running them, while the sandbox it gets can be a new, empty one.
 
 ``enable_hitl_review=True`` is refused unless every ``SandboxToolset`` is attached to a
 sandbox another task created:
