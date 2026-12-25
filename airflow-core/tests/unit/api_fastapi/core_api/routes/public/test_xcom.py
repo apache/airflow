@@ -1060,6 +1060,16 @@ class TestCreateXComEntry(TestXComEndpoint):
                 f"Dag Run with ID: `invalid-dag-run-id` not found for dag: `{TEST_DAG_ID}`",
                 id="dag-run-not-found",
             ),
+            pytest.param(
+                TEST_DAG_ID,
+                TEST_TASK_ID,
+                run_id,
+                XComCreateBody(key=TEST_XCOM_KEY, value=TEST_XCOM_VALUE, map_index=99),
+                404,
+                f"Task instance with map_index: `99` not found for task: `{TEST_TASK_ID}` "
+                f"in Dag Run: `{run_id}`",
+                id="task-instance-not-found",
+            ),
             # Test case: XCom entry already exists
             pytest.param(
                 TEST_DAG_ID,
