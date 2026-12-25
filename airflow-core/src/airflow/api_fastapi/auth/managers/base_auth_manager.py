@@ -110,12 +110,7 @@ T = TypeVar("T", bound=BaseUser)
 
 COOKIE_NAME_JWT_TOKEN = "_token"
 
-@dataclass(frozen=True, slots=True)
-class DelegatedHITLIdentity:
-    """Verified delegated responder and integration audit metadata."""
 
-    user: Any
-    integration_id: str | None = None
 class BaseAuthManager(Generic[T], LoggingMixin, metaclass=ABCMeta):
     """
     Class to derive in order to implement concrete auth managers.
@@ -498,23 +493,6 @@ class BaseAuthManager(Generic[T], LoggingMixin, metaclass=ABCMeta):
         """
 
     def is_authorized_hitl_task(self, *, assigned_users: set[str], user: T) -> bool:
-        def resolve_hitl_delegated_identity(
-        self,
-        *,
-        user: T,
-        delegated_responder: str | None = None,
-        request_context: Mapping[str, Any] | None = None,
-    ) -> DelegatedHITLIdentity:
-        """
-        Resolve the verified human responder and integration identity for a HITL update.
-
-        Subclasses implementing trusted delegated integrations MUST verify both that
-        ``user`` is permitted to delegate HITL responses and that ``delegated_responder``
-        is authenticated via verified transport context—never from the request body alone.
-        """
-        if delegated_responder is not None:
-            raise PermissionError("Auth manager does not authorize delegated HITL responses.")
-        return DelegatedHITLIdentity(user=user, integration_id=None)
         """
         Check if a user is allowed to approve/reject a HITL task.
 
