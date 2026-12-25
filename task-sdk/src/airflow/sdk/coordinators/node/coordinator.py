@@ -135,9 +135,8 @@ class NodeCoordinator(SubprocessCoordinator):
 
     def _build_bundle_command(self, path: pathlib.Path) -> tuple[list[str], str]:
         """Return the command that runs the packed bundle at *path*, and its supervisor schema version."""
-        return [self.node_executable, _ENABLE_SOURCE_MAPS, os.fspath(path)], read_bundle(
-            path
-        ).supervisor_schema_version
+        schema_version = read_bundle(path).supervisor_schema_version
+        return [self.node_executable, _ENABLE_SOURCE_MAPS, os.fspath(path)], schema_version
 
     def _build_dag_file_command(
         self, *, what: TaskInstance, path: pathlib.Path

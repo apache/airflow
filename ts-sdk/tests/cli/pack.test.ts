@@ -19,7 +19,16 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -605,15 +614,20 @@ describe("runPack", () => {
       ].join("\n"),
     );
     await runPack([entry, "--outdir", path.join(outdir, "dist")]);
+    // Deployed somewhere else than where it was packed, as in a Dags folder.
+    const deployed = path.join(outdir, "dags", "deeper", "bundle.min.mjs");
+    mkdirSync(path.dirname(deployed), { recursive: true });
+    copyFileSync(path.join(outdir, "dist", "bundle.min.mjs"), deployed);
 
-    const result = spawnSync(
-      process.execPath,
-      ["--enable-source-maps", path.join(outdir, "dist", "bundle.min.mjs")],
-      { encoding: "utf-8", env: { ...process.env, AIRFLOW_TS_PACK_TEST_FAIL: "1" } },
-    );
+    const result = spawnSync(process.execPath, ["--enable-source-maps", deployed], {
+      encoding: "utf-8",
+      env: { ...process.env, AIRFLOW_TS_PACK_TEST_FAIL: "1" },
+    });
 
-    expect(result.stderr).toContain(`${failing}:3:`);
-    expect(result.stderr).toContain(`${entry}:4:`);
+    const projectPath = (file: string) =>
+      path.relative(process.cwd(), realpathSync(file)).split(path.sep).join("/");
+    expect(result.stderr).toContain(`ts-project:${projectPath(failing)}:3:`);
+    expect(result.stderr).toContain(`ts-project:${projectPath(entry)}:4:`);
     expect(existsSync(path.join(outdir, "dist", "bundle.pack-staging.mjs.map"))).toBe(false);
   });
 
