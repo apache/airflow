@@ -4954,7 +4954,7 @@ export type GetDagsUiData = {
     owners?: Array<(string)>;
     paused?: boolean | null;
     /**
-     * Filter Dags by the folder (directory of ``relative_fileloc``) they live in. Matches the given folder and all of its subfolders.
+     * Filter Dags by their folder: the ``display_folder`` declared in Dag code, otherwise the directory of ``relative_fileloc``. Matches the given folder and all of its subfolders.
      */
     relativeFilelocPrefix?: string | null;
     schedulingState?: DagSchedulingState | null;

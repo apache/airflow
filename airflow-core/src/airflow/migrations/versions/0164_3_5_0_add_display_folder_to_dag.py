@@ -28,6 +28,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from airflow.migrations.utils import disable_sqlite_fkeys
+
 revision = "e7a3d91c4f28"
 down_revision = "4ab694e831b7"
 branch_labels = None
@@ -37,11 +39,13 @@ airflow_version = "3.5.0"
 
 def upgrade():
     """Add display_folder column to dag table."""
-    with op.batch_alter_table("dag", schema=None) as batch_op:
-        batch_op.add_column(sa.Column("display_folder", sa.String(length=2000), nullable=True))
+    with disable_sqlite_fkeys(op):
+        with op.batch_alter_table("dag", schema=None) as batch_op:
+            batch_op.add_column(sa.Column("display_folder", sa.String(length=2000), nullable=True))
 
 
 def downgrade():
     """Remove display_folder column from dag table."""
-    with op.batch_alter_table("dag", schema=None) as batch_op:
-        batch_op.drop_column("display_folder")
+    with disable_sqlite_fkeys(op):
+        with op.batch_alter_table("dag", schema=None) as batch_op:
+            batch_op.drop_column("display_folder")

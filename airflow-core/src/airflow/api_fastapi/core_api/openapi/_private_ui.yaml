@@ -972,11 +972,13 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: Filter Dags by the folder (directory of ``relative_fileloc``)
-            they live in. Matches the given folder and all of its subfolders.
+          description: 'Filter Dags by their folder: the ``display_folder`` declared
+            in Dag code, otherwise the directory of ``relative_fileloc``. Matches
+            the given folder and all of its subfolders.'
           title: Relative Fileloc Prefix
-        description: Filter Dags by the folder (directory of ``relative_fileloc``)
-          they live in. Matches the given folder and all of its subfolders.
+        description: 'Filter Dags by their folder: the ``display_folder`` declared
+          in Dag code, otherwise the directory of ``relative_fileloc``. Matches the
+          given folder and all of its subfolders.'
       - name: order_by
         in: query
         required: false
@@ -1111,25 +1113,28 @@ paths:
         in, scoped to their bundle.
 
 
-        A folder is the directory part of a Dag''s ``relative_fileloc`` (relative
-        to its
+        A Dag''s folder is the ``display_folder`` declared in its code, or otherwise
+        the directory
 
-        bundle root). Because ``relative_fileloc`` is relative to each bundle, the
-        same
+        part of its ``relative_fileloc`` (relative to its bundle root). Folders are
+        relative to
 
-        path can exist in several bundles, so every folder is paired with its bundle
+        each bundle, so the same path can exist in several bundles, and every folder
+        is paired
 
-        name to keep them apart. Dags located directly at the bundle root are
+        with its bundle name to keep them apart. Dags at the bundle root that declare
+        no folder
 
-        represented by an empty ``folder`` string so root-only bundles appear
+        are represented by an empty ``folder`` string so root-only bundles appear
+        alongside
 
-        alongside multi-folder bundles and bundle roots stay distinguishable. The
+        multi-folder bundles and bundle roots stay distinguishable. The result powers
+        the folder
 
-        result powers the folder navigation tree in the UI, which reconstructs the
+        navigation tree in the UI, which reconstructs the hierarchy by splitting each
+        path on
 
-        hierarchy by splitting each path on ``/`` and groups it under its bundle
-
-        when more than one bundle is present.
+        ``/`` and groups it under its bundle when more than one bundle is present.
 
 
         Stale Dags are left out to match the Dag list, which hides them by default:
