@@ -305,6 +305,32 @@ class TestWebHDFSHook:
             assert f"https://{connection.host}:{connection.port}" == mock_insecure_client.call_args.args[0]
             assert not mock_insecure_client.call_args.kwargs["session"].verify
 
+    @pytest.mark.parametrize(
+        ("query", "expected_scheme", "expected_verify"),
+        [
+            ("use_ssl=False", "http", True),
+            ("use_ssl=false", "http", True),
+            ("use_ssl=true&verify=False", "https", False),
+            ("use_ssl=True&verify=true", "https", True),
+            ("use_ssl=True&verify=%2Fssl%2Fca.pem", "https", "/ssl/ca.pem"),
+        ],
+    )
+    def test_conn_string_ssl_extras(self, monkeypatch, query, expected_scheme, expected_verify):
+        """A URI connection passes extras as strings, so "False" must not enable SSL."""
+        monkeypatch.setenv("AIRFLOW_CONN_WEBHDFS_STRINGS", f"hdfs://host_1:123?{query}")
+        hook = WebHDFSHook(webhdfs_conn_id="webhdfs_strings")
+
+        with (
+            patch("airflow.providers.apache.hdfs.hooks.webhdfs.InsecureClient", autospec=True) as client,
+            patch("airflow.providers.apache.hdfs.hooks.webhdfs.socket", autospec=True) as socket_mock,
+        ):
+            socket_mock.socket.return_value.connect_ex.return_value = 0
+            hook.get_conn()
+
+        # a URI without a path leaves an empty schema, hence the trailing slash
+        assert client.call_args.args[0] == f"{expected_scheme}://host_1:123/"
+        assert client.call_args.kwargs["session"].verify == expected_verify
+
     @patch("airflow.providers.apache.hdfs.hooks.webhdfs.InsecureClient", autospec=True)
     @patch("airflow.providers.apache.hdfs.hooks.webhdfs.socket", autospec=True)
     def test_conn_mtls_cert_and_key(self, socket_mock, mock_insecure_client):

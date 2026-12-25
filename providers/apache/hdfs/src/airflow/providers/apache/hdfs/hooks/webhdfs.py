@@ -115,9 +115,18 @@ class WebHDFSHook(BaseHook):
         if password is not None:
             session.auth = (login, password)
 
-        if extra_dejson.get("use_ssl", "False") == "True" or extra_dejson.get("use_ssl", False):
+        # Extras are strings when the connection is defined as a URI, and "False" is truthy.
+        use_ssl = extra_dejson.get("use_ssl", False)
+        if isinstance(use_ssl, str):
+            use_ssl = use_ssl.lower() not in ("", "false", "0")
+
+        if use_ssl:
             connection_str = f"https://{namenode}"
-            session.verify = extra_dejson.get("verify", False)
+            verify = extra_dejson.get("verify", False)
+            # Any other string is the path of a CA bundle.
+            if isinstance(verify, str) and verify.lower() in ("true", "false"):
+                verify = verify.lower() == "true"
+            session.verify = verify
 
             # Handle mTLS certificates
             cert = extra_dejson.get("cert")
