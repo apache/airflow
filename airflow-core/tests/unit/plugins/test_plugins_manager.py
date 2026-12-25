@@ -89,7 +89,7 @@ class TestPluginsManager:
             example_plugins_module="airflow.example_dags.plugins",
         )
 
-        assert len(plugins) == 13
+        assert len(plugins) == 14
         assert not import_errors
         for plugin in plugins:
             if "AirflowTestOnLoadPlugin" in str(plugin):
@@ -128,13 +128,14 @@ class TestPluginsManager:
         (tmp_path / "testplugin.py").write_text(ON_LOAD_EXCEPTION_PLUGIN)
 
         with (
+            mock_plugin_manager(),
             conf_vars({("core", "plugins_folder"): os.fspath(tmp_path)}),
             mock.patch("airflow.plugins_manager._load_entrypoint_plugins", return_value=([], [])),
             mock.patch("airflow.plugins_manager._load_providers_plugins", return_value=([], [])),
         ):
             plugins, import_errors = plugins_manager._get_plugins()
 
-        assert len(plugins) == 6  # four are loaded from examples
+        assert len(plugins) == 7  # All loaded from examples.
         assert len(import_errors) == 1
 
         received_logs = caplog.text

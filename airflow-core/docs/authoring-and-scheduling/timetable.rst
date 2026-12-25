@@ -317,6 +317,33 @@ Here's an example of a Dag using ``AssetAndTimeSchedule`` to require both the ti
         pass
 
 
+Planning turbine maintenance
+----------------------------
+
+Tailwind's crews inspect turbines at 06:00 UTC on February 12, May 7 and October 21
+every year. Use ``EventsTimetable`` if you already have a finite list of inspection
+dates. To repeat the calendar every year without extending that list, the
+``example_maintenance_timetable`` Dag uses a :doc:`custom timetable </howto/timetable>`.
+
+The timetable looks for the next inspection in the year of the earliest eligible date
+or the next one. For example, after the October notice, the next run is in February.
+With ``catchup=False``, enabling the Dag in June skips the February and May notices.
+
+.. exampleinclude:: /../src/airflow/example_dags/plugins/maintenance.py
+    :language: python
+    :start-after: [START maintenance_timetable]
+    :end-before: [END maintenance_timetable]
+
+With example Dags enabled, trigger **Tailwind turbine maintenance** manually and
+open the **Notify the maintenance crew** task log. The task previews the notice
+without contacting a real crew or changing the next scheduled run.
+
+.. exampleinclude:: /../src/airflow/example_dags/tailwind/maintenance_timetable.py
+    :language: python
+    :start-after: [START maintenance_dag]
+    :end-before: [END maintenance_dag]
+
+
 Timetables comparisons
 ----------------------
 
