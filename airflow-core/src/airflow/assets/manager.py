@@ -506,7 +506,8 @@ class AssetManager(LoggingMixin):
 
         Raise ``AssetEventConsumerNotEligible`` if the event could not queue anything for that
         Dag, or its subclass ``AssetEventConsumerConflict`` if the Dag's current state does not
-        allow it. For a partitioned consumer, also return the resolved partition target so the
+        allow it, including when the event would join a pending partition of an earlier partition
+        definition. For a partitioned consumer, also return the resolved partition target so the
         partition mapper runs only once.
         """
         from airflow.models.dag import DagModel
@@ -555,6 +556,18 @@ class AssetManager(LoggingMixin):
             raise AssetEventConsumerNotEligible(
                 f"The partition mapper of Dag `{consumer_dag_id}` produced no partitions for "
                 f"partition key `{partition_key}`"
+            )
+        if target.timetable.batch_asset_events and (
+            outdated_key := cls._find_outdated_pending_key(
+                target=target, target_dag_id=consumer_dag_id, session=session
+            )
+        ):
+            raise AssetEventConsumerConflict(
+                f"Dag `{consumer_dag_id}` still has pending inputs for partition `{outdated_key}` from an "
+                "earlier partition definition, and the scheduler will discard them. Clear every queued asset "
+                "event that feeds that partition, passing the key each event was sent with as "
+                "`partition_key`, or wait until the scheduler has discarded them, then send every input of "
+                "the partition again."
             )
         return consumer_dag, target
 
@@ -950,6 +963,35 @@ class AssetManager(LoggingMixin):
             exc_info=True,
         )
         return apdr
+
+    @staticmethod
+    def _find_outdated_pending_key(
+        *, target: _PartitionTarget, target_dag_id: str, session: Session
+    ) -> str | None:
+        """
+        Return a target key whose reusable pending APDR has an outdated fingerprint, if any.
+
+        The scheduler discards such an APDR together with every event linked to it. As in
+        ``_get_latest_pending_apdr``, only the latest pending row of a key counts.
+
+        The rows are not locked: a fingerprint never changes once stored, and a lock would not
+        stop the Dag definition from changing, or another transaction from committing an
+        outdated row, before the event is linked.
+        """
+        rows = session.execute(
+            select(AssetPartitionDagRun.partition_key, AssetPartitionDagRun.rollup_fingerprint)
+            .where(
+                AssetPartitionDagRun.target_dag_id == target_dag_id,
+                AssetPartitionDagRun.partition_key.in_(target.target_keys),
+                AssetPartitionDagRun.created_dag_run_id.is_(None),
+            )
+            .order_by(AssetPartitionDagRun.id)
+        )
+        latest_fingerprints = {key: fingerprint for key, fingerprint in rows}
+        return min(
+            (key for key, fingerprint in latest_fingerprints.items() if fingerprint != target.fingerprint),
+            default=None,
+        )
 
     @staticmethod
     def _get_latest_pending_apdr(
