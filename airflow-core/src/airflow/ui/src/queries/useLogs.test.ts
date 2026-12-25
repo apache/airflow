@@ -19,15 +19,20 @@
 import { createElement, Fragment } from "react";
 
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { TFunction } from "i18next";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { StructuredLogMessage, TaskInstanceResponse } from "openapi/requests/types.gen";
+import { TaskInstanceService } from "openapi/requests";
+import type {
+  StructuredLogMessage,
+  TaskInstanceResponse,
+  TaskInstancesLogResponse,
+} from "openapi/requests/types.gen";
 
 import { Wrapper } from "src/utils/Wrapper";
 
-import { getLogLineText, parseLogs } from "./useLogs";
+import { getLogLineText, parseLogs, useLogs } from "./useLogs";
 
 const translate = ((key: string) => key) as unknown as TFunction;
 
@@ -80,6 +85,62 @@ describe("getLogLineText", () => {
       "plain ok line",
     );
   });
+});
+
+describe("useLogs preview", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("keeps the preview when a malformed entry is outside the requested tail", () => {
+    const malformed = {} as StructuredLogMessage;
+    const result = parseLogs({ data: [malformed, msg("last")], limit: 1, translate, tryNumber: 1 });
+
+    expect(result.warning).toBeUndefined();
+    expect(result.parsedLogs?.[0]?.lineNumber).toBe(1);
+    expect(result.parsedLogs?.[0]?.getPlainText?.()).toContain("last");
+  });
+
+  it("limits the fallback data when preview parsing fails", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const malformed = {} as StructuredLogMessage;
+    const result = parseLogs({ data: [msg("older"), malformed], limit: 1, translate, tryNumber: 1 });
+
+    expect(result.data).toEqual([malformed]);
+    expect(result.warning).toBeDefined();
+  });
+
+  it.each(["application/json", "application/x-ndjson"] as const)(
+    "limits %s previews while preserving full log line numbers",
+    async (accept) => {
+      const content = [msg("::group::setup"), msg("first"), msg("::endgroup::"), msg("second"), msg("last")];
+      const response =
+        accept === "application/json"
+          ? { content, continuation_token: null }
+          : (content.map((line) => JSON.stringify(line)).join("\n") as unknown as TaskInstancesLogResponse);
+
+      vi.spyOn(TaskInstanceService, "getLog").mockResolvedValue(response);
+      const taskInstance = {
+        dag_id: "dag",
+        dag_run_id: "run",
+        map_index: -1,
+        task_id: "task",
+      } as TaskInstanceResponse;
+      const { result } = renderHook(() => useLogs({ accept, dagId: "dag", limit: 2, taskInstance }), {
+        wrapper: Wrapper,
+      });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      const { parsedLogs } = result.current.parsedData;
+
+      expect(parsedLogs?.map((entry) => entry.lineNumber)).toEqual([1, 2]);
+      expect(parsedLogs?.[0]?.getPlainText?.()).toContain("second");
+      expect(parsedLogs?.[1]?.getPlainText?.()).toContain("last");
+      render(createElement(Fragment, undefined, parsedLogs?.[1]?.element), { wrapper: Wrapper });
+      expect(screen.getByRole("link", { name: "2" })).toHaveAttribute(
+        "href",
+        "/dags/dag/runs/run/tasks/task/logs?try_number=1#2",
+      );
+    },
+  );
 });
 
 describe("parseLogs line links", () => {
