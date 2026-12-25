@@ -3795,8 +3795,9 @@ class TestAgentOperatorSandboxContinuityGuards:
         result = first.build_agent().run_sync("write the report")
         state = first.dump_review_state(result.all_messages())
         # The task resumes in another process, so only the saved state reaches the regeneration.
-        history = ModelMessagesTypeAdapter.validate_python(json.loads(state)["messages"])
-        output, _ = build_op().regenerate_with_feedback(feedback="list it", message_history=history)
+        second = build_op()
+        history = second.load_review_state(_make_context(), state)
+        output, _ = second.regenerate_with_feedback(feedback="list it", message_history=history)
 
         assert output == "['report.md']"
         assert boxes == {"box-1": ["report.md"]}
