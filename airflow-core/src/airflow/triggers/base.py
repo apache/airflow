@@ -436,6 +436,14 @@ class BaseEventTrigger(BaseTrigger):
         :func:`~airflow.triggers.shared_stream.reject_shared_stream_event`
         while handling that raw event instead of yielding.
 
+        In ack mode, an exception while processing a raw event before its
+        first output restarts the filter on that input (three attempts total).
+        Exhausting the attempts rejects the event for the producer to drop or
+        dead-letter. On the third consecutive such failure, the watcher fails
+        instead, leaving that event for redelivery. A successfully processed
+        input resets the count even if it produced no output. Cancellation
+        and exceptions after output or explicit rejection propagate directly.
+
         Required only when :meth:`shared_stream_key` returns non-``None``.
         """
         raise NotImplementedError(

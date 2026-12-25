@@ -3498,3 +3498,151 @@ async def test_trickle_resolution_yields_singleton_batches():
     finally:
         await _cancel_quietly(next_task)
         await manager.unsubscribe(1, key)
+
+
+@asynccontextmanager
+async def _filtered_events(watcher, manager=None):
+    manager = manager or SharedStreamManager()
+    key = watcher.shared_stream_key()
+    events = manager.subscribe_events(trigger_id=1, trigger=watcher, key=key)
+    try:
+        yield events
+    finally:
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "failures"), [(KeyError, 1), (TypeError, 2), (ValueError, 3)])
+async def test_filter_retries_only_bad_input_while_persistence_is_pending(error, failures):
+    seen = []
+
+    class Watcher(_make_ack_required_trigger_class([("first", 1), ("bad", 2), ("last", 3)])):
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                seen.append(raw)
+                if raw == "bad" and seen.count(raw) <= failures:
+                    raise error("invalid message")
+                yield TriggerEvent(raw)
+
+    manager = SharedStreamManager()
+    watcher = Watcher()
+    key = watcher.shared_stream_key()
+    async with _filtered_events(watcher, manager) as events:
+        assert (await anext(events)).payload == "first"
+        first = manager.bind_pending_event(trigger_id=1, key=key)
+        if failures < 3:
+            assert (await anext(events)).payload == "bad"
+            manager.confirm_persisted([manager.bind_pending_event(trigger_id=1, key=key)])
+        assert (await anext(events)).payload == "last"
+        last = manager.bind_pending_event(trigger_id=1, key=key)
+        assert seen == ["first"] + ["bad"] * min(failures + 1, 3) + ["last"]
+        await asyncio.sleep(0)
+        assert Watcher.advanced == []
+        manager.confirm_persisted([first, last])
+    assert Watcher.advanced == [1, 2, 3]
+    assert [outcome.rejected for outcome in Watcher.outcomes] == [0, int(failures == 3), 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["after_output", "after_rejection", "cancelled", "non_ack"])
+async def test_filter_does_not_retry_outside_pending_ack_input(stage):
+    seen = []
+    error = asyncio.CancelledError if stage == "cancelled" else ValueError
+    base = (
+        _make_trigger_class(_events_then_block([{}]))
+        if stage == "non_ack"
+        else _make_ack_required_trigger_class([({}, 1)])
+    )
+
+    class Watcher(base):
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                seen.append(raw)
+                if stage == "after_output":
+                    yield TriggerEvent(raw)
+                elif stage == "after_rejection":
+                    reject_shared_stream_event()
+                raise error("stop")
+
+    async with _filtered_events(Watcher()) as events:
+        if stage == "after_output":
+            assert (await anext(events)).payload == {}
+        with pytest.raises(error, match="stop"):
+            await anext(events)
+        assert seen == [{}]
+
+
+@pytest.mark.asyncio
+async def test_filter_stops_on_consecutive_bad_messages_and_holds_offset_on_restart():
+    messages = [("a", 1), ("b", 2), ("c", 3), ("tail", 4)]
+    seen = []
+
+    class Watcher(_make_ack_required_trigger_class(messages)):
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                seen.append(raw)
+                if raw != "tail":
+                    raise ConnectionError(raw)
+                yield TriggerEvent(raw)
+
+    manager = SharedStreamManager()
+    for expected_rejections in ([1, 1, 0, 0], [0, 0]):
+        async with _filtered_events(Watcher(), manager) as events:
+            with pytest.raises(ConnectionError, match="c"):
+                await anext(events)
+        assert seen == [raw for raw, _ in messages[:-1] for _ in range(3)]
+        assert [o.rejected for o in Watcher.outcomes] == expected_rejections
+        assert Watcher.outcomes[-2].failed == 1
+        messages[:] = messages[-2:]
+        seen.clear()
+        Watcher.outcomes.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("emit", [True, False])
+async def test_successful_filter_resets_consecutive_rejections(emit):
+    messages = [(raw, i) for i, raw in enumerate(["a", "b", "ok", "c", "d", "end"])]
+
+    class Watcher(_make_ack_required_trigger_class(messages)):
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                if raw == "end":
+                    return
+                if raw != "ok":
+                    raise KeyError(raw)
+                if emit:
+                    yield TriggerEvent(raw)
+
+    async with _filtered_events(Watcher()) as events:
+        assert [event.payload async for event in events] == (["ok"] if emit else [])
+    assert [o.rejected for o in Watcher.outcomes] == [1, 1, 0, 1, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_filter_does_not_retry_poll_failure():
+    fail_poll = asyncio.Event()
+
+    class Producer(_RecordingProducer):
+        async def open_stream(self):
+            yield "good", 1
+            await fail_poll.wait()
+            raise ConnectionError("poll failed")
+
+    class Watcher(_make_ack_required_trigger_class([])):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return Producer(cls, [])
+
+    async with _filtered_events(Watcher()) as events:
+        assert (await anext(events)).payload == "good"
+        fail_poll.set()
+        with pytest.raises(ConnectionError, match="poll failed"):
+            await anext(events)
+
+
+@pytest.mark.asyncio
+async def test_explicit_rejections_do_not_trip_filter_failure_limit():
+    watcher = _make_reject_trigger_class([({"reject": i < 3}, i) for i in range(4)])()
+    async with _filtered_events(watcher) as events:
+        assert (await anext(events)).payload == {"reject": False}
+    assert [o.rejected for o in watcher.outcomes] == [1, 1, 1, 0]
