@@ -88,6 +88,26 @@ describe("searchParams", () => {
       });
     });
 
+    it("restores a custom page size when the first page omits the offset", () => {
+      const defaults = { pagination: { pageIndex: 0, pageSize: 10 }, sorting: [] };
+      const state = { pagination: { pageIndex: 0, pageSize: 25 }, sorting: [] };
+
+      expect(searchParamsToState(stateToSearchParams(state, defaults), defaults)).toEqual(state);
+    });
+
+    it.each([
+      ["limit=0&offset=2", 2, 10],
+      ["limit=25&offset=-1", 0, 25],
+      ["limit=2.5&offset=abc", 0, 10],
+    ])("falls back independently for invalid pagination in %s", (query, pageIndex, pageSize) => {
+      const defaults = { pagination: { pageIndex: 0, pageSize: 10 }, sorting: [] };
+
+      expect(searchParamsToState(new URLSearchParams(query), defaults).pagination).toEqual({
+        pageIndex,
+        pageSize,
+      });
+    });
+
     it("uses default sort correctly", () => {
       expect(
         searchParamsToState(new URLSearchParams("limit=20&offset=0"), {
