@@ -1161,9 +1161,13 @@ class DAG:
         if not _is_valid_dag_result(xcom_arg):
             raise ValueError("Only plain return value can be used as dag result")
         # Imported here because taskgroup imports this module.
-        from airflow.sdk.definitions._internal.loop import check_dag_result_outside_loop
+        from airflow.sdk.definitions._internal.loop import (
+            check_dag_result_outside_loop,
+            check_dag_result_pushes_xcom,
+        )
 
         check_dag_result_outside_loop(xcom_arg.operator)
+        check_dag_result_pushes_xcom(xcom_arg.operator)
         xcom_arg.operator.returns_dag_result = True
         return xcom_arg
 

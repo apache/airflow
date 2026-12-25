@@ -19,11 +19,13 @@
 from __future__ import annotations
 
 import re
+import warnings
 
 import pytest
 
 from airflow.sdk import DAG, result, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.exceptions import RemovedInAirflow4Warning
 
 
 def test_result_error_if_not_task():
@@ -104,3 +106,39 @@ def test_result_accepts_task_outside_a_loop():
         outside()
 
     assert dag.get_task("outside").returns_dag_result is True
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda foo: foo(), id="call"),
+        pytest.param(lambda foo: foo.expand(x=[1, 2]), id="expand"),
+        pytest.param(lambda foo: foo.expand_kwargs([{"x": 1}]), id="expand_kwargs"),
+        pytest.param(lambda foo: foo.iterate(x=[1, 2]), id="iterate"),
+        pytest.param(lambda foo: foo.iterate_kwargs([{"x": 1}]), id="iterate_kwargs"),
+    ],
+)
+def test_result_warns_for_task_without_xcom_push(build):
+    @result
+    @task(do_xcom_push=False)
+    def foo(x=1):
+        return x
+
+    with DAG("test_result_warns_for_task_without_xcom_push"):
+        with pytest.warns(
+            RemovedInAirflow4Warning, match="'foo' is a Dag result but has do_xcom_push turned off"
+        ):
+            build(foo)
+
+
+def test_result_does_not_warn_for_task_with_xcom_push():
+    @result
+    @task
+    def foo(x=1):
+        return x
+
+    with DAG("test_result_does_not_warn_for_task_with_xcom_push"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RemovedInAirflow4Warning)
+            foo()
+            foo.override(task_id="mapped").expand(x=[1, 2])

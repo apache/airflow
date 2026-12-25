@@ -100,6 +100,8 @@ object, so returning a literal integer or string has no effect.
     can be designated as a DAG result. XComs pushed under other keys or produced
     with ``multiple_outputs=True`` are not eligible.
 
+    A result task with ``do_xcom_push`` turned off gets a deprecation warning, and Airflow 4 will reject it.
+
 
 Retrieving the result
 =====================
