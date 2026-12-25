@@ -369,7 +369,7 @@ repos:
         files: ^.*/src/airflow/providers/.*\.py$
         require_serial: true
   - repo: https://github.com/boidolr/ast-grep-pre-commit
-    rev: c0d74f483c613beb32e530be5623c8608526ceb3  # frozen: 0.51.3
+    rev: a484f0d3e7bff9fa7e8d0f57c40955648a49728e  # frozen: 0.51.4
     hooks:
       - id: ast-grep
         name: Check providers import httpx2 rather than httpx

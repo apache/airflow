@@ -353,14 +353,14 @@ class VersionedFile(NamedTuple):
     file_name: str
 
 
-AIRFLOW_PIP_VERSION = "26.3"
-AIRFLOW_UV_VERSION = "0.13.12"
+AIRFLOW_PIP_VERSION = "26.3.1"
+AIRFLOW_UV_VERSION = "0.14.0"
 AIRFLOW_USE_UV = False
 GITPYTHON_VERSION = "3.2.1"
 RICH_VERSION = "15.0.0"
-PREK_VERSION = "0.6.0"
+PREK_VERSION = "0.6.1"
 HATCH_VERSION = "1.18.2"
-PYYAML_VERSION = "6.0.4"
+PYYAML_VERSION = "6.0.5"
 
 # prek environment and this is done with node, no python installation is needed.
 # Pin on virtualenv is temporary for pypa/hatch#2193
@@ -4119,7 +4119,7 @@ SOURCE_API_YAML_PATH = (
     AIRFLOW_ROOT_PATH / "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
 )
 TARGET_API_YAML_PATH = PYTHON_CLIENT_DIR_PATH / "v2.yaml"
-OPENAPI_GENERATOR_CLI_VER = "7.28.0"
+OPENAPI_GENERATOR_CLI_VER = "7.29.0"
 
 GENERATED_CLIENT_DIRECTORIES_TO_COPY: list[Path] = [
     Path("airflow_client") / "client",

@@ -65,7 +65,7 @@ PIP package                                 Version required
 ``azure-identity``                          ``>=1.25.3``
 ``azure-keyvault-secrets``                  ``>=4.11.0``
 ``azure-mgmt-datalake-store``               ``>=0.5.0``
-``azure-mgmt-resource``                     ``>=25.0.0``
+``azure-mgmt-resource``                     ``>=26.0.0``
 ``azure-storage-blob``                      ``>=12.30.0``
 ``azure-mgmt-storage``                      ``>=25.0.0``
 ``azure-storage-file-share``                ``>=12.26.0``
@@ -76,7 +76,7 @@ PIP package                                 Version required
 ``azure-kusto-data``                        ``>=4.1.0,!=5.0.0``
 ``azure-mgmt-datafactory``                  ``>=10.0.0``
 ``azure-mgmt-containerregistry``            ``>=15.0.0``
-``azure-mgmt-compute``                      ``>=38.0.0``
+``azure-mgmt-compute``                      ``>=38.1.0``
 ``azure-mgmt-containerinstance``            ``>=10.1.0``
 ``msgraph-core``                            ``>=1.3.3``
 ``msgraphfs``                               ``>=0.3.0``
