@@ -136,6 +136,7 @@ class TestJobsApiRoutes:
         )
         if uuid_worker:
             result = fetch("uuid_worker", body, session)
+            assert result is not None
             assert result.task_instance_id == task_id
             assert job.state == TaskInstanceState.RESTARTING
             warning.assert_not_called()

@@ -39,14 +39,16 @@ pytestmark = [pytest.mark.db_test]
 @pytest.fixture
 def legacy_edge_job_table():
     migration = import_module("airflow.providers.edge3.migrations.versions.0001_3_0_0_create_edge_tables")
-    with settings.engine.begin() as connection:
-        edge_metadata.drop_all(connection)
-        with Operations.context(MigrationContext.configure(connection)):
-            migration.upgrade()
+    if settings.engine:
+        with settings.engine.begin() as connection:
+            edge_metadata.drop_all(connection)
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
     yield
-    with settings.engine.begin() as connection:
-        edge_metadata.drop_all(connection)
-        edge_metadata.create_all(connection)
+    if settings.engine:
+        with settings.engine.begin() as connection:
+            edge_metadata.drop_all(connection)
+            edge_metadata.create_all(connection)
 
 
 class TestEdgeDBManager:
@@ -249,36 +251,42 @@ class TestEdgeDBManager:
         manager = EdgeDBManager(session)
 
         # Simulate pre-alembic state: tables exist but no version table and no concurrency column
-        with settings.engine.begin() as conn:
-            inspector = inspect(conn)
-            if inspector.has_table("alembic_version_edge3"):
-                conn.execute(text("DELETE FROM alembic_version_edge3"))
-            if "concurrency" in {col["name"] for col in inspector.get_columns("edge_worker")}:
-                from alembic.migration import MigrationContext
-                from alembic.operations import Operations
+        if settings.engine:
+            with settings.engine.begin() as conn:
+                inspector = inspect(conn)
+                if inspector.has_table("alembic_version_edge3"):
+                    conn.execute(text("DELETE FROM alembic_version_edge3"))
+                if "concurrency" in {col["name"] for col in inspector.get_columns("edge_worker")}:
+                    from alembic.migration import MigrationContext
+                    from alembic.operations import Operations
 
-                mc = MigrationContext.configure(conn, opts={"render_as_batch": True})
-                ops = Operations(mc)
-                ops.drop_column("edge_worker", "concurrency")
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_failed", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_taken", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_success", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
+                    mc = MigrationContext.configure(conn, opts={"render_as_batch": True})
+                    ops = Operations(mc)
+                    ops.drop_column("edge_worker", "concurrency")
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column(
+                            "jobs_failed", sa.INTEGER(), autoincrement=False, default=0, nullable=False
+                        ),
+                    )
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column("jobs_taken", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
+                    )
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column(
+                            "jobs_success", sa.INTEGER(), autoincrement=False, default=0, nullable=False
+                        ),
+                    )
 
         # initdb() should detect tables exist, stamp to base, then upgrade
         manager.initdb()
 
-        with settings.engine.connect() as conn:
-            version = conn.execute(text("SELECT version_num FROM alembic_version_edge3")).scalar()
-            columns = {col["name"] for col in inspect(conn).get_columns("edge_worker")}
+        if settings.engine:
+            with settings.engine.connect() as conn:
+                version = conn.execute(text("SELECT version_num FROM alembic_version_edge3")).scalar()
+                columns = {col["name"] for col in inspect(conn).get_columns("edge_worker")}
 
         assert version in manager.get_script_object().get_heads()
         assert "concurrency" in columns
@@ -293,40 +301,46 @@ class TestEdgeDBManager:
         manager = EdgeDBManager(session)
 
         # Simulate pre-alembic state: tables exist but no version table and no concurrency column
-        with settings.engine.begin() as conn:
-            inspector = inspect(conn)
-            if inspector.has_table("alembic_version_edge3"):
-                conn.execute(text("DELETE FROM alembic_version_edge3"))
-            if "concurrency" in {col["name"] for col in inspector.get_columns("edge_worker")}:
-                from alembic.migration import MigrationContext
-                from alembic.operations import Operations
+        if settings.engine:
+            with settings.engine.begin() as conn:
+                inspector = inspect(conn)
+                if inspector.has_table("alembic_version_edge3"):
+                    conn.execute(text("DELETE FROM alembic_version_edge3"))
+                if "concurrency" in {col["name"] for col in inspector.get_columns("edge_worker")}:
+                    from alembic.migration import MigrationContext
+                    from alembic.operations import Operations
 
-                mc = MigrationContext.configure(conn, opts={"render_as_batch": True})
-                ops = Operations(mc)
-                ops.drop_column("edge_worker", "concurrency")
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_failed", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_taken", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_success", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
+                    mc = MigrationContext.configure(conn, opts={"render_as_batch": True})
+                    ops = Operations(mc)
+                    ops.drop_column("edge_worker", "concurrency")
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column(
+                            "jobs_failed", sa.INTEGER(), autoincrement=False, default=0, nullable=False
+                        ),
+                    )
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column("jobs_taken", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
+                    )
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column(
+                            "jobs_success", sa.INTEGER(), autoincrement=False, default=0, nullable=False
+                        ),
+                    )
 
         # upgradedb() should detect tables exist, stamp to base, then upgrade
         manager.upgradedb()
 
-        with settings.engine.connect() as conn:
-            version = conn.execute(text("SELECT version_num FROM alembic_version_edge3")).scalar()
-            columns = {col["name"] for col in inspect(conn).get_columns("edge_worker")}
+        if settings.engine:
+            with settings.engine.connect() as conn:
+                version = conn.execute(text("SELECT version_num FROM alembic_version_edge3")).scalar()
+                columns = {col["name"] for col in inspect(conn).get_columns("edge_worker")}
 
-        assert version in manager.get_script_object().get_heads()
-        assert "concurrency" in columns
-        assert "team_name" in columns
+            assert version in manager.get_script_object().get_heads()
+            assert "concurrency" in columns
+            assert "team_name" in columns
 
     def test_migration_adds_concurrency_column(self, session, legacy_edge_job_table):
         """Test that upgrading from 3.0.0 actually adds the concurrency column."""
@@ -339,24 +353,29 @@ class TestEdgeDBManager:
 
         # DDL must be committed before alembic opens its own connection — use engine.begin()
         # so the DROP is visible to the fresh connection that upgradedb() creates internally.
-        with settings.engine.begin() as conn:
-            inspector = inspect(conn)
-            if "concurrency" in {col["name"] for col in inspector.get_columns("edge_worker")}:
-                mc = MigrationContext.configure(conn, opts={"render_as_batch": True})
-                ops = Operations(mc)
-                ops.drop_column("edge_worker", "concurrency")
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_failed", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_taken", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
-                ops.add_column(
-                    "edge_worker",
-                    sa.Column("jobs_success", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
-                )
+        if settings.engine:
+            with settings.engine.begin() as conn:
+                inspector = inspect(conn)
+                if "concurrency" in {col["name"] for col in inspector.get_columns("edge_worker")}:
+                    mc = MigrationContext.configure(conn, opts={"render_as_batch": True})
+                    ops = Operations(mc)
+                    ops.drop_column("edge_worker", "concurrency")
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column(
+                            "jobs_failed", sa.INTEGER(), autoincrement=False, default=0, nullable=False
+                        ),
+                    )
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column("jobs_taken", sa.INTEGER(), autoincrement=False, default=0, nullable=False),
+                    )
+                    ops.add_column(
+                        "edge_worker",
+                        sa.Column(
+                            "jobs_success", sa.INTEGER(), autoincrement=False, default=0, nullable=False
+                        ),
+                    )
 
         # Stamp to old revision (pre-concurrency) using alembic's own connection
         command.stamp(config, "9d34dfc2de06")
@@ -365,12 +384,13 @@ class TestEdgeDBManager:
         manager.upgradedb()
 
         # Verify with a fresh connection (upgradedb also uses its own connection)
-        with settings.engine.connect() as conn:
-            inspector = inspect(conn)
-            columns = {col["name"] for col in inspector.get_columns("edge_worker")}
+        if settings.engine:
+            with settings.engine.connect() as conn:
+                inspector = inspect(conn)
+                columns = {col["name"] for col in inspector.get_columns("edge_worker")}
 
-        assert "concurrency" in columns, "Migration 0002 should have added the concurrency column"
-        assert "team_name" in columns, "Migration 0003 should have added the team_name column"
+            assert "concurrency" in columns, "Migration 0002 should have added the concurrency column"
+            assert "team_name" in columns, "Migration 0003 should have added the team_name column"
 
     @pytest.fixture
     def restore_edge_tables(self, session):
@@ -385,8 +405,9 @@ class TestEdgeDBManager:
         # PostgreSQL, that read holds a lock, so the DROP on another connection would wait forever.
         session.rollback()
         manager = EdgeDBManager(session)
-        with settings.engine.begin() as conn:
-            manager.drop_tables(conn)
+        if settings.engine:
+            with settings.engine.begin() as conn:
+                manager.drop_tables(conn)
         manager.upgradedb(use_migration_files=True)
 
     def test_priority_weight_migration_upgrade_and_downgrade(self, session, restore_edge_tables):
@@ -398,37 +419,39 @@ class TestEdgeDBManager:
         command.downgrade(config, "f2a4b6c8d0e1")
         # SQLite reflects indexes from a connection's cached schema. The downgrade ran on another pooled
         # connection, so idle connections can still hold the old schema until the pool is disposed.
-        settings.engine.dispose()
+        if settings.engine:
+            settings.engine.dispose()
 
-        with settings.engine.begin() as conn:
-            inspector = sa.inspect(conn)
-            rj_order = next(idx for idx in inspector.get_indexes("edge_job") if idx["name"] == "rj_order")
-            assert "priority_weight" not in {col["name"] for col in inspector.get_columns("edge_job")}
-            assert rj_order["column_names"] == ["state", "queued_dttm", "queue"]
-            conn.execute(
-                sa.text(
-                    "INSERT INTO edge_job (dag_id, task_id, run_id, map_index, try_number, state, queue, "
-                    "concurrency_slots, command) "
-                    "VALUES ('dag', 'task', 'run', -1, 1, 'queued', 'default', 1, '{}')"
+            with settings.engine.begin() as conn:
+                inspector = sa.inspect(conn)
+                rj_order = next(idx for idx in inspector.get_indexes("edge_job") if idx["name"] == "rj_order")
+                assert "priority_weight" not in {col["name"] for col in inspector.get_columns("edge_job")}
+                assert rj_order["column_names"] == ["state", "queued_dttm", "queue"]
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO edge_job (dag_id, task_id, run_id, map_index, try_number, state, queue, "
+                        "concurrency_slots, command) "
+                        "VALUES ('dag', 'task', 'run', -1, 1, 'queued', 'default', 1, '{}')"
+                    )
                 )
-            )
 
         manager.upgradedb()
         # The upgrade also ran on another connection, so dispose the pool again.
-        settings.engine.dispose()
+        if settings.engine:
+            settings.engine.dispose()
 
-        with settings.engine.connect() as conn:
-            inspector = sa.inspect(conn)
-            rj_order = next(idx for idx in inspector.get_indexes("edge_job") if idx["name"] == "rj_order")
-            priority_weight = conn.execute(
-                sa.text("SELECT priority_weight FROM edge_job WHERE dag_id = 'dag'")
-            ).scalar_one()
+            with settings.engine.connect() as conn:
+                inspector = sa.inspect(conn)
+                rj_order = next(idx for idx in inspector.get_indexes("edge_job") if idx["name"] == "rj_order")
+                priority_weight = conn.execute(
+                    sa.text("SELECT priority_weight FROM edge_job WHERE dag_id = 'dag'")
+                ).scalar_one()
 
-        assert rj_order["column_names"] == ["state", "priority_weight", "queued_dttm", "queue"]
-        # Of the supported backends, only PostgreSQL reflects the sort order of index columns.
-        if settings.engine.dialect.name == "postgresql":
-            assert rj_order["column_sorting"] == {"priority_weight": ("desc",)}
-        assert priority_weight == 1
+            assert rj_order["column_names"] == ["state", "priority_weight", "queued_dttm", "queue"]
+            # Of the supported backends, only PostgreSQL reflects the sort order of index columns.
+            if settings.engine.dialect.name == "postgresql":
+                assert rj_order["column_sorting"] == {"priority_weight": ("desc",)}
+            assert priority_weight == 1
 
     def test_drop_tables_handles_missing_tables(self, session):
         """Test that drop_tables handles missing tables gracefully."""

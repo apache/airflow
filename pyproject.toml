@@ -1099,11 +1099,15 @@ exclude_also = [
 baseline = "ty-baseline.json"
 
 [tool.ty.environment]
+extra-paths = [
+    "providers/edge3/src",
+    "airflow-core/src",
+]
 python = ".venv"
 [tool.ty.src]
 include = [
     # This list should be in sync with .pre-commit-config.yaml for id: ty
-    "providers/edge3/src",
+    "providers/edge3",
 ]
 
 [tool.ty.project-manager]

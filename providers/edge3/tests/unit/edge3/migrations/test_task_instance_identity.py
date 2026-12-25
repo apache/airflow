@@ -28,6 +28,7 @@ from alembic.environment import EnvironmentContext
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
+from sqlalchemy.exc import IntegrityError
 
 from airflow.migrations import db_types
 
@@ -52,6 +53,7 @@ def legacy_jobs(monkeypatch):
     engine = sa.create_engine("sqlite://")
     with engine.begin() as connection:
         metadata = sa.MetaData(naming_convention={"pk": "%(table_name)s_pkey"})
+        assert migration.__file__ is not None
         scripts = ScriptDirectory(str(Path(migration.__file__).parents[1]))
         with EnvironmentContext(Config(), scripts) as environment:
             environment.configure(connection=connection, target_metadata=metadata)
@@ -102,7 +104,7 @@ def test_upgrade_allows_distinct_attempts_at_identical_coordinates(legacy_jobs):
     for identity in identities - {""}:
         connection.execute(jobs.insert().values(**original, task_instance_id=identity))
     assert set(connection.scalars(sa.select(jobs.c.task_instance_id))) == identities
-    with pytest.raises(sa.exc.IntegrityError):
+    with pytest.raises(IntegrityError):
         connection.execute(jobs.insert().values(**original, task_instance_id=""))
 
 
