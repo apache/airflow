@@ -341,7 +341,8 @@ def _extra_bool(extra: dict[str, Any], key: str) -> bool | None:
 
 
 def _extra_int(extra: dict[str, Any], key: str) -> int | None:
-    """Return an integer connection extra, or None when the connection does not set it.
+    """
+    Return an integer connection extra, or None when the connection does not set it.
 
     An empty string counts as unset, as it does for the boolean extras above.
     """
