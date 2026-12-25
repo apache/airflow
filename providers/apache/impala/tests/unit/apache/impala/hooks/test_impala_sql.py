@@ -17,10 +17,10 @@
 from __future__ import annotations
 
 import json
-from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import pytest
+from impala.hiveserver2 import HiveServer2Connection, HiveServer2Cursor
 from sqlalchemy.engine.url import make_url
 
 from airflow.models import Connection
@@ -112,7 +112,7 @@ def test_sqlalchemy_url_property(
     mock_connection.schema = schema
     mock_connection.extra = json.dumps(extra_dict) if extra_dict else None
 
-    with patch.object(impala_hook, "get_connection", return_value=mock_connection):
+    with patch.object(impala_hook, "get_connection", return_value=mock_connection, autospec=True):
         url = impala_hook.sqlalchemy_url
     expected_password = password or ""
     assert url.drivername == "impala"
@@ -132,19 +132,14 @@ def test_sqlalchemy_url_property(
     ],
 )
 def test_impala_run_query(impala_hook, mock_connection, sql, expected_rows):
-    cursor = MagicMock()
+    cursor = MagicMock(spec=HiveServer2Cursor, rowcount=len(expected_rows))
     cursor.fetchall.return_value = expected_rows
     cursor.description = get_cursor_descriptions([f"col{i}" for i in range(len(expected_rows[0]))])
 
-    type(cursor).rowcount = mock.PropertyMock(return_value=len(expected_rows))
-    mock_conn = MagicMock()
-    mock_conn.host = mock_connection.host
-    mock_conn.login = mock_connection.login
-    mock_conn.password = mock_connection.password
-    mock_conn.schema = mock_connection.schema
+    mock_conn = MagicMock(spec=HiveServer2Connection)
     mock_conn.cursor.return_value = cursor
-    with patch("airflow.providers.apache.impala.hooks.impala.connect", return_value=mock_conn):
-        with patch.object(impala_hook, "get_connection", return_value=mock_conn):
+    with patch("airflow.providers.apache.impala.hooks.impala.connect", return_value=mock_conn, autospec=True):
+        with patch.object(impala_hook, "get_connection", return_value=mock_connection, autospec=True):
             result = impala_hook.run(sql, handler=lambda cur: cur.fetchall())
 
     cursor.execute.assert_called_once_with(sql)
@@ -153,13 +148,11 @@ def test_impala_run_query(impala_hook, mock_connection, sql, expected_rows):
 
 def test_get_sqlalchemy_engine(impala_hook, mock_connection, mocker):
     mock_create_engine = mocker.patch("airflow.providers.common.sql.hooks.sql.create_engine", autospec=True)
-    mock_engine = MagicMock()
-    mock_create_engine.return_value = mock_engine
 
-    with patch.object(impala_hook, "get_connection", return_value=mock_connection):
+    with patch.object(impala_hook, "get_connection", return_value=mock_connection, autospec=True):
         engine = impala_hook.get_sqlalchemy_engine()
 
-    assert engine is mock_engine
+    assert engine is mock_create_engine.return_value
 
     call_args = mock_create_engine.call_args[1]
     actual_url = call_args["url"]
@@ -183,7 +176,7 @@ def test_get_url(impala_hook, mock_connection):
     mock_connection.schema = "analytics"
     mock_connection.extra = json.dumps({"use_ssl": "True", "auth_mechanism": "PLAIN"})
 
-    with patch.object(impala_hook, "get_connection", return_value=mock_connection):
+    with patch.object(impala_hook, "get_connection", return_value=mock_connection, autospec=True):
         uri = impala_hook.get_uri()
 
     expected_uri = "impala://user:secret@impala.company.com:21050/analytics?use_ssl=True&auth_mechanism=PLAIN"
@@ -220,6 +213,7 @@ def test_execution_timeout_exceeded(impala_hook_with_timeout):
     with patch(
         "airflow.providers.apache.impala.hooks.impala.ImpalaHook.run",
         side_effect=TimeoutError("Query exceeded execution timeout"),
+        autospec=True,
     ):
         with pytest.raises(TimeoutError, match="Query exceeded execution timeout"):
             impala_hook_with_timeout.run(sql=test_sql)

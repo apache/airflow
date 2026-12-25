@@ -28,6 +28,7 @@ from typing import Any
 from unittest import mock
 
 import httpx2
+import jinja2
 import pytest
 import structlog
 
@@ -72,6 +73,7 @@ from airflow.providers.common.ai.tools import AirflowTool, ToolCallError, ToolRe
 from airflow.providers.common.ai.tools._from_toolset import airflow_tools_from_toolset
 from airflow.providers.common.ai.tools.openai_agents import AirflowTools
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_on_thread_loop
+from airflow.providers.common.ai.utils.notifiers import render_notifiers
 from airflow.providers.standard.operators.hitl import request_input
 from airflow.sdk import DAG, BaseOperator, task
 from airflow.sdk.execution_time.comms import AwaitInputTask, CreateHITLDetailPayload, SetXCom
@@ -80,6 +82,7 @@ from airflow.sdk.serde import deserialize, serialize
 from airflow.utils.state import TaskInstanceState
 
 from unit.common.ai.durable.memory_storage import MemoryStorage
+from unit.common.ai.notifiers import RecordingNotifier
 
 # run_durably_sync keeps the thread's event loop open; close it after each test.
 pytestmark = pytest.mark.usefixtures("close_thread_event_loop")
@@ -1395,8 +1398,13 @@ class TestDurableExceptions:
         assert calls == []
 
     def test_outside_a_task_a_run_that_stops_for_approval_fails_naming_the_tool(self):
-        """A journal set in a unit test has no task to pause, so the run fails as it does without request_input()."""
+        """
+        A journal set in a unit test has no task to pause, so the run fails as it does without request_input().
+
+        It has no Dag to check the notifier's templates against either, so they are not checked.
+        """
         calls: list[str] = []
+        notifier = RecordingNotifier(message="{{ task.subject | shout }}")
 
         with (
             journal_scope(DurableJournal(MemoryStorage(), clean_up_after_run=True)),
@@ -1409,9 +1417,11 @@ class TestDurableExceptions:
                 Agent(name="analyst", model=_ScriptedModel(), tools=[_lookup_tool(calls)]),
                 "go",
                 run_config=NO_TRACING,
+                tool_approval_notifiers=notifier,
             )
 
         assert calls == []
+        assert notifier.sent == []
 
     def test_a_clear_after_an_agent_tool_stopped_for_approval_asks_again_from_that_turn(self):
         """Earlier turns replay; the agent tool's answer, given while its own run waited, does not."""
@@ -1515,6 +1525,24 @@ def reviewer(create_runtime_ti, mock_supervisor_comms):
     return _Reviewer(create_runtime_ti, mock_supervisor_comms)
 
 
+class _RequestCountingNotifier(RecordingNotifier):
+    """Also records how many requests had been written at each delivery, and can fail it."""
+
+    def __init__(self, reviewer: _Reviewer, *, error: Exception | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.reviewer = reviewer
+        self.error = error
+        self.requests_written: list[int] = []
+
+    def notify(self, context) -> None:
+        # As a notifier built on an async client does, which fails on the agent's own event loop.
+        asyncio.run(asyncio.sleep(0))
+        self.requests_written.append(len(self.reviewer.requests))
+        super().notify(context)
+        if self.error:
+            raise self.error
+
+
 def _lookup_tool(calls: list[str], needs_approval: Any = True) -> Any:
     @function_tool(needs_approval=needs_approval)
     def lookup(key: str) -> str:
@@ -1525,13 +1553,21 @@ def _lookup_tool(calls: list[str], needs_approval: Any = True) -> Any:
     return lookup
 
 
-def _agent_task(storage: MemoryStorage, agent: Any, journals: list[DurableJournal], **kwargs: Any):
+def _agent_task(
+    storage: MemoryStorage,
+    agent: Any,
+    journals: list[DurableJournal],
+    *,
+    dag: DAG | None = None,
+    **kwargs: Any,
+):
     """
     A ``@task`` that runs an agent durably; each run, first or resumed, gets a fresh journal over ``storage``.
 
     ``agent`` is the agent, or a function of the run's number that returns the agent that run uses.
+    ``dag`` is the Dag the task belongs to, for a test that needs settings on it.
     """
-    with DAG(dag_id="agent_with_approvals"):
+    with dag or DAG(dag_id="agent_with_approvals"):
 
         @task
         def handle_ticket() -> str:
@@ -1563,7 +1599,7 @@ class TestToolApproval:
         assert model.calls == 2
         assert journals[-1].stats.replayed == {"model": 1}
         [request] = reviewer.requests
-        assert request.subject == "analyst wants to call lookup"
+        assert request.subject == "analyst wants to call lookup (request 1)"
         assert request.options == ["Approve", "Reject"]
         assert "**Tool:** lookup — Look a key up." in request.body
         assert '"key": "k0"' in request.body
@@ -1646,8 +1682,13 @@ class TestToolApproval:
                 TypeError,
                 "tool_approval_assigned_users entries must be",
             ),
+            (
+                {"tool_approval_notifiers": "slack"},
+                TypeError,
+                "tool_approval_notifiers must be a BaseNotifier",
+            ),
         ],
-        ids=["deny-without-timeout", "malformed-users"],
+        ids=["deny-without-timeout", "malformed-users", "malformed-notifiers"],
     )
     def test_invalid_approval_options_fail_before_the_model_is_called(self, options, error, message):
         model = _ScriptedModel()
@@ -1697,7 +1738,9 @@ class TestToolApproval:
 
         assert state == TaskInstanceState.SUCCESS
         assert reviewer.returned() == ["answer: k1=42"]
-        assert [request.subject for request in reviewer.requests] == ["specialist wants to call lookup"]
+        assert [request.subject for request in reviewer.requests] == [
+            "specialist wants to call lookup (request 1)"
+        ]
         assert calls == ["k1"]
 
     def test_a_retry_approves_without_asking_a_call_that_already_ran(self, reviewer):
@@ -1817,18 +1860,22 @@ class TestToolApproval:
             request_input, side_effect=RuntimeError("the API server dropped the connection")
         )
         agent = Agent(name="analyst", model=_ScriptedModel(), tools=[_lookup_tool(calls)])
+        notifier = RecordingNotifier()
 
         with mock.patch(
             "airflow.providers.common.ai.durable.openai_agents._get_request_input",
             autospec=True,
             return_value=failing,
         ):
-            state, error = reviewer.run(_agent_task(MemoryStorage(), agent, []))
+            state, error = reviewer.run(
+                _agent_task(MemoryStorage(), agent, [], tool_approval_notifiers=notifier)
+            )
 
         assert state == TaskInstanceState.FAILED
         assert type(error) is RuntimeError
         assert str(error) == "the API server dropped the connection"
         assert calls == []
+        assert notifier.sent == []
 
     def test_a_task_that_runs_another_agent_first_resumes_past_it(self, reviewer):
         """The answer belongs to the second agent's run, so the first one finishing does not claim it."""
@@ -1893,3 +1940,81 @@ class TestToolApproval:
         assert registered_secret not in request.body
         assert "***" in request.body
         assert len(calls) == 1
+
+    @mock.patch(
+        "airflow.providers.common.ai.durable.openai_agents.render_notifiers",
+        autospec=True,
+        side_effect=render_notifiers,
+    )
+    def test_each_request_notifies_once_after_it_is_written(self, mock_render, reviewer):
+        notifier = _RequestCountingNotifier(
+            reviewer, message="{{ task.task_id }}: {{ task.subject | shout }}\n{{ task.body }}"
+        )
+        # Three calls: by the third, the first has run and is approved without being asked again.
+        agent = Agent(name="analyst", model=_ScriptedModel(lookups=3), tools=[_lookup_tool([])])
+        dag = DAG(dag_id="agent_with_approvals", user_defined_filters={"shout": str.upper})
+        op = _agent_task(MemoryStorage(), agent, [], dag=dag, tool_approval_notifiers=notifier)
+
+        state, error = reviewer.run(op)
+
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert [request.subject for request in reviewer.requests] == [
+            "analyst wants to call lookup (request 1)",
+            "analyst wants to call lookup (request 2)",
+            "analyst wants to call lookup (request 3)",
+        ]
+        # One message per request, sent once it existed; reading an answer on each of the three resumes
+        # sent none.
+        assert notifier.sent == [
+            f"handle_ticket: {request.subject.upper()}\n{request.body}" for request in reviewer.requests
+        ]
+        assert notifier.requests_written == [1, 2, 3]
+        # A resume that only reads an answer renders nothing, so it cannot fail on a template.
+        assert mock_render.call_count == 3
+        for call in mock_render.call_args_list:
+            running = call.args[1]["task"]
+            assert call.kwargs["task"] is not running
+            assert not hasattr(running, "subject")
+
+    @pytest.mark.parametrize(
+        ("message", "raised", "model_calls"),
+        [
+            pytest.param(
+                "{{ task.subject | no_such_filter }}",
+                jinja2.TemplateAssertionError,
+                0,
+                id="does-not-compile",
+            ),
+            pytest.param(
+                "{{ task.subject.no_such_method() }}", jinja2.UndefinedError, 1, id="does-not-render"
+            ),
+        ],
+    )
+    def test_a_notifier_template_error_fails_the_task_before_a_request(
+        self, reviewer, message, raised, model_calls
+    ):
+        notifier = _RequestCountingNotifier(reviewer, message=message)
+        model = _ScriptedModel()
+        agent = Agent(name="analyst", model=model, tools=[_lookup_tool([])])
+
+        state, error = reviewer.run(_agent_task(MemoryStorage(), agent, [], tool_approval_notifiers=notifier))
+
+        assert (state, type(error)) == (TaskInstanceState.FAILED, raised)
+        assert model.calls == model_calls
+        assert reviewer.requests == []
+        assert notifier.sent == []
+
+    def test_a_notifier_that_fails_to_deliver_leaves_the_task_waiting(self, reviewer):
+        failing = _RequestCountingNotifier(
+            reviewer, message="{{ task.subject }}", error=ConnectionError("down")
+        )
+        working = _RequestCountingNotifier(reviewer, message="{{ task.subject }}")
+        agent = Agent(name="analyst", model=_ScriptedModel(), tools=[_lookup_tool([])])
+
+        state, error = reviewer.run(
+            _agent_task(MemoryStorage(), agent, [], tool_approval_notifiers=[failing, working])
+        )
+
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert failing.sent == working.sent == ["analyst wants to call lookup (request 1)"]
+        assert failing.requests_written == working.requests_written == [1]

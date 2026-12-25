@@ -90,11 +90,9 @@ class TestEcrCreateRepositoryOperator:
             ),
         ],
     )
-    @mock.patch.object(EcrHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(EcrHook, "conn", spec=["create_repository"])
     def test_execute(self, mock_conn, operator_parameters, boto3_parameters):
-        mock_client = mock.MagicMock(spec=["create_repository"])
-        mock_client.create_repository.return_value = REPOSITORY_RESPONSE
-        mock_conn.return_value = mock_client
+        mock_conn.create_repository.return_value = REPOSITORY_RESPONSE
         operator = EcrCreateRepositoryOperator(
             task_id="create_repository",
             repository_name=REPOSITORY_NAME,
@@ -103,7 +101,7 @@ class TestEcrCreateRepositoryOperator:
 
         result = operator.execute({})
 
-        mock_client.create_repository.assert_called_once_with(**boto3_parameters)
+        mock_conn.create_repository.assert_called_once_with(**boto3_parameters)
         assert result == REPOSITORY_RESPONSE
 
     def test_template_fields(self):
@@ -140,11 +138,9 @@ class TestEcrSetRepositoryPolicyOperator:
             ),
         ],
     )
-    @mock.patch.object(EcrHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(EcrHook, "conn", spec=["set_repository_policy"])
     def test_execute(self, mock_conn, operator_parameters, boto3_parameters):
-        mock_client = mock.MagicMock(spec=["set_repository_policy"])
-        mock_client.set_repository_policy.return_value = POLICY_RESPONSE
-        mock_conn.return_value = mock_client
+        mock_conn.set_repository_policy.return_value = POLICY_RESPONSE
         operator = EcrSetRepositoryPolicyOperator(
             task_id="set_repository_policy",
             repository_name=REPOSITORY_NAME,
@@ -154,7 +150,7 @@ class TestEcrSetRepositoryPolicyOperator:
 
         result = operator.execute({})
 
-        mock_client.set_repository_policy.assert_called_once_with(**boto3_parameters)
+        mock_conn.set_repository_policy.assert_called_once_with(**boto3_parameters)
         assert result == POLICY_RESPONSE
 
     def test_template_fields(self):
@@ -183,11 +179,9 @@ class TestEcrDeleteRepositoryOperator:
             ),
         ],
     )
-    @mock.patch.object(EcrHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(EcrHook, "conn", spec=["delete_repository"])
     def test_execute(self, mock_conn, operator_parameters, boto3_parameters):
-        mock_client = mock.MagicMock(spec=["delete_repository"])
-        mock_client.delete_repository.return_value = REPOSITORY_RESPONSE
-        mock_conn.return_value = mock_client
+        mock_conn.delete_repository.return_value = REPOSITORY_RESPONSE
         operator = EcrDeleteRepositoryOperator(
             task_id="delete_repository",
             repository_name=REPOSITORY_NAME,
@@ -196,7 +190,7 @@ class TestEcrDeleteRepositoryOperator:
 
         result = operator.execute({})
 
-        mock_client.delete_repository.assert_called_once_with(**boto3_parameters)
+        mock_conn.delete_repository.assert_called_once_with(**boto3_parameters)
         assert result == REPOSITORY_RESPONSE
 
     def test_template_fields(self):

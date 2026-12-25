@@ -26,6 +26,8 @@ from moto import mock_aws
 from airflow.providers.amazon.aws.hooks.step_function import StepFunctionHook
 from airflow.providers.common.compat.sdk import AirflowFailException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 @mock_aws
 class TestStepFunctionHook:
@@ -47,7 +49,7 @@ class TestStepFunctionHook:
 
         assert execution_arn is not None
 
-    @mock.patch.object(StepFunctionHook, "conn")
+    @mock.patch.object(StepFunctionHook, "conn", spec=get_client_class("stepfunctions"))
     def test_redrive_execution(self, mock_conn):
         mock_conn.redrive_execution.return_value = {"redriveDate": datetime(2024, 1, 1)}
         StepFunctionHook().start_execution(
@@ -60,7 +62,7 @@ class TestStepFunctionHook:
             executionArn="arn:aws:states:us-east-1:123456789012:execution:test-state-machine:random-123"
         )
 
-    @mock.patch.object(StepFunctionHook, "conn")
+    @mock.patch.object(StepFunctionHook, "conn", spec=get_client_class("stepfunctions"))
     def test_redrive_execution_without_name_should_fail(self, mock_conn):
         mock_conn.redrive_execution.return_value = {"redriveDate": datetime(2024, 1, 1)}
 

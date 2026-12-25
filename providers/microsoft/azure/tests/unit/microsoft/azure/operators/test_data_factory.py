@@ -21,6 +21,7 @@ import itertools
 from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import pendulum
 import pytest
@@ -78,7 +79,7 @@ RUN_ID_KEY = "azure_data_factory_pipeline_run_id"
 class TestAzureDataFactoryRunPipelineOperator:
     @pytest.fixture(autouse=True)
     def setup_test_cases(self, create_mock_connection):
-        self.mock_ti = MagicMock()
+        self.mock_ti = MagicMock(spec=TaskInstance)
         self.mock_context = {"ti": self.mock_ti}
         self.config = {
             "task_id": TASK_ID,
@@ -104,12 +105,14 @@ class TestAzureDataFactoryRunPipelineOperator:
     def create_pipeline_run(status: str):
         """Helper function to create a mock pipeline run with a given execution status."""
 
-        run = MagicMock()
+        run = MagicMock(spec=["status", "message"])
         run.status = status
 
         return run
 
-    @patch.object(AzureDataFactoryHook, "run_pipeline", return_value=MagicMock(**PIPELINE_RUN_RESPONSE))
+    @patch.object(
+        AzureDataFactoryHook, "run_pipeline", return_value=MagicMock(**PIPELINE_RUN_RESPONSE), autospec=True
+    )
     @pytest.mark.parametrize(
         ("pipeline_run_status", "expected_output"),
         [
@@ -132,7 +135,7 @@ class TestAzureDataFactoryRunPipelineOperator:
         assert operator.timeout == self.config["timeout"]
         assert operator.wait_for_termination
 
-        with patch.object(AzureDataFactoryHook, "get_pipeline_run") as mock_get_pipeline_run:
+        with patch.object(AzureDataFactoryHook, "get_pipeline_run", autospec=True) as mock_get_pipeline_run:
             mock_get_pipeline_run.return_value = TestAzureDataFactoryRunPipelineOperator.create_pipeline_run(
                 pipeline_run_status
             )
@@ -155,8 +158,9 @@ class TestAzureDataFactoryRunPipelineOperator:
                     patch(
                         "airflow.providers.microsoft.azure.hooks.data_factory.time.monotonic",
                         side_effect=itertools.count(0.0, 1.0),
+                        autospec=True,
                     ),
-                    patch("airflow.providers.microsoft.azure.hooks.data_factory.time.sleep"),
+                    patch("airflow.providers.microsoft.azure.hooks.data_factory.time.sleep", autospec=True),
                     pytest.raises(
                         AzureDataFactoryPipelineRunException,
                         match=(
@@ -176,6 +180,7 @@ class TestAzureDataFactoryRunPipelineOperator:
             )
 
             mock_run_pipeline.assert_called_once_with(
+                mock.ANY,
                 self.config["pipeline_name"],
                 self.config["resource_group_name"],
                 self.config["factory_name"],
@@ -188,6 +193,7 @@ class TestAzureDataFactoryRunPipelineOperator:
 
             if pipeline_run_status in AzureDataFactoryPipelineRunStatus.TERMINAL_STATUSES:
                 mock_get_pipeline_run.assert_called_once_with(
+                    mock.ANY,
                     mock_run_pipeline.return_value.run_id,
                     self.config["resource_group_name"],
                     self.config["factory_name"],
@@ -200,12 +206,15 @@ class TestAzureDataFactoryRunPipelineOperator:
                 assert mock_get_pipeline_run.call_count == 4
 
                 mock_get_pipeline_run.assert_called_with(
+                    mock.ANY,
                     mock_run_pipeline.return_value.run_id,
                     self.config["resource_group_name"],
                     self.config["factory_name"],
                 )
 
-    @patch.object(AzureDataFactoryHook, "run_pipeline", return_value=MagicMock(**PIPELINE_RUN_RESPONSE))
+    @patch.object(
+        AzureDataFactoryHook, "run_pipeline", return_value=MagicMock(**PIPELINE_RUN_RESPONSE), autospec=True
+    )
     def test_execute_no_wait_for_termination(self, mock_run_pipeline):
         operator = AzureDataFactoryRunPipelineOperator(wait_for_termination=False, **self.config)
 
@@ -228,6 +237,7 @@ class TestAzureDataFactoryRunPipelineOperator:
             )
 
             mock_run_pipeline.assert_called_once_with(
+                mock.ANY,
                 self.config["pipeline_name"],
                 self.config["resource_group_name"],
                 self.config["factory_name"],
@@ -241,7 +251,10 @@ class TestAzureDataFactoryRunPipelineOperator:
             # Checking the pipeline run status should _not_ be called when ``wait_for_termination`` is False.
             mock_get_pipeline_run.assert_not_called()
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.run_pipeline")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.run_pipeline",
+        autospec=True,
+    )
     def test_run_id_extracted_from_hybrid_model_response(self, mock_run_pipeline):
         """Regression test: azure-mgmt-datafactory v10 hybrid models don't expose attributes via vars().
 
@@ -368,7 +381,7 @@ class TestAzureDataFactoryRunPipelineOperatorWithDeferrable:
             return _create_task_instance(
                 task,
                 run_id=timezone.datetime(2022, 1, 1).isoformat(),
-                dag_version_id=mock.MagicMock(),
+                dag_version_id=mock.MagicMock(spec=UUID),
             )
         return TaskInstance(task, timezone.datetime(2022, 1, 1))
 
@@ -400,11 +413,11 @@ class TestAzureDataFactoryRunPipelineOperatorWithDeferrable:
                 run_id=DagRun.generate_run_id(DagRunType.MANUAL, logical_date),
             )
         if AIRFLOW_V_3_0_PLUS:
-            task_instance = _create_task_instance(task=task, dag_version_id=mock.MagicMock())
+            task_instance = _create_task_instance(task=task, dag_version_id=mock.MagicMock(spec=UUID))
         else:
             task_instance = TaskInstance(task=task)
         task_instance.dag_run = dag_run
-        task_instance.xcom_push = mock.Mock()
+        task_instance.xcom_push = mock.create_autospec(task_instance.xcom_push)
         date_key = "logical_date" if AIRFLOW_V_3_0_PLUS else "execution_date"
         return {
             "dag": dag,
@@ -420,13 +433,18 @@ class TestAzureDataFactoryRunPipelineOperatorWithDeferrable:
 
     @pytest.mark.db_test
     @mock.patch(
-        "airflow.providers.microsoft.azure.operators.data_factory.AzureDataFactoryRunPipelineOperator.defer"
+        "airflow.providers.microsoft.azure.operators.data_factory.AzureDataFactoryRunPipelineOperator.defer",
+        autospec=True,
     )
     @mock.patch(
         "airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.get_pipeline_run_status",
         return_value=AzureDataFactoryPipelineRunStatus.SUCCEEDED,
+        autospec=True,
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.run_pipeline")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.run_pipeline",
+        autospec=True,
+    )
     def test_azure_data_factory_run_pipeline_operator_async_succeeded_before_deferred(
         self, mock_run_pipeline, mock_get_status, mock_defer
     ):
@@ -442,12 +460,17 @@ class TestAzureDataFactoryRunPipelineOperatorWithDeferrable:
     @pytest.mark.db_test
     @pytest.mark.parametrize("status", sorted(AzureDataFactoryPipelineRunStatus.FAILURE_STATES))
     @mock.patch(
-        "airflow.providers.microsoft.azure.operators.data_factory.AzureDataFactoryRunPipelineOperator.defer"
+        "airflow.providers.microsoft.azure.operators.data_factory.AzureDataFactoryRunPipelineOperator.defer",
+        autospec=True,
     )
     @mock.patch(
         "airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.get_pipeline_run_status",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.run_pipeline")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.run_pipeline",
+        autospec=True,
+    )
     def test_azure_data_factory_run_pipeline_operator_async_error_before_deferred(
         self, mock_run_pipeline, mock_get_status, mock_defer, status
     ):
@@ -467,8 +490,12 @@ class TestAzureDataFactoryRunPipelineOperatorWithDeferrable:
     @pytest.mark.parametrize("status", sorted(AzureDataFactoryPipelineRunStatus.INTERMEDIATE_STATES))
     @mock.patch(
         "airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.get_pipeline_run_status",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.run_pipeline")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.data_factory.AzureDataFactoryHook.run_pipeline",
+        autospec=True,
+    )
     def test_azure_data_factory_run_pipeline_operator_async(self, mock_run_pipeline, mock_get_status, status):
         """Assert that AzureDataFactoryRunPipelineOperator(..., deferrable=True) deferred"""
 
@@ -488,7 +515,7 @@ class TestAzureDataFactoryRunPipelineOperatorWithDeferrable:
     @pytest.mark.db_test
     def test_azure_data_factory_run_pipeline_operator_async_execute_complete_success(self):
         """Assert that execute_complete log success message"""
-        with mock.patch.object(self.task.log, "info") as mock_log_info:
+        with mock.patch.object(self.task.log, "info", autospec=True) as mock_log_info:
             self.task.execute_complete(
                 context={},
                 event={"status": "success", "message": "success", "run_id": AZ_PIPELINE_RUN_ID},

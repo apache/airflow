@@ -34,11 +34,15 @@ import { LazyXComSequence } from "./xcom-sequence.js";
 import type {
   ArgBindings,
   ArgValueSchema,
+  LiteralArgBinding,
   TaskArgBinding,
   XComArgBinding,
 } from "../generated/supervisor.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import type { XComSequence } from "../sdk/xcom-sequence.js";
+
+/** The kinds this SDK binds; the rest of the wire union needs mapped task support. */
+type BindableArg = XComArgBinding | LiteralArgBinding;
 
 /** What Airflow stamps on an argument the Dag declared as a Python `int`. */
 const INT64_FORMAT = "int64";
@@ -109,10 +113,12 @@ export async function resolveArgs(
   if (bindings == null || bindings.length === 0) return EMPTY_ARGS;
 
   // Checked in full before anything is pulled, leaving no half-resolved call behind.
+  const bindable = bindings.map(checkBindable);
+
   const names: string[] = [];
   const byFold = new Map<string, string>();
   let pullsUpstream = false;
-  for (const binding of bindings) {
+  for (const binding of bindable) {
     const name = binding.name;
     const fold = foldArgName(name);
     const clash = byFold.get(fold);
@@ -124,7 +130,6 @@ export async function resolveArgs(
     }
     byFold.set(fold, name);
     names.push(name);
-    checkBindable(binding);
     pullsUpstream ||= binding.kind === "xcom";
   }
 
@@ -132,7 +137,7 @@ export async function resolveArgs(
   // waits for one round-trip rather than four.
   const resolveAll = (): Promise<[string, BoundValue][]> =>
     Promise.all(
-      bindings.map(async (binding): Promise<[string, BoundValue]> => [
+      bindable.map(async (binding): Promise<[string, BoundValue]> => [
         binding.name,
         binding.kind === "xcom"
           ? deps.allIterationsArgs?.has(binding.name)
@@ -154,19 +159,19 @@ function literalValue(value: unknown): JsonValue {
 }
 
 /** Refuse a binding this SDK cannot honour, before any of them is resolved. */
-function checkBindable(binding: TaskArgBinding): void {
-  const { name } = binding;
-  if (binding.kind === "xcom") return;
+function checkBindable(binding: TaskArgBinding): BindableArg {
+  if (binding.kind === "xcom") return binding;
   if (binding.kind === "literal") {
-    checkExactInteger(name, literalValue(binding.value), binding.value_schema);
-    return;
+    checkExactInteger(binding.name, literalValue(binding.value), binding.value_schema);
+    return binding;
   }
-  // Unreachable for the wire union as generated, so `binding` is `never` here.
-  // A newer Airflow can add a kind, and skipping it would silently leave the
-  // argument unbound, so the kind is read back off the value.
+  // A kind the SDK cannot bind yet, or one a newer Airflow added. Skipping it would
+  // silently leave the argument unbound, so the kind is read back off the value.
   const kind: unknown = (binding as { kind?: unknown }).kind;
+  // A `kwargs` binding carries no name.
+  const subject = "name" in binding ? `Task argument "${binding.name}"` : "A task argument";
   throw new Error(
-    `Task argument "${name}" has binding kind ${JSON.stringify(kind)}, which this version ` +
+    `${subject} has binding kind ${JSON.stringify(kind)}, which this version ` +
       "of @apache-airflow/ts-sdk cannot bind; upgrade it to match this Airflow release",
   );
 }

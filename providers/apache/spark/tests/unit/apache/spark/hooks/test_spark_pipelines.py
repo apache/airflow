@@ -18,12 +18,12 @@
 from __future__ import annotations
 
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from airflow.providers.apache.spark.hooks.spark_pipelines import SparkPipelinesHook
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, Connection
 
 
 class TestSparkPipelinesHook:
@@ -44,7 +44,10 @@ class TestSparkPipelinesHook:
         binary_path = self.hook._get_spark_binary_path()
         assert binary_path == ["spark-pipelines"]
 
-    @patch("airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection")
+    @patch(
+        "airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection",
+        autospec=True,
+    )
     def test_build_pipelines_command_run(self, mock_resolve_connection):
         mock_resolve_connection.return_value = {
             "master": "yarn",
@@ -88,7 +91,10 @@ class TestSparkPipelinesHook:
         assert "1G" in cmd
         assert "--verbose" in cmd
 
-    @patch("airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection")
+    @patch(
+        "airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection",
+        autospec=True,
+    )
     def test_build_pipelines_command_dry_run(self, mock_resolve_connection):
         mock_resolve_connection.return_value = {
             "master": "local[*]",
@@ -111,7 +117,10 @@ class TestSparkPipelinesHook:
         assert "--master" in cmd
         assert "local[*]" in cmd
 
-    @patch("airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection")
+    @patch(
+        "airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection",
+        autospec=True,
+    )
     def test_build_pipelines_command_with_conf(self, mock_resolve_connection):
         mock_resolve_connection.return_value = {
             "master": "yarn",
@@ -137,8 +146,11 @@ class TestSparkPipelinesHook:
         assert "spark.sql.adaptive.enabled=true" in cmd
         assert "spark.sql.adaptive.coalescePartitions.enabled=true" in cmd
 
-    @patch("subprocess.Popen")
-    @patch("airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection")
+    @patch("subprocess.Popen", autospec=True)
+    @patch(
+        "airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection",
+        autospec=True,
+    )
     def test_submit_pipeline_success(self, mock_resolve_connection, mock_popen):
         mock_resolve_connection.return_value = {
             "master": "yarn",
@@ -148,10 +160,9 @@ class TestSparkPipelinesHook:
             "principal": None,
         }
 
-        mock_process = MagicMock()
+        mock_process = mock_popen.return_value
         mock_process.wait.return_value = 0
         mock_process.stdout = ["Pipeline completed successfully"]
-        mock_popen.return_value = mock_process
 
         self.hook._connection = mock_resolve_connection.return_value
         self.hook.submit_pipeline()
@@ -159,8 +170,11 @@ class TestSparkPipelinesHook:
         mock_popen.assert_called_once()
         mock_process.wait.assert_called_once()
 
-    @patch("subprocess.Popen")
-    @patch("airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection")
+    @patch("subprocess.Popen", autospec=True)
+    @patch(
+        "airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook._resolve_connection",
+        autospec=True,
+    )
     def test_submit_pipeline_failure(self, mock_resolve_connection, mock_popen):
         mock_resolve_connection.return_value = {
             "master": "yarn",
@@ -170,10 +184,9 @@ class TestSparkPipelinesHook:
             "principal": None,
         }
 
-        mock_process = MagicMock()
+        mock_process = mock_popen.return_value
         mock_process.wait.return_value = 1
         mock_process.stdout = ["Pipeline failed"]
-        mock_popen.return_value = mock_process
 
         self.hook._connection = mock_resolve_connection.return_value
 
@@ -181,7 +194,7 @@ class TestSparkPipelinesHook:
             self.hook.submit_pipeline()
 
     def test_submit_calls_submit_pipeline(self):
-        with patch.object(self.hook, "submit_pipeline") as mock_submit_pipeline:
+        with patch.object(self.hook, "submit_pipeline", autospec=True) as mock_submit_pipeline:
             self.hook.submit("dummy_application")
             mock_submit_pipeline.assert_called_once()
 
@@ -194,22 +207,21 @@ class TestSparkPipelinesHook:
     @patch(
         "airflow.providers.apache.spark.hooks.spark_connect.SparkConnectHook.get_connection_url",
         return_value="sc://spark-connect.example:15002/",
+        autospec=True,
     )
-    @patch("airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook.get_connection")
+    @patch(
+        "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+        autospec=True,
+    )
     def test_build_pipelines_command_spark_connect_skips_cluster_args(
         self, mock_get_connection, mock_get_url
     ):
-        spark_connect_conn = MagicMock()
-        spark_connect_conn.conn_type = "spark_connect"
-        spark_connect_conn.host = "spark-connect.example"
-        spark_connect_conn.port = 15002
-        spark_connect_conn.login = None
-        spark_connect_conn.password = None
-        # SparkSubmitHook.__init__ -> _resolve_connection() reads
-        # extra_dejson.get("queue"|"deploy-mode"|"spark-binary"|"namespace");
-        # an empty dict makes it default-and-skip cleanly.
-        spark_connect_conn.extra_dejson = {}
-        mock_get_connection.return_value = spark_connect_conn
+        mock_get_connection.return_value = Connection(
+            conn_id="spark_connect_default",
+            conn_type="spark_connect",
+            host="spark-connect.example",
+            port=15002,
+        )
 
         hook = SparkPipelinesHook(
             pipeline_spec="test_pipeline.yml",
@@ -236,31 +248,29 @@ class TestSparkPipelinesHook:
         assert "--num-executors" not in cmd
         assert "--executor-memory" not in cmd
 
-    @patch("subprocess.Popen")
+    @patch("subprocess.Popen", autospec=True)
     @patch(
         "airflow.providers.apache.spark.hooks.spark_connect.SparkConnectHook.get_connection_url",
         return_value="sc://spark-connect.example:15002/",
+        autospec=True,
     )
-    @patch("airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook.get_connection")
+    @patch(
+        "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+        autospec=True,
+    )
     def test_submit_pipeline_spark_connect_sets_spark_remote(
         self, mock_get_connection, mock_get_url, mock_popen
     ):
-        spark_connect_conn = MagicMock()
-        spark_connect_conn.conn_type = "spark_connect"
-        spark_connect_conn.host = "spark-connect.example"
-        spark_connect_conn.port = 15002
-        spark_connect_conn.login = None
-        spark_connect_conn.password = None
-        # SparkSubmitHook.__init__ -> _resolve_connection() reads
-        # extra_dejson.get("queue"|"deploy-mode"|"spark-binary"|"namespace");
-        # an empty dict makes it default-and-skip cleanly.
-        spark_connect_conn.extra_dejson = {}
-        mock_get_connection.return_value = spark_connect_conn
+        mock_get_connection.return_value = Connection(
+            conn_id="spark_connect_default",
+            conn_type="spark_connect",
+            host="spark-connect.example",
+            port=15002,
+        )
 
-        mock_process = MagicMock()
+        mock_process = mock_popen.return_value
         mock_process.wait.return_value = 0
         mock_process.stdout = ["Run is COMPLETED."]
-        mock_popen.return_value = mock_process
 
         hook = SparkPipelinesHook(
             pipeline_spec="test_pipeline.yml",
@@ -274,34 +284,32 @@ class TestSparkPipelinesHook:
         env = popen_kwargs["env"]
         assert env["SPARK_REMOTE"] == "sc://spark-connect.example:15002/"
 
-    @patch("subprocess.Popen")
+    @patch("subprocess.Popen", autospec=True)
     @patch(
         "airflow.providers.apache.spark.hooks.spark_connect.SparkConnectHook.get_connection_url",
         return_value="sc://spark-connect.example:15002/",
+        autospec=True,
     )
-    @patch("airflow.providers.apache.spark.hooks.spark_pipelines.SparkPipelinesHook.get_connection")
+    @patch(
+        "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+        autospec=True,
+    )
     def test_submit_pipeline_spark_connect_preserves_caller_spark_remote(
         self, mock_get_connection, mock_get_url, mock_popen
     ):
         # If the operator caller has already set SPARK_REMOTE via env_vars
         # (e.g. routing to a different daemon for failover), the hook must
         # not clobber it with the connection's URI.
-        spark_connect_conn = MagicMock()
-        spark_connect_conn.conn_type = "spark_connect"
-        spark_connect_conn.host = "spark-connect.example"
-        spark_connect_conn.port = 15002
-        spark_connect_conn.login = None
-        spark_connect_conn.password = None
-        # SparkSubmitHook.__init__ -> _resolve_connection() reads
-        # extra_dejson.get("queue"|"deploy-mode"|"spark-binary"|"namespace");
-        # an empty dict makes it default-and-skip cleanly.
-        spark_connect_conn.extra_dejson = {}
-        mock_get_connection.return_value = spark_connect_conn
+        mock_get_connection.return_value = Connection(
+            conn_id="spark_connect_default",
+            conn_type="spark_connect",
+            host="spark-connect.example",
+            port=15002,
+        )
 
-        mock_process = MagicMock()
+        mock_process = mock_popen.return_value
         mock_process.wait.return_value = 0
         mock_process.stdout = []
-        mock_popen.return_value = mock_process
 
         hook = SparkPipelinesHook(
             pipeline_spec="test_pipeline.yml",

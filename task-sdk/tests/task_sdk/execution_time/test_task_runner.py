@@ -219,6 +219,7 @@ from airflow.sdk.execution_time.task_runner import (
     check_xcom_backend_supports_loops,
     finalize,
     get_startup_details,
+    load_dag_task,
     parse,
     reinit_supervisor_comms,
     run,
@@ -443,6 +444,71 @@ def test_parse_reuses_accepted_importers_when_bundle_source_changes(
     assert result.task.task_id == "a"
     assert result.task.dag.dag_id == "accepted_bundle"
     initialize.assert_called_once()
+
+
+class TestLoadDagTask:
+    @pytest.fixture
+    def bag_class(self):
+        with (
+            mock.patch(
+                "airflow.sdk.execution_time.task_runner.initialize_ti_bundle", autospec=True
+            ) as bundle,
+            mock.patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True) as mock_bag,
+        ):
+            bundle.return_value.path = Path("/bundles/my-bundle")
+            yield mock_bag
+
+    def test_returns_the_task_of_the_dag_file_in_the_pinned_bundle(self, bag_class):
+        with DAG("d") as dag:
+            operator = BaseOperator(task_id="load")
+        bag_class.return_value.dags = {"d": dag}
+
+        assert load_dag_task(BundleInfo(name="my-bundle", version="v1"), "dags/d.py", "d", "load") is operator
+
+        bag_class.assert_called_once_with(
+            dag_folder="/bundles/my-bundle/dags/d.py",
+            safe_mode=False,
+            load_op_links=False,
+            bundle_path=Path("/bundles/my-bundle"),
+            bundle_name="my-bundle",
+            importer_registry=mock.ANY,
+        )
+
+    @mock.patch(
+        "airflow.sdk.execution_time.task_runner._register_deserialization_allowed_classes", autospec=True
+    )
+    def test_registers_the_xcom_classes_the_dag_declares(self, mock_register, bag_class):
+        with DAG("d") as dag:
+            BaseOperator(task_id="load")
+        bag_class.return_value.dags = {"d": dag}
+
+        load_dag_task(BundleInfo(name="my-bundle"), "d.py", "d", "load")
+
+        mock_register.assert_called_once_with(dag, mock.ANY)
+
+    def test_fails_for_a_dag_the_file_does_not_declare(self, bag_class):
+        bag_class.return_value.dags = {}
+        bag_class.return_value.import_errors = {}
+
+        with pytest.raises(LookupError, match="Dag 'd' is not in 'd.py'$"):
+            load_dag_task(BundleInfo(name="my-bundle"), "d.py", "d", "load")
+
+    def test_a_missing_dag_reports_why_its_file_failed_to_import(self, bag_class):
+        bag_class.return_value.dags = {}
+        bag_class.return_value.import_errors = {"d.py": "SyntaxError: invalid syntax"}
+
+        with pytest.raises(
+            LookupError, match="Dag 'd' is not in 'd.py'; importing it failed: SyntaxError: invalid syntax"
+        ):
+            load_dag_task(BundleInfo(name="my-bundle"), "d.py", "d", "load")
+
+    def test_fails_for_a_task_the_dag_does_not_declare(self, bag_class):
+        with DAG("d") as dag:
+            BaseOperator(task_id="other")
+        bag_class.return_value.dags = {"d": dag}
+
+        with pytest.raises(LookupError, match="Task 'load' is not in Dag 'd'"):
+            load_dag_task(BundleInfo(name="my-bundle"), "d.py", "d", "load")
 
 
 @pytest.mark.parametrize(

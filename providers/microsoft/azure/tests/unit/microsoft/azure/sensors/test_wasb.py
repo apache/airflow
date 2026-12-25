@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 from typing import TYPE_CHECKING
 from unittest import mock
+from uuid import UUID
 
 import pendulum
 import pytest
@@ -106,7 +107,9 @@ class TestWasbBlobAsyncSensor:
 
     def get_task_instance(self, task: BaseOperator) -> TaskInstance:
         if AIRFLOW_V_3_0_PLUS:
-            return TaskInstance(task, run_id=timezone.datetime(2022, 1, 1), dag_version_id=mock.MagicMock())
+            return TaskInstance(
+                task, run_id=timezone.datetime(2022, 1, 1), dag_version_id=mock.MagicMock(spec=UUID)
+            )
         return TaskInstance(task, timezone.datetime(2022, 1, 1))
 
     def get_conn(self) -> Connection:
@@ -135,11 +138,11 @@ class TestWasbBlobAsyncSensor:
                 ),
             )
         if AIRFLOW_V_3_0_PLUS:
-            task_instance = create_task_instance(task=task, dag_version_id=mock.MagicMock())
+            task_instance = create_task_instance(task=task, dag_version_id=mock.MagicMock(spec=UUID))
         else:
             task_instance = TaskInstance(task=task)
         task_instance.dag_run = dag_run
-        task_instance.xcom_push = mock.Mock()
+        task_instance.xcom_push = mock.create_autospec(task_instance.xcom_push)
         date_key = "execution_date" if hasattr(DagRun, "execution_date") else "logical_date"
         return {
             "dag": dag,
@@ -161,14 +164,14 @@ class TestWasbBlobAsyncSensor:
         deferrable=True,
     )
 
-    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook")
-    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbBlobSensor.defer")
+    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbBlobSensor.defer", autospec=True)
     def test_wasb_blob_sensor_finish_before_deferred(self, mock_defer, mock_hook):
         mock_hook.return_value.check_for_blob.return_value = True
-        self.SENSOR.execute(mock.MagicMock())
+        self.SENSOR.execute(mock.MagicMock(spec=dict))
         assert not mock_defer.called
 
-    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook", autospec=True)
     def test_wasb_blob_sensor_async(self, mock_hook):
         """Assert execute method defer for wasb blob sensor"""
         mock_hook.return_value.check_for_blob.return_value = False
@@ -189,7 +192,7 @@ class TestWasbBlobAsyncSensor:
                 self.SENSOR.execute_complete(context=None, event=None)
             assert exception_info.value.args[0] == "Did not receive valid event from the triggerer"
         else:
-            with mock.patch.object(self.SENSOR.log, "info") as mock_log_info:
+            with mock.patch.object(self.SENSOR.log, "info", autospec=True) as mock_log_info:
                 self.SENSOR.execute_complete(context={}, event=event)
             mock_log_info.assert_called_with(event["message"])
 
@@ -255,7 +258,9 @@ class TestWasbPrefixAsyncSensor:
 
     def get_task_instance(self, task: BaseOperator) -> TaskInstance:
         if AIRFLOW_V_3_0_PLUS:
-            return TaskInstance(task, run_id=timezone.datetime(2022, 1, 1), dag_version_id=mock.MagicMock())
+            return TaskInstance(
+                task, run_id=timezone.datetime(2022, 1, 1), dag_version_id=mock.MagicMock(spec=UUID)
+            )
         return TaskInstance(task, timezone.datetime(2022, 1, 1))
 
     def get_conn(self) -> Connection:
@@ -284,11 +289,11 @@ class TestWasbPrefixAsyncSensor:
                 ),
             )
         if AIRFLOW_V_3_0_PLUS:
-            task_instance = create_task_instance(task=task, dag_version_id=mock.MagicMock())
+            task_instance = create_task_instance(task=task, dag_version_id=mock.MagicMock(spec=UUID))
         else:
             task_instance = TaskInstance(task=task)
         task_instance.dag_run = dag_run
-        task_instance.xcom_push = mock.Mock()
+        task_instance.xcom_push = mock.create_autospec(task_instance.xcom_push)
         date_key = "execution_date" if hasattr(DagRun, "execution_date") else "logical_date"
         return {
             "dag": dag,
@@ -309,14 +314,14 @@ class TestWasbPrefixAsyncSensor:
         deferrable=True,
     )
 
-    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook")
-    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbPrefixSensor.defer")
+    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbPrefixSensor.defer", autospec=True)
     def test_wasb_prefix_sensor_finish_before_deferred(self, mock_defer, mock_hook):
         mock_hook.return_value.check_for_prefix.return_value = True
-        self.SENSOR.execute(mock.MagicMock())
+        self.SENSOR.execute(mock.MagicMock(spec=dict))
         assert not mock_defer.called
 
-    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook", autospec=True)
     def test_wasb_prefix_sensor_async(self, mock_hook):
         """Assert execute method defer for wasb prefix sensor"""
         mock_hook.return_value.check_for_prefix.return_value = False
@@ -338,7 +343,7 @@ class TestWasbPrefixAsyncSensor:
                 self.SENSOR.execute_complete(context=None, event=None)
             assert exception_info.value.args[0] == "Did not receive valid event from the triggerer"
         else:
-            with mock.patch.object(self.SENSOR.log, "info") as mock_log_info:
+            with mock.patch.object(self.SENSOR.log, "info", autospec=True) as mock_log_info:
                 self.SENSOR.execute_complete(context={}, event=event)
             mock_log_info.assert_called_with(event["message"])
 

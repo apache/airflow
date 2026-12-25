@@ -44,7 +44,7 @@ class TestAwaitMessageTrigger:
             poll_interval=30,
         )
 
-    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     @pytest.mark.asyncio
     async def test_trigger_run_succeed(self, mock_redis_conn):
         trigger = AwaitMessageTrigger(
@@ -53,7 +53,7 @@ class TestAwaitMessageTrigger:
             poll_interval=0.0001,
         )
 
-        mock_redis_conn().pubsub().get_message.return_value = {
+        mock_redis_conn.return_value.pubsub().get_message.return_value = {
             "type": "message",
             "channel": "test",
             "data": "d1",
@@ -65,9 +65,8 @@ class TestAwaitMessageTrigger:
         assert task.done() is True
         assert event.payload["data"] == "d1"
         assert event.payload["channel"] == "test"
-        asyncio.get_event_loop().stop()
 
-    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     @pytest.mark.asyncio
     async def test_trigger_run_succeed_with_bytes(self, mock_redis_conn):
         trigger = AwaitMessageTrigger(
@@ -76,7 +75,7 @@ class TestAwaitMessageTrigger:
             poll_interval=0.0001,
         )
 
-        mock_redis_conn().pubsub().get_message.return_value = {
+        mock_redis_conn.return_value.pubsub().get_message.return_value = {
             "type": "message",
             "channel": b"test",
             "data": b"d1",
@@ -88,9 +87,8 @@ class TestAwaitMessageTrigger:
         assert task.done() is True
         assert event.payload["data"] == "d1"
         assert event.payload["channel"] == "test"
-        asyncio.get_event_loop().stop()
 
-    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     @pytest.mark.asyncio
     async def test_trigger_run_fail(self, mock_redis_conn):
         trigger = AwaitMessageTrigger(
@@ -99,7 +97,7 @@ class TestAwaitMessageTrigger:
             poll_interval=0.01,
         )
 
-        mock_redis_conn().pubsub().get_message.return_value = {
+        mock_redis_conn.return_value.pubsub().get_message.return_value = {
             "type": "subscribe",
             "channel": "test",
             "data": "d1",
@@ -110,4 +108,5 @@ class TestAwaitMessageTrigger:
         await asyncio.sleep(1.0)
         assert task.done() is False
         task.cancel()
-        asyncio.get_event_loop().stop()
+        with pytest.raises(asyncio.CancelledError):
+            await task

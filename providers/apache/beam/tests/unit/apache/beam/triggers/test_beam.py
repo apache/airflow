@@ -22,6 +22,7 @@ from unittest import mock
 import pytest
 
 from airflow.providers.apache.beam.triggers.beam import BeamJavaPipelineTrigger, BeamPythonPipelineTrigger
+from airflow.providers.google.cloud.hooks.gcs import GCSHook
 from airflow.triggers.base import TriggerEvent
 
 HOOK_STATUS_STR_PYTHON = "airflow.providers.apache.beam.hooks.beam.BeamAsyncHook.start_python_pipeline_async"
@@ -88,7 +89,7 @@ class TestBeamPythonPipelineTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_STATUS_STR_PYTHON)
+    @mock.patch(HOOK_STATUS_STR_PYTHON, autospec=True)
     async def test_beam_trigger_on_success_should_execute_successfully(
         self, mock_pipeline_status, python_trigger
     ):
@@ -109,7 +110,7 @@ class TestBeamPythonPipelineTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_STATUS_STR_PYTHON)
+    @mock.patch(HOOK_STATUS_STR_PYTHON, autospec=True)
     async def test_beam_trigger_error_should_execute_successfully(self, mock_pipeline_status, python_trigger):
         """
         Test that BeamPythonPipelineTrigger fires the correct event in case of an error.
@@ -121,7 +122,7 @@ class TestBeamPythonPipelineTrigger:
         assert TriggerEvent({"status": "error", "message": "Operation failed"}) == actual
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_STATUS_STR_PYTHON)
+    @mock.patch(HOOK_STATUS_STR_PYTHON, autospec=True)
     async def test_beam_trigger_exception_should_execute_successfully(
         self, mock_pipeline_status, python_trigger
     ):
@@ -144,7 +145,9 @@ class TestBeamPythonPipelineTrigger:
         TEST_GCS_PY_FILE = "gs://bucket/path/file.py"
         python_trigger.py_file = TEST_GCS_PY_FILE
 
-        with mock.patch("airflow.providers.google.cloud.hooks.gcs.GCSAsyncHook") as MockAsyncHook:
+        with mock.patch(
+            "airflow.providers.google.cloud.hooks.gcs.GCSAsyncHook", autospec=True
+        ) as MockAsyncHook:
             async_hook_instance = MockAsyncHook.return_value
 
             class DummyCM:
@@ -154,13 +157,15 @@ class TestBeamPythonPipelineTrigger:
                 def __exit__(self, exc_type, exc, tb):
                     return False
 
-            sync_hook = mock.Mock(name="SyncGCSHook")
+            sync_hook = mock.Mock(name="SyncGCSHook", spec=GCSHook)
             sync_hook.provide_file.return_value = DummyCM()
 
-            async_hook_instance.get_sync_hook = mock.AsyncMock(return_value=sync_hook)
+            async_hook_instance.get_sync_hook.return_value = sync_hook
 
-            fake_loop = mock.Mock()
-            fake_loop.run_in_executor = mock.AsyncMock(return_value="mocked_temp_file")
+            fake_loop = mock.Mock(spec=asyncio.AbstractEventLoop)
+            fake_loop.run_in_executor = mock.AsyncMock(
+                spec=asyncio.AbstractEventLoop.run_in_executor, return_value="mocked_temp_file"
+            )
             monkeypatch.setattr(asyncio, "get_running_loop", lambda: fake_loop)
 
             gen = python_trigger.run()
@@ -189,7 +194,7 @@ class TestBeamJavaPipelineTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_STATUS_STR_JAVA)
+    @mock.patch(HOOK_STATUS_STR_JAVA, autospec=True)
     async def test_beam_trigger_on_success_should_execute_successfully(
         self, mock_pipeline_status, java_trigger
     ):
@@ -210,7 +215,7 @@ class TestBeamJavaPipelineTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_STATUS_STR_JAVA)
+    @mock.patch(HOOK_STATUS_STR_JAVA, autospec=True)
     async def test_beam_trigger_error_should_execute_successfully(self, mock_pipeline_status, java_trigger):
         """
         Test that BeamJavaPipelineTrigger fires the correct event in case of an error.
@@ -222,7 +227,7 @@ class TestBeamJavaPipelineTrigger:
         assert TriggerEvent({"status": "error", "message": "Operation failed"}) == actual
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_STATUS_STR_JAVA)
+    @mock.patch(HOOK_STATUS_STR_JAVA, autospec=True)
     async def test_beam_trigger_exception_should_execute_successfully(
         self, mock_pipeline_status, java_trigger
     ):
@@ -242,7 +247,9 @@ class TestBeamJavaPipelineTrigger:
         """
         java_trigger.jar = TEST_GCS_JAR_FILE
 
-        with mock.patch("airflow.providers.google.cloud.hooks.gcs.GCSAsyncHook") as MockAsyncHook:
+        with mock.patch(
+            "airflow.providers.google.cloud.hooks.gcs.GCSAsyncHook", autospec=True
+        ) as MockAsyncHook:
             async_hook_instance = MockAsyncHook.return_value
 
             class DummyCM:
@@ -252,13 +259,15 @@ class TestBeamJavaPipelineTrigger:
                 def __exit__(self, exc_type, exc, tb):
                     return False
 
-            sync_hook = mock.Mock(name="SyncGCSHook")
+            sync_hook = mock.Mock(name="SyncGCSHook", spec=GCSHook)
             sync_hook.provide_file.return_value = DummyCM()
 
-            async_hook_instance.get_sync_hook = mock.AsyncMock(return_value=sync_hook)
+            async_hook_instance.get_sync_hook.return_value = sync_hook
 
-            fake_loop = mock.Mock()
-            fake_loop.run_in_executor = mock.AsyncMock(return_value="mocked_temp_file")
+            fake_loop = mock.Mock(spec=asyncio.AbstractEventLoop)
+            fake_loop.run_in_executor = mock.AsyncMock(
+                spec=asyncio.AbstractEventLoop.run_in_executor, return_value="mocked_temp_file"
+            )
             monkeypatch.setattr(asyncio, "get_running_loop", lambda: fake_loop)
 
             gen = java_trigger.run()

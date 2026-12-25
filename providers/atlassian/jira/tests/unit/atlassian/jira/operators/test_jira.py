@@ -42,7 +42,6 @@ MINIMAL_TEST_TICKET = {
 @pytest.fixture
 def mocked_jira_client():
     with mock.patch("airflow.providers.atlassian.jira.hooks.jira.Jira", autospec=True) as m:
-        m.return_value = mock.Mock(name="jira_client_for_test")
         yield m
 
 
@@ -61,11 +60,8 @@ class TestJiraOperator:
                 )
             ),
         )
-        # Mock task instance for xcom_push
-        mock_ti = mock.Mock()
-        mock_ti.xcom_push = mock.Mock(return_value=None)
-        self.mock_ti = mock_ti
-        self.mock_context = {"task_instance": mock_ti}
+        self.mock_ti = mock.Mock(spec=["xcom_push"])
+        self.mock_context = {"task_instance": self.mock_ti}
 
     def test_operator_init_with_optional_args(self):
         jira_operator = JiraOperator(task_id="jira_list_issue_types", jira_method="issue_types")
