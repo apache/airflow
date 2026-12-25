@@ -162,9 +162,11 @@ Exceptions
 
 Users listed under ``bypass_users`` in ``.asf.yaml`` are exempt from the limit. The list currently
 holds the participants of the fork CI pilot (the ``[pilot]`` section of ``.github/fork-ci-gate.toml``),
-because the CI of their Pull Requests runs in their own forks. Maintainers may add other contributors
-where it makes sense - for example to let someone open an urgent fix while they are at the limit. If
-you think you need an exception, ask on the ``dev@airflow.apache.org`` mailing list.
+because the CI of their Pull Requests runs in their own forks. See `Joining and leaving the pilot
+<18_contribution_workflow.rst#joining-and-leaving-the-pilot>`__ for how to take part. Maintainers
+may add other contributors where it makes sense - for example to let someone open an urgent fix while
+they are at the limit. If you think you need an exception, ask on the ``dev@airflow.apache.org``
+mailing list.
 
 If you believe the limit was applied to you in error - for example your Pull Requests were closed by
 mistake - the appeal channel is the PMC private list; see the
