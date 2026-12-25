@@ -71,6 +71,7 @@ from airflow.api_fastapi.execution_api.versions.v2026_10_30 import (
 from airflow.api_fastapi.execution_api.versions.v2026_12_01 import RemoveStringTriggerKwargs
 from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
     AddAssetDescriptionField,
+    AddBundleManifestEndpoints,
     AddCallbackStateEndpoint,
     AddDagProcessorJobEndpoints,
     AddExecutionTimeoutToTIRunContext,
@@ -78,6 +79,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
     AddMappedStubArgBindings,
     AddParamsToTIRunContext,
     AddRegionToXComFilterParams,
+    AddReturnsDagResultToTIRunContext,
     MakeVariableValueNonNullable,
     ResolveCallbackTokenTeam,
     ResolveOmittedXComMapIndexByTaskDefinition,
@@ -96,8 +98,10 @@ bundle = VersionBundle(
         ResolveCallbackTokenTeam,
         AddRegionToXComFilterParams,
         AddAssetDescriptionField,
+        AddBundleManifestEndpoints,
         AddMappedStubArgBindings,
         AddParamsToTIRunContext,
+        AddReturnsDagResultToTIRunContext,
     ),
     Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(

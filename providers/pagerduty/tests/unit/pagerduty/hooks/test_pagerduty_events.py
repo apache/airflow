@@ -156,6 +156,12 @@ class TestPagerdutyEventsAsyncHook:
         with mock.patch(
             "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
         ) as mocked_function:
+            mocked_function.return_value = MockAiohttpClientResponse(
+                status=200,
+                payload={"dedup_key": "random"},
+                method="POST",
+                url="https://events.pagerduty.com/v2/enqueue",
+            )
             await hook.send_event(summary="test", source="airflow_test", severity="error", dedup_key="random")
             assert mocked_function.call_args.kwargs.get("json") == {
                 "event_action": "trigger",
