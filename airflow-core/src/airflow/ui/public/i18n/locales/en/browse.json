@@ -74,6 +74,7 @@
     "detail": {
       "firstFailedAt": "Failing Since",
       "lastFailedAt": "Last Failed At",
+      "nextAttemptAt": "Next Attempt At",
       "noReadableScheduledDags": "None you can read",
       "scheduledDags": "Scheduled Dags"
     },

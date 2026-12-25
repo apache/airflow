@@ -27,6 +27,7 @@ import { useTriggerServiceGetTrigger } from "openapi/queries";
 import { ClipboardIconButton, ClipboardRoot } from "src/system-components";
 
 import { TriggerUsedBy } from "src/pages/Triggers/TriggerUsedBy";
+import { getNextAttemptAt } from "src/pages/Triggers/getNextAttemptAt";
 
 import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
@@ -55,6 +56,7 @@ export const Details = () => {
 
   // The count is cleared when the trigger recovers; the last error is kept, muted.
   const unrecovered = trigger.consecutive_failures > 0;
+  const nextAttemptAt = getNextAttemptAt(trigger);
 
   return (
     <Table.Root striped>
@@ -103,6 +105,11 @@ export const Details = () => {
             <Time datetime={trigger.last_failed_at} />
           </Row>
         )}
+        {nextAttemptAt ? (
+          <Row label={translate("triggers.detail.nextAttemptAt")}>
+            <Time datetime={nextAttemptAt} />
+          </Row>
+        ) : undefined}
         {trigger.last_error === null ? undefined : (
           <Row label={translate("triggers.columns.lastError")}>
             <Text

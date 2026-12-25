@@ -110,6 +110,15 @@ describe("Triggers list", () => {
     expect(screen.getByRole("link", { name: "report_dag" })).toHaveAttribute("href", "/dags/report_dag");
   });
 
+  it("shows the scheduled retry in the last error cell", async () => {
+    renderAt("/triggers");
+
+    const cell = await screen.findByRole("cell", { name: /triggers\.detail\.nextAttemptAt/u });
+
+    expect(cell).toHaveTextContent("ConnectionError");
+    expect(within(cell).getByTestId("time-display")).toHaveAttribute("datetime", "2026-10-01T00:09:00Z");
+  });
+
   it("says how long ago a trigger last failed under its last error", async () => {
     vi.useFakeTimers({ now: new Date("2026-10-01T03:04:00Z"), toFake: ["Date"] });
     renderAt("/triggers");
