@@ -16,8 +16,6 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useState } from "react";
-
 import { type MultiValue, Select as ReactSelect } from "chakra-react-select";
 import { useTranslation } from "react-i18next";
 
@@ -42,23 +40,15 @@ export const FieldMultiSelect = ({ name, namespace = "default", onUpdate }: Flex
     value: getEnumValueKey(value),
   });
 
-  // Initialize `selectedOptions` directly from `paramsDict`
-  const [selectedOptions, setSelectedOptions] = useState(
-    Array.isArray(param.value) ? param.value.map(toOption) : [],
-  );
+  const selectedOptions = Array.isArray(param.value) ? param.value.map(toOption) : [];
 
-  // Handle changes to the select field
   const handleChange = (
-    newValue: MultiValue<{
+    updatedOptions: MultiValue<{
       label: string;
       value: string;
     }>,
   ) => {
-    const updatedOptions = [...newValue];
-
-    setSelectedOptions(updatedOptions);
-
-    // "undefined" values are removed from params, so we set it to null to avoid falling back to DAG defaults.
+    // "undefined" values are removed from params, so we set it to null to avoid falling back to Dag defaults.
     // Map option keys back to the original typed choices so backend validation receives the correct types.
     const newValueArray = updatedOptions.length
       ? updatedOptions.map(
