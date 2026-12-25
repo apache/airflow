@@ -178,11 +178,11 @@ def get_provider_info():
                         "default": "1",
                     },
                     "proxy_fix_x_port": {
-                        "description": "Number of values to trust for ``X-Forwarded-Port``.\nSee `Werkzeug: X-Forwarded-For Proxy Fix\n<https://werkzeug.palletsprojects.com/en/2.3.x/middleware/proxy_fix/>`__ for more details.\n",
+                        "description": "Number of values to trust for ``X-Forwarded-Port``. Defaults to ``0`` so the port from\nthe ``Host`` header is kept unless the proxy is trusted to send the public port in\n``X-Forwarded-Port``. Gateways may send their internal listener port instead, which makes\nFlask-WTF reject valid CSRF referrers. Set to ``1`` when ``X-Forwarded-Port`` reflects the\nport clients use to reach Airflow.\nSee `Werkzeug: X-Forwarded-For Proxy Fix\n<https://werkzeug.palletsprojects.com/en/2.3.x/middleware/proxy_fix/>`__ for more details.\n",
                         "version_added": "2.1.0",
                         "type": "integer",
                         "example": None,
-                        "default": "1",
+                        "default": "0",
                     },
                     "proxy_fix_x_prefix": {
                         "description": "Number of values to trust for ``X-Forwarded-Prefix``.\nSee `Werkzeug: X-Forwarded-For Proxy Fix\n<https://werkzeug.palletsprojects.com/en/2.3.x/middleware/proxy_fix/>`__ for more details.\n",

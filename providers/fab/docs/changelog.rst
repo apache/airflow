@@ -26,6 +26,12 @@ Changelog
     page. ``Admin`` has both by default. Add it to custom roles that change passwords through this
     endpoint.
 
+.. note::
+    ``[fab] proxy_fix_x_port`` now defaults to ``0``. ``ProxyFix`` keeps the port from the ``Host``
+    header and ignores ``X-Forwarded-Port`` unless the setting is explicitly set to ``1``. This avoids
+    CSRF referrer mismatches when a proxy or gateway sends an internal listener port. Set
+    ``[fab] proxy_fix_x_port = 1`` when the proxy sends the public port in ``X-Forwarded-Port``.
+
 3.12.1
 ......
 
