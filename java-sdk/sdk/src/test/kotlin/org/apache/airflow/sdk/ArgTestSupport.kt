@@ -70,6 +70,7 @@ internal class FakeXComTransport(
     taskId: String,
     runId: String,
     mapIndex: Int,
+    dagResult: Boolean,
   ) = throw NotImplementedError()
 
   override fun getTaskStateStore(

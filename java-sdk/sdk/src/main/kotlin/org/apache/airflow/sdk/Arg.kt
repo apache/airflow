@@ -118,6 +118,18 @@ open class TaskRef<T> internal constructor(
     def.param(name, param)
     return this
   }
+
+  /**
+   * Makes this task's return value part of the Dag run's result, as [TaskDef.result] does.
+   *
+   * @return This handle, for chaining.
+   * @throws IllegalStateException if this task is a loop's gate, or if an `@Airflow.Deps` wiring class
+   *    is running: mark the task method with [Airflow.Result] there.
+   */
+  fun result(): TaskRef<T> {
+    def.result()
+    return this
+  }
 }
 
 /**

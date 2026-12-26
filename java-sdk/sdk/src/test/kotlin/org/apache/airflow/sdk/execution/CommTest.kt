@@ -33,6 +33,7 @@ import org.apache.airflow.sdk.ApiError
 import org.apache.airflow.sdk.TaskStateStore
 import org.apache.airflow.sdk.execution.comm.GetVariable
 import org.apache.airflow.sdk.execution.comm.StartupDetails
+import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.XComResult
 import org.junit.jupiter.api.Assertions
@@ -610,6 +611,19 @@ class CommsTest {
     Assertions.assertEquals("return_value", body["key"])
     Assertions.assertTrue(body.containsKey("value"), "value must be sent even when null: $body")
     Assertions.assertNull(body["value"])
+  }
+
+  @Test
+  @DisplayName("setXCom sends dag_result only when Airflow says the task returns the Dag result")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComSendsDagResultForAResultTask() {
+    for (returnsDagResult in listOf(true, false, null)) {
+      val details = setXComDetails().also { it.tiContext = TIRunContext().also { c -> c.returnsDagResult = returnsDagResult } }
+      val (body, failure) = roundTrip(::emptyResponseFrame, details) { it.setXCom(key = "extra", value = 1L) }
+
+      Assertions.assertNull(failure, "setXCom should return normally, got $failure")
+      Assertions.assertEquals(returnsDagResult == true, body["dag_result"], "returns_dag_result=$returnsDagResult")
+    }
   }
 
   @Test

@@ -271,6 +271,16 @@ object Refs {
     return def
   }
 
+  /** Marks [def] as a Dag result task, for a task method carrying `@Airflow.Result`, and returns [def]. */
+  @JvmStatic
+  fun returnsDagResult(def: TaskDef): TaskDef {
+    def.returnsDagResult = true
+    return def
+  }
+
+  /** Whether an `@Airflow.Deps` wiring class is running on this thread. */
+  internal fun isRecording(): Boolean = recording.get() != null
+
   /** Marks the parameters [names] of [def] as [org.apache.airflow.sdk.XComSequence]s, and returns [def]. */
   @JvmStatic
   fun readsSequences(

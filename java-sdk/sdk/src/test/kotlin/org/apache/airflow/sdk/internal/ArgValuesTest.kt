@@ -108,6 +108,7 @@ internal class ArgValuesTest {
           taskId: String,
           runId: String,
           mapIndex: Int,
+          dagResult: Boolean,
         ): Unit = throw NotImplementedError()
 
         override fun getTaskStateStore(

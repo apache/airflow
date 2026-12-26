@@ -21,6 +21,7 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
+import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import org.apache.airflow.sdk.internal.checkConfigValue
@@ -750,6 +751,9 @@ class TaskDef(
   /** Whether a failure of this teardown fails the Dag run, as `on_failure_fail_dagrun` says. */
   internal var onFailureFailDagrun: Boolean = false
 
+  /** Whether this task's return value is part of the Dag run's result, as [result] or `@Airflow.Result` says. */
+  internal var returnsDagResult: Boolean = false
+
   /** What this task decides to run, for a condition or a switch; null otherwise. */
   internal var decider: DeciderDef? = null
 
@@ -830,6 +834,37 @@ class TaskDef(
   ): TaskDef {
     requireParamName("task '$id'", name)
     require(params.putIfAbsent(name, param) == null) { "Task '$id' already has a param named: $name" }
+    return this
+  }
+
+  /**
+   * Makes this task's return value part of the Dag run's result, as Python's `@result` does.
+   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait` then returns it under the task's ID.
+   *
+   * This is the spelling of a Dag built with [DagDef]. An `@Airflow.Deps` wiring class marks the
+   * task method with [Airflow.Result] instead, so calling this while one runs throws. A condition,
+   * a switch or a loop's gate cannot be a result. Nor can a task in a loop's body, or one that
+   * sets `do_xcom_push` to `false`: the Dag then fails to load.
+   *
+   * @return This task definition, for chaining.
+   * @throws IllegalStateException if this task is a condition, a switch or a loop's gate, or if an
+   *    `@Airflow.Deps` wiring class is running.
+   */
+  fun result(): TaskDef {
+    check(decider == null && loopGate == null) {
+      val what =
+        when {
+          loopGate != null -> "gate '$id' of loop '${loopGate?.id}'"
+          decider is ConditionDef -> "condition '$id'"
+          else -> "switch '$id'"
+        }
+      "Cannot call result() on $what; only a task, a setup or a teardown can be a Dag result"
+    }
+    check(!Refs.isRecording()) {
+      "Cannot call result() on task '$id' in an @Airflow.Deps wiring class; " +
+        "put @Airflow.Result on the task method instead"
+    }
+    returnsDagResult = true
     return this
   }
 

@@ -276,6 +276,9 @@ class Client internal constructor(
     taskId = details.ti.taskId,
     runId = details.ti.runId,
     mapIndex = details.ti.mapIndex ?: -1,
+    // Airflow says whether this task is a Dag result when it starts the task, so a stub
+    // TaskHandler, whose Dag is Python's, is marked too. Every XCom here is the task's own.
+    dagResult = details.tiContext?.returnsDagResult == true,
   )
 
   internal val argBindings: List<ArgBinding> by lazy {

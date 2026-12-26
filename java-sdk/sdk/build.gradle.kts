@@ -400,8 +400,10 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        // Python-only "operator" keys deliberately not exposed, mirroring the
-        // Go SDK's TaskSpec generator exclusion list.
+        // Keys left out of the generated @Airflow.Task attributes and SchemaFields.TASK: Python-only
+        // "operator" keys, keys a method or annotation of their own sets (is_setup through
+        // @Airflow.Setup, returns_dag_result through @Airflow.Result), and on_failure_fail_dagrun,
+        // which only a teardown takes.
         val excludedTaskKeys =
             setOf(
                 "doc",
@@ -645,6 +647,26 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    val id: String = "",
             |${attrLines(teardownFields)}
             |  )
+            |
+            |  /**
+            |   * Marks a task method whose return value is part of the Dag run's result, as Python's
+            |   * `@result` does. It goes on a method that [Task], [Setup] or [Teardown] declares, and
+            |   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait` then returns the value under the
+            |   * task's ID:
+            |   *
+            |   * ```java
+            |   * @Airflow.Result
+            |   * @Airflow.Task(id = "total")
+            |   * public long total(long rows) { return rows * 2; }
+            |   * ```
+            |   *
+            |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Beside [If],
+            |   * [Switch] or [Until] it fails the build. A task inside a loop, or one that sets
+            |   * `do_xcom_push` to `false`, cannot be a result either: the Dag then fails to load.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Result
             |
             |  /**
             |   * Marks a task method whose `boolean` picks one of two tasks; the
