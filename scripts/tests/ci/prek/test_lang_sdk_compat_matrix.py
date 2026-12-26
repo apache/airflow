@@ -268,6 +268,7 @@ class TestRenderMarkdownTable:
             "mapped-tasks",
             "asset-inlets-outlets",
             "task-callbacks",
+            "dag-result",
         ]
         assert set(dag_definition_names) >= matrix.SHARED_CAPABILITY_NAMES
         assert all(not row.gated for row in stub_task_handler.groups[0].rows)
@@ -280,6 +281,15 @@ class TestRenderMarkdownTable:
         rendered = "".join(matrix.render_markdown_table(matrix.parse_capabilities(doc, source="test")))
         assert f"| capability: `mapped-tasks` | MAY † | {matrix.UNSUPPORTED_MARK} |" in rendered
         assert f"| capability: `mapped-tasks` | MAY | {matrix.SUPPORTED_MARK} | 3.3 |" in rendered
+
+    def test_dag_result_renders_in_both_authoring_modes(self, capabilities_doc, capabilities_entry):
+        doc = capabilities_doc()
+        doc["capabilities"]["dag-result"][matrix.DAG_DEFINITION_MODE] = capabilities_entry(
+            False, note="no result option"
+        )
+        rendered = "".join(matrix.render_markdown_table(matrix.parse_capabilities(doc, source="test")))
+        assert f"| capability: `dag-result` | MAY † | {matrix.UNSUPPORTED_MARK} |" in rendered
+        assert f"| capability: `dag-result` | MAY | {matrix.SUPPORTED_MARK} | 3.3 |" in rendered
 
     def test_supported_and_unsupported_marks(self, capabilities_doc, capabilities_entry):
         doc = capabilities_doc()

@@ -297,7 +297,7 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
                 if self.allow_multiple_branches
                 else {"type": "string", "enum": choices}
             )
-            self.defer_for_approval(  # type: ignore[misc]
+            self._open_review(
                 context, branches, body=body, modification_schema=modification_schema, decision=record
             )
 

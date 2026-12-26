@@ -17,8 +17,6 @@
 # under the License.
 from __future__ import annotations
 
-from unittest import mock
-
 import pytest
 from botocore.exceptions import ClientError
 from moto import mock_aws
@@ -37,7 +35,7 @@ FIFO_QUEUE_URL = f"https://{FIFO_QUEUE_NAME}"
 
 @pytest.fixture
 def mocked_context():
-    return mock.MagicMock(name="FakeContext")
+    return {}
 
 
 class TestSqsPublishOperator:

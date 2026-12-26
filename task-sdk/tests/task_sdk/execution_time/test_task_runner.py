@@ -54,6 +54,7 @@ from airflow._shared.observability.traces import (
     new_task_run_carrier,
 )
 from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_span
+from airflow.dag_processing.bundles.local import LocalDagBundle
 from airflow.listeners import hookimpl
 from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.providers.standard.operators.python import PythonOperator
@@ -218,6 +219,7 @@ from airflow.sdk.execution_time.task_runner import (
     check_xcom_backend_supports_loops,
     finalize,
     get_startup_details,
+    load_dag_task,
     parse,
     reinit_supervisor_comms,
     run,
@@ -378,7 +380,135 @@ def test_parse_dag_bag(mock_dagbag, mock_check_xcom_backend, test_dags_dir: Path
         load_op_links=False,
         bundle_path=test_dags_dir,
         bundle_name="my-bundle",
+        importer_registry=mock.ANY,
     )
+
+
+@pytest.mark.parametrize("source_change", ["unavailable", "malformed", "changed-importers"])
+@patch.object(LocalDagBundle, "initialize", autospec=True)
+def test_parse_reuses_accepted_importers_when_bundle_source_changes(
+    initialize, tmp_path, make_ti_context, source_change
+):
+    tmp_path.joinpath("dag.custom").write_text(
+        "from airflow.sdk import DAG, BaseOperator\n"
+        'with DAG("accepted_bundle") as dag:\n'
+        '    BaseOperator(task_id="a")\n'
+    )
+    config = [
+        {
+            "name": "my-bundle",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {"path": str(tmp_path)},
+            "importers": [
+                {"classpath": "airflow.sdk.importers.PythonDagImporter", "extensions": [".custom"]}
+            ],
+        }
+    ]
+    config_file = tmp_path / "bundles.json"
+    config_file.write_text(json.dumps(config))
+
+    def change_source(bundle):
+        if source_change == "unavailable":
+            config_file.unlink()
+        elif source_change == "malformed":
+            config_file.write_text("invalid JSON")
+        else:
+            config[0]["importers"] = [{"classpath": "nonexistent.Importer"}]
+            config_file.write_text(json.dumps(config))
+
+    initialize.side_effect = change_source
+    with conf_vars(
+        {
+            ("core", "load_examples"): "False",
+            ("dag_processor", "dag_bundle_config_list"): None,
+            ("dag_processor", "dag_bundle_config_list_cmd"): f"cat {config_file}",
+        }
+    ):
+        what = StartupDetails(
+            ti=TaskInstance(
+                id=uuid7(),
+                task_id="a",
+                dag_id="accepted_bundle",
+                run_id="run",
+                try_number=1,
+                dag_version_id=uuid7(),
+                queue="default",
+            ),
+            dag_rel_path="dag.custom",
+            bundle_info=BundleInfo(name="my-bundle", version=None),
+            ti_context=make_ti_context(),
+            start_date=timezone.utcnow(),
+            sentry_integration="",
+        )
+        result = parse(what, structlog.get_logger())
+    assert result.task.task_id == "a"
+    assert result.task.dag.dag_id == "accepted_bundle"
+    initialize.assert_called_once()
+
+
+class TestLoadDagTask:
+    @pytest.fixture
+    def bag_class(self):
+        with (
+            mock.patch(
+                "airflow.sdk.execution_time.task_runner.initialize_ti_bundle", autospec=True
+            ) as bundle,
+            mock.patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True) as mock_bag,
+        ):
+            bundle.return_value.path = Path("/bundles/my-bundle")
+            yield mock_bag
+
+    def test_returns_the_task_of_the_dag_file_in_the_pinned_bundle(self, bag_class):
+        with DAG("d") as dag:
+            operator = BaseOperator(task_id="load")
+        bag_class.return_value.dags = {"d": dag}
+
+        assert load_dag_task(BundleInfo(name="my-bundle", version="v1"), "dags/d.py", "d", "load") is operator
+
+        bag_class.assert_called_once_with(
+            dag_folder="/bundles/my-bundle/dags/d.py",
+            safe_mode=False,
+            load_op_links=False,
+            bundle_path=Path("/bundles/my-bundle"),
+            bundle_name="my-bundle",
+            importer_registry=mock.ANY,
+        )
+
+    @mock.patch(
+        "airflow.sdk.execution_time.task_runner._register_deserialization_allowed_classes", autospec=True
+    )
+    def test_registers_the_xcom_classes_the_dag_declares(self, mock_register, bag_class):
+        with DAG("d") as dag:
+            BaseOperator(task_id="load")
+        bag_class.return_value.dags = {"d": dag}
+
+        load_dag_task(BundleInfo(name="my-bundle"), "d.py", "d", "load")
+
+        mock_register.assert_called_once_with(dag, mock.ANY)
+
+    def test_fails_for_a_dag_the_file_does_not_declare(self, bag_class):
+        bag_class.return_value.dags = {}
+        bag_class.return_value.import_errors = {}
+
+        with pytest.raises(LookupError, match="Dag 'd' is not in 'd.py'$"):
+            load_dag_task(BundleInfo(name="my-bundle"), "d.py", "d", "load")
+
+    def test_a_missing_dag_reports_why_its_file_failed_to_import(self, bag_class):
+        bag_class.return_value.dags = {}
+        bag_class.return_value.import_errors = {"d.py": "SyntaxError: invalid syntax"}
+
+        with pytest.raises(
+            LookupError, match="Dag 'd' is not in 'd.py'; importing it failed: SyntaxError: invalid syntax"
+        ):
+            load_dag_task(BundleInfo(name="my-bundle"), "d.py", "d", "load")
+
+    def test_fails_for_a_task_the_dag_does_not_declare(self, bag_class):
+        with DAG("d") as dag:
+            BaseOperator(task_id="other")
+        bag_class.return_value.dags = {"d": dag}
+
+        with pytest.raises(LookupError, match="Task 'load' is not in Dag 'd'"):
+            load_dag_task(BundleInfo(name="my-bundle"), "d.py", "d", "load")
 
 
 @pytest.mark.parametrize(
@@ -7867,6 +7997,7 @@ class TestTriggerDagRunOperator:
             trigger_dag_id="test_dag",
             trigger_run_id="test_run_id",
             skip_when_already_exists=skip_when_already_exists,
+            durable=False,
         )
         ti = create_runtime_ti(dag_id="test_handle_trigger_dag_run_conflict", run_id="test_run", task=task)
 
@@ -8037,6 +8168,7 @@ class TestTriggerDagRunOperator:
             wait_for_completion=True,
             allowed_states=allowed_states,
             failed_states=failed_states,
+            durable=False,
         )
         ti = create_runtime_ti(
             dag_id="test_handle_trigger_dag_run_wait_for_completion", run_id="test_run", task=task
@@ -8166,6 +8298,7 @@ class TestTriggerDagRunOperator:
             allowed_states=[DagRunState.SUCCESS],
             failed_states=[DagRunState.FAILED],
             deferrable=False,
+            durable=False,
             retry_policy=ExceptionRetryPolicy(
                 rules=[
                     RetryRule(exception=AirflowException, action=RetryAction.FAIL, reason="not retryable")
@@ -8210,6 +8343,7 @@ class TestTriggerDagRunOperator:
             allowed_states=[DagRunState.SUCCESS],
             failed_states=[DagRunState.FAILED],
             deferrable=False,
+            durable=False,
             retry_policy=ExceptionRetryPolicy(
                 rules=[
                     RetryRule(

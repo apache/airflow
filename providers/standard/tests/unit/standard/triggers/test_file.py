@@ -287,7 +287,7 @@ class TestDirectoryFileDeleteTrigger:
         async def _noop_sleep(_duration):
             pass
 
-        mocker.patch("asyncio.sleep", side_effect=_noop_sleep)
+        mocker.patch("asyncio.sleep", side_effect=_noop_sleep, autospec=True)
 
         directory = tmp_path / "flags"
         gen = DirectoryFileDeleteTrigger.open_shared_stream(

@@ -52,10 +52,10 @@ class TestS3ToTeradataTransfer:
         assert operator.teradata_table == TERADATA_TABLE
         assert operator.task_id == TASK_ID
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.teradata.hooks.teradata.TeradataHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.teradata.hooks.teradata.TeradataHook.run", autospec=True)
     def test_execute(self, mock_run, mock_session, mock_connection, mock_hook):
         access_key = "aws_access_key_id"
         access_secret = "aws_secret_access_key"
@@ -79,10 +79,10 @@ class TestS3ToTeradataTransfer:
 
         assert mock_run.call_count == 1
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.teradata.hooks.teradata.TeradataHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.teradata.hooks.teradata.TeradataHook.run", autospec=True)
     def test_execute_keeps_inline_credentials_out_of_the_log(
         self, mock_run, mock_session, mock_connection, mock_hook, caplog
     ):
@@ -111,13 +111,13 @@ class TestS3ToTeradataTransfer:
         assert "ACCESS_ID= '***' ACCESS_KEY= '***'" in caplog.text
 
         # The statement actually sent still carries the real credentials.
-        sent_sql = mock_run.call_args.args[0]
+        sent_sql = mock_run.call_args.args[1]
         assert f"ACCESS_KEY= '{access_secret}'" in sent_sql
 
-    @mock.patch("airflow.providers.teradata.transfers.s3_to_teradata.TeradataHook")
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
+    @mock.patch("airflow.providers.teradata.transfers.s3_to_teradata.TeradataHook", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
     def test_execute_disables_hook_sql_logging_for_inline_credentials(
         self, mock_session, mock_connection, mock_s3_conn, mock_teradata_hook
     ):
@@ -139,15 +139,16 @@ class TestS3ToTeradataTransfer:
 
         assert mock_teradata_hook.return_value.log_sql is False
 
-    @mock.patch("airflow.providers.teradata.transfers.s3_to_teradata.TeradataHook")
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
+    @mock.patch("airflow.providers.teradata.transfers.s3_to_teradata.TeradataHook", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
     def test_execute_leaves_sql_logging_alone_with_authorization_object(
         self, mock_session, mock_connection, mock_s3_conn, mock_teradata_hook
     ):
         mock_connection.return_value = Connection()
         mock_s3_conn.return_value = Connection()
+        mock_teradata_hook.return_value.log_sql = True
 
         S3ToTeradataOperator(
             s3_source_key=S3_SOURCE_KEY,
@@ -159,4 +160,4 @@ class TestS3ToTeradataTransfer:
             dag=None,
         ).execute(None)
 
-        assert mock_teradata_hook.return_value.log_sql is not False
+        assert mock_teradata_hook.return_value.log_sql is True

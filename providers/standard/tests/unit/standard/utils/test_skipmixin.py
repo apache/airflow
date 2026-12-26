@@ -18,10 +18,11 @@
 from __future__ import annotations
 
 import datetime
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, create_autospec, sentinel
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.providers.common.compat.sdk import AirflowException, SkipMixin, timezone
@@ -99,9 +100,9 @@ class TestSkipMixin:
 
     def test_skip_none_tasks(self):
         if AIRFLOW_V_3_0_PLUS:
-            assert SkipMixin().skip(ti=Mock(), tasks=[]) is None
+            assert SkipMixin().skip(ti=sentinel.ti, tasks=[]) is None
         else:
-            session = Mock()
+            session = Mock(spec=Session)
             assert SkipMixin().skip(dag_run=None, execution_date=None, tasks=[]) is None
             assert not session.scalars.called
             assert not session.commit.called
@@ -110,14 +111,14 @@ class TestSkipMixin:
     def test_skip__only_mapped_operators_passed(self):
         from airflow.sdk.definitions.mappedoperator import MappedOperator
 
-        ti = Mock(map_index=2)
+        ti = Mock(spec=["map_index"], map_index=2)
         assert SkipMixin().skip(ti=ti, tasks=[MagicMock(spec=MappedOperator)]) is None
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Airflow 2 had a different implementation")
     def test_skip__only_none_mapped_operators_passed(self):
         from airflow.sdk.definitions.mappedoperator import MappedOperator
 
-        ti = Mock(map_index=-1)
+        ti = Mock(spec=["map_index"], map_index=-1)
         with pytest.raises(DownstreamTasksSkipped) as exc_info:
             SkipMixin().skip(ti=ti, tasks=[MagicMock(spec=MappedOperator, task_id="task")])
         assert exc_info.value.tasks == ["task"]
@@ -150,7 +151,7 @@ class TestSkipMixin:
                 task=task1,
                 run_id=DEFAULT_DAG_RUN_ID,
             )
-            ti1.__dict__["xcom_push"] = MagicMock()
+            ti1.__dict__["xcom_push"] = create_autospec(ti1.xcom_push)
         else:
             ti1 = TI(task1, run_id=DEFAULT_DAG_RUN_ID)
 
@@ -202,7 +203,7 @@ class TestSkipMixin:
                 task=task1,
                 run_id=DEFAULT_DAG_RUN_ID,
             )
-            ti1.__dict__["xcom_push"] = MagicMock()
+            ti1.__dict__["xcom_push"] = create_autospec(ti1.xcom_push)
         else:
             ti1 = TI(task1, run_id=DEFAULT_DAG_RUN_ID)
 
@@ -255,7 +256,7 @@ class TestSkipMixin:
                 run_id=DEFAULT_DAG_RUN_ID,
                 map_index=map_index,
             )
-            ti.__dict__["xcom_push"] = MagicMock()
+            ti.__dict__["xcom_push"] = create_autospec(ti.xcom_push)
             return ti
 
         dag_maker.create_dagrun(run_id=DEFAULT_DAG_RUN_ID)
@@ -414,7 +415,7 @@ class TestSkipMixin:
             task=branch_task,
             run_id=DEFAULT_DAG_RUN_ID,
         )
-        ti_branch.__dict__["xcom_push"] = MagicMock()
+        ti_branch.__dict__["xcom_push"] = create_autospec(ti_branch.xcom_push)
 
         # Test skipping the sensor (follow regular_task branch)
         with pytest.raises(DownstreamTasksSkipped) as exc_info:

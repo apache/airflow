@@ -20,6 +20,7 @@ import json
 from datetime import datetime
 from typing import Any
 from unittest import mock
+from unittest.mock import ANY
 
 import pendulum
 import pytest
@@ -61,6 +62,7 @@ from tests_common.test_utils.taskinstance import (
     render_template_fields,
 )
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 if AIRFLOW_V_3_0_PLUS:
@@ -121,22 +123,24 @@ class TestDmsCreateTaskOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(DmsHook, "get_task_status", side_effect=("ready",))
-    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN)
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_task_status", side_effect=("ready",), autospec=True)
+    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN, autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_create_task(self, mock_conn, mock_create_replication_task, mock_get_task_status):
         dms_hook = DmsHook()
 
         create_task = DmsCreateTaskOperator(task_id="create_task", **self.TASK_DATA)
         create_task.execute(None)
 
-        mock_create_replication_task.assert_called_once_with(**self.TASK_DATA, migration_type="full-load")
+        mock_create_replication_task.assert_called_once_with(
+            ANY, **self.TASK_DATA, migration_type="full-load"
+        )
 
         assert dms_hook.get_task_status(TASK_ARN) == "ready"
 
-    @mock.patch.object(DmsHook, "get_task_status", side_effect=("ready",))
-    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN)
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_task_status", side_effect=("ready",), autospec=True)
+    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN, autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_create_task_with_migration_type(
         self, mock_conn, mock_create_replication_task, mock_get_task_status
     ):
@@ -148,7 +152,9 @@ class TestDmsCreateTaskOperator:
         )
         create_task.execute(None)
 
-        mock_create_replication_task.assert_called_once_with(**self.TASK_DATA, migration_type=migration_type)
+        mock_create_replication_task.assert_called_once_with(
+            ANY, **self.TASK_DATA, migration_type=migration_type
+        )
 
         assert dms_hook.get_task_status(TASK_ARN) == "ready"
 
@@ -219,12 +225,14 @@ class TestDmsModifyTaskOperator:
             )
 
     @pytest.mark.parametrize("status", ["stopped", "ready", "failed"])
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_modifiable_states(self, mock_conn, mock_find, status):
         mock_find.return_value = [{"ReplicationTaskArn": self.TASK_ARN, "Status": status}]
         expected = {"ReplicationTaskArn": self.TASK_ARN}
-        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected) as mock_modify:
+        with mock.patch.object(
+            DmsHook, "modify_replication_task", return_value=expected, autospec=True
+        ) as mock_modify:
             op = DmsModifyTaskOperator(
                 task_id="modify_task",
                 replication_task_arn=self.TASK_ARN,
@@ -234,6 +242,7 @@ class TestDmsModifyTaskOperator:
             result = op.execute(None)
 
             mock_modify.assert_called_once_with(
+                ANY,
                 replication_task_arn=self.TASK_ARN,
                 table_mappings=self.TABLE_MAPPINGS,
                 migration_type=None,
@@ -244,8 +253,8 @@ class TestDmsModifyTaskOperator:
             )
             assert result == expected
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_raises_if_running(self, mock_conn, mock_find):
         mock_find.return_value = self._running_task()
         op = DmsModifyTaskOperator(
@@ -255,20 +264,20 @@ class TestDmsModifyTaskOperator:
         with pytest.raises(RuntimeError, match="must be in a modifiable state"):
             op.execute(None)
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_raises_if_not_found(self, mock_conn, mock_find):
         mock_find.return_value = []
         op = DmsModifyTaskOperator(task_id="modify_task", replication_task_arn=self.TASK_ARN)
         with pytest.raises(ValueError, match="not found"):
             op.execute(None)
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_defers_for_completion(self, mock_conn, mock_find):
         mock_find.return_value = self._stopped_task()
         expected = {"ReplicationTaskArn": self.TASK_ARN}
-        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected):
+        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected, autospec=True):
             op = DmsModifyTaskOperator(
                 task_id="modify_task",
                 replication_task_arn=self.TASK_ARN,
@@ -282,14 +291,16 @@ class TestDmsModifyTaskOperator:
         assert exc_info.value.method_name == "execute_complete"
         assert exc_info.value.kwargs == {"result": expected}
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_with_all_params(self, mock_conn, mock_find):
 
         mock_find.return_value = self._stopped_task()
         cdc_start = datetime(2024, 1, 1)
         expected = {"ReplicationTaskArn": self.TASK_ARN}
-        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected) as mock_modify:
+        with mock.patch.object(
+            DmsHook, "modify_replication_task", return_value=expected, autospec=True
+        ) as mock_modify:
             op = DmsModifyTaskOperator(
                 task_id="modify_task",
                 replication_task_arn=self.TASK_ARN,
@@ -303,6 +314,7 @@ class TestDmsModifyTaskOperator:
             op.execute(None)
 
             mock_modify.assert_called_once_with(
+                ANY,
                 replication_task_arn=self.TASK_ARN,
                 table_mappings=self.TABLE_MAPPINGS,
                 migration_type="full-load-and-cdc",
@@ -312,9 +324,9 @@ class TestDmsModifyTaskOperator:
                 cdc_stop_position="2024-01-31:00:00:00",
             )
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_waits_if_modifying(self, mock_conn, mock_get_waiter, mock_find):
         stopped_task = self._stopped_task()
         expected = {"ReplicationTaskArn": self.TASK_ARN}
@@ -322,7 +334,9 @@ class TestDmsModifyTaskOperator:
             self._modifying_task(),
             stopped_task,
         ]
-        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected) as mock_modify:
+        with mock.patch.object(
+            DmsHook, "modify_replication_task", return_value=expected, autospec=True
+        ) as mock_modify:
             op = DmsModifyTaskOperator(
                 task_id="modify_task",
                 replication_task_arn=self.TASK_ARN,
@@ -334,19 +348,19 @@ class TestDmsModifyTaskOperator:
 
             mock_modify.assert_called_once()
             assert mock_get_waiter.call_args_list == [
-                mock.call("replication_task_modified"),
-                mock.call("replication_task_modified"),
+                mock.call(ANY, "replication_task_modified"),
+                mock.call(ANY, "replication_task_modified"),
             ]
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_raises_if_modifying_then_running(self, mock_conn, mock_get_waiter, mock_find):
         mock_find.side_effect = [
             self._modifying_task(),
             self._running_task(),
         ]
-        with mock.patch.object(DmsHook, "modify_replication_task") as mock_modify:
+        with mock.patch.object(DmsHook, "modify_replication_task", autospec=True) as mock_modify:
             op = DmsModifyTaskOperator(
                 task_id="modify_task",
                 replication_task_arn=self.TASK_ARN,
@@ -355,11 +369,11 @@ class TestDmsModifyTaskOperator:
             with pytest.raises(RuntimeError, match="must be in a modifiable state"):
                 op.execute(None)
         mock_modify.assert_not_called()
-        mock_get_waiter.assert_called_once_with("replication_task_modified")
+        mock_get_waiter.assert_called_once_with(ANY, "replication_task_modified")
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_raises_if_task_disappears_during_pre_wait(
         self, mock_conn, mock_get_waiter, mock_find
     ):
@@ -368,7 +382,7 @@ class TestDmsModifyTaskOperator:
             [],
         ]
         mock_get_waiter.return_value.wait.return_value = None
-        with mock.patch.object(DmsHook, "modify_replication_task") as mock_modify:
+        with mock.patch.object(DmsHook, "modify_replication_task", autospec=True) as mock_modify:
             op = DmsModifyTaskOperator(
                 task_id="modify_task",
                 replication_task_arn=self.TASK_ARN,
@@ -377,11 +391,11 @@ class TestDmsModifyTaskOperator:
             with pytest.raises(ValueError, match="not found"):
                 op.execute(None)
         mock_modify.assert_not_called()
-        mock_get_waiter.assert_called_once_with("replication_task_modified")
+        mock_get_waiter.assert_called_once_with(ANY, "replication_task_modified")
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_raises_if_waiter_exceeded(self, mock_conn, mock_get_waiter, mock_find):
         stopped_task = self._stopped_task()
         expected = {"ReplicationTaskArn": self.TASK_ARN}
@@ -389,7 +403,7 @@ class TestDmsModifyTaskOperator:
         mock_get_waiter.return_value.wait.side_effect = WaiterError(
             name="replication_task_modified", reason="Max attempts exceeded", last_response={}
         )
-        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected):
+        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected, autospec=True):
             op = DmsModifyTaskOperator(
                 task_id="modify_task",
                 replication_task_arn=self.TASK_ARN,
@@ -400,13 +414,13 @@ class TestDmsModifyTaskOperator:
             with pytest.raises(WaiterError, match="Max attempts exceeded"):
                 op.execute(None)
 
-    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn")
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "find_replication_tasks_by_arn", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_task_wait_for_completion_uses_waiter(self, mock_conn, mock_get_waiter, mock_find):
         expected = {"ReplicationTaskArn": self.TASK_ARN}
         mock_find.return_value = self._stopped_task()
-        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected):
+        with mock.patch.object(DmsHook, "modify_replication_task", return_value=expected, autospec=True):
             op = DmsModifyTaskOperator(
                 task_id="modify_task",
                 replication_task_arn=self.TASK_ARN,
@@ -494,10 +508,10 @@ class TestDmsDeleteTaskOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(DmsHook, "get_task_status", side_effect=("deleting",))
-    @mock.patch.object(DmsHook, "delete_replication_task")
-    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN)
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_task_status", side_effect=("deleting",), autospec=True)
+    @mock.patch.object(DmsHook, "delete_replication_task", autospec=True)
+    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN, autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_delete_task(
         self, mock_conn, mock_create_replication_task, mock_delete_replication_task, mock_get_task_status
     ):
@@ -507,7 +521,7 @@ class TestDmsDeleteTaskOperator:
         delete_task = DmsDeleteTaskOperator(task_id="delete_task", replication_task_arn=task)
         delete_task.execute(None)
 
-        mock_delete_replication_task.assert_called_once_with(replication_task_arn=TASK_ARN)
+        mock_delete_replication_task.assert_called_once_with(ANY, replication_task_arn=TASK_ARN)
 
         assert dms_hook.get_task_status(TASK_ARN) == "deleting"
 
@@ -583,8 +597,10 @@ class TestDmsDescribeTasksOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(DmsHook, "describe_replication_tasks", return_value=(None, MOCK_RESPONSE))
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(
+        DmsHook, "describe_replication_tasks", return_value=(None, MOCK_RESPONSE), autospec=True
+    )
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_describe_tasks(self, mock_conn, mock_describe_replication_tasks):
         describe_tasks_kwargs = {"Filters": [self.FILTER]}
         describe_task = DmsDescribeTasksOperator(
@@ -592,11 +608,13 @@ class TestDmsDescribeTasksOperator:
         )
         describe_task.execute(None)
 
-        mock_describe_replication_tasks.assert_called_once_with(**describe_tasks_kwargs)
+        mock_describe_replication_tasks.assert_called_once_with(ANY, **describe_tasks_kwargs)
 
     @pytest.mark.db_test
-    @mock.patch.object(DmsHook, "describe_replication_tasks", return_value=(None, MOCK_RESPONSE))
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(
+        DmsHook, "describe_replication_tasks", return_value=(None, MOCK_RESPONSE), autospec=True
+    )
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_describe_tasks_return_value(
         self,
         mock_conn,
@@ -686,10 +704,10 @@ class TestDmsStartTaskOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(DmsHook, "get_task_status", side_effect=("starting",))
-    @mock.patch.object(DmsHook, "start_replication_task")
-    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN)
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_task_status", side_effect=("starting",), autospec=True)
+    @mock.patch.object(DmsHook, "start_replication_task", autospec=True)
+    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN, autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_start_task(
         self, mock_conn, mock_create_replication_task, mock_start_replication_task, mock_get_task_status
     ):
@@ -700,6 +718,7 @@ class TestDmsStartTaskOperator:
         start_task.execute(None)
 
         mock_start_replication_task.assert_called_once_with(
+            ANY,
             replication_task_arn=TASK_ARN,
             start_replication_task_type="start-replication",
         )
@@ -750,11 +769,9 @@ class TestDmsReloadTablesOperator:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("reload_option", ["data-reload", "validate-only"])
-    @mock.patch.object(DmsHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(DmsHook, "conn", spec=["reload_tables"])
     def test_execute(self, mock_conn, reload_option):
-        mock_client = mock.MagicMock(spec=["reload_tables"])
-        mock_client.reload_tables.return_value = {"ReplicationTaskArn": TASK_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.reload_tables.return_value = {"ReplicationTaskArn": TASK_ARN}
         op = DmsReloadTablesOperator(
             task_id="reload_tables",
             replication_task_arn=TASK_ARN,
@@ -765,7 +782,7 @@ class TestDmsReloadTablesOperator:
 
         result = op.execute(None)
 
-        mock_client.reload_tables.assert_called_once_with(
+        mock_conn.reload_tables.assert_called_once_with(
             ReplicationTaskArn=TASK_ARN,
             TablesToReload=self.TABLES_TO_RELOAD,
             ReloadOption=reload_option,
@@ -773,11 +790,9 @@ class TestDmsReloadTablesOperator:
         assert result == TASK_ARN
 
     @pytest.mark.parametrize("reload_option", ["data-reload", "validate-only"])
-    @mock.patch.object(DmsHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(DmsHook, "conn", spec=["reload_tables"])
     def test_execute_defers_for_completion(self, mock_conn, reload_option):
-        mock_client = mock.MagicMock(spec=["reload_tables"])
-        mock_client.reload_tables.return_value = {"ReplicationTaskArn": TASK_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.reload_tables.return_value = {"ReplicationTaskArn": TASK_ARN}
         op = DmsReloadTablesOperator(
             task_id="reload_tables",
             replication_task_arn=TASK_ARN,
@@ -808,7 +823,7 @@ class TestDmsReloadTablesOperator:
         assert trigger.verify is False
         assert trigger.botocore_config == {"read_timeout": 42}
         assert exc_info.value.method_name == "execute_complete"
-        mock_client.reload_tables.assert_called_once()
+        mock_conn.reload_tables.assert_called_once()
 
     @pytest.mark.parametrize(
         ("reload_option", "waiter_name"),
@@ -818,7 +833,7 @@ class TestDmsReloadTablesOperator:
         ],
     )
     @mock.patch.object(DmsHook, "get_waiter", autospec=True)
-    @mock.patch.object(DmsHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(DmsHook, "conn", spec=["reload_tables"])
     def test_execute_waits_for_completion(
         self,
         mock_conn,
@@ -826,9 +841,7 @@ class TestDmsReloadTablesOperator:
         reload_option,
         waiter_name,
     ):
-        mock_client = mock.MagicMock(spec=["reload_tables"])
-        mock_client.reload_tables.return_value = {"ReplicationTaskArn": TASK_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.reload_tables.return_value = {"ReplicationTaskArn": TASK_ARN}
         tables_to_reload = [
             {"SchemaName": "public", "TableName": "first_table"},
             {"SchemaName": "archive", "TableName": "second_table"},
@@ -847,7 +860,7 @@ class TestDmsReloadTablesOperator:
         result = op.execute(None)
 
         assert result == TASK_ARN
-        mock_client.reload_tables.assert_called_once()
+        mock_conn.reload_tables.assert_called_once()
         assert mock_get_waiter.call_args_list == [
             mock.call(op.hook, waiter_name),
             mock.call(op.hook, waiter_name),
@@ -872,15 +885,13 @@ class TestDmsReloadTablesOperator:
         ]
 
     @mock.patch.object(DmsHook, "get_waiter", autospec=True)
-    @mock.patch.object(DmsHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(DmsHook, "conn", spec=["reload_tables"])
     def test_execute_propagates_waiter_error(
         self,
         mock_conn,
         mock_get_waiter,
     ):
-        mock_client = mock.MagicMock(spec=["reload_tables"])
-        mock_client.reload_tables.return_value = {"ReplicationTaskArn": TASK_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.reload_tables.return_value = {"ReplicationTaskArn": TASK_ARN}
         mock_get_waiter.return_value.wait.side_effect = WaiterError(
             name="table_reload_complete",
             reason="Max attempts exceeded",
@@ -897,7 +908,7 @@ class TestDmsReloadTablesOperator:
         with pytest.raises(WaiterError, match="Max attempts exceeded"):
             op.execute(None)
 
-        mock_client.reload_tables.assert_called_once()
+        mock_conn.reload_tables.assert_called_once()
 
     def test_execute_complete(self):
         op = DmsReloadTablesOperator(
@@ -972,10 +983,10 @@ class TestDmsStopTaskOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(DmsHook, "get_task_status", side_effect=("stopping",))
-    @mock.patch.object(DmsHook, "stop_replication_task")
-    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN)
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_task_status", side_effect=("stopping",), autospec=True)
+    @mock.patch.object(DmsHook, "stop_replication_task", autospec=True)
+    @mock.patch.object(DmsHook, "create_replication_task", return_value=TASK_ARN, autospec=True)
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_stop_task(
         self, mock_conn, mock_create_replication_task, mock_stop_replication_task, mock_get_task_status
     ):
@@ -985,7 +996,7 @@ class TestDmsStopTaskOperator:
         stop_task = DmsStopTaskOperator(task_id="stop_task", replication_task_arn=task)
         stop_task.execute(None)
 
-        mock_stop_replication_task.assert_called_once_with(replication_task_arn=TASK_ARN)
+        mock_stop_replication_task.assert_called_once_with(ANY, replication_task_arn=TASK_ARN)
 
         assert dms_hook.get_task_status(TASK_ARN) == "stopping"
 
@@ -1011,7 +1022,7 @@ class TestDmsDescribeReplicationConfigsOperator:
         assert op.filter is None
 
     @pytest.mark.db_test
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_template_fields_native(
         self, mock_conn, session, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
     ):
@@ -1103,7 +1114,7 @@ class TestDmsCreateReplicationConfigOperator:
             compute_config=self.TASK_DATA["ComputeConfig"],
         )
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_operator(self, mock_hook):
         mock_hook.create_replication_config.return_value = self.MOCK_REPLICATION_CONFIG_RESP
         op = DmsCreateReplicationConfigOperator(
@@ -1160,10 +1171,10 @@ class TestDmsDeleteReplicationConfigOperator:
             }
         ]
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsDeleteReplicationConfigOperator, "handle_delete_wait")
-    @mock.patch.object(DmsHook, "get_waiter")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsDeleteReplicationConfigOperator, "handle_delete_wait", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
     def test_happy_path(self, mock_waiter, mock_handle, mock_describe_replications, mock_conn):
         # testing all good statuses and no waiting
         mock_describe_replications.return_value = self.get_replication_status(
@@ -1180,7 +1191,7 @@ class TestDmsDeleteReplicationConfigOperator:
         mock_conn.delete_replication_config.assert_called_once()
         mock_waiter.assert_has_calls(
             [
-                mock.call("replication_terminal_status"),
+                mock.call(ANY, "replication_terminal_status"),
                 mock.call().wait(
                     Filters=[{"Name": "replication-config-arn", "Values": ["arn:xxxxxx"]}],
                     WaiterConfig={"Delay": 60, "MaxAttempts": 60},
@@ -1189,8 +1200,8 @@ class TestDmsDeleteReplicationConfigOperator:
         )
         mock_handle.assert_called_once()
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
     def test_defer_not_ready(self, mock_describe, mock_conn):
         mock_describe.return_value = self.get_replication_status("running")
 
@@ -1205,9 +1216,9 @@ class TestDmsDeleteReplicationConfigOperator:
 
         assert isinstance(defer.value.trigger, DmsReplicationTerminalStatusTrigger)
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsHook, "get_waiter")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
     def test_wait_for_completion(self, mock_waiter, mock_describe_replications, mock_conn):
         mock_describe_replications.return_value = self.get_replication_status(
             status="failed", deprovisioned="deprovisioned"
@@ -1223,7 +1234,7 @@ class TestDmsDeleteReplicationConfigOperator:
 
         mock_waiter.assert_has_calls(
             [
-                mock.call("replication_terminal_status"),
+                mock.call(ANY, "replication_terminal_status"),
                 mock.call().wait(
                     Filters=[{"Name": "replication-config-arn", "Values": ["arn:xxxxxx"]}],
                     WaiterConfig={"Delay": 60, "MaxAttempts": 60},
@@ -1231,9 +1242,9 @@ class TestDmsDeleteReplicationConfigOperator:
             ]
         )
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsHook, "get_waiter")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
     def test_wait_for_completion_not_ready(self, mock_waiter, mock_describe_replications, mock_conn):
         mock_describe_replications.return_value = self.get_replication_status(
             status="failed", deprovisioned="xxx"
@@ -1249,7 +1260,7 @@ class TestDmsDeleteReplicationConfigOperator:
 
         mock_waiter.assert_has_calls(
             [
-                mock.call("replication_terminal_status"),
+                mock.call(ANY, "replication_terminal_status"),
                 mock.call().wait(
                     Filters=[{"Name": "replication-config-arn", "Values": ["arn:xxxxxx"]}],
                     WaiterConfig={"Delay": 60, "MaxAttempts": 60},
@@ -1257,10 +1268,10 @@ class TestDmsDeleteReplicationConfigOperator:
             ]
         )
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsDeleteReplicationConfigOperator, "handle_delete_wait")
-    @mock.patch.object(DmsHook, "get_waiter")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsDeleteReplicationConfigOperator, "handle_delete_wait", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
     def test_not_ready_state(self, mock_waiter, mock_handle, mock_describe, mock_conn):
         mock_describe.return_value = self.get_replication_status("running")
 
@@ -1274,7 +1285,7 @@ class TestDmsDeleteReplicationConfigOperator:
 
         mock_waiter.assert_has_calls(
             [
-                mock.call("replication_terminal_status"),
+                mock.call(ANY, "replication_terminal_status"),
                 mock.call().wait(
                     Filters=[{"Name": "replication-config-arn", "Values": ["arn:xxxxxx"]}],
                     WaiterConfig={"Delay": 60, "MaxAttempts": 60},
@@ -1284,10 +1295,10 @@ class TestDmsDeleteReplicationConfigOperator:
         mock_handle.assert_called_once()
         mock_conn.delete_replication_config.assert_called_once()
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsDeleteReplicationConfigOperator, "handle_delete_wait")
-    @mock.patch.object(DmsHook, "get_waiter")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsDeleteReplicationConfigOperator, "handle_delete_wait", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
     def test_not_deprovisioned(self, mock_waiter, mock_handle, mock_describe, mock_conn):
         mock_describe.return_value = self.get_replication_status("stopped", "deprovisioning")
         op = DmsDeleteReplicationConfigOperator(
@@ -1300,7 +1311,7 @@ class TestDmsDeleteReplicationConfigOperator:
 
         mock_waiter.assert_has_calls(
             [
-                mock.call("replication_terminal_status"),
+                mock.call(ANY, "replication_terminal_status"),
                 mock.call().wait(
                     Filters=[{"Name": "replication-config-arn", "Values": ["arn:xxxxxx"]}],
                     WaiterConfig={"Delay": 60, "MaxAttempts": 60},
@@ -1309,9 +1320,9 @@ class TestDmsDeleteReplicationConfigOperator:
         )
         mock_handle.assert_called_once()
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsHook, "get_waiter")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
     def test_config_not_found(self, mock_waiter, mock_describe, mock_conn):
         mock_describe.return_value = []
 
@@ -1326,9 +1337,9 @@ class TestDmsDeleteReplicationConfigOperator:
         mock_waiter.assert_not_called()
         mock_conn.delete_replication_config.assert_not_called()
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsHook, "get_waiter")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
     def test_defer_not_deprovisioned(self, mock_waiter, mock_describe, mock_conn):
         # not deprovisioned
         mock_describe.return_value = self.get_replication_status("stopped", "deprovisioning")
@@ -1393,7 +1404,7 @@ class TestDmsDescribeReplicationsOperator:
             ]
         }
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_filter(self, mock_conn):
         mock_conn.describe_replications.return_value = self.get_replications()
 
@@ -1407,7 +1418,7 @@ class TestDmsDescribeReplicationsOperator:
         mock_conn.describe_replications.assert_called_once_with(Filters=self.FILTER)
         assert isinstance(res, list)
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_filter_none(self, mock_conn):
         mock_conn.describe_replications.return_value = self.get_replications()
 
@@ -1453,8 +1464,8 @@ class TestDmsStartReplicationOperator:
                 cdc_start_time="2024-01-01 00:00:00",
             )
 
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsHook, "start_replication")
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsHook, "start_replication", autospec=True)
     def test_already_running(self, mock_replication, mock_describe):
         mock_describe.return_value = self.mock_describe_replication_response("test")
 
@@ -1475,9 +1486,9 @@ class TestDmsStartReplicationOperator:
         mock_replication.return_value = self.mock_replication_response("running")
         assert mock_replication.call_count == 1
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "describe_replications")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
     def test_wait_for_completion(self, mock_describe, mock_waiter, mock_conn):
         mock_describe.return_value = self.mock_describe_replication_response("stopped")
         op = DmsStartReplicationOperator(
@@ -1490,11 +1501,11 @@ class TestDmsStartReplicationOperator:
         )
 
         op.execute({})
-        mock_waiter.assert_called_with("replication_complete")
+        mock_waiter.assert_called_with(ANY, "replication_complete")
         mock_waiter.assert_called_once()
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
     def test_execute(self, mock_describe, mock_conn):
         mock_describe.return_value = self.mock_describe_replication_response("stopped")
 
@@ -1547,8 +1558,8 @@ class TestDmsStopReplicationOperator:
             }
         ]
 
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_already_stopped(self, mock_conn, mock_describe_replications):
         mock_describe_replications.return_value = self.mock_describe_replication_response("stopped")
 
@@ -1562,8 +1573,8 @@ class TestDmsStopReplicationOperator:
 
         assert mock_conn.stop_replication.call_count == 0
 
-    @mock.patch.object(DmsHook, "stop_replication")
-    @mock.patch.object(DmsHook, "describe_replications")
+    @mock.patch.object(DmsHook, "stop_replication", autospec=True)
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
     def test_execute(self, mock_describe_replications, mock_stop):
         mock_describe_replications.return_value = self.mock_describe_replication_response("started")
 
@@ -1576,9 +1587,9 @@ class TestDmsStopReplicationOperator:
         op.execute({})
         assert mock_stop.call_count == 1
 
-    @mock.patch.object(DmsHook, "conn")
-    @mock.patch.object(DmsHook, "describe_replications")
-    @mock.patch.object(DmsHook, "get_waiter")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
+    @mock.patch.object(DmsHook, "describe_replications", autospec=True)
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
     def test_wait_for_completion(self, mock_get_waiter, mock_describe_replications, mock_conn):
         mock_describe_replications.return_value = self.mock_describe_replication_response("started")
         op = DmsStopReplicationOperator(
@@ -1589,7 +1600,7 @@ class TestDmsStopReplicationOperator:
         )
 
         op.execute({})
-        mock_get_waiter.assert_called_with("replication_stopped")
+        mock_get_waiter.assert_called_with(ANY, "replication_stopped")
         mock_get_waiter.assert_called_once()
 
     def test_execute_complete_error(self):

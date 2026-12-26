@@ -29,7 +29,7 @@ Document and RAG pipelines
     See :ref:`howto/stability`.
 
 A retrieval pipeline in this provider is three ordinary tasks. :doc:`operators/document_loader`
-parses files (text, CSV, JSON, PDF, DOCX) into a list of ``{"text", "metadata"}`` dicts with
+parses files (text, CSV, JSON, PDF, DOCX, HTML) into a list of ``{"text", "metadata"}`` dicts with
 no AI framework involved. :doc:`operators/llamaindex_embedding` chunks those documents and
 produces embedding vectors. :doc:`operators/llamaindex_retrieval` pulls the closest chunks back
 out for a question, ready to drop into an :doc:`LLMOperator <operators/llm>` prompt. Each step

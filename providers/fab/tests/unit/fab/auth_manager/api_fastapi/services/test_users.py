@@ -28,6 +28,8 @@ from airflow.providers.fab.auth_manager.api_fastapi.datamodels.roles import Role
 from airflow.providers.fab.auth_manager.api_fastapi.services.users import FABAuthManagerUsers
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 
+CALLER = types.SimpleNamespace(id=99, username="caller")
+
 
 @pytest.fixture
 def fab_auth_manager():
@@ -308,7 +310,7 @@ class TestUsersService:
             password=None,
         )
 
-        out = FABAuthManagerUsers.update_user("alice", patch_body)
+        out = FABAuthManagerUsers.update_user("alice", patch_body, caller=CALLER)
 
         assert out.last_name == "Updated"
         security_manager.update_user.assert_called_once()
@@ -342,7 +344,7 @@ class TestUsersService:
             password=SecretStr("new-password"),
         )
 
-        FABAuthManagerUsers.update_user("alice", patch_body, update_mask="password")
+        FABAuthManagerUsers.update_user("alice", patch_body, update_mask="password", caller=CALLER)
 
         security_manager.reset_user_sessions.assert_called_once_with(user_obj)
         # Ordered *after* persistence: invalidating first would evict the user even when
@@ -375,7 +377,7 @@ class TestUsersService:
             password=None,
         )
 
-        FABAuthManagerUsers.update_user("alice", patch_body, update_mask="last_name")
+        FABAuthManagerUsers.update_user("alice", patch_body, update_mask="last_name", caller=CALLER)
 
         security_manager.reset_user_sessions.assert_not_called()
 
@@ -403,7 +405,7 @@ class TestUsersService:
             password=SecretStr("new-password"),
         )
 
-        FABAuthManagerUsers.update_user("alice", patch_body, update_mask="last_name")
+        FABAuthManagerUsers.update_user("alice", patch_body, update_mask="last_name", caller=CALLER)
 
         security_manager.reset_user_sessions.assert_not_called()
 
@@ -438,7 +440,7 @@ class TestUsersService:
         )
 
         with pytest.raises(HTTPException) as exc:
-            FABAuthManagerUsers.update_user("alice", patch_body, update_mask="password")
+            FABAuthManagerUsers.update_user("alice", patch_body, update_mask="password", caller=CALLER)
 
         assert exc.value.status_code == 500
         security_manager.reset_user_sessions.assert_not_called()
@@ -458,7 +460,7 @@ class TestUsersService:
         )
 
         with pytest.raises(HTTPException) as ex:
-            FABAuthManagerUsers.update_user("nonexistent", patch_body)
+            FABAuthManagerUsers.update_user("nonexistent", patch_body, caller=CALLER)
         assert ex.value.status_code == 404
 
     def test_update_user_conflict_username(self, get_fab_auth_manager, fab_auth_manager, security_manager):
@@ -486,7 +488,7 @@ class TestUsersService:
         )
 
         with pytest.raises(HTTPException) as ex:
-            FABAuthManagerUsers.update_user("alice", patch_body)
+            FABAuthManagerUsers.update_user("alice", patch_body, caller=CALLER)
         assert ex.value.status_code == 409
         assert "username" in ex.value.detail
 
@@ -514,7 +516,7 @@ class TestUsersService:
         )
 
         with pytest.raises(HTTPException) as ex:
-            FABAuthManagerUsers.update_user("alice", patch_body)
+            FABAuthManagerUsers.update_user("alice", patch_body, caller=CALLER)
         assert ex.value.status_code == 409
         assert "email" in ex.value.detail
 
@@ -548,7 +550,7 @@ class TestUsersService:
         )
         setattr(patch_body, field, value)
 
-        out = FABAuthManagerUsers.update_user("alice", patch_body)
+        out = FABAuthManagerUsers.update_user("alice", patch_body, caller=CALLER)
 
         assert getattr(out, field) == value
         security_manager.update_user.assert_called_once_with(user_obj)
@@ -581,7 +583,7 @@ class TestUsersService:
             password=None,
         )
 
-        out = FABAuthManagerUsers.update_user("alice", patch_body, update_mask="first_name")
+        out = FABAuthManagerUsers.update_user("alice", patch_body, update_mask="first_name", caller=CALLER)
 
         assert out.first_name == "Alicia"
         assert out.username == "alice"
@@ -616,7 +618,7 @@ class TestUsersService:
         )
 
         with pytest.raises(HTTPException) as ex:
-            FABAuthManagerUsers.update_user("alice", patch_body, update_mask="nickname")
+            FABAuthManagerUsers.update_user("alice", patch_body, update_mask="nickname", caller=CALLER)
         assert ex.value.status_code == 400
         security_manager.find_user.assert_called_once_with(username="alice")
 
@@ -641,7 +643,7 @@ class TestUsersService:
         )
 
         with pytest.raises(HTTPException) as ex:
-            FABAuthManagerUsers.update_user("alice", patch_body, update_mask="invalid_field")
+            FABAuthManagerUsers.update_user("alice", patch_body, update_mask="invalid_field", caller=CALLER)
         assert ex.value.status_code == 400
         assert "Unknown update masks" in ex.value.detail
 
@@ -668,7 +670,7 @@ class TestUsersService:
             password=password_mock,
         )
 
-        FABAuthManagerUsers.update_user("alice", patch_body, update_mask="password")
+        FABAuthManagerUsers.update_user("alice", patch_body, update_mask="password", caller=CALLER)
 
         password_mock.get_secret_value.assert_called_once()
         security_manager.set_user_password.assert_called_once_with(user_obj, "newpassword")

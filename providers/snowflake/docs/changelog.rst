@@ -27,6 +27,27 @@
 Changelog
 ---------
 
+6.22.1
+......
+
+.. note::
+   ``CopyFromExternalStageToSnowflakeOperator`` now passes each entry of ``files`` as a literal file name:
+   backslashes are escaped automatically. If you doubled backslashes in ``files`` yourself, remove the extra ones.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Escape backslashes in COPY INTO file names for Snowflake (#78214)``
+* ``Percent-encode statement handle in Snowflake SQL API request URL (#78229)``
+* ``Fail SnowflakeSqlApiOperator on stored handles of unexpected shape (#78242)``
+* ``Run Snowflake OpenLineage query-history lookup as a single statement (#78228)``
+* ``Standardise 'workload_identity' to lower-case for Snowflake authenticator (#77733)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#78321)``
+   * ``[main] CI: Upgrade important CI environment (#78151)``
+
 6.22.0
 ......
 

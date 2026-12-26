@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
-from unittest.mock import ANY, Mock, patch
+from unittest.mock import ANY, Mock, create_autospec, patch
 
 import pytest
 
@@ -52,6 +52,7 @@ else:
     TeamDetails = None  # type: ignore[assignment,misc]
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.providers.amazon.aws.auth_manager.avp.entities import AvpEntities
+from airflow.providers.amazon.aws.auth_manager.avp.facade import AwsAuthManagerAmazonVerifiedPermissionsFacade
 from airflow.providers.amazon.aws.auth_manager.aws_auth_manager import AwsAuthManager
 from airflow.providers.amazon.aws.auth_manager.user import AwsAuthManagerUser
 
@@ -67,7 +68,7 @@ else:
     from airflow.providers.common.compat.assets import AssetAliasDetails, AssetDetails
 
 
-mock = Mock()
+mock = Mock(spec=AwsAuthManagerUser)
 
 
 def _with_team_name(details, team_name="team_a"):
@@ -122,7 +123,7 @@ class TestAwsAuthManager:
             (ConfigurationDetails(section="test"), mock, mock, "test"),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_configuration(
         self,
         mock_avp_facade,
@@ -132,13 +133,12 @@ class TestAwsAuthManager:
         expected_entity_id,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         method: ResourceMethod = "GET"
         result = auth_manager.is_authorized_configuration(method=method, details=details, user=user)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method,
             entity_type=AvpEntities.CONFIGURATION,
             user=expected_user,
@@ -153,7 +153,7 @@ class TestAwsAuthManager:
             (ConnectionDetails(conn_id="conn_id"), mock, mock, "conn_id"),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_connection(
         self,
         mock_avp_facade,
@@ -163,13 +163,12 @@ class TestAwsAuthManager:
         expected_entity_id,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         method: ResourceMethod = "GET"
         result = auth_manager.is_authorized_connection(method=method, details=details, user=user)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method,
             entity_type=AvpEntities.CONNECTION,
             user=expected_user,
@@ -197,7 +196,7 @@ class TestAwsAuthManager:
             ),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_dag(
         self,
         mock_avp_facade,
@@ -209,15 +208,14 @@ class TestAwsAuthManager:
         expected_context,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         method: ResourceMethod = "GET"
         result = auth_manager.is_authorized_dag(
             method=method, access_entity=access_entity, details=details, user=user
         )
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method,
             entity_type=AvpEntities.DAG,
             user=expected_user,
@@ -234,7 +232,7 @@ class TestAwsAuthManager:
             (BackfillDetails(id=1), mock, mock, 1),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_backfill(
         self,
         mock_avp_facade,
@@ -244,8 +242,7 @@ class TestAwsAuthManager:
         expected_entity_id,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         with ExitStack() as stack:
             stack.enter_context(
@@ -258,7 +255,7 @@ class TestAwsAuthManager:
             method: ResourceMethod = "GET"
             result = auth_manager.is_authorized_backfill(method=method, details=details, user=user)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method, entity_type=AvpEntities.BACKFILL, user=expected_user, entity_id=expected_entity_id
         )
         assert result
@@ -270,7 +267,7 @@ class TestAwsAuthManager:
             (AssetDetails(id="1"), mock, mock, "1"),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_asset(
         self,
         mock_avp_facade,
@@ -280,13 +277,12 @@ class TestAwsAuthManager:
         expected_entity_id,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         method: ResourceMethod = "GET"
         result = auth_manager.is_authorized_asset(method=method, details=details, user=user)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method, entity_type=AvpEntities.ASSET, user=expected_user, entity_id=expected_entity_id
         )
         assert result
@@ -298,7 +294,7 @@ class TestAwsAuthManager:
             (AssetAliasDetails(id="1"), mock, mock, "1"),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_asset_alias(
         self,
         mock_avp_facade,
@@ -308,13 +304,12 @@ class TestAwsAuthManager:
         expected_entity_id,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         method: ResourceMethod = "GET"
         result = auth_manager.is_authorized_asset_alias(method=method, details=details, user=user)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method,
             entity_type=AvpEntities.ASSET_ALIAS,
             user=expected_user,
@@ -329,7 +324,7 @@ class TestAwsAuthManager:
             (PoolDetails(name="pool1"), mock, mock, "pool1"),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_pool(
         self,
         mock_avp_facade,
@@ -339,13 +334,12 @@ class TestAwsAuthManager:
         expected_entity_id,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         method: ResourceMethod = "GET"
         result = auth_manager.is_authorized_pool(method=method, details=details, user=user)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method,
             entity_type=AvpEntities.POOL,
             user=expected_user,
@@ -361,7 +355,7 @@ class TestAwsAuthManager:
             (VariableDetails(key="var1"), mock, mock, "var1"),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_variable(
         self,
         mock_avp_facade,
@@ -371,13 +365,12 @@ class TestAwsAuthManager:
         expected_entity_id,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         method: ResourceMethod = "GET"
         result = auth_manager.is_authorized_variable(method=method, details=details, user=user)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method,
             entity_type=AvpEntities.VARIABLE,
             user=expected_user,
@@ -423,7 +416,7 @@ class TestAwsAuthManager:
             ),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_with_team_name(
         self,
         mock_avp_facade,
@@ -435,14 +428,13 @@ class TestAwsAuthManager:
         expected_team_name,
         auth_manager,
     ):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
         details = details_cls(**details_kwargs)
 
         method: ResourceMethod = "GET"
         result = getattr(auth_manager, function)(method=method, details=details, user=mock)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method=method,
             entity_type=entity_type,
             user=mock,
@@ -452,10 +444,9 @@ class TestAwsAuthManager:
         assert result
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="TeamDetails not available before Airflow 3.2.0")
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_dag_with_team_name(self, mock_avp_facade, auth_manager):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         result = auth_manager.is_authorized_dag(
             method="GET",
@@ -463,7 +454,7 @@ class TestAwsAuthManager:
             user=mock,
         )
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method="GET",
             entity_type=AvpEntities.DAG,
             user=mock,
@@ -473,28 +464,26 @@ class TestAwsAuthManager:
         )
         assert result
 
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_team(self, mock_avp_facade, auth_manager):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         result = auth_manager.is_authorized_team(method="GET", details=None, user=mock)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method="GET", entity_type=AvpEntities.TEAM, user=mock, entity_id=None
         )
         assert result
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="TeamDetails not available before Airflow 3.2.0")
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_team_with_details(self, mock_avp_facade, auth_manager):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
         details = TeamDetails(name="team_a")
 
         result = auth_manager.is_authorized_team(method="GET", details=details, user=mock)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method="GET", entity_type=AvpEntities.TEAM, user=mock, entity_id="team_a"
         )
         assert result
@@ -506,14 +495,13 @@ class TestAwsAuthManager:
             (AccessView.PLUGINS, mock, mock),
         ],
     )
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_is_authorized_view(self, mock_avp_facade, access_view, user, expected_user, auth_manager):
-        is_authorized = Mock(return_value=True)
-        mock_avp_facade.is_authorized = is_authorized
+        mock_avp_facade.is_authorized.return_value = True
 
         result = auth_manager.is_authorized_view(access_view=access_view, user=user)
 
-        is_authorized.assert_called_once_with(
+        mock_avp_facade.is_authorized.assert_called_once_with(
             method="GET", entity_type=AvpEntities.VIEW, user=expected_user, entity_id=access_view.value
         )
         assert result
@@ -553,8 +541,8 @@ class TestAwsAuthManager:
                 "decision": "ALLOW",
             },
         ]
-        auth_manager.avp_facade.get_batch_is_authorized_results = Mock(
-            return_value=batch_is_authorized_output
+        auth_manager.avp_facade.get_batch_is_authorized_results = create_autospec(
+            auth_manager.avp_facade.get_batch_is_authorized_results, return_value=batch_is_authorized_output
         )
 
         result = auth_manager.filter_authorized_menu_items(
@@ -589,14 +577,13 @@ class TestAwsAuthManager:
         )
         assert result == [MenuItem.VARIABLES, MenuItem.DAGS]
 
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_batch_is_authorized_connection(
         self,
         mock_avp_facade,
         auth_manager,
     ):
-        batch_is_authorized = Mock(return_value=True)
-        mock_avp_facade.batch_is_authorized = batch_is_authorized
+        mock_avp_facade.batch_is_authorized.return_value = True
 
         result = auth_manager.batch_is_authorized_connection(
             requests=[
@@ -609,7 +596,7 @@ class TestAwsAuthManager:
             user=mock,
         )
 
-        batch_is_authorized.assert_called_once_with(
+        mock_avp_facade.batch_is_authorized.assert_called_once_with(
             requests=[
                 {
                     "method": "GET",
@@ -628,14 +615,13 @@ class TestAwsAuthManager:
         )
         assert result
 
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_batch_is_authorized_dag(
         self,
         mock_avp_facade,
         auth_manager,
     ):
-        batch_is_authorized = Mock(return_value=True)
-        mock_avp_facade.batch_is_authorized = batch_is_authorized
+        mock_avp_facade.batch_is_authorized.return_value = True
 
         result = auth_manager.batch_is_authorized_dag(
             requests=[
@@ -667,7 +653,7 @@ class TestAwsAuthManager:
             user=mock,
         )
 
-        batch_is_authorized.assert_called_once_with(
+        mock_avp_facade.batch_is_authorized.assert_called_once_with(
             requests=[
                 {
                     "method": "GET",
@@ -709,14 +695,13 @@ class TestAwsAuthManager:
         )
         assert result
 
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_batch_is_authorized_pool(
         self,
         mock_avp_facade,
         auth_manager,
     ):
-        batch_is_authorized = Mock(return_value=True)
-        mock_avp_facade.batch_is_authorized = batch_is_authorized
+        mock_avp_facade.batch_is_authorized.return_value = True
 
         result = auth_manager.batch_is_authorized_pool(
             requests=[
@@ -729,7 +714,7 @@ class TestAwsAuthManager:
             user=mock,
         )
 
-        batch_is_authorized.assert_called_once_with(
+        mock_avp_facade.batch_is_authorized.assert_called_once_with(
             requests=[
                 {
                     "method": "GET",
@@ -748,14 +733,13 @@ class TestAwsAuthManager:
         )
         assert result
 
-    @patch.object(AwsAuthManager, "avp_facade")
+    @patch.object(AwsAuthManager, "avp_facade", spec=AwsAuthManagerAmazonVerifiedPermissionsFacade)
     def test_batch_is_authorized_variable(
         self,
         mock_avp_facade,
         auth_manager,
     ):
-        batch_is_authorized = Mock(return_value=True)
-        mock_avp_facade.batch_is_authorized = batch_is_authorized
+        mock_avp_facade.batch_is_authorized.return_value = True
 
         result = auth_manager.batch_is_authorized_variable(
             requests=[
@@ -768,7 +752,7 @@ class TestAwsAuthManager:
             user=mock,
         )
 
-        batch_is_authorized.assert_called_once_with(
+        mock_avp_facade.batch_is_authorized.assert_called_once_with(
             requests=[
                 {
                     "method": "GET",
@@ -885,8 +869,8 @@ class TestAwsAuthManager:
                 "decision": "ALLOW",
             },
         ]
-        auth_manager.avp_facade.get_batch_is_authorized_results = Mock(
-            return_value=batch_is_authorized_output
+        auth_manager.avp_facade.get_batch_is_authorized_results = create_autospec(
+            auth_manager.avp_facade.get_batch_is_authorized_results, return_value=batch_is_authorized_output
         )
 
         params = {
@@ -927,8 +911,8 @@ class TestAwsAuthManager:
                 "decision": "DENY",
             },
         ]
-        auth_manager.avp_facade.get_batch_is_authorized_results = Mock(
-            return_value=batch_is_authorized_output
+        auth_manager.avp_facade.get_batch_is_authorized_results = create_autospec(
+            auth_manager.avp_facade.get_batch_is_authorized_results, return_value=batch_is_authorized_output
         )
 
         result = auth_manager.filter_authorized_assets(assets=assets, user=user, method="GET")
@@ -940,7 +924,9 @@ class TestAwsAuthManager:
         assert {request["entity_id"] for request in sent} == {"1", "2"}
 
     def test_filter_authorized_assets_empty(self, auth_manager, test_user):
-        auth_manager.avp_facade.get_batch_is_authorized_results = Mock(return_value=[])
+        auth_manager.avp_facade.get_batch_is_authorized_results = create_autospec(
+            auth_manager.avp_facade.get_batch_is_authorized_results, return_value=[]
+        )
 
         assert auth_manager.filter_authorized_assets(assets=[], user=test_user, method="GET") == set()
 

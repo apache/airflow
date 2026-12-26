@@ -27,6 +27,20 @@
 Changelog
 ---------
 
+6.5.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add RemoteExternalTaskSensor to wait for a Dag in another Airflow instance (#77242)``
+* ``Allow passing auth_type to HttpSensor (#78210)``
+* ``Add 'HttpStatusRetryPolicy' to the HTTP provider (#78423)``
+* ``Let retry policies read the HTTP status of a failed 'HttpHook' request (#78420)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 6.4.1
 .....
 

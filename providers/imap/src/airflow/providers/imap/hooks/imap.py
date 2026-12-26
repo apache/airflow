@@ -25,15 +25,16 @@ from __future__ import annotations
 
 import email
 import imaplib
+import logging
 import os
 import re
 import ssl
 from collections.abc import Iterable
 from email.header import decode_header, make_header
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
-from airflow.utils.log.logging_mixin import LoggingMixin
 
 if TYPE_CHECKING:
     from airflow.models.connection import Connection
@@ -350,7 +351,7 @@ class ImapHook(BaseHook):
         )
 
 
-class Mail(LoggingMixin):
+class Mail:
     """
     This class simplifies working with mails returned by the imaplib client.
 
@@ -358,8 +359,11 @@ class Mail(LoggingMixin):
     """
 
     def __init__(self, mail_body: str) -> None:
-        super().__init__()
         self.mail = email.message_from_string(mail_body)
+
+    @cached_property
+    def log(self) -> logging.Logger:
+        return logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
     def has_attachments(self) -> bool:
         """

@@ -298,6 +298,63 @@ class TestJsonLinesParser:
         assert result[0]["text"] == "name: kept"
 
 
+class TestHtmlParser:
+    @pytest.mark.parametrize("name", ["page.html", "filing.htm", "UPPER.HTML"])
+    def test_html_file(self, tmp_path, name):
+        f = tmp_path / name
+        f.write_text("<html><body><h1>Annual report</h1><p>First paragraph.</p></body></html>")
+
+        result = DocumentLoaderOperator(task_id="test", source_path=str(f)).execute(context={})
+
+        assert result == [
+            {
+                "text": "Annual report\n\nFirst paragraph.",
+                "metadata": {"file_name": name, "file_path": str(f)},
+            }
+        ]
+
+    def test_html_decoded_with_encoding(self):
+        op = DocumentLoaderOperator(
+            task_id="test",
+            source_bytes="<p>Fa\u00e7ade \u2013 na\u00efve</p>".encode("cp1252"),
+            file_type=".htm",
+            encoding="cp1252",
+        )
+
+        assert op.execute(context={})[0]["text"] == "Fa\u00e7ade \u2013 na\u00efve"
+
+    def test_html_file_with_a_byte_order_mark(self, tmp_path):
+        f = tmp_path / "page.html"
+        f.write_bytes(b"\xef\xbb\xbf<p>Shown</p>")
+
+        assert (
+            DocumentLoaderOperator(task_id="test", source_path=str(f)).execute(context={})[0]["text"]
+            == "Shown"
+        )
+
+    def test_directory_recognizes_html_extensions(self, tmp_path):
+        (tmp_path / "a.html").write_text("<p>From html</p>")
+        (tmp_path / "b.htm").write_text("<p>From htm</p>")
+
+        result = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path)).execute(context={})
+
+        assert sorted(doc["text"] for doc in result) == ["From htm", "From html"]
+
+    def test_directory_of_xhtml_files_needs_file_extensions(self, tmp_path):
+        # Directory mode leaves out extensions without a built-in parser, whatever ``parser`` says.
+        (tmp_path / "page.xhtml").write_text("<p>From xhtml</p>")
+        with pytest.raises(FileNotFoundError):
+            DocumentLoaderOperator(task_id="test", source_path=str(tmp_path), parser="html").execute(
+                context={}
+            )
+
+        result = DocumentLoaderOperator(
+            task_id="test", source_path=str(tmp_path), parser="html", file_extensions=[".xhtml"]
+        ).execute(context={})
+
+        assert [doc["text"] for doc in result] == ["From xhtml"]
+
+
 class _PypdfDependencyError(Exception):
     """Stands in for ``pypdf.errors.DependencyError``."""
 
@@ -1313,6 +1370,25 @@ class TestEncoding:
 
         assert "café" in result[0]["text"]
 
+    @pytest.mark.parametrize(
+        ("file_name", "content", "expected"),
+        [
+            pytest.param("notes.txt", "Hello", "Hello", id="txt"),
+            pytest.param("notes.md", "# Title", "# Title", id="md"),
+            pytest.param("people.csv", "name\nAlice\n", "name: Alice", id="csv"),
+            pytest.param("person.json", '{"name": "Alice"}', "name: Alice", id="json"),
+            pytest.param("people.jsonl", '{"name": "Alice"}\n', "name: Alice", id="jsonl"),
+        ],
+    )
+    def test_leading_byte_order_mark_is_removed(self, tmp_path, file_name, content, expected):
+        f = tmp_path / file_name
+        f.write_text(content, encoding="utf-8-sig")
+
+        op = DocumentLoaderOperator(task_id="test", source_path=str(f))
+        result = op.execute(context={})
+
+        assert [doc["text"] for doc in result] == [expected]
+
 
 class TestOutputShape:
     def test_every_item_has_text_and_metadata(self, tmp_path):
@@ -1389,6 +1465,8 @@ class TestOutputShape:
 # A file that each parser cannot read, and the error the loader gets from it.
 _CORRUPT_FILES = [
     pytest.param("notes.txt", b"total \xa35", ValueError, id="text"),  # "£5" in Latin-1, not UTF-8
+    # Markup that is not well formed still parses, so only bytes that cannot be decoded fail.
+    pytest.param("page.html", b"<p>total \xa35</p>", ValueError, id="html"),
     pytest.param(
         "rows.csv",
         # An unclosed quote pulls the rest of the file into one field, past the reader's limit.

@@ -119,9 +119,12 @@ straight away and never shows as ``awaiting_input``, but the event still occurs.
 The listener receives the task instance. The request's subject, body and assigned users are not passed
 to it.
 
-Nothing limits how long the listener runs. The park is already reported when it is called, so
-``[core] task_success_overtime`` and the task's ``execution_timeout`` no longer apply, and the worker slot
-stays held until the listener returns. Give any call to another system its own timeout.
+The task process is stopped ``[core] task_success_overtime`` seconds (20 by default) after the task
+parks, as it is after a task succeeds. Everything the process still does after parking shares that time,
+so a listener has less than the full limit. A listener still running then is ended mid-call, with no
+exception raised in it, and a warning in the task log records it. That releases the worker slot. The task
+is not affected and resumes once it is answered. Give any call to another system a shorter timeout of its
+own.
 
 .. exampleinclude:: /../src/airflow/example_dags/plugins/event_listener.py
     :language: python

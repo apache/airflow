@@ -27,6 +27,7 @@ if not AIRFLOW_V_3_1_PLUS:
     pytest.skip("Human in the loop public API compatible with Airflow >= 3.1.0", allow_module_level=True)
 
 import asyncio
+import logging
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -92,7 +93,7 @@ class TestHITLTrigger:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @mock.patch("airflow.sdk.execution_time.hitl.update_hitl_detail_response")
+    @mock.patch("airflow.sdk.execution_time.hitl.update_hitl_detail_response", autospec=True)
     async def test_run_failed_due_to_timeout(self, mock_update, mock_supervisor_comms, default_trigger_args):
         trigger = HITLTrigger(
             timeout_datetime=utcnow() + timedelta(seconds=0.1),
@@ -120,8 +121,8 @@ class TestHITLTrigger:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @mock.patch.object(HITLTrigger, "log")
-    @mock.patch("airflow.sdk.execution_time.hitl.update_hitl_detail_response")
+    @mock.patch.object(HITLTrigger, "log", spec=logging.Logger)
+    @mock.patch("airflow.sdk.execution_time.hitl.update_hitl_detail_response", autospec=True)
     async def test_run_fallback_to_default_due_to_timeout(
         self, mock_update, mock_log, mock_supervisor_comms, default_trigger_args
     ):
@@ -160,8 +161,8 @@ class TestHITLTrigger:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @mock.patch.object(HITLTrigger, "log")
-    @mock.patch("airflow.sdk.execution_time.hitl.update_hitl_detail_response")
+    @mock.patch.object(HITLTrigger, "log", spec=logging.Logger)
+    @mock.patch("airflow.sdk.execution_time.hitl.update_hitl_detail_response", autospec=True)
     async def test_run_should_check_response_in_timeout_handler(
         self, mock_update, mock_log, mock_supervisor_comms, default_trigger_args
     ):
@@ -208,8 +209,8 @@ class TestHITLTrigger:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @mock.patch.object(HITLTrigger, "log")
-    @mock.patch("airflow.providers.standard.triggers.hitl.update_hitl_detail_response")
+    @mock.patch.object(HITLTrigger, "log", spec=logging.Logger)
+    @mock.patch("airflow.providers.standard.triggers.hitl.update_hitl_detail_response", autospec=True)
     async def test_run_replayed_after_timeout_fallback_has_no_responder(
         self, mock_update, mock_log, mock_supervisor_comms, default_trigger_args
     ):
@@ -251,8 +252,8 @@ class TestHITLTrigger:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @mock.patch.object(HITLTrigger, "log")
-    @mock.patch("airflow.sdk.execution_time.hitl.update_hitl_detail_response")
+    @mock.patch.object(HITLTrigger, "log", spec=logging.Logger)
+    @mock.patch("airflow.sdk.execution_time.hitl.update_hitl_detail_response", autospec=True)
     async def test_run(
         self, mock_update, mock_log, mock_supervisor_comms, time_machine, default_trigger_args
     ):
