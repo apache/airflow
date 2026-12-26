@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import inspect
+import re
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -55,7 +56,11 @@ from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_dags, clea
 from tests_common.test_utils.markers import skip_if_force_lowest_dependencies_marker
 from tests_common.test_utils.providers import get_provider_min_airflow_version
 from tests_common.test_utils.taskinstance import TaskInstanceWrapper
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_1, AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.version_compat import (
+    AIRFLOW_V_3_0_1,
+    AIRFLOW_V_3_0_PLUS,
+    AIRFLOW_V_3_1_PLUS,
+)
 
 try:
     import importlib.util
@@ -1045,18 +1050,16 @@ class TestIntervalCheckOperator:
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="create_runtime_ti needs the Task SDK")
 class TestGeneratedSqlOfMappedCheckOperators:
-    """Upstream values stay as they are in the generated SQL, next to rendered arguments of the Dag author."""
+    """Upstream values stay as they are in the SQL, while arguments written by the Dag author are rendered."""
 
     @staticmethod
     def _render_mapped(
         create_runtime_ti, operator_class, partial_kwargs, mapped_argument, upstream_value, **dag_kwargs
     ):
-        # Native rendering would strip the quotes of a quoted name that is rendered on its own.
         with DAG(
             "test_dag",
             schedule=None,
             start_date=datetime.datetime(2017, 1, 1),
-            render_template_as_native_obj=True,
             **dag_kwargs,
         ):
             upstream = EmptyOperator(task_id="upstream").output
@@ -1064,8 +1067,12 @@ class TestGeneratedSqlOfMappedCheckOperators:
                 **{mapped_argument: upstream}
             )
         ti = create_runtime_ti(task=mapped, map_index=0)
+        context = ti.get_template_context()
         with mock.patch.object(type(upstream), "resolve", autospec=True, return_value=[upstream_value]):
-            ti.render_templates(context=ti.get_template_context())
+            ti.render_templates(context=context)
+        # execute() gets the same context, so the variable must not stay in it.
+        assert "_sql_values" not in context
+        assert getattr(ti.task, mapped_argument) == upstream_value
         return ti.task
 
     @pytest.mark.parametrize(
@@ -1081,10 +1088,18 @@ class TestGeneratedSqlOfMappedCheckOperators:
             ),
             pytest.param(
                 SQLTableCheckOperator,
-                {"table": '"t_{{ ds_nodash }}"'},
+                {"checks": {"c": {"check_statement": "x > 0"}}},
+                "table",
+                ("{{ 1 / 0 }}",),
+                "FROM ('{{ 1 / 0 }}',) )",
+                id="table-check-tuple",
+            ),
+            pytest.param(
+                SQLTableCheckOperator,
+                {"table": "t_{{ ds_nodash }}"},
                 "checks",
                 {"c": {"check_statement": "{{ 1 / 0 }}"}},
-                'CASE WHEN {{ 1 / 0 }} THEN 1 ELSE 0 END AS c FROM "t_20241201" )',
+                "CASE WHEN {{ 1 / 0 }} THEN 1 ELSE 0 END AS c FROM t_20241201 )",
                 id="table-check-checks",
             ),
             pytest.param(
@@ -1097,14 +1112,10 @@ class TestGeneratedSqlOfMappedCheckOperators:
             ),
             pytest.param(
                 SQLColumnCheckOperator,
-                {
-                    "column_mapping": {
-                        "x": {"min": {"equal_to": 0, "partition_clause": '"p_{{ ds_nodash }}"'}}
-                    }
-                },
+                {"column_mapping": {"x": {"min": {"equal_to": 0, "partition_clause": "p_{{ ds_nodash }}"}}}},
                 "table",
                 "{{ 1 / 0 }}",
-                'SELECT MIN(x) AS x_min FROM {{ 1 / 0 }} WHERE "p_20241201")',
+                "SELECT MIN(x) AS x_min FROM {{ 1 / 0 }} WHERE p_20241201)",
                 id="column-check-table",
             ),
             pytest.param(
@@ -1147,6 +1158,126 @@ class TestGeneratedSqlOfMappedCheckOperators:
         assert "CASE WHEN day = '2024-12-01' THEN 1 ELSE 0 END AS c FROM [[ 1 / 0 ]] )" in " ".join(
             task.sql.split()
         )
+
+    def test_jinja_of_subclass_is_rendered(self, create_runtime_ti):
+        class DailyTableCheckOperator(SQLTableCheckOperator):
+            sql_check_template = SQLTableCheckOperator.sql_check_template.replace(
+                "{partition_clause}", "WHERE day = '{{{{ ds }}}}'"
+            )
+
+        task = self._render_mapped(
+            create_runtime_ti,
+            DailyTableCheckOperator,
+            {"checks": {"c": {"check_statement": "x > 0"}}},
+            "table",
+            "{{ 1 / 0 }}",
+        )
+
+        assert "FROM {{ 1 / 0 }} WHERE day = '2024-12-01')" in " ".join(task.sql.split())
+
+    @pytest.mark.parametrize(
+        ("operator_class", "partial_kwargs", "mapped_argument", "upstream_value", "field", "expected"),
+        [
+            pytest.param(
+                SQLTableCheckOperator,
+                {"table": "t", "checks": {"c": {"check_statement": "x > 0"}}},
+                "partition_clause",
+                "",
+                "sql",
+                "FROM t )",
+                id="empty-partition_clause",
+            ),
+            pytest.param(
+                SQLTableCheckOperator,
+                {"table": "t", "checks": {"c": {"check_statement": "x > 0"}}},
+                "partition_clause",
+                None,
+                "sql",
+                "FROM t )",
+                id="no-partition_clause",
+            ),
+            pytest.param(
+                SQLIntervalCheckOperator,
+                {"table": "t", "metrics_thresholds": {"MAX(c)": 1}},
+                "days_back",
+                -3,
+                "sql2",
+                "WHERE ds='2024-11-28'",
+                id="days_back",
+            ),
+        ],
+    )
+    def test_values_used_by_operator(
+        self,
+        create_runtime_ti,
+        operator_class,
+        partial_kwargs,
+        mapped_argument,
+        upstream_value,
+        field,
+        expected,
+    ):
+        task = self._render_mapped(
+            create_runtime_ti, operator_class, partial_kwargs, mapped_argument, upstream_value
+        )
+
+        assert expected in " ".join(getattr(task, field).split())
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS,
+        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
+    )
+    @pytest.mark.parametrize(
+        ("operator_class", "partial_kwargs", "field"),
+        [
+            pytest.param(
+                SQLTableCheckOperator,
+                {"checks": {"c": {"check_statement": "x > 0"}}},
+                "sql",
+                id="table-check",
+            ),
+            pytest.param(
+                SQLColumnCheckOperator,
+                {"column_mapping": {"x": {"min": {"equal_to": 0}}}},
+                "sql",
+                id="column-check",
+            ),
+            pytest.param(
+                SQLIntervalCheckOperator, {"metrics_thresholds": {"MAX(c)": 1}}, "sql1", id="interval-check"
+            ),
+        ],
+    )
+    def test_sql_changed_by_subclass(self, create_runtime_ti, caplog, operator_class, partial_kwargs, field):
+        class ChangedSqlOperator(operator_class):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                setattr(self, field, f"{getattr(self, field)} LIMIT 1")
+
+        task = self._render_mapped(create_runtime_ti, ChangedSqlOperator, partial_kwargs, "table", "orders")
+
+        assert "FROM orders" in getattr(task, field)
+        assert getattr(task, field).endswith(" LIMIT 1")
+        assert {
+            "event": re.compile("The SQL of ChangedSqlOperator does not match"),
+            "log_level": "warning",
+        } in caplog
+
+    def test_nested_template_fields(self, create_runtime_ti):
+        class Nested:
+            template_fields = ("value",)
+            value = "{{ ds }}"
+
+        # Nested is rendered after sql, which must not build sql again.
+        task = self._render_mapped(
+            create_runtime_ti,
+            SQLTableCheckOperator,
+            {"checks": {"c": {"check_statement": "x > 0"}}, "hook_params": {"nested": Nested()}},
+            "table",
+            "orders",
+        )
+
+        assert task.hook_params["nested"].value == "2024-12-01"
+        assert "FROM orders )" in " ".join(task.sql.split())
 
     @pytest.mark.parametrize(
         ("partial_kwargs", "mapped_argument", "upstream_value", "expected"),

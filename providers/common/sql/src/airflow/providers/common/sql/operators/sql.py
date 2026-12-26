@@ -173,44 +173,52 @@ class SQLCheckResult:
     """Arbitrary key-value pairs with check-specific context, e.g. accept_none or partition_clause."""
 
 
-def _escape_jinja(value: Any, jinja_env: jinja2.Environment) -> Any:
-    """Escape upstream data so that rendering a query that contains it gives the data back unchanged."""
-    if isinstance(value, dict):
-        return {_escape_jinja(k, jinja_env): _escape_jinja(v, jinja_env) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_escape_jinja(v, jinja_env) for v in value]
-    if not isinstance(value, str):
-        return value
-    markers = (
-        jinja_env.variable_start_string,
-        jinja_env.block_start_string,
-        jinja_env.comment_start_string,
-        jinja_env.line_statement_prefix,
-        jinja_env.line_comment_prefix,
+def _build_sql_with_variables(
+    operator: Any, value_ids: set[int], context: Context, jinja_env: jinja2.Environment
+) -> tuple[Any, Context]:
+    """
+    Build the SQL of an operator so that rendering it leaves the given values as they are.
+
+    The SQL reads each value from a Jinja variable, such as ``FROM {{ _sql_values[0] | safe }}``. The
+    ``_build_sql()`` method of the operator must use its arguments unchanged. Does not change *operator* or
+    *context*.
+
+    :param value_ids: ids of the values that must not be rendered, such as values from upstream tasks.
+    :return: the SQL, and a copy of *context* that holds the values.
+    """
+    sql_values: list[Any] = []
+
+    def replace(value: Any, *, replace_keys: bool = False) -> Any:
+        if isinstance(value, dict):
+            # Top-level keys are check or column names in the SQL. Nested keys, such as "check_statement",
+            # are looked up by name.
+            return {(replace(k) if replace_keys else k): replace(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [replace(v) for v in value]
+        # ``if partition_clause`` must stay false for an empty value, and days_back is used inside a Jinja
+        # expression.
+        if value is None or isinstance(value, (int, float)) or (isinstance(value, str) and not value):
+            return value
+        sql_values.append(value)
+        # "safe" stops a Dag with autoescape from escaping the value for HTML.
+        variable = f"_sql_values[{len(sql_values) - 1}] | safe"
+        return f"{jinja_env.variable_start_string} {variable} {jinja_env.variable_end_string}"
+
+    operator_copy = copy.copy(operator)
+    for name, value in vars(operator).items():
+        if id(value) in value_ids:
+            setattr(operator_copy, name, replace(value, replace_keys=True))
+    context_copy = copy.copy(context)
+    context_copy["_sql_values"] = sql_values  # type: ignore[typeddict-unknown-key]
+    return operator_copy._build_sql(), context_copy
+
+
+def _warn_about_mismatched_sql(operator: BaseSQLOperator) -> None:
+    operator.log.warning(
+        "The SQL of %s does not match its arguments, so values from upstream tasks in it can be rendered as "
+        "templates. To change the SQL, override the method that builds it.",
+        type(operator).__name__,
     )
-    # Escape each "{" rather than each "{{": two values without a marker can still form one where they
-    # meet in the query, such as "orders{" followed by "{ ds }}".
-    first_characters = re.escape("".join({marker[0] for marker in markers if marker}))
-    start, end = jinja_env.variable_start_string, jinja_env.variable_end_string
-    return re.sub(f"[{first_characters}]", lambda match: f"{start} {match[0]!r} {end}", value)
-
-
-def _copy_with_escaped_upstream_values(
-    operator: Any, arguments: Iterable[str], jinja_env: jinja2.Environment, seen_oids: set[int]
-) -> Any:
-    """
-    Copy a check operator to build its SQL from, with the values that came from upstream escaped.
-
-    Rendering that SQL turns the escaped values back into the original text. Arguments such as ``checks``
-    are not rendered, and ``execute()`` matches them with the query results, so the operator itself keeps
-    the original values.
-    """
-    escaped = copy.copy(operator)
-    for name in arguments:
-        value = getattr(operator, name)
-        if id(value) in seen_oids:
-            setattr(escaped, name, _escape_jinja(value, jinja_env))
-    return escaped
 
 
 class BaseSQLOperator(BaseOperator):
@@ -757,10 +765,16 @@ class SQLColumnCheckOperator(BaseSQLOperator):
         jinja_env: jinja2.Environment,
         seen_oids: set[int],
     ) -> None:
-        # seen_oids holds the ids of upstream values, which stay as they are when sql is rendered.
-        if parent is self and seen_oids and self.sql == self._build_sql():
-            arguments = ("table", "partition_clause", "column_mapping")
-            self.sql = _copy_with_escaped_upstream_values(self, arguments, jinja_env, seen_oids)._build_sql()
+        """
+        Render the template fields, except the values in ``sql`` whose ids are in *seen_oids*.
+
+        Builds ``sql`` again if *seen_oids* is not empty, unless it no longer matches the arguments.
+        """
+        if parent is self and seen_oids:
+            if self.sql == self._build_sql():
+                self.sql, context = _build_sql_with_variables(self, seen_oids, context, jinja_env)
+            else:
+                _warn_about_mismatched_sql(self)
         super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):
@@ -1086,10 +1100,16 @@ class SQLTableCheckOperator(BaseSQLOperator):
         jinja_env: jinja2.Environment,
         seen_oids: set[int],
     ) -> None:
-        # seen_oids holds the ids of upstream values, which stay as they are when sql is rendered.
-        if parent is self and seen_oids and self.sql == self._build_sql():
-            arguments = ("table", "partition_clause", "checks")
-            self.sql = _copy_with_escaped_upstream_values(self, arguments, jinja_env, seen_oids)._build_sql()
+        """
+        Render the template fields, except the values in ``sql`` whose ids are in *seen_oids*.
+
+        Builds ``sql`` again if *seen_oids* is not empty, unless it no longer matches the arguments.
+        """
+        if parent is self and seen_oids:
+            if self.sql == self._build_sql():
+                self.sql, context = _build_sql_with_variables(self, seen_oids, context, jinja_env)
+            else:
+                _warn_about_mismatched_sql(self)
         super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):
@@ -1518,13 +1538,22 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
         jinja_env: jinja2.Environment,
         seen_oids: set[int],
     ) -> None:
-        # As in SQLTableCheckOperator, for the two queries of this operator.
-        if parent is self and seen_oids and [self.sql1, self.sql2] == self._build_sql():
-            arguments = ("table", "date_filter_column")
-            escaped = _copy_with_escaped_upstream_values(self, arguments, jinja_env, seen_oids)
-            if id(self.metrics_thresholds) in seen_oids:
-                escaped.metrics_sorted = _escape_jinja(self.metrics_sorted, jinja_env)
-            self.sql1, self.sql2 = escaped._build_sql()
+        """
+        Render the template fields, except the values in ``sql1`` and ``sql2`` whose ids are in *seen_oids*.
+
+        Builds ``sql1`` and ``sql2`` again if *seen_oids* is not empty, unless they no longer match the arguments.
+        """
+        if parent is self and seen_oids:
+            if [self.sql1, self.sql2] == self._build_sql():
+                value_ids = set(seen_oids)
+                if id(self.metrics_thresholds) in seen_oids:
+                    # metrics_sorted is a new list of the metrics_thresholds keys, so its id is not in seen_oids.
+                    value_ids.add(id(self.metrics_sorted))
+                (self.sql1, self.sql2), context = _build_sql_with_variables(
+                    self, value_ids, context, jinja_env
+                )
+            else:
+                _warn_about_mismatched_sql(self)
         super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):

@@ -723,10 +723,14 @@ class SnowflakeNotebookOperator(SnowflakeSqlApiOperator):
         jinja_env: jinja2.Environment,
         seen_oids: set[int],
     ) -> None:
+        """
+        Render the arguments, then build ``sql`` from them.
+
+        ``sql`` itself is not rendered, because it can contain values from upstream tasks.
+        """
         if parent is not self:
             super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
             return
-        # The SQL built in __init__ is not rendered: for a mapped task it holds the upstream values.
         arguments = [field for field in template_fields if field != "sql"]
         super()._do_render_template_fields(parent, arguments, context, jinja_env, seen_oids)
         self.sql = self._build_execute_notebook_query()

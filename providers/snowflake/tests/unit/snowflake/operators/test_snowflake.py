@@ -1189,7 +1189,7 @@ class TestSnowflakeNotebookOperatorSQL:
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="create_runtime_ti needs the Task SDK")
     def test_sql_of_mapped_task_keeps_upstream_values(self, create_runtime_ti):
-        """Upstream values stay as they are in the SQL, next to rendered arguments of the Dag author."""
+        """Upstream values are not rendered in the SQL, while arguments written by the Dag author are."""
         with DAG(TEST_DAG_ID, schedule=None, start_date=DEFAULT_DATE):
             upstream = SnowflakeNotebookOperator(task_id="upstream", notebook=NOTEBOOK).output
             mapped = SnowflakeNotebookOperator.partial(task_id=TASK_ID, notebook="NB_{{ ds_nodash }}").expand(
