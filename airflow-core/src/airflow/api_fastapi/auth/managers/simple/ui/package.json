@@ -37,7 +37,7 @@
     "@stylistic/eslint-plugin": "^6.0.1",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
-    "@trivago/prettier-plugin-sort-imports": "^6.0.3",
+    "@trivago/prettier-plugin-sort-imports": "^7.0.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@typescript-eslint/eslint-plugin": "8.74.0",
