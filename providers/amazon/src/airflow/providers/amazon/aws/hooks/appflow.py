@@ -111,15 +111,13 @@ class AppflowHook(AwsGenericHook["AppflowClient"]):
 
         tasks += filter_tasks  # Add the new filter tasks
 
-        if set_trigger_ondemand:
-            # Clean up attribute to force on-demand trigger
-            del response["triggerConfig"]["triggerProperties"]
+        trigger_config = {"triggerType": "OnDemand"} if set_trigger_ondemand else response["triggerConfig"]
 
         self.conn.update_flow(
             flowName=response["flowName"],
             destinationFlowConfigList=response["destinationFlowConfigList"],
             sourceFlowConfig=response["sourceFlowConfig"],
-            triggerConfig=response["triggerConfig"],
+            triggerConfig=trigger_config,
             description=response.get("description", "Flow description."),
             tasks=tasks,
         )
