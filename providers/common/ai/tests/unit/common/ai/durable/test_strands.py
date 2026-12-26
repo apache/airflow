@@ -362,7 +362,7 @@ class TestInvokeDurably:
     def test_refuses_a_stateful_model(self, task):
         """Strands drops a restored conversation for a model that keeps it server-side."""
         with (
-            mock.patch.object(_ScriptedModel, "stateful", new_callable=mock.PropertyMock, return_value=True),
+            mock.patch.object(_ScriptedModel, "stateful", new=True),
             pytest.raises(ValueError, match="stateful"),
         ):
             # The model fails at once if it is ever called, rather than loop on lost history.

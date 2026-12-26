@@ -40,12 +40,16 @@ import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.Deps
 import org.apache.airflow.sdk.Label
+import org.apache.airflow.sdk.LoopDecision
+import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.Param
 import org.apache.airflow.sdk.SwitchRef
 import org.apache.airflow.sdk.SwitchTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.TriggerDagRun
+import org.apache.airflow.sdk.UntilTask
 import org.apache.airflow.sdk.execution.serializeDag
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
@@ -163,6 +167,13 @@ class ConformanceCondition : ConditionTask {
   ) = true
 }
 
+class ConformanceUntil : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(true)
+}
+
 // Never run, only serialized, so any task class will do.
 class ConformanceSwitch : SwitchTask {
   override fun choose(
@@ -185,15 +196,31 @@ fun main(args: Array<String>) {
 
 private fun buildDag(case: JsonNode): DagDef {
   val dag = DagDef(case.path("dag_id").asText())
-  case.path("spec").fields().forEach { (key, value) -> dag.config(key, toValue(SchemaFields.DAG, key, value)) }
+  case.path("spec").fields().forEach { (key, value) ->
+    if (key == "params") {
+      params(value).forEach { (name, param) -> dag.param(name, param) }
+    } else {
+      dag.config(key, toValue(SchemaFields.DAG, key, value))
+    }
+  }
 
   // A group ID is fully qualified, so its parent is whatever comes before the last dot.
+  // A loop is a group with a bound, so the group of each entry of `loops` is made as a loop.
+  val loops = case.path("loops").associateBy { it.path("group").asText() }
   val groups = linkedMapOf<String, TaskGroupRef>()
   case.path("groups").forEach { node ->
     val groupId = node.asText()
     val parentId = groupId.substringBeforeLast('.', "")
     val localId = groupId.substringAfterLast('.')
-    groups[groupId] = if (parentId.isEmpty()) dag.taskGroup(localId) else groups.getValue(parentId).taskGroup(localId)
+    val parent = groups[parentId]
+    val maxIterations = loops[groupId]?.path("max_iterations")?.asInt()
+    groups[groupId] =
+      when {
+        maxIterations == null && parent == null -> dag.taskGroup(localId)
+        maxIterations == null -> parent!!.taskGroup(localId)
+        parent == null -> dag.loop(localId, maxIterations)
+        else -> parent.loop(localId, maxIterations)
+      }
   }
 
   val tasks = linkedMapOf<String, TaskRef<*>>()
@@ -205,6 +232,14 @@ private fun buildDag(case: JsonNode): DagDef {
     val localId = task.path("task_id").asText()
     val branch = task.path("branch")
     val trigger = task.path("trigger_dag_run")
+    val flag = { key: String -> task.path(key).let { !it.isMissingNode && strictBoolean(key, it) } }
+    val isSetup = flag("is_setup")
+    val isTeardown = flag("is_teardown")
+    // As serialize_python.py does: a setup or a teardown is a plain or a trigger task, and not both.
+    require(!(isSetup && isTeardown)) { "task '$localId': is_setup and is_teardown cannot both be set" }
+    require(!(isSetup || isTeardown) || branch.isMissingNode) {
+      "task '$localId': a setup or a teardown cannot be combined with branch"
+    }
     val definition =
       when {
         branch.isMissingNode -> {
@@ -220,15 +255,31 @@ private fun buildDag(case: JsonNode): DagDef {
       when {
         !trigger.isMissingNode ->
           triggerDagRun(trigger).let {
-            if (groupId.isEmpty()) dag.task(localId, it) else groups.getValue(groupId).task(localId, it)
+            val group = if (groupId.isEmpty()) null else groups.getValue(groupId)
+            when {
+              isSetup -> group?.setup(localId, it) ?: dag.setup(localId, it)
+              isTeardown -> group?.teardown(localId, it) ?: dag.teardown(localId, it)
+              else -> group?.task(localId, it) ?: dag.task(localId, it)
+            }
           }
+        isSetup ->
+          if (groupId.isEmpty()) dag.setup<Any?>(localId, definition) else groups.getValue(groupId).setup<Any?>(localId, definition)
+        isTeardown ->
+          if (groupId.isEmpty()) dag.teardown<Any?>(localId, definition) else groups.getValue(groupId).teardown<Any?>(localId, definition)
         groupId.isEmpty() -> dag.task<Any?>(localId, definition)
         else -> groups.getValue(groupId).task<Any?>(localId, definition)
       }
     if (!branch.isMissingNode) {
       deciders += (if (branch.has("cases")) SwitchRef.of(ref) else asCondition(ref)) to branch
     }
-    task.path("spec").fields().forEach { (key, value) -> ref.config(key, toValue(SchemaFields.TASK, key, value)) }
+    // on_failure_fail_dagrun is a setting of a teardown alone, so the generated task table leaves it out.
+    task.path("spec").fields().forEach { (key, value) ->
+      when (key) {
+        "params" -> params(value).forEach { (name, param) -> ref.param(name, param) }
+        "on_failure_fail_dagrun" -> ref.config(key, strictBoolean(key, value))
+        else -> ref.config(key, toValue(SchemaFields.TASK, key, value))
+      }
+    }
     // A task's `upstream` handles and its `literals` are its call arguments, in that order, so the
     // Dag carries the binding spec a stub call would. Names are positional, as the Go SDK names
     // them: the interface API has no signature to read parameter names from.
@@ -238,6 +289,13 @@ private fun buildDag(case: JsonNode): DagDef {
     inputs.filterIsInstance<TaskRef<*>>().forEach { ref.after(it) }
     ref.def.inputs += inputs
     ref.def.inputNames += inputs.indices.map { "arg$it" }
+    // A task outside a loop reads every iteration of a task in it, as an XComSequence parameter would.
+    val loopOf = { id: String -> loops.keys.firstOrNull { id == it || id.startsWith("$it.") } }
+    inputs.forEachIndexed { i, input ->
+      val upstream = (input as? TaskRef<*>)?.def?.id ?: return@forEachIndexed
+      val producer = loopOf(upstream.substringBeforeLast('.', ""))
+      if (producer != null && producer != loopOf(groupId)) ref.def.sequenceInputNames += "arg$i"
+    }
     tasks[ref.def.id] = ref
   }
 
@@ -252,6 +310,12 @@ private fun buildDag(case: JsonNode): DagDef {
     }
   }
 
+  loops.forEach { (groupId, loop) ->
+    loop.path("until").takeIf { !it.isMissingNode }?.let {
+      (groups.getValue(groupId) as LoopRef).until(it.asText(), ConformanceUntil::class.java)
+    }
+  }
+
   case.path("order_edges").forEach { edge ->
     val node = { id: String -> groups[id] as Deps.Flow? ?: tasks.getValue(id) }
     val downstream = node(edge[1].asText())
@@ -260,6 +324,27 @@ private fun buildDag(case: JsonNode): DagDef {
     node(edge[0].asText()).before(labeled)
   }
   return dag
+}
+
+/**
+ * Reads the `params` of a spec: a list of `{name, default, required, description, schema}`. A param
+ * with no `default` key and no `required` has a null default, as Python's `Param(default=None)`.
+ */
+private fun params(node: JsonNode): List<Pair<String, Param>> =
+  node.map { entry ->
+    var param = if (entry.path("required").asBoolean()) Param.required() else Param.of(entry.get("default")?.let { toJsonValue(it) })
+    entry.path("description").takeIf { it.isTextual }?.let { param = param.description(it.asText()) }
+    entry.path("schema").takeIf { it.isObject }?.let { param = param.schema(toJsonValue(it) as Map<String, Any?>) }
+    entry.path("name").asText() to param
+  }
+
+/** Reads a yaml boolean as it is, rather than as JsonNode.asBoolean, which also takes "true" or 1. */
+private fun strictBoolean(
+  key: String,
+  value: JsonNode,
+): Boolean {
+  require(value.isBoolean) { "$key is not a boolean: $value" }
+  return value.booleanValue()
 }
 
 /** Reads the template fields of a TriggerDagRunOperator from a task of test_dags.yaml. */

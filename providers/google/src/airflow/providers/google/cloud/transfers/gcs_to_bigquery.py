@@ -137,7 +137,8 @@ class GCSToBigQueryOperator(BaseOperator):
         BigQuery after the load occurs. The results will be returned by the
         execute() command, which in turn gets stored in XCom for future
         operators to use. This can be helpful with incremental loads--during
-        future executions, you can pick up from the max ID.
+        future executions, you can pick up from the max ID. The MAX is taken over
+        the whole table, even when the destination has a partition decorator.
     :param schema_update_options: Allows the schema of the destination
         table to be updated as a side effect of the load job.
     :param src_fmt_configs: (Deprecated) configure optional fields specific to the source format.
@@ -535,8 +536,13 @@ class GCSToBigQueryOperator(BaseOperator):
         )
         if self.max_id_key:
             self.log.info("Selecting the MAX value from BigQuery column %r...", self.max_id_key)
+            project_id, dataset_id, table_id = hook.split_tablename(
+                table_input=self.destination_project_dataset_table,
+                default_project_id=self.project_id or hook.project_id,
+            )
+            table_id = table_id.split("$", 1)[0]
             select_command = (
-                f"SELECT MAX({self.max_id_key}) AS max_value FROM {self.destination_project_dataset_table}"
+                f"SELECT MAX({self.max_id_key}) AS max_value FROM `{project_id}.{dataset_id}.{table_id}`"
             )
             self.configuration = {
                 "query": {

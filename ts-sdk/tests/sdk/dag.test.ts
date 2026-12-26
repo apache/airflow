@@ -558,6 +558,10 @@ describe("Dag", () => {
       ["dag.switch", (dag: Dag) => dag.switch(async () => dag.task("a", async () => 1))],
       ['taskGroup("g").task', (dag: Dag) => dag.taskGroup("g").task(async () => 1)],
       ['taskGroup("g").if', (dag: Dag) => dag.taskGroup("g").if(async () => true)],
+      ["dag.setup", (dag: Dag) => dag.setup(async () => 1)],
+      ["dag.teardown", (dag: Dag) => dag.teardown(async () => 1)],
+      ['taskGroup("g").setup', (dag: Dag) => dag.taskGroup("g").setup(async () => 1)],
+      ['taskGroup("g").teardown', (dag: Dag) => dag.taskGroup("g").teardown(async () => 1)],
     ])("names %s in the hint for an anonymous handler", (method, declare) => {
       const dag = new Dag("anonymous_dag");
 

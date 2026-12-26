@@ -18,10 +18,10 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import PropertyMock
 
 import pytest
 
+from airflow.providers.alibaba.cloud.hooks.oss import OSSHook
 from airflow.providers.alibaba.cloud.sensors.oss_key import OSSKeySensor
 from airflow.providers.common.compat.sdk import AirflowException
 
@@ -50,36 +50,36 @@ def oss_key_sensor():
 
 
 class TestOSSKeySensor:
-    @mock.patch(f"{MODULE_NAME}.OSSHook")
+    @mock.patch(f"{MODULE_NAME}.OSSHook", autospec=True)
     def test_get_hook(self, mock_service, oss_key_sensor):
         oss_key_sensor.hook
         mock_service.assert_called_once_with(oss_conn_id=MOCK_OSS_CONN_ID, region=MOCK_REGION)
 
-    @mock.patch(f"{MODULE_NAME}.OSSKeySensor.hook", new_callable=PropertyMock)
+    @mock.patch(f"{MODULE_NAME}.OSSKeySensor.hook", spec=OSSHook)
     def test_poke_exsiting_key(self, mock_service, oss_key_sensor):
         # Given
-        mock_service.return_value.object_exists.return_value = True
+        mock_service.object_exists.return_value = True
 
         # When
         res = oss_key_sensor.poke(None)
 
         # Then
         assert res is True
-        mock_service.return_value.object_exists.assert_called_once_with(key=MOCK_KEY, bucket_name=MOCK_BUCKET)
+        mock_service.object_exists.assert_called_once_with(key=MOCK_KEY, bucket_name=MOCK_BUCKET)
 
-    @mock.patch(f"{MODULE_NAME}.OSSKeySensor.hook", new_callable=PropertyMock)
+    @mock.patch(f"{MODULE_NAME}.OSSKeySensor.hook", spec=OSSHook)
     def test_poke_non_exsiting_key(self, mock_service, oss_key_sensor):
         # Given
-        mock_service.return_value.object_exists.return_value = False
+        mock_service.object_exists.return_value = False
 
         # When
         res = oss_key_sensor.poke(None)
 
         # Then
         assert res is False
-        mock_service.return_value.object_exists.assert_called_once_with(key=MOCK_KEY, bucket_name=MOCK_BUCKET)
+        mock_service.object_exists.assert_called_once_with(key=MOCK_KEY, bucket_name=MOCK_BUCKET)
 
-    @mock.patch(f"{MODULE_NAME}.OSSKeySensor.hook", new_callable=PropertyMock)
+    @mock.patch(f"{MODULE_NAME}.OSSKeySensor.hook", spec=OSSHook)
     def test_poke_without_bucket_name(
         self,
         mock_service,
@@ -87,7 +87,7 @@ class TestOSSKeySensor:
     ):
         # Given
         oss_key_sensor.bucket_name = None
-        mock_service.return_value.object_exists.return_value = False
+        mock_service.object_exists.return_value = False
 
         # When, Then
         with pytest.raises(

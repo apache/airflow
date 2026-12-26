@@ -65,7 +65,16 @@ from uuid import UUID
 import attrs
 import msgspec
 import structlog
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    model_serializer,
+)
 
 from airflow.sdk.api.datamodels._generated import (
     AssetEventDagRunReference,
@@ -81,6 +90,7 @@ from airflow.sdk.api.datamodels._generated import (
     HITLDetailRequest,
     HITLDetailResponse,
     InactiveAssetsResponse,
+    LiteralArgBinding,
     LoopDecisionPayload,
     PreviousTIResponse,
     PrevSuccessfulDagRunResponse,
@@ -100,6 +110,7 @@ from airflow.sdk.api.datamodels._generated import (
     UpdateHITLDetailPayload,
     VariableResponse,
     XComResponse,
+    XComSequenceArgBinding,
     XComSequenceIndexResponse,
     XComSequenceSliceResponse,
 )
@@ -645,6 +656,67 @@ class XComResult(XComResponse):
         return cls(**xcom_response.model_dump(exclude_defaults=True), type="XComResult")
 
 
+class ResolvedLiteralArgBinding(LiteralArgBinding):
+    """A task argument at one map index, with what the runtime still has to do to it."""
+
+    apply_map: bool = False
+    """Run this argument's ``map()`` callables on the value, which are the Dag definition's own."""
+
+    kwarg: str | None = None
+    """
+    ``expand_kwargs()`` only: take this key of the value, after any ``map()`` callables.
+
+    Set for a parameter ``partial()`` does not set, and with ``strict=False`` for one it does too.
+    """
+
+    fallback: JsonValue | None = None
+    """
+    The value when the dict has no ``kwarg`` key.
+
+    The signature default, or with ``strict=False`` the ``partial()`` value. Present exactly when
+    there is one, so ``null`` is a fallback of ``None``.
+    """
+
+    spread: bool = False
+    """
+    ``expand_kwargs()`` on a Dag definition's own task only: spread the value into the arguments.
+
+    The value, after any ``map()`` callables, is a dict the runtime spreads into the handler's
+    arguments. ``name`` is then ``**``.
+    """
+
+    # No return annotation: with one, the generated schema of this model would be that type instead.
+    @model_serializer(mode="wrap")
+    def _keep_fallback_presence(self, handler: SerializerFunctionWrapHandler):
+        # Here rather than in a message's dump, so every dump path keeps it, a nesting model included.
+        data = handler(self)
+        if "fallback" not in self.model_fields_set:
+            data.pop("fallback", None)
+        return data
+
+
+class ArgBindingsResult(BaseModel):
+    """A mapped task's arguments at this map index, as the Python sidecar resolved them."""
+
+    type: Literal["ArgBindingsResult"] = "ArgBindingsResult"
+    bindings: list[Annotated[ResolvedLiteralArgBinding | XComSequenceArgBinding, Field(discriminator="kind")]]
+
+
+class ArgBindingsFailed(BaseModel):
+    """The Python sidecar could not resolve a mapped task's arguments, and what to do about it."""
+
+    type: Literal["ArgBindingsFailed"] = "ArgBindingsFailed"
+    outcome: Literal["skip", "fail", "fail_without_retry"]
+    """
+    How to end the task.
+
+    ``skip`` when a ``map()`` callable skipped the instance, ``fail_without_retry`` when the task's
+    parameters disagree with its stored bindings, and ``fail`` for any other error.
+    """
+
+    error: str
+
+
 class XComCountResponse(BaseModel):
     len: int
     type: Literal["XComCountResponse"] = "XComCountResponse"
@@ -930,7 +1002,9 @@ class DagResult(DagResponse):
 
 
 ToTask = Annotated[
-    AssetResult
+    ArgBindingsFailed
+    | ArgBindingsResult
+    | AssetResult
     | AssetsByAliasResult
     | AssetEventsResult
     | AssetStateStoreResult
@@ -1034,6 +1108,17 @@ class GetXCom(BaseModel):
     region_id: UUID | None = None
     region_index: int | None = None
     type: Literal["GetXCom"] = "GetXCom"
+
+
+class ResolveArgBindings(BaseModel):
+    """Have the Python sidecar resolve a Dag definition's task arguments at this map index."""
+
+    type: Literal["ResolveArgBindings"] = "ResolveArgBindings"
+
+    dag: dict[str, JsonValue] = Field(repr=False)
+    """
+    The serialized Dag document as the runtime writes it for the Dag processor: ``{"__version": ..., "dag": {...}}``.
+    """
 
 
 class GetXComCount(BaseModel):
@@ -1391,6 +1476,7 @@ class GetDag(BaseModel):
 
 ToSupervisor = Annotated[
     AwaitInputTask
+    | ResolveArgBindings
     | ClearAssetStateStoreByName
     | ClearAssetStateStoreByUri
     | ClearTaskStateStore

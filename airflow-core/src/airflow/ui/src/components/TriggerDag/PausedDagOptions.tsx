@@ -19,7 +19,7 @@
 import { Box, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import { useBackfillServiceListBackfillsUi, useDagRunServiceGetDagRuns } from "openapi/queries";
+import { useBackfillServiceListBackfills, useDagRunServiceGetDagRuns } from "openapi/queries";
 import type { DagRunType } from "openapi/requests/types.gen";
 
 import { RadioCardItem, RadioCardLabel, RadioCardRoot } from "src/system-components";
@@ -53,7 +53,7 @@ const PausedDagOptions = ({ dagId, onChange, value }: PausedDagOptionsProps) => 
     isFetchedAfterMount: areBackfillsFetched,
     isFetching: areBackfillsFetching,
     isSuccess: areBackfillsSuccessful,
-  } = useBackfillServiceListBackfillsUi({ active: true, dagId }, undefined, {
+  } = useBackfillServiceListBackfills({ active: true, dagId }, undefined, {
     staleTime: 0,
   });
   const areBackfillsReady = areBackfillsFetched && areBackfillsSuccessful && !areBackfillsFetching;
