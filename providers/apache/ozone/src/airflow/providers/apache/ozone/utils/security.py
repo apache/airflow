@@ -1,0 +1,476 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from airflow.providers.apache.ozone.utils.cli_runner import KerberosCliRunner
+from airflow.providers.apache.ozone.utils.connection_schema import (
+    OzoneConnSnapshot,
+)
+from airflow.providers.apache.ozone.utils.errors import OzoneProviderError
+from airflow.providers.apache.ozone.utils.helpers import FileHelper
+from airflow.providers.apache.ozone.version_compat import AirflowException, mask_secret
+
+log = logging.getLogger(__name__)
+
+
+def _normalize_and_validate_scope(scope: str) -> str:
+    """Normalize security scope and validate supported values."""
+    normalized = str(scope).strip().lower()
+    if normalized not in {"ozone", "hdfs", "all"}:
+        raise ValueError("scope must be one of: 'ozone', 'hdfs', 'all'")
+    return normalized
+
+
+@dataclass(frozen=True)
+class SSLConfig:
+    """Structured SSL/TLS configuration for HDFS clients."""
+
+    hdfs: dict[str, str] = field(default_factory=dict)
+
+    def as_env(self) -> dict[str, str]:
+        """Merge all subsystem env vars into a single mapping."""
+        return self.hdfs.copy()
+
+    @classmethod
+    def from_snapshot(cls, snapshot: OzoneConnSnapshot, *, scope: str) -> SSLConfig:
+        """Build HDFS SSL configuration from typed snapshot."""
+        normalized_scope = str(scope).strip().lower()
+        if normalized_scope != "hdfs":
+            raise ValueError("scope must be 'hdfs'")
+        return cls(hdfs=cls._build_hdfs_env(snapshot))
+
+    @classmethod
+    def _build_hdfs_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
+        """Build SSL env vars for HDFS clients (core-site.xml / hdfs-site.xml mapping)."""
+        env: dict[str, str] = {}
+        if snapshot.hdfs_ssl_enabled:
+            env["HDFS_SSL_ENABLED"] = "true"
+            for field_name, env_key, is_secret in OzoneConnSnapshot.HDFS_SSL_ENV_MAPPING:
+                value = getattr(snapshot, field_name)
+                if value is None:
+                    continue
+                if is_secret:
+                    mask_secret(str(value))
+                env[env_key] = str(value)
+        return env
+
+    @staticmethod
+    def apply_ssl_env_vars(
+        env_vars: dict[str, str], existing_env: dict[str, str] | None = None
+    ) -> dict[str, str]:
+        """Apply SSL environment variables to existing environment."""
+        if existing_env is None:
+            return env_vars.copy()
+        env = existing_env.copy()
+        env.update(env_vars)
+        return env
+
+
+@dataclass(frozen=True)
+class KerberosConfig:
+    """Structured Kerberos configuration split by subsystem."""
+
+    core: dict[str, str] = field(default_factory=dict)
+    hdfs: dict[str, str] = field(default_factory=dict)
+
+    def as_env(self) -> dict[str, str]:
+        merged: dict[str, str] = {}
+        merged.update(self.core)
+        merged.update(self.hdfs)
+        return merged
+
+    @staticmethod
+    def _get_hdfs_principal_keytab(
+        snapshot: OzoneConnSnapshot,
+    ) -> None | tuple[str, str]:
+        """Return HDFS principal and keytab from snapshot when configured."""
+        principal_value = snapshot.hdfs_kerberos_principal
+        keytab_value = snapshot.hdfs_kerberos_keytab
+        if principal_value is None or keytab_value is None:
+            return None
+        return (str(principal_value), str(keytab_value))
+
+    @staticmethod
+    def _get_hdfs_principal_password(
+        snapshot: OzoneConnSnapshot,
+    ) -> None | tuple[str, str]:
+        """Return HDFS principal and password from snapshot when configured."""
+        principal_value = snapshot.hdfs_kerberos_principal
+        password_value = snapshot.hdfs_kerberos_password
+        if principal_value is None or password_value is None:
+            return None
+        return (str(principal_value), str(password_value))
+
+    @classmethod
+    def _get_core_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
+        """Kerberos env for Ozone/Hadoop core tools."""
+        env_vars: dict[str, str] = {}
+
+        if snapshot.kerberos_enabled:
+            for field_name, env_key in OzoneConnSnapshot.OZONE_KERBEROS_ENV_MAPPING:
+                value = getattr(snapshot, field_name)
+                if value is None:
+                    continue
+                env_vars[env_key] = str(value)
+
+        return env_vars
+
+    @classmethod
+    def _get_hdfs_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
+        """Build HDFS Kerberos subprocess env without exporting passwords."""
+        env_vars: dict[str, str] = {}
+
+        if snapshot.hdfs_kerberos_enabled:
+            if snapshot.hdfs_kerberos_principal:
+                env_vars["HDFS_KERBEROS_PRINCIPAL"] = str(snapshot.hdfs_kerberos_principal)
+            if snapshot.hdfs_kerberos_keytab:
+                env_vars["HDFS_KERBEROS_KEYTAB"] = str(snapshot.hdfs_kerberos_keytab)
+
+        return env_vars
+
+    @classmethod
+    def get_env_vars(cls, snapshot: OzoneConnSnapshot, *, scope: str) -> dict[str, str]:
+        """Extract Kerberos environment variables from snapshot by explicit scope."""
+        normalized_scope = _normalize_and_validate_scope(scope)
+        config = cls(
+            core=cls._get_core_env(snapshot) if normalized_scope in {"ozone", "all"} else {},
+            hdfs=cls._get_hdfs_env(snapshot) if normalized_scope in {"hdfs", "all"} else {},
+        )
+        return config.as_env()
+
+    @staticmethod
+    def get_ticket_cache_name(conn_id: str | None, scope: str) -> str:
+        """
+        Return one connection's stable ``FILE:`` ticket cache.
+
+        ``kinit``, ``klist`` and the client must share this name. ``FILE:`` keeps
+        the ticket out of the worker user's default cache. ``scope`` separates
+        Ozone and HDFS principals that belong to the same connection. The visible
+        id is truncated so the filename stays within 255 bytes. The hash is taken
+        from the full connection id.
+        """
+        if scope not in {"ozone", "hdfs"}:
+            raise ValueError("scope must be one of: 'ozone', 'hdfs'")
+        raw_conn_id = conn_id or "default"
+        safe_conn_id = re.sub(r"[^A-Za-z0-9_.-]", "_", raw_conn_id)[:64]
+        conn_hash = hashlib.sha256(raw_conn_id.encode()).hexdigest()[:16]
+        filename = f"airflow-ozone-{safe_conn_id}-{conn_hash}-{scope}.ccache"
+        return f"FILE:{Path(tempfile.gettempdir()) / filename}"
+
+    @classmethod
+    def kinit_with_keytab(
+        cls,
+        principal: str,
+        keytab: str,
+        krb5_conf: str | None = None,
+        *,
+        snapshot: OzoneConnSnapshot,
+        ticket_cache: str,
+    ) -> bool:
+        """
+        Perform Kerberos authentication using keytab file.
+
+        Runs system ``kinit -kt keytab principal`` with ``KRB5CCNAME`` and optional ``KRB5_CONFIG``.
+        """
+        if not principal or not keytab:
+            log.warning("Kerberos principal or keytab not provided, skipping kinit")
+            return False
+
+        if not FileHelper.is_readable_file(keytab):
+            log.error("Keytab file is missing or not readable: %s", keytab)
+            return False
+
+        cmd = ["kinit", "-kt", keytab, principal]
+        env_overrides: dict[str, str] = {"KRB5CCNAME": ticket_cache}
+        if krb5_conf:
+            if not FileHelper.is_readable_file(krb5_conf):
+                log.error("KRB5 config file is missing or not readable: %s", krb5_conf)
+                return False
+            env_overrides["KRB5_CONFIG"] = krb5_conf
+
+        if KerberosCliRunner.run_kerberos(
+            cmd,
+            env_overrides=env_overrides,
+            timeout=snapshot.kinit_timeout_seconds,
+        ):
+            log.info("Successfully authenticated with Kerberos: %s", principal)
+            return True
+        return False
+
+    @classmethod
+    def kinit_with_password(
+        cls,
+        principal: str,
+        password: str,
+        krb5_conf: str | None = None,
+        *,
+        snapshot: OzoneConnSnapshot,
+        ticket_cache: str,
+    ) -> bool:
+        """
+        Perform Kerberos authentication using a password.
+
+        Runs system ``kinit principal`` and supplies the password through stdin.
+        """
+        if not principal or not password:
+            log.warning("Kerberos principal or password not provided, skipping kinit")
+            return False
+
+        mask_secret(password)
+        env_overrides: dict[str, str] = {"KRB5CCNAME": ticket_cache}
+        if krb5_conf:
+            if not FileHelper.is_readable_file(krb5_conf):
+                log.error("KRB5 config file is missing or not readable: %s", krb5_conf)
+                return False
+            env_overrides["KRB5_CONFIG"] = krb5_conf
+
+        if KerberosCliRunner.run_kerberos(
+            ["kinit", principal],
+            env_overrides=env_overrides,
+            timeout=snapshot.kinit_timeout_seconds,
+            input_text=f"{password}\n",
+        ):
+            log.info("Successfully authenticated with Kerberos: %s", principal)
+            return True
+        return False
+
+    @classmethod
+    def kinit_from_snapshot(
+        cls,
+        *,
+        snapshot: OzoneConnSnapshot,
+        conn_id: str | None = None,
+    ) -> bool:
+        """Run kinit using credentials defined in the connection snapshot."""
+        principal = snapshot.kerberos_principal
+        if not principal:
+            return False
+
+        krb5_conf = snapshot.krb5_conf
+        ticket_cache = cls.get_ticket_cache_name(conn_id, "ozone")
+        if snapshot.kerberos_keytab:
+            return cls.kinit_with_keytab(
+                principal,
+                snapshot.kerberos_keytab,
+                krb5_conf,
+                snapshot=snapshot,
+                ticket_cache=ticket_cache,
+            )
+
+        if snapshot.kerberos_password:
+            return cls.kinit_with_password(
+                principal,
+                snapshot.kerberos_password,
+                krb5_conf,
+                snapshot=snapshot,
+                ticket_cache=ticket_cache,
+            )
+
+        return False
+
+    @classmethod
+    def kinit_hdfs_from_snapshot(
+        cls,
+        *,
+        snapshot: OzoneConnSnapshot,
+        conn_id: str | None = None,
+    ) -> bool:
+        """Run HDFS kinit using keytab or password credentials from snapshot."""
+        if not snapshot.hdfs_kerberos_enabled:
+            return False
+
+        ticket_cache = cls.get_ticket_cache_name(conn_id, "hdfs")
+        pair = cls._get_hdfs_principal_keytab(snapshot)
+        if pair:
+            principal, keytab = pair
+            return cls.kinit_with_keytab(
+                principal, keytab, snapshot.krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
+            )
+
+        password_pair = cls._get_hdfs_principal_password(snapshot)
+        if password_pair:
+            principal, password = password_pair
+            return cls.kinit_with_password(
+                principal, password, snapshot.krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
+            )
+
+        return False
+
+    @staticmethod
+    def apply_env_vars(
+        env_vars: dict[str, str],
+        existing_env: dict[str, str] | None = None,
+        *,
+        kerberos_enabled: bool = False,
+    ) -> dict[str, str]:
+        """Build Kerberos-related environment overrides for a subprocess."""
+        base_env = (existing_env if existing_env is not None else os.environ).copy()
+        overrides: dict[str, str] = env_vars.copy()
+
+        if not kerberos_enabled:
+            return overrides
+
+        hadoop_opts = overrides.get("HADOOP_OPTS") or base_env.get("HADOOP_OPTS", "")
+        hadoop_flag = "-Dhadoop.security.authentication=kerberos"
+        if hadoop_flag not in hadoop_opts:
+            hadoop_opts = (hadoop_opts + " " + hadoop_flag).strip()
+        overrides["HADOOP_OPTS"] = hadoop_opts
+
+        ozone_opts = overrides.get("OZONE_OPTS") or base_env.get("OZONE_OPTS", "")
+        ozone_flags = [
+            "-Dhadoop.security.authentication=kerberos",
+            "-Dozone.security.enabled=true",
+        ]
+        for flag in ozone_flags:
+            if flag not in ozone_opts:
+                ozone_opts = (ozone_opts + " " + flag).strip()
+        overrides["OZONE_OPTS"] = ozone_opts
+
+        ozone_conf_dir = overrides.get("OZONE_CONF_DIR")
+        if ozone_conf_dir:
+            overrides["HADOOP_CONF_DIR"] = ozone_conf_dir
+        else:
+            base_ozone_conf_dir = base_env.get("OZONE_CONF_DIR")
+            if base_ozone_conf_dir:
+                overrides["OZONE_CONF_DIR"] = base_ozone_conf_dir
+                overrides["HADOOP_CONF_DIR"] = base_ozone_conf_dir
+        return overrides
+
+    @classmethod
+    def load_ozone_env(cls, *, snapshot: OzoneConnSnapshot) -> dict[str, str] | None:
+        """Build Kerberos env for Ozone CLI."""
+        try:
+            kerberos_env_vars = cls.get_env_vars(snapshot, scope="ozone")
+            if snapshot.kerberos_enabled:
+                kerberos_env = cls.apply_env_vars(kerberos_env_vars, kerberos_enabled=True)
+                log.debug("Kerberos configuration loaded from connection: %s", list(kerberos_env_vars.keys()))
+                log.debug("Kerberos authentication enabled for Ozone Native CLI")
+                return kerberos_env
+            log.debug("No Kerberos configuration found in connection Extra")
+            return None
+        except AirflowException as err:
+            log.debug("Could not load Kerberos configuration (connection may not exist): %s", str(err))
+            return None
+
+    @classmethod
+    def load_hdfs_env(cls, *, snapshot: OzoneConnSnapshot) -> dict[str, str] | None:
+        """Build HDFS Kerberos subprocess env."""
+        try:
+            kerberos_env_vars = cls.get_env_vars(snapshot, scope="hdfs")
+            if kerberos_env_vars:
+                log.debug(
+                    "HDFS Kerberos configuration loaded from connection: %s",
+                    list(kerberos_env_vars.keys()),
+                )
+                return kerberos_env_vars
+            log.debug("No HDFS Kerberos configuration found in connection Extra")
+            return None
+        except AirflowException as err:
+            log.debug("Could not load HDFS Kerberos configuration (connection may not exist): %s", str(err))
+            return None
+
+    @classmethod
+    def ensure_ticket(
+        cls,
+        *,
+        snapshot: OzoneConnSnapshot,
+        conn_id: str,
+        kerberos_ticket_ready: bool,
+    ) -> bool:
+        """Ensure Kerberos ticket is initialized; returns updated readiness flag."""
+        ticket_cache = cls.get_ticket_cache_name(conn_id, "ozone")
+        if kerberos_ticket_ready and cls.has_valid_ticket(snapshot=snapshot, ticket_cache=ticket_cache):
+            return True
+        if kerberos_ticket_ready:
+            log.warning(
+                "Cached Kerberos ticket flag is set but no valid ticket found; re-initializing for connection '%s'",
+                conn_id,
+            )
+        if not snapshot.kerberos_enabled:
+            return False
+
+        principal = snapshot.kerberos_principal
+        keytab_configured = bool(snapshot.kerberos_keytab)
+        password_configured = bool(snapshot.kerberos_password)
+        if not principal:
+            if snapshot.kerberos_enabled:
+                raise OzoneProviderError(
+                    f"Kerberos authentication is enabled for connection '{conn_id}' "
+                    "but 'kerberos_principal' is missing."
+                )
+            return False
+        if not keytab_configured and not password_configured:
+            if snapshot.kerberos_enabled:
+                raise OzoneProviderError(
+                    f"Kerberos authentication is enabled for connection '{conn_id}' "
+                    "but neither 'kerberos_keytab' nor 'kerberos_password' is configured."
+                )
+            return False
+
+        authenticated = cls.kinit_from_snapshot(
+            snapshot=snapshot,
+            conn_id=conn_id,
+        )
+        if not authenticated:
+            raise OzoneProviderError(
+                f"Kerberos authentication failed for connection '{conn_id}' using principal '{principal}'."
+            )
+        log.debug("Kerberos ticket is ready for connection '%s'", conn_id)
+        return True
+
+    @classmethod
+    def has_valid_ticket(cls, *, snapshot: OzoneConnSnapshot, ticket_cache: str) -> bool:
+        """Return True when the connection ticket cache has non-expired credentials."""
+        return KerberosCliRunner.run_kerberos(
+            ["klist", "-s"],
+            env_overrides={"KRB5CCNAME": ticket_cache},
+            timeout=snapshot.kinit_timeout_seconds,
+            log_output=False,
+        )
+
+    @staticmethod
+    def check_config_files_exist(
+        config_dir: str | None,
+        *,
+        snapshot: OzoneConnSnapshot,
+    ) -> bool:
+        """Return True when both core-site.xml and ozone-site.xml exist."""
+        if not config_dir:
+            log.debug("Config directory is None or empty")
+            return False
+
+        config_path = Path(config_dir)
+        core_site = config_path / snapshot.core_site_xml
+        ozone_site = config_path / snapshot.ozone_site_xml
+        core_exists = FileHelper.is_readable_file(core_site)
+        ozone_exists = FileHelper.is_readable_file(ozone_site)
+        if not core_exists:
+            log.debug("core-site.xml not found or not readable: %s", core_site)
+        if not ozone_exists:
+            log.debug("ozone-site.xml not found or not readable: %s", ozone_site)
+        if core_exists and ozone_exists:
+            log.debug("Both configuration files found in %s", config_dir)
+        return core_exists and ozone_exists

@@ -67,6 +67,7 @@ apache-airflow-providers-apache-impala = false
 apache-airflow-providers-apache-kafka = false
 apache-airflow-providers-apache-kylin = false
 apache-airflow-providers-apache-livy = false
+apache-airflow-providers-apache-ozone = false
 apache-airflow-providers-apache-pig = false
 apache-airflow-providers-apache-pinot = false
 apache-airflow-providers-apache-polaris = false
@@ -216,6 +217,7 @@ members = [
     "apache-airflow-providers-apache-kafka",
     "apache-airflow-providers-apache-kylin",
     "apache-airflow-providers-apache-livy",
+    "apache-airflow-providers-apache-ozone",
     "apache-airflow-providers-apache-pig",
     "apache-airflow-providers-apache-pinot",
     "apache-airflow-providers-apache-polaris",
@@ -4189,6 +4191,41 @@ dev = [
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-providers-http", editable = "providers/http" },
     { name = "apache-airflow-providers-openlineage", editable = "providers/openlineage" },
+    { name = "apache-airflow-task-sdk", editable = "task-sdk" },
+]
+docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
+
+[[package]]
+name = "apache-airflow-providers-apache-ozone"
+version = "0.1.0"
+source = { editable = "providers/apache/ozone" }
+dependencies = [
+    { name = "apache-airflow" },
+    { name = "apache-airflow-providers-common-compat" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "apache-airflow" },
+    { name = "apache-airflow-devel-common" },
+    { name = "apache-airflow-providers-common-compat" },
+    { name = "apache-airflow-task-sdk" },
+]
+docs = [
+    { name = "apache-airflow-devel-common", extra = ["docs"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-devel-common", editable = "devel-common" },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-task-sdk", editable = "task-sdk" },
 ]
 docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
