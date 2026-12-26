@@ -2343,6 +2343,25 @@ def _build_asset_profiles(lineage_objects: list) -> Iterator[AssetProfile]:
             yield AssetProfile(name=obj.name, type=AssetAlias.__name__)
 
 
+# The API server refuses an asset event whose extra is nested deeper (``MAX_ASSET_EVENT_EXTRA_DEPTH`` in
+# airflow-core), as the tasks it triggers could not read it. Past 254 levels the event cannot even be sent.
+MAX_ASSET_EVENT_EXTRA_DEPTH = 190
+
+
+def _check_outlet_event_extra_depth(event: dict[str, Any]) -> None:
+    level = [event["extra"]]
+    for _ in range(MAX_ASSET_EVENT_EXTRA_DEPTH + 1):
+        # By id, so that a value held several times in one level, or one that contains itself, is walked once.
+        containers = {id(v): v for v in level if isinstance(v, (dict, list, tuple))}
+        if not containers:
+            return
+        level = [v for c in containers.values() for v in (c.values() if isinstance(c, dict) else c)]
+    raise ValueError(
+        f"The extra of the asset event for asset {event['dest_asset_key']['name']!r} is nested more than {MAX_ASSET_EVENT_EXTRA_DEPTH} "
+        "levels deep, deeper than the tasks it triggers can read"
+    )
+
+
 def _serialize_outlet_events(events: OutletEventAccessorsProtocol) -> Iterator[dict[str, JsonValue]]:
     if TYPE_CHECKING:
         assert isinstance(events, OutletEventAccessors)
@@ -2776,6 +2795,8 @@ def _handle_current_task_success(
 
     task_outlets = list(_build_asset_profiles(ti.task.outlets))
     outlet_events = list(_serialize_outlet_events(context["outlet_events"]))
+    for event in outlet_events:
+        _check_outlet_event_extra_depth(event)
 
     msg = SucceedTask(
         end_date=end_date,

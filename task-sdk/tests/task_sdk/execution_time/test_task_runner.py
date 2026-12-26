@@ -201,6 +201,7 @@ from airflow.sdk.execution_time.context import (
 )
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.execution_time.task_runner import (
+    MAX_ASSET_EVENT_EXTRA_DEPTH,
     IndexedTaskInstance,
     IndexedTaskRunner,
     IndexedTaskState,
@@ -2895,6 +2896,60 @@ def test_run_with_asset_outlets(
     validate_mock.assert_called_once()
 
     mock_supervisor_comms.send.assert_any_call(expected_msg)
+
+
+def _nest(depth: int) -> dict:
+    """Return a dict nested ``depth`` levels deep."""
+    value: dict = {}
+    for _ in range(depth - 1):
+        value = {"a": value}
+    return value
+
+
+def _build_self_containing_extra() -> dict:
+    rows: list = []
+    rows += [rows, rows]
+    return {"rows": rows}
+
+
+@pytest.mark.parametrize(
+    ("build_extra", "succeeds"),
+    [
+        pytest.param(lambda: _nest(MAX_ASSET_EVENT_EXTRA_DEPTH), True, id="at-limit"),
+        pytest.param(lambda: _nest(MAX_ASSET_EVENT_EXTRA_DEPTH + 1), False, id="over-limit"),
+        pytest.param(_build_self_containing_extra, False, id="contains-itself"),
+    ],
+)
+def test_run_fails_a_task_whose_outlet_event_extra_nests_too_deep(
+    create_runtime_ti, mock_supervisor_comms, build_extra, succeeds
+):
+    """The task fails with the reason instead of storing an event the tasks it triggers cannot read."""
+    asset = Asset(name="deep", uri="s3://bucket/deep")
+
+    class DeepExtraOperator(BaseOperator):
+        def execute(self, context):
+            context["outlet_events"][asset].extra = build_extra()
+
+    ti = create_runtime_ti(task=DeepExtraOperator(task_id="t", outlets=[asset]))
+    with mock.patch(
+        "airflow.sdk.execution_time.task_runner._validate_task_inlets_and_outlets", autospec=True
+    ):
+        state, msg, error = run(
+            ti,
+            context=ti.get_template_context(),
+            log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger),
+        )
+
+    if succeeds:
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert isinstance(msg, SucceedTask)
+    else:
+        assert state == TaskInstanceState.FAILED
+        assert isinstance(error, ValueError)
+        assert str(error) == (
+            f"The extra of the asset event for asset 'deep' is nested more than {MAX_ASSET_EVENT_EXTRA_DEPTH} "
+            "levels deep, deeper than the tasks it triggers can read"
+        )
 
 
 def test_run_with_asset_inlets(create_runtime_ti, mock_supervisor_comms):

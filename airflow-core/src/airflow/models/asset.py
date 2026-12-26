@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -855,6 +855,26 @@ def insert_asset_dag_run_queue_rows(values: Sequence[dict[str, Any]], *, session
             index_elements=["target_dag_id", "asset_event_id"]
         )
     session.execute(stmt, values)
+
+
+# A task parses its run context with pydantic, which stops at 200 nested levels, and an asset event's extra
+# sits 4 levels into it: a deeper extra is stored, but every Dag run it triggers fails before its task starts.
+# The Task SDK checks the same limit before it sends a task's outlet events.
+MAX_ASSET_EVENT_EXTRA_DEPTH = 190
+
+
+def check_asset_event_extra_depth(extra: Any) -> None:
+    """Raise ``ValueError`` if ``extra`` is nested more than ``MAX_ASSET_EVENT_EXTRA_DEPTH`` levels deep."""
+    level = [extra]
+    for _ in range(MAX_ASSET_EVENT_EXTRA_DEPTH + 1):
+        containers = [v for v in level if isinstance(v, (dict, list))]
+        if not containers:
+            return
+        level = [v for c in containers for v in (c.values() if isinstance(c, dict) else c)]
+    raise ValueError(
+        f"The asset event's extra is nested more than {MAX_ASSET_EVENT_EXTRA_DEPTH} levels deep, "
+        "deeper than the tasks it triggers can read"
+    )
 
 
 class AssetEvent(Base):

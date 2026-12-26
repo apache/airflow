@@ -37,6 +37,7 @@ from airflow.api_fastapi.core_api.security import PermittedAssetEventFilter
 from airflow.jobs.job import Job
 from airflow.models import DagModel
 from airflow.models.asset import (
+    MAX_ASSET_EVENT_EXTRA_DEPTH,
     AssetActive,
     AssetAliasModel,
     AssetDagRunQueue,
@@ -2976,6 +2977,25 @@ class TestPostAssetEvents(TestAssets):
         event_payload = {"asset_id": asset.id, "partition_key": partition_key}
         response = test_client.post("/assets/events", json=event_payload)
         assert response.status_code == expected_status_code
+
+    @pytest.mark.parametrize(
+        ("depth", "expected_status_code"),
+        [
+            pytest.param(MAX_ASSET_EVENT_EXTRA_DEPTH, 200, id="at_limit"),
+            pytest.param(MAX_ASSET_EVENT_EXTRA_DEPTH + 1, 422, id="over_limit"),
+        ],
+    )
+    def test_extra_depth_validation(self, test_client, session, depth, expected_status_code):
+        (asset,) = self.create_assets(num=1, session=session)
+        extra: dict = {}
+        for _ in range(depth - 1):
+            extra = {"a": extra}
+
+        response = test_client.post("/assets/events", json={"asset_id": asset.id, "extra": extra})
+
+        assert response.status_code == expected_status_code
+        stored = session.scalars(select(AssetEvent).where(AssetEvent.asset_id == asset.id)).all()
+        assert len(stored) == (expected_status_code == 200)
 
     @pytest.mark.need_serialized_dag
     def test_missing_partition_key_audit_names_the_event(self, test_client, dag_maker, session):

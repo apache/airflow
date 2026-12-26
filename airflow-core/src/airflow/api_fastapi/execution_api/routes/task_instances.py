@@ -103,7 +103,7 @@ from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchi
 from airflow.api_fastapi.execution_api.versions.v2027_02_28 import get_mapped_task_need_newer_client_message
 from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
-from airflow.models.asset import AssetActive
+from airflow.models.asset import AssetActive, check_asset_event_extra_depth
 from airflow.models.base import ID_LEN
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DBDagBag
@@ -742,7 +742,7 @@ def ti_update_state(
             },
         )
 
-    # Validate outlet event partition keys early, before entering the catch-all
+    # Validate outlet events early, before entering the catch-all
     # except block that would otherwise swallow the HTTPException and mark the TI failed.
     if isinstance(ti_patch_payload, TISuccessStatePayload):
         try:
@@ -751,6 +751,14 @@ def ti_update_state(
             raise HTTPException(
                 status_code=HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"reason": "invalid_partition_key", "message": str(e)},
+            ) from e
+        try:
+            for event in ti_patch_payload.outlet_events:
+                check_asset_event_extra_depth(event.get("extra"))
+        except ValueError as e:
+            raise HTTPException(
+                status_code=HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"reason": "invalid_asset_event_extra", "message": str(e)},
             ) from e
 
     gate_completed = False

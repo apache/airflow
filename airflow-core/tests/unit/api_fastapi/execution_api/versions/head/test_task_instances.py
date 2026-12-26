@@ -64,7 +64,13 @@ from airflow.crypto import get_fernet
 from airflow.exceptions import AirflowSkipException, TaskNotFound
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models import DagRun, RenderedTaskInstanceFields, TaskReschedule, Trigger
-from airflow.models.asset import AssetActive, AssetAliasModel, AssetEvent, AssetModel
+from airflow.models.asset import (
+    MAX_ASSET_EVENT_EXTRA_DEPTH,
+    AssetActive,
+    AssetAliasModel,
+    AssetEvent,
+    AssetModel,
+)
 from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
@@ -108,6 +114,14 @@ DEFAULT_END_DATE = timezone.parse("2024-10-31T12:00:00Z")
 DEFAULT_RENDERED_MAP_INDEX = "test rendered map index"
 
 CONTINUE = {"stop": False}
+
+
+def _nest(depth: int) -> dict:
+    """Return a dict nested ``depth`` levels deep."""
+    value: dict = {}
+    for _ in range(depth - 1):
+        value = {"a": value}
+    return value
 
 
 def _stored_loop_decision_reasons(session, ti_id):
@@ -4231,6 +4245,43 @@ class TestTIUpdateState:
         if expected_status == 422:
             detail = response.json()["detail"]
             assert detail["reason"] == "invalid_partition_key"
+
+    @pytest.mark.parametrize(
+        ("extra", "expected_status"),
+        [
+            pytest.param(_nest(MAX_ASSET_EVENT_EXTRA_DEPTH), 204, id="at_limit_accepted"),
+            pytest.param(_nest(MAX_ASSET_EVENT_EXTRA_DEPTH + 1), 422, id="over_limit_rejected"),
+            pytest.param({"rows": [_nest(MAX_ASSET_EVENT_EXTRA_DEPTH)]}, 422, id="list_over_limit_rejected"),
+        ],
+    )
+    def test_ti_update_state_to_success_outlet_event_extra_depth_validation(
+        self, client, session, create_task_instance, extra, expected_status
+    ):
+        """An outlet event's extra deeper than the tasks it triggers can read is refused; the task stays running."""
+        ti = create_task_instance(
+            task_id="test_outlet_event_extra_depth_validation",
+            start_date=DEFAULT_START_DATE,
+            state=State.RUNNING,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "success",
+                "end_date": DEFAULT_END_DATE.isoformat(),
+                "task_outlets": [],
+                "outlet_events": [
+                    {"dest_asset_key": {"name": "my-asset", "uri": "s3://bucket/my-asset"}, "extra": extra}
+                ],
+            },
+        )
+
+        assert response.status_code == expected_status
+        if expected_status == 422:
+            assert response.json()["detail"]["reason"] == "invalid_asset_event_extra"
+            session.expire_all()
+            assert session.get(TaskInstance, ti.id).state == State.RUNNING
 
     def test_ti_update_state_not_found(self, client, session):
         """
