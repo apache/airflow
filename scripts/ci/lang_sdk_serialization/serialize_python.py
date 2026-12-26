@@ -39,7 +39,7 @@ from typing import Any
 import yaml
 
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
-from airflow.sdk import DAG, BaseOperator, Label, TaskGroup
+from airflow.sdk import DAG, BaseOperator, Label, Param, TaskGroup
 from airflow.sdk.bases.branch import BaseBranchOperator
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, add_loop_gate
 from airflow.serialization.serialized_objects import DagSerialization
@@ -71,10 +71,25 @@ yaml.SafeLoader.add_constructor("!datetime", construct_datetime)
 yaml.SafeLoader.add_constructor("!timedelta", construct_timedelta)
 
 
+def build_params(spec: dict[str, Any]) -> dict[str, Any]:
+    """Return *spec* with its ``params`` list as the dict of Params that DAG and operators take."""
+    if "params" not in spec:
+        return spec
+    params = {
+        entry["name"]: Param(
+            **({} if entry.get("required") else {"default": entry.get("default")}),
+            description=entry.get("description"),
+            schema=entry.get("schema", {}),
+        )
+        for entry in spec["params"]
+    }
+    return {**spec, "params": params}
+
+
 def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
-    spec = task.get("spec", {})
+    spec = build_params(task.get("spec", {}))
     is_setup = task.get("is_setup", False)
     is_teardown = task.get("is_teardown", False)
     if is_setup and is_teardown:
@@ -98,7 +113,7 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
 
 
 def build_dag(case: dict[str, Any]) -> DAG:
-    dag = DAG(case["dag_id"], **case.get("spec", {}))
+    dag = DAG(case["dag_id"], **build_params(case.get("spec", {})))
     loops = {loop["group"]: loop for loop in case.get("loops", [])}
     groups: dict[str, TaskGroup] = {}
     loop_groups: dict[str, LoopTaskGroup] = {}

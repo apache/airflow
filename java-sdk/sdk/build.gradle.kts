@@ -507,6 +507,14 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     resolveField(key, prop, override)?.let { add(it) }
                 }
             }.let(::constrained)
+        // Only a teardown has on_failure_fail_dagrun, and a teardown has no trigger_rule: it always gets
+        // all_done_setup_success. So @Airflow.Teardown has the attributes of @Airflow.Task, with the
+        // one swapped for the other.
+        val onFailureFailDagrun =
+            resolveField("on_failure_fail_dagrun", operator.path("properties").path("on_failure_fail_dagrun"), null)
+                ?.takeIf { it.fieldType == "BOOLEAN" }
+                ?: throw GradleException("on_failure_fail_dagrun is missing from the schema or is not a boolean")
+        val teardownFields = taskFields.filter { it.key != "trigger_rule" } + onFailureFailDagrun
         (excludedTaskKeys - excludedSeen).takeIf { it.isNotEmpty() }?.let {
             throw GradleException("Excluded task keys match no eligible schema property; remove or fix: $it")
         }
@@ -594,6 +602,48 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    /** Task ID. Empty derives it from the annotated function's name. */
             |    val id: String = "",
             |${attrLines(taskFields)}
+            |  )
+            |
+            |  /**
+            |   * Annotation to declare a setup task, which provisions what the tasks after it use.
+            |   * It stands where [Task] does, inside a [TaskGroup] class too, and has [Task]'s
+            |   * attributes. Airflow reads the task's role from the Dag, so the Dag run and
+            |   * clearing treat it as a setup, as they do Python's `@setup`.
+            |   *
+            |   * ```java
+            |   * @Airflow.Setup(id = "create_cluster")
+            |   * public String createCluster() { return Clusters.start(); }
+            |   * ```
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Setup(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(taskFields)}
+            |  )
+            |
+            |  /**
+            |   * Annotation to declare a teardown task, which cleans up what a setup task provisioned.
+            |   * It stands where [Task] does, inside a [TaskGroup] class too, and has [Task]'s
+            |   * attributes, except that it has no `triggerRule`, because a teardown always gets
+            |   * `all_done_setup_success`, and it has `onFailureFailDagrun`, which only a teardown has.
+            |   *
+            |   * A teardown pairs with the setup tasks upstream of it, whether the edge carries a value
+            |   * or only orders the two, so a teardown whose parameter takes a setup's result, or that
+            |   * runs `after` it, is paired with it.
+            |   *
+            |   * ```java
+            |   * @Airflow.Teardown(id = "delete_cluster", onFailureFailDagrun = true)
+            |   * public void deleteCluster(String clusterId) { Clusters.stop(clusterId); }
+            |   * ```
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Teardown(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(teardownFields)}
             |  )
             |
             |  /**
@@ -739,6 +789,54 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks a static method of the [Dag] class that returns the params of the Dag
+            |   * or of one of its tasks, as a `Map<String, Param>`.
+            |   *
+            |   * Annotation attributes have to be constants, so a map of params cannot be an
+            |   * attribute. The generated builder calls the method instead. The trigger
+            |   * form lists the params in the map's iteration order, and the Dag version's
+            |   * hash depends on that order. A `LinkedHashMap` or a `SortedMap` keeps its
+            |   * order, so use a `LinkedHashMap` to choose it. Any other map is sorted by
+            |   * name, including a wrapper such as `Collections.unmodifiableMap(linked)`,
+            |   * which loses its order. A param name cannot be empty.
+            |   *
+            |   * A Dag with a schedule cannot have a `Param.required()` param, as in Python:
+            |   * serializing it fails, and Airflow shows an import error. The SDK does not
+            |   * check a default against its schema, which Airflow does only when a run is
+            |   * created, so a scheduled Dag with a default that does not match fails every run.
+            |   *
+            |   * ```java
+            |   * @Airflow.Params
+            |   * static Map<String, Param> params() {
+            |   *   var params = new LinkedHashMap<String, Param>();
+            |   *   params.put("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))));
+            |   *   params.put("owner", Param.required().schema(Map.of("type", "string")));
+            |   *   return params;
+            |   * }
+            |   *
+            |   * @Airflow.Params(task = "report")
+            |   * static Map<String, Param> reportParams() {
+            |   *   // One param, so there is no order to choose.
+            |   *   return Map.of("dry_run", Param.of(false));
+            |   * }
+            |   * ```
+            |   *
+            |   * The method takes no parameters, is static and is not private, and its return type
+            |   * is assignable to `Map<String, Param>`, such as `LinkedHashMap<String, Param>`.
+            |   * A Dag class has at most one method for the Dag and one for each task. The
+            |   * compiler reports an error on the method.
+            |   *
+            |   * @param task ID of the task whose own params the method returns, which override
+            |   *    the Dag's for that task. A task inside a task group or a loop is named by its full
+            |   *    dotted ID, such as `extract.load`. Empty means the Dag's params.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Params(
+            |    val task: String = "",
+            |  )
+            |
+            |  /**
             |   * Marks the nested class that declares this Dag's task graph.
             |   *
             |   * Declare it as a `static` nested class that implements the generated
@@ -880,6 +978,24 @@ abstract class GenerateDagDslTask : DefaultTask() {
                 ).joinToString("\n")
             }
 
+        // The Field of one schema key, as a constructor call indented by [indent] spaces.
+        fun fieldLiteral(
+            f: DslField,
+            indent: Int,
+        ): String {
+            val pad = " ".repeat(indent)
+            val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
+            return listOf(
+                "${pad}Field(",
+                "$pad  \"${f.key}\",",
+                "$pad  \"${f.attribute}\",",
+                "$pad  FieldType.${f.fieldType},",
+                "$pad  $defaultRepr,",
+                "$pad  ${f.notBlank},",
+                "$pad)",
+            ).joinToString("\n")
+        }
+
         outDir.resolve("org/apache/airflow/sdk/internal").apply { mkdirs() }.resolve("SchemaFields.kt").writeText(
             """
             |package org.apache.airflow.sdk.internal
@@ -902,6 +1018,13 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    linkedMapOf(
             |${tableLines(taskFields)}
             |    )
+            |
+            |  /**
+            |   * The `on_failure_fail_dagrun` key of a task. It is not in [TASK], because only a teardown
+            |   * takes it: `TaskDef.config` accepts it on a teardown, and `@Airflow.Teardown` has the attribute.
+            |   */
+            |  val ON_FAILURE_FAIL_DAGRUN: Field =
+            |${fieldLiteral(onFailureFailDagrun, 4)}
             |}
             |
             """.trimMargin(),

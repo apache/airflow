@@ -47,11 +47,11 @@ class TestQuickSightIngestionCompletedTrigger:
         assert kwargs.get("aws_account_id") == AWS_ACCOUNT_ID
 
     @pytest.mark.asyncio
-    @mock.patch.object(QuickSightHook, "get_waiter")
-    @mock.patch.object(QuickSightHook, "get_async_conn")
+    @mock.patch.object(QuickSightHook, "get_waiter", autospec=True)
+    @mock.patch.object(QuickSightHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = QuickSightIngestionCompletedTrigger(
             data_set_id=DATA_SET_ID, ingestion_id=INGESTION_ID, aws_account_id=AWS_ACCOUNT_ID
         )
@@ -61,4 +61,4 @@ class TestQuickSightIngestionCompletedTrigger:
 
         assert response == TriggerEvent({"status": "success", "ingestion_id": INGESTION_ID})
         assert_expected_waiter_type(mock_get_waiter, EXPECTED_WAITER_NAME)
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()

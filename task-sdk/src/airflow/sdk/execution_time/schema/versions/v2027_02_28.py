@@ -35,7 +35,7 @@ New bodies in this version:
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from cadwyn_core import (
     RequestInfo,
@@ -99,6 +99,34 @@ class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
 
     instructions_to_migrate_to_previous_version = (
         schema(TIRunContext).field("execution_timeout").didnt_exist,
+    )
+
+
+class AddParamsToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``params`` field carrying the params of a stub task, which the supervisor resolves.
+
+    The supervisor-schema mirror of the execution API's ``AddParamsToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("params").didnt_exist,)
+
+
+class AddReturnsDagResultToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``returns_dag_result`` flag a runtime uses to mark the XComs of a Dag result task.
+
+    The supervisor-schema mirror of the execution API's ``AddReturnsDagResultToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("returns_dag_result").didnt_exist,
     )
 
 
@@ -201,3 +229,8 @@ class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
         schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
         schema(TIRunContext).field("needs_mapped_length").didnt_exist,
     )
+
+
+def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
+    """Whether *binding* is of a kind this version added."""
+    return binding["kind"] in ("sequence", "param", "kwargs")

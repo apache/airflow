@@ -320,11 +320,20 @@ the call. What counts differs by toolset:
   that does not exist.
 - ``AgentSkillsToolset`` counts a failed call to a skills tool, such as a resource name
   that does not exist.
+- ``SandboxToolset`` counts invalid arguments, a sandbox error such as a missing path or a
+  file over the read limit, and a ``timeout_seconds`` that is not a positive finite number.
+  A command that exits non-zero or times out is returned as output and does not use the
+  budget. An error the model cannot fix fails the task straight away, for example a sandbox
+  that cannot be provisioned, or an attached sandbox that stops while a command runs.
+  See :ref:`sandbox-lifecycle`.
 
-These toolsets allow as many corrections as the agent's tool retry budget, pydantic-ai's
-``retries`` (one by default), the same way pydantic-ai's own toolsets do. Pass
-``max_retries`` to a toolset, or to ``AgentSkills``, to give its tools a budget of their
-own. Once the budget is used up the run fails, and Airflow's task retries take over.
+Apart from ``SandboxToolset``, these toolsets allow as many corrections as the agent's tool
+retry budget, pydantic-ai's ``retries`` (one by default), the same way pydantic-ai's own
+toolsets do. Pass ``max_retries`` to a toolset, or to ``AgentSkills``, to give its tools a
+budget of their own. Once the budget is used up the run fails, and Airflow's task retries
+take over.
+``SandboxToolset`` also takes ``max_retries``, but defaults to 2 rather than the agent's
+budget; pass ``max_retries=None`` to use the agent's tool retry budget instead.
 
 .. code-block:: python
 
@@ -337,14 +346,16 @@ own. Once the budget is used up the run fails, and Airflow's task retries take o
     )
 
 An integer ``retries`` sets both the tool budget and the output-validation budget; a
-dict such as ``{"tools": 3}`` or ``{"output": 3}`` raises only one of them. These toolsets
-used to allow exactly one correction whatever ``retries`` said, so an agent that sets
-``retries`` now applies it to them too: ``retries=0`` fails the run on the first bad
-query, and a large integer ``retries`` meant for output validation also lets a failing
-database be queried that many times. Pass ``max_retries=1`` to a toolset to keep the old
-behaviour. Outside a pydantic-ai agent (the LangChain, Strands, Google ADK, Anthropic
-tool runner, OpenAI Agents SDK, Claude Agent SDK and OpenAI Codex SDK bridges) there is no agent
-budget, so each tool gets one correction unless its toolset sets ``max_retries``.
+dict such as ``{"tools": 3}`` or ``{"output": 3}`` raises only one of them.
+``SQLToolset``, ``HookToolset``, ``DataFusionToolset`` and ``AgentSkillsToolset`` used to
+allow exactly one correction whatever ``retries`` said, so an agent that sets ``retries``
+now applies it to them too: ``retries=0`` fails the run on the first bad query, and a large
+integer ``retries`` meant for output validation also lets a failing database be queried
+that many times. Pass ``max_retries=1`` to a toolset to keep the old behaviour. Outside a
+pydantic-ai agent (the LangChain, Strands, Google ADK, Anthropic tool runner, OpenAI Agents
+SDK, Claude Agent SDK and OpenAI Codex SDK bridges) there is no agent budget, so each tool
+gets one correction unless its toolset sets ``max_retries``. ``SandboxToolset`` sets it to
+2 by default, so its tools get two.
 
 Layering
 --------

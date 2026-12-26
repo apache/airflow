@@ -61,7 +61,9 @@ class TestLLMSchemaCompareDecoratedOperator:
             my_prompt_fn()
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
-    @patch.object(LLMSchemaCompareOperator, "_build_schema_context", return_value="mocked schema")
+    @patch.object(
+        LLMSchemaCompareOperator, "_build_schema_context", return_value="mocked schema", autospec=True
+    )
     def test_execute_calls_callable_and_uses_result_as_prompt(
         self, mock_build_ctx, mock_hook_cls, make_mock_run_result
     ):
@@ -103,7 +105,9 @@ class TestLLMSchemaCompareDecoratedOperator:
             op.execute(context={})
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
-    @patch.object(LLMSchemaCompareOperator, "_build_schema_context", return_value="mocked schema")
+    @patch.object(
+        LLMSchemaCompareOperator, "_build_schema_context", return_value="mocked schema", autospec=True
+    )
     def test_execute_accepts_sequence_prompt(self, mock_build_ctx, mock_hook_cls, make_mock_run_result):
         """A non-empty Sequence[UserContent] return value is forwarded to run_sync as-is."""
         mock_agent = _make_mock_agent(_make_compare_result(), make_mock_run_result)
@@ -129,9 +133,11 @@ class TestLLMSchemaCompareDecoratedOperator:
         assert forwarded_prompt == prompt
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
-    @patch.object(LLMSchemaCompareOperator, "_build_schema_context", return_value="mocked schema")
+    @patch.object(
+        LLMSchemaCompareOperator, "_build_schema_context", return_value="mocked schema", autospec=True
+    )
     def test_execute_merges_op_kwargs_into_callable(
-        self, mock_build_ctx, mock_hook_cls, make_mock_run_result
+        self, mock_build_ctx, mock_hook_cls, make_mock_run_result, reporting_task_instance
     ):
         """op_kwargs are resolved by the callable to build the prompt."""
         mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
@@ -149,7 +155,7 @@ class TestLLMSchemaCompareDecoratedOperator:
             db_conn_ids=["postgres_default", "snowflake_default"],
             table_names=["test_table"],
         )
-        op.execute(context={"task_instance": MagicMock()})
+        op.execute(context={"task_instance": reporting_task_instance})
 
         assert op.prompt == "Compare schemas for production environment"
 

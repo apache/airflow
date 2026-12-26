@@ -27,14 +27,15 @@ Templating is explicit, realized importer-side (a la AIP-80). The format is
 literal by default; only values the author marked render as templates. Value
 grammar markers are only accepted on fields declared in ``template_fields``.
 
-Tasks are built in topological order so a task referenced by an upstream's XCom
-already exists when the downstream operator is constructed.
+Groups are created first, so each task is built straight into its group. Tasks
+are built in topological order so a task referenced by an upstream's XCom
+already exists when the downstream operator is constructed. Edges named in
+``needs:`` are added once every task exists, as a Python Dag file does.
 """
 
 from __future__ import annotations
 
 import functools
-import graphlib
 import json
 import keyword
 import linecache
@@ -57,6 +58,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     TASK_CALLBACK_KEYS,
     ExpandPlaceholder,
     ExpandRef,
+    FileRef,
     ImportRef,
     TimetableSchedule,
     is_marker_key,
@@ -67,9 +69,11 @@ if TYPE_CHECKING:
     from typing import Self, TypeVar
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
+    from airflow.sdk.definitions._internal.mixins import DependencyMixin
     from airflow.sdk.definitions._internal.templater import LiteralValue
     from airflow.sdk.importers.base import DagDefinition
     from airflow.sdk.importers.yaml_importer.models import (
+        ArgRef,
         DagDocument,
         HandlerArgumentValue,
         KwargsSource,
@@ -77,6 +81,8 @@ if TYPE_CHECKING:
         Value,
         XComRef,
     )
+    from airflow.sdk.importers.yaml_importer.models._document import DocMd
+    from airflow.sdk.importers.yaml_importer.models._structure import DocumentStructure
     from airflow.sdk.types import Operator
 
     _T = TypeVar("_T")
@@ -102,13 +108,16 @@ def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBun
         **coerce_temporal(doc.model_extra or {}, DAG),
         **builder.build_callbacks(doc, DAG_CALLBACK_KEYS),
     ) as dag:
+        _set_doc_md(dag, doc.doc_md, builder=builder)
         task_builder = _TaskBuilder.derive(builder, dag=dag)
-        for task in _topological_order(doc.tasks):
-            task_builder.build(task)
-
-        for task in doc.tasks:
-            for upstream in sorted(task.get_dependency_ids()):
-                dag.get_task(upstream) >> dag.get_task(task.id_)
+        groups = _build_task_groups(structure := doc.structure, dag=dag, builder=task_builder)
+        for node in structure.build_order:
+            parent = node.parent_group_id
+            task_builder.build(node.task, task_group=None if parent is None else groups[parent])
+        _order_group_children(structure, dag=dag, groups=groups)
+        nodes: dict[str, DependencyMixin] = {**dag.task_dict, **groups}
+        for upstream, downstream in structure.edges:
+            nodes[upstream] >> nodes[downstream]
     _validate_stub_handlers(doc, dag=dag, bundle=bundle)
     dag.bundle_name = bundle.name
     dag.fileloc = repr(definition)
@@ -124,14 +133,45 @@ def _build_schedule(schedule: Any) -> Any:
     return schedule
 
 
-def _topological_order(tasks: list[Task]) -> list[Task]:
-    """Return *tasks* ordered so every task follows the tasks it depends on."""
-    by_id = {task.id_: task for task in tasks}
-    graph = {task.id_: task.get_dependency_ids() for task in tasks}
-    try:
-        return [by_id[task_id] for task_id in graphlib.TopologicalSorter(graph).static_order()]
-    except graphlib.CycleError as exc:
-        raise YamlDagBuildError(f"dependency cycle among tasks: {exc.args[1]}") from exc
+def _set_doc_md(target: DAG | TaskGroup, doc_md: DocMd | None, *, builder: _Builder) -> None:
+    """Set *target*'s ``doc_md``, reading a ``$f`` relative to the document."""
+    if isinstance(doc_md, FileRef):
+        doc_md = builder.read_file(doc_md.path)
+    if doc_md is not None:
+        # DAG's and TaskGroup's converters read a doc_md ending in .md from a file; only $f does in YAML.
+        object.__setattr__(target, "doc_md", doc_md)
+
+
+def _build_task_groups(
+    structure: DocumentStructure, *, dag: DAG, builder: _TaskBuilder
+) -> dict[str, TaskGroup]:
+    """Create each group of the document in *dag*, before the tasks inside it, keyed by its id in the Dag."""
+    groups: dict[str, TaskGroup] = {}
+    for node in structure.iter_groups():
+        group = node.group
+        display = group.get_display_args()
+        doc_md = display.pop("doc_md", None)
+        parent = groups[node.parent_group_id] if node.parent_group_id else dag.task_group
+        task_group = TaskGroup(group_id=group.group_id, parent_group=parent, dag=dag, **display)
+        _set_doc_md(task_group, doc_md, builder=builder)
+        groups[str(node.dag_id)] = task_group
+    return groups
+
+
+def _order_group_children(structure: DocumentStructure, *, dag: DAG, groups: dict[str, TaskGroup]) -> None:
+    """
+    Put each group's children in document order, as a ``with`` block adds them in Python.
+
+    Groups are created before any task and tasks are built in dependency
+    order, so the groups' children are added out of document order.
+    """
+    for node in (structure.root, *structure.iter_groups()):
+        task_group = dag.task_group if node.dag_id is None else groups[node.dag_id]
+        children = dict(task_group.children)
+        task_group.children.clear()
+        task_group.children.update(
+            (str(child.dag_id), children[str(child.dag_id)]) for child in node.children.values()
+        )
 
 
 def _validate_stub_handlers(doc: DagDocument, *, dag: DAG, bundle: BaseDagBundle) -> None:
@@ -151,7 +191,8 @@ def _validate_stub_handlers(doc: DagDocument, *, dag: DAG, bundle: BaseDagBundle
     This never fails parsing, so building a Dag does not depend on handler
     availability. A real problem surfaces when the task runs.
     """
-    if not (stub_tasks := [task for task in doc.tasks if dag.get_task(task.id_).is_stub]):
+    tasks = (node.task for node in doc.structure.iter_tasks())
+    if not (stub_tasks := [task for task in tasks if dag.get_task(task.task_id).is_stub]):
         return
     if problems := "; ".join(_iter_stub_handler_problems(doc, stub_tasks, dag=dag, bundle=bundle)):
         raise YamlDagBuildError(problems)
@@ -169,9 +210,11 @@ def _iter_stub_handler_problems(
 
     manager = get_coordinator_manager()
     for task in stub_tasks:
-        coordinator = manager.for_queue(dag.get_task(task.id_).queue)
+        coordinator = manager.for_queue(dag.get_task(task.task_id).queue)
         try:
-            declaration = coordinator.parse_task_handler(dag_id=doc.dag_id, task_id=task.id_, bundle=bundle)
+            declaration = coordinator.parse_task_handler(
+                dag_id=doc.dag_id, task_id=task.task_id, bundle=bundle
+            )
         except TaskHandlerSignatureError as e:
             yield str(e)
             continue
@@ -179,7 +222,7 @@ def _iter_stub_handler_problems(
             log.warning(
                 "Could not validate task handler; skipping parse-time validation",
                 dag_id=doc.dag_id,
-                task_id=task.id_,
+                task_id=task.task_id,
                 exc_info=True,
             )
             continue
@@ -187,9 +230,9 @@ def _iter_stub_handler_problems(
             continue  # Best-effort: nothing to match against; defer to execution.
         run_names = set(task.run) if task.run else set()
         if missing := sorted({p.name for p in declaration.params if p.required} - run_names):
-            yield f"task {task.id_!r}: missing required handler argument(s) {missing}"
+            yield f"task {task.task_id!r}: missing required handler argument(s) {missing}"
         if unknown := sorted(run_names - {p.name for p in declaration.params}):
-            yield f"task {task.id_!r}: run argument(s) {unknown} are not parameters of its task handler"
+            yield f"task {task.task_id!r}: run argument(s) {unknown} are not parameters of its task handler"
         # Only names and arity are checked here. Type validation will follow
         # once Language SDK ADR-0011 is settled.
 
@@ -361,15 +404,15 @@ class _TaskBuilder(_DagBoundBuilder):
         """Create a task builder for *dag* from *builder*."""
         return cls(definition=builder._definition, dag=dag)
 
-    def build(self, task: Task) -> None:
-        """Build *task* into the Dag; the operator registers itself with it."""
+    def build(self, task: Task, *, task_group: TaskGroup | None) -> None:
+        """Build *task* into the Dag and *task_group*; the operator registers itself with both."""
         _check_task_level_args(task)
         if (args := task.run) is not None:
-            self._build_run_task(task, args)
+            self._build_run_task(task, args, task_group=task_group)
         else:
-            self._build_uses_task(task)
+            self._build_uses_task(task, task_group=task_group)
 
-    def _build_uses_task(self, task: Task) -> None:
+    def _build_uses_task(self, task: Task, *, task_group: TaskGroup | None) -> None:
         """Build a ``uses:`` task (or a bodyless one) as the operator it names."""
         op_cls: Any
         if task.uses is None:  # uses: null (or omitted) becomes EmptyOperator.
@@ -395,7 +438,7 @@ class _TaskBuilder(_DagBoundBuilder):
                 render_fields.append(name)
         if off_template:
             raise YamlDagBuildError(
-                f"task {task.id_!r}: markers are only allowed on templated fields, not {off_template}"
+                f"task {task.task_id!r}: markers are only allowed on templated fields, not {off_template}"
             )
         if task.model_extra:  # Merge in task-level arguments (never templated).
             kwargs.update(coerce_temporal(task.model_extra, BaseOperator))
@@ -404,18 +447,20 @@ class _TaskBuilder(_DagBoundBuilder):
 
         operator: Operator
         if expanded:
-            operator = op_cls.partial(task_id=task.id_, **kwargs).expand(**expanded)
+            operator = op_cls.partial(task_id=task.id_, task_group=task_group, **kwargs).expand(**expanded)
         elif task.expand_kwargs is not None:
-            source = self._build_expand_kwargs(task.id_, task.expand_kwargs, coercer, template_fields)
-            operator = op_cls.partial(task_id=task.id_, **kwargs).expand_kwargs(source)
+            source = self._build_expand_kwargs(task.task_id, task.expand_kwargs, coercer, template_fields)
+            operator = op_cls.partial(task_id=task.id_, task_group=task_group, **kwargs).expand_kwargs(source)
         else:
-            operator = op_cls(task_id=task.id_, **kwargs)
+            operator = op_cls(task_id=task.id_, task_group=task_group, **kwargs)
 
         # Keep fields marked as templates, and ones left unset for the operator's defaults.
         keep = {*render_fields, *(f for f in template_fields if f not in task.with_)}
         _restrict_template_fields(operator, keep=keep)
 
-    def _build_run_task(self, task: Task, args: dict[str, HandlerArgumentValue]) -> None:
+    def _build_run_task(
+        self, task: Task, args: dict[str, HandlerArgumentValue], *, task_group: TaskGroup | None
+    ) -> None:
         """
         Build a stub from a "run:" task.
 
@@ -432,40 +477,45 @@ class _TaskBuilder(_DagBoundBuilder):
         must be a JSON-serializable literal, which is checked here. For a mapped
         task, that holds for each element and each row value too.
         """
+        task_id = task.task_id
         if task.with_:
             raise YamlDagBuildError(
-                f"task {task.id_!r}: a run: task takes its inputs under 'run:', not 'with:'"
+                f"task {task_id!r}: a run: task takes its inputs under 'run:', not 'with:'"
             )
         partial_kwargs: dict[str, Any] = {}
         expanded: dict[str, Any] = {}
         defaults: dict[str, Any] = {}
         for name, value in args.items():
             if not name.isidentifier() or keyword.iskeyword(name):
-                raise YamlDagBuildError(f"task {task.id_!r}: run argument {name!r} is not a valid identifier")
+                raise YamlDagBuildError(f"task {task_id!r}: run argument {name!r} is not a valid identifier")
             if name in KNOWN_CONTEXT_KEYS:
-                raise YamlDagBuildError(f"task {task.id_!r}: run argument cannot be named {name!r}")
+                raise YamlDagBuildError(f"task {task_id!r}: run argument cannot be named {name!r}")
             match value:
                 case ExpandRef():
-                    check = functools.partial(_check_run_literal, task.id_, name)
+                    check = functools.partial(_check_run_literal, task_id, name)
                     expanded[name] = value.as_expand_argument(self, check)
                 case ExpandPlaceholder():
                     if value.has_default:
-                        defaults[name] = _check_run_literal(task.id_, name, value.default)
+                        defaults[name] = _check_run_literal(task_id, name, value.default)
                 case _:
-                    partial_kwargs[name] = self._build_run_argument(task.id_, name, value)
+                    partial_kwargs[name] = self._build_run_argument(task_id, name, value)
 
-        deco = task_decos.stub(task_id=task.id_, **coerce_temporal(task.model_extra or {}, BaseOperator))
+        deco = task_decos.stub(
+            task_id=task.id_,
+            task_group=task_group,
+            **coerce_temporal(task.model_extra or {}, BaseOperator),
+        )
         stub = deco(self._stub_callable(tuple(args), defaults))
         if expanded:
             stub.partial(**partial_kwargs).expand(**expanded)
         elif (kwargs_source := task.expand_kwargs) is not None:
-            build_row_value = functools.partial(self._build_run_argument, task.id_)
+            build_row_value = functools.partial(self._build_run_argument, task_id)
             source = kwargs_source.as_expand_kwargs_argument(self, build_row_value)
             stub.partial(**partial_kwargs).expand_kwargs(source)
         else:
             stub(**partial_kwargs)
 
-    def _build_run_argument(self, task_id: str, name: str, value: Value) -> Any:
+    def _build_run_argument(self, task_id: str, name: str, value: Value | ArgRef) -> Any:
         """
         Build one value a ``run:`` handler binds.
 
@@ -503,7 +553,9 @@ class _TaskBuilder(_DagBoundBuilder):
         ctx = _LiteralRowBuilder.derive(self, litkeys=template_fields) if template_fields else self
         return kwargs_source.as_expand_kwargs_argument(ctx, build_row_value)
 
-    def _build_field_value(self, name: str, value: Value, coercer: FieldCoercer, *, renders: bool) -> Any:
+    def _build_field_value(
+        self, name: str, value: Value | ArgRef, coercer: FieldCoercer, *, renders: bool
+    ) -> Any:
         """Build *value* for operator field *name*, which *renders* or not."""
         return value.as_field_argument(self, functools.partial(coercer.coerce, name), rendered=renders)
 
@@ -590,14 +642,20 @@ def _check_task_level_args(task: Task) -> None:
     Task-level (``BaseOperator``) arguments go at task level, and the others
     under ``with:``.
     """
-    if reserved := sorted(_UNSUPPORTED_TASK_ARGS & {*task.with_, *(task.model_extra or {})}):
+    given = {*task.with_, *(task.model_extra or {})}
+    if "task_group" in given:
         raise YamlDagBuildError(
-            f"task {task.id_!r}: {reserved} are set by the importer; the task id comes from 'id'"
+            f"task {task.task_id!r}: 'task_group' is set by the importer; "
+            f"put the task in the 'tasks:' of a 'group:' item instead"
+        )
+    if reserved := sorted(_UNSUPPORTED_TASK_ARGS & given):
+        raise YamlDagBuildError(
+            f"task {task.task_id!r}: {reserved} are set by the importer; the task id comes from 'id'"
         )
     if misplaced := sorted(k for k in task.with_ if k in _BASE_TASK_ARGS):
-        raise YamlDagBuildError(f"task {task.id_!r}: {misplaced} go at task level, not under 'with'")
+        raise YamlDagBuildError(f"task {task.task_id!r}: {misplaced} go at task level, not under 'with'")
     if unknown := sorted(k for k in (task.model_extra or {}) if k not in _BASE_TASK_ARGS):
-        raise YamlDagBuildError(f"task {task.id_!r}: {unknown} are not task-level; put them under 'with'")
+        raise YamlDagBuildError(f"task {task.task_id!r}: {unknown} are not task-level; put them under 'with'")
     _reject_reserved_extra_keys(task.model_extra or {})
 
 

@@ -213,6 +213,8 @@ var dagSpecRules = specRules{
 	skip: map[string]bool{
 		// serializeTaskLocked writes Queue as the queue of each task whose TaskSpec sets no Queue.
 		"Queue": true,
+		// serialize writes Params as params, which Python writes for every Dag.
+		"Params": true,
 		// serializeTimetable writes Schedule as the timetable.
 		"Schedule": true,
 	},
@@ -221,6 +223,9 @@ var dagSpecRules = specRules{
 var taskSpecRules = specRules{
 	fields: taskSpecFields,
 	skip: map[string]bool{
+		// serializeTaskLocked writes the params of the Dag with Params on top as params, as Python
+		// builds the params of a task.
+		"Params": true,
 		// Python writes email_on_failure and email_on_retry only for an operator that has an email
 		// recipient, and a TaskSpec has no field for a recipient.
 		"EmailOnFailure": true,
@@ -402,9 +407,9 @@ func (d *DagRef) serialize(fileloc, relativeFileloc string) map[string]any {
 		"dag_dependencies": d.serializeDagDependenciesLocked(),
 		"task_group":       d.serializeTaskGroupsLocked(),
 		"edge_info":        d.serializeEdgeInfoLocked(),
-		// Python's serializer writes params, deadline and allowed_run_types for every Dag. A Go Dag
-		// cannot set any of them yet.
-		"params":            []any{},
+		"params":           serializeParams(unsourcedParams(d.spec.Params)),
+		// Python's serializer writes deadline and allowed_run_types for every Dag. A Go Dag cannot
+		// set either of them yet.
 		"deadline":          nil,
 		"allowed_run_types": nil,
 	}
@@ -474,6 +479,11 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		spec.TriggerRule = TriggerRuleAllDoneSetupSuccess
 	}
 	writeSpecFields(data, spec, taskSpecRules)
+	// Python gives a task the params of its Dag, with its own on top, and writes params only for a
+	// task that has some.
+	if params := mergeParams(d.spec.Params, spec.Params); len(params) > 0 {
+		data["params"] = serializeParams(params)
+	}
 	if len(task.downstreams) > 0 {
 		downstreams := taskIDs(task.downstreams)
 		slices.Sort(downstreams)
@@ -792,4 +802,113 @@ func (d *DagRef) collectGroupEdgesLocked() map[*TaskGroupRef]*groupEdgeIDs {
 		}
 	}
 	return edges
+}
+
+// paramClass is the __class that Python's serializer writes for a Param of the Task SDK.
+const paramClass = "airflow.sdk.definitions.param.Param"
+
+// Python writes the source of a param of a task as the level that declared it. A param of the Dag
+// has no source in the serialized Dag, because Python fills it in only when it copies the params
+// of the Dag into a task.
+const (
+	paramSourceDag  = "dag"
+	paramSourceTask = "task"
+)
+
+// mergeParams returns the params of a task as Python builds them: the params of the Dag, then the
+// params of the task on top. A task param that has the name of a Dag param replaces it where it
+// stands. Each entry is paired with the source that Python writes for it.
+func mergeParams(dagParams, taskParams []Param) []sourcedParam {
+	merged := make([]sourcedParam, 0, len(dagParams)+len(taskParams))
+	at := make(map[string]int, len(dagParams)+len(taskParams))
+	add := func(params []Param, source string) {
+		for _, param := range params {
+			if i, ok := at[param.Name]; ok {
+				merged[i] = sourcedParam{Param: param, source: source}
+				continue
+			}
+			at[param.Name] = len(merged)
+			merged = append(merged, sourcedParam{Param: param, source: source})
+		}
+	}
+	add(dagParams, paramSourceDag)
+	add(taskParams, paramSourceTask)
+	return merged
+}
+
+type sourcedParam struct {
+	Param
+	source string
+}
+
+// unsourcedParams pairs each param of the Dag with no source.
+func unsourcedParams(params []Param) []sourcedParam {
+	sourced := make([]sourcedParam, len(params))
+	for i, param := range params {
+		sourced[i] = sourcedParam{Param: param}
+	}
+	return sourced
+}
+
+// serializeParams writes params as Python's DagSerialization writes the params of a Dag or a task:
+// a list of [name, param] pairs, which keeps the order of the params.
+func serializeParams(params []sourcedParam) []any {
+	pairs := make([]any, len(params))
+	for i, param := range params {
+		pairs[i] = []any{param.Name, serializeParam(param)}
+	}
+	return pairs
+}
+
+// serializeParam writes one param as Python's serializer writes a Param. Python encodes the default
+// and the schema with the same encoding that it uses for any value, so a dict is written as
+// {"__type": "dict", "__var": ...} at every level. A param with no default is written as
+// {"__type": "arg_not_set", "__var": null}, and a null default as null. The description and the
+// source are null when they are not set.
+func serializeParam(param sourcedParam) map[string]any {
+	var def any
+	if param.Required {
+		def = map[string]any{"__type": "arg_not_set", "__var": nil}
+	} else {
+		def = encodeParamValue(param.Value)
+	}
+	var description any
+	if param.Description != "" {
+		description = param.Description
+	}
+	var source any
+	if param.source != "" {
+		source = param.source
+	}
+	schema := param.Schema
+	if schema == nil {
+		schema = map[string]any{}
+	}
+	return map[string]any{
+		"__class":     paramClass,
+		"default":     def,
+		"description": description,
+		"schema":      encodeParamValue(schema),
+		"source":      source,
+	}
+}
+
+// encodeParamValue writes a value that checkParams has copied as Python's serializer writes a
+// value of a param. The result shares no map or slice with value.
+func encodeParamValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		encoded := make(map[string]any, len(v))
+		for key, item := range v {
+			encoded[key] = encodeParamValue(item)
+		}
+		return map[string]any{"__type": "dict", "__var": encoded}
+	case []any:
+		encoded := make([]any, len(v))
+		for i, item := range v {
+			encoded[i] = encodeParamValue(item)
+		}
+		return encoded
+	}
+	return value
 }

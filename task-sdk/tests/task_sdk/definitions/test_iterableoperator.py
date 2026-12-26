@@ -51,6 +51,7 @@ from airflow.sdk import (
     TaskInstanceState,
     WeightRule,
     get_current_context,
+    literal,
     task as task_decorator,
     task_group,
     timezone,
@@ -4177,6 +4178,80 @@ class TestIndexedTaskUnmapper:
             with mock_context(task=iterable_op) as context:
                 task = run_of(iterable_op, context).unmapper.unmap(0, {"arg1": "{{ 7*7 }}"})
         assert task.task.arg1 == expected
+
+    class _StrArgOperator(MockOperator):
+        def __init__(self, arg1=None, **kwargs):
+            if not isinstance(arg1, str):
+                raise TypeError(f"arg1 must be str, not {type(arg1).__name__}")
+            super().__init__(arg1=arg1, **kwargs)
+
+    @pytest.mark.parametrize(
+        "expand_input",
+        [
+            pytest.param(DictOfListsExpandInput({"arg1": [literal("{{ 7*7 }}")]}), id="iterate"),
+            pytest.param(ListOfDictsExpandInput([{"arg1": literal("{{ 7*7 }}")}]), id="iterate_kwargs"),
+        ],
+    )
+    def test_a_literal_value_reaches_the_operator_unwrapped_and_unrendered(self, expand_input):
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(dag, expand_input, operator_class=self._StrArgOperator)
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
+        assert task.task.arg1 == "{{ 7*7 }}"
+
+    def test_an_upstream_output_in_a_literal_iterate_kwargs_row_is_resolved(self):
+        with DAG("test_dag") as dag:
+            expand_input = ListOfDictsExpandInput([{"arg1": make_xcom_arg("{{ 7*7 }}")}])
+            iterable_op = create_iterable_operator(dag, expand_input)
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
+        assert task.task.arg1 == "{{ 7*7 }}"  # Resolved when the field renders, as when passed directly.
+
+    class _RenamingOperator(BaseOperator):
+        template_fields = ("source",)
+
+        def __init__(self, src=None, **kwargs):
+            super().__init__(**kwargs)
+            self.source = src
+
+    @pytest.mark.parametrize(
+        "expand_input",
+        [
+            pytest.param(DictOfListsExpandInput({"src": make_xcom_arg(["{{ 7*7 }}"])}), id="upstream"),
+            pytest.param(DictOfListsExpandInput({"src": [literal("{{ 7*7 }}")]}), id="literal"),
+        ],
+    )
+    def test_a_resolved_value_stored_under_another_name_is_not_rendered(self, expand_input):
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(dag, expand_input, operator_class=self._RenamingOperator)
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
+        assert task.task.source == "{{ 7*7 }}"
+
+    def test_a_partial_value_holding_the_object_an_upstream_returned_is_rendered(self):
+        template = "{{ 7*7 }}"
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(
+                dag, DictOfListsExpandInput({"arg1": make_xcom_arg([template])})
+            )
+            iterable_op._operator.partial_kwargs["arg2"] = template
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(0, {"arg1": template})
+        assert task.task.arg1 == "{{ 7*7 }}"
+        assert task.task.arg2 == "49"
+
+    def test_a_partial_op_kwarg_holding_the_object_an_upstream_returned_is_rendered(self):
+        template = "{{ 7*7 }}"
+        with DAG("test_dag"):
+
+            @task_decorator
+            def work(x, y):
+                pass
+
+            iterable_op = work.partial(y=template).iterate(x=make_xcom_arg([template])).operator
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(0, {"op_kwargs": {"x": template}})
+        assert task.task.op_kwargs == {"x": "{{ 7*7 }}", "y": "49"}
 
     def test_an_object_rendered_in_place_from_the_partial_kwargs_is_each_indexs_own(self):
         """Every index renders its own copy of a templated object from .partial(), as a mapped task instance does."""

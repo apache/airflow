@@ -25,8 +25,7 @@ from airflow.providers.amazon.aws.executors.utils.base_config_keys import BaseCo
 from airflow.providers.amazon.version_compat import AIRFLOW_V_3_3_PLUS
 
 if TYPE_CHECKING:
-    if AIRFLOW_V_3_3_PLUS:
-        from airflow.executors.workloads.types import WorkloadKey
+    from airflow.executors.workloads.types import WorkloadKey
 
 CONFIG_GROUP_NAME = "aws_lambda_executor"
 INVALID_CREDENTIALS_EXCEPTIONS = [

@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import MagicMock
 
 import pytest
 from botocore.exceptions import ClientError
@@ -27,6 +26,7 @@ from airflow.providers.amazon.aws.operators.opensearch_serverless import (
     OpenSearchServerlessCreateCollectionOperator,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 COLLECTION_NAME = "test-collection"
@@ -41,48 +41,42 @@ class TestOpenSearchServerlessCreateCollectionOperator:
             collection_type="VECTORSEARCH",
         )
 
-    @mock.patch.object(OpenSearchServerlessHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(OpenSearchServerlessHook, "conn", spec=get_client_class("opensearchserverless"))
     def test_execute(self, mock_conn):
-        mock_client = MagicMock()
-        mock_client.create_collection.return_value = {
+        mock_conn.create_collection.return_value = {
             "createCollectionDetail": {"id": COLLECTION_ID, "name": COLLECTION_NAME}
         }
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
-        mock_client.create_collection.assert_called_once_with(name=COLLECTION_NAME, type="VECTORSEARCH")
+        mock_conn.create_collection.assert_called_once_with(name=COLLECTION_NAME, type="VECTORSEARCH")
         assert result == COLLECTION_ID
 
-    @mock.patch.object(OpenSearchServerlessHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(OpenSearchServerlessHook, "conn", spec=get_client_class("opensearchserverless"))
     def test_execute_skip_existing(self, mock_conn):
-        mock_client = MagicMock()
-        mock_client.create_collection.side_effect = ClientError(
+        mock_conn.create_collection.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "exists"}}, "CreateCollection"
         )
-        mock_client.batch_get_collection.return_value = {
+        mock_conn.batch_get_collection.return_value = {
             "collectionDetails": [{"id": COLLECTION_ID, "name": COLLECTION_NAME}]
         }
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
-        mock_client.create_collection.assert_called_once_with(name=COLLECTION_NAME, type="VECTORSEARCH")
-        mock_client.batch_get_collection.assert_called_once_with(names=[COLLECTION_NAME])
+        mock_conn.create_collection.assert_called_once_with(name=COLLECTION_NAME, type="VECTORSEARCH")
+        mock_conn.batch_get_collection.assert_called_once_with(names=[COLLECTION_NAME])
         assert result == COLLECTION_ID
 
-    @mock.patch.object(OpenSearchServerlessHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(OpenSearchServerlessHook, "conn", spec=get_client_class("opensearchserverless"))
     def test_execute_fail_on_conflict(self, mock_conn):
         op = OpenSearchServerlessCreateCollectionOperator(
             task_id="create_collection",
             collection_name=COLLECTION_NAME,
             if_exists="fail",
         )
-        mock_client = MagicMock()
-        mock_client.create_collection.side_effect = ClientError(
+        mock_conn.create_collection.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "exists"}}, "CreateCollection"
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError, match="ConflictException"):
             op.execute({})

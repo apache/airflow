@@ -26,6 +26,39 @@ Changelog
 ---------
 
 .. warning::
+  ``approval_notifiers`` **change how they render, send and time out**
+
+  For ``LLMOperator``, its subclasses and ``@task.llm``:
+
+  * The notifiers' template fields are compiled before the model is called, so a syntax error,
+    or in most cases an unknown filter, fails the task there. With a ``decision_policy`` that
+    reviews, that includes a run whose answer would have been returned without a review. The
+    fields render before the review is written, and any error while rendering fails the task;
+    before, only a Jinja ``TemplateError`` did, after the review was open, and other errors were
+    logged. If a notifier fails to render after the model call, or the review cannot be written,
+    the ``decision`` XCom, where one is written, records ``decided_by: "error"``. Sending never
+    fails the task now.
+  * A notifier is delivered through its ``notify()`` method, so an override of ``__call__`` is
+    no longer called. A notifier that does not implement ``notify()`` sends nothing. On every
+    Airflow version ``notify()`` now runs in a separate thread, so a notifier that relies on
+    thread-local state or on running in the main thread may behave differently.
+  * From Airflow 3.2.1, after 30 seconds the task stops waiting for a notifier and goes on to
+    wait for the review. A message not yet sent can be lost when the task process exits.
+    Before 3.2.1 there is no limit: the task waits for the notifier, so set a timeout on the
+    notifier's own client.
+
+.. warning::
+  ``ModalSandboxBackend`` **no longer runs the image's default command**
+
+  Modal shuts a sandbox down when the command it was started with exits, so an image whose
+  default command exits at once, such as ``ghcr.io/astral-sh/uv:python3.12-bookworm-slim``,
+  lost its sandbox within seconds. The backend now starts every sandbox with
+  ``sleep infinity``. An image whose default command starts a service the agent uses needs
+  ``command=None`` to keep running it. An image whose ``ENTRYPOINT`` is a program that does
+  not run its arguments still exits, and needs the entrypoint cleared
+  (:ref:`sandbox-backend-modal`).
+
+.. warning::
   ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
 
   A ``parser`` or file type with no parser ("No parser found for backend", "No parser
@@ -86,6 +119,42 @@ Changelog
   example Snowflake's; every other Extra key is still ignored. A provider class that does not
   accept ``account`` makes ``get_conn()`` raise ``ValueError``. Remove ``account`` from Extra
   to return to the previous behaviour.
+
+.. note::
+  ``SQLToolset`` now checks the shape of ``allowed_tables`` entries and refuses one more
+  construct it cannot check against the list. An entry that is not ``table`` or
+  ``schema.table``, such as the three-part ``db.public.orders``, raises ``ValueError``, and a
+  single string instead of a list raises ``TypeError``. Both are raised when the toolset is
+  constructed, so such a Dag now fails at import; write each entry as ``table`` or
+  ``schema.table``. While ``allowed_tables`` is set, a query is also refused when it calls a
+  function under ``LATERAL`` other than a subquery or a column generator such as ``UNNEST``,
+  even if the function is listed in ``allowed_functions``. Listing a function in
+  ``allowed_functions`` only permits calling it on values, never reading from it as a table.
+  See :ref:`allowed-tables-enforcement`.
+
+.. warning::
+  **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**
+
+  With ``CodeMode``, an error from a tool called inside ``run_code`` used to reach the model as
+  a retry, so the task could succeed although a tool could not do its job. These errors now
+  fail the attempt, with their original type unless secret masking replaces the exception with a
+  ``RuntimeError``, even when the snippet catches them:
+
+  * ``SQLToolset`` cannot connect to its database (``SQLToolsetConnectionError``).
+  * A ``SandboxToolset`` backend raises ``SandboxTerminalError``.
+  * A ``HookToolset`` hook raises any exception other than a pydantic-ai control-flow
+    exception. The model used to get these errors back and could work around them in
+    code mode; they now fail the attempt, as they already did for a direct tool call.
+  * Any tool raises ``AirflowFailException`` or a subclass. The task then fails without
+    retrying, as it already did for a direct tool call, even if another tool failed first.
+
+  Tools the snippet calls after such an error do not run. A capability of your own recovers
+  the failed call only if it runs the tool again from ``wrap_tool_execute`` and that run succeeds;
+  one that only returns another value or raises ``ModelRetry`` leaves the attempt failing.
+  ``PydanticAIHook.create_agent`` adds the ``AttemptFailureCapability`` that fails the attempt
+  to every agent it builds, which includes those of ``AgentOperator`` and ``@task.agent``. A
+  pydantic-ai ``Agent`` you build with ``Agent(...)`` needs ``AttemptFailureCapability()`` in its
+  ``capabilities`` to get the same behavior.
 
 1.3.0
 .....

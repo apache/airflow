@@ -4741,6 +4741,15 @@
       "title": "TaskInstanceState",
       "type": "string"
     },
+    "TaskParamSource": {
+      "description": "Who declared a param of a stub task.",
+      "enum": [
+        "dag",
+        "task"
+      ],
+      "title": "TaskParamSource",
+      "type": "string"
+    },
     "TaskRescheduleStartDate": {
       "description": "Response containing the first reschedule date for a task instance.",
       "properties": {
@@ -5972,6 +5981,27 @@
           "description": "The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.",
           "title": "Execution Timeout"
         },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/TaskParam"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "TaskParams"
+        },
+        "returns_dag_result": {
+          "default": false,
+          "description": "Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.",
+          "title": "Returns Dag Result",
+          "type": "boolean"
+        },
         "multi_team": {
           "default": false,
           "title": "Multi Team",
@@ -6068,6 +6098,52 @@
         "dag_version_id"
       ],
       "title": "TaskInstance",
+      "type": "object"
+    },
+    "TaskParam": {
+      "description": "One param of a stub task, as its serialized Dag stores it.",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "json_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Json Schema",
+          "type": "object"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskParamSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "TaskParam",
       "type": "object"
     }
   }

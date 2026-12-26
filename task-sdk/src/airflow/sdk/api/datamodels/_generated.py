@@ -64,6 +64,64 @@ class AssetProfile(BaseModel):
     type: Annotated[str, Field(title="Type")]
 
 
+class BundleManifestPutBody(BaseModel):
+    """
+    Request body for publishing the manifest of a bundle version.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    manifest: Annotated[dict[str, Any], Field(title="Manifest")]
+
+
+class BundleManifestPutResponse(BaseModel):
+    """
+    The manifest stored for a bundle version, and whether the request created it.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    manifest: Annotated[dict[str, Any], Field(title="Manifest")]
+    created: Annotated[bool, Field(title="Created")]
+
+
+class BundleManifestResponse(BaseModel):
+    """
+    Manifest of one published version of a Dag bundle.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    manifest: Annotated[dict[str, Any], Field(title="Manifest")]
+
+
+class BundleRefPutBody(BaseModel):
+    """
+    Request body for replacing a bundle's release reference if it is still at ``expected_revision``.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    payload: Annotated[dict[str, Any], Field(title="Payload")]
+    expected_revision: Annotated[int | None, Field(title="Expected Revision")]
+
+
+class BundleRefResponse(BaseModel):
+    """
+    Release reference of a Dag bundle, with the revision a replacement must name.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    payload: Annotated[dict[str, Any], Field(title="Payload")]
+    revision: Annotated[int, Field(title="Revision")]
+
+
 class CallbackTerminalState(str, Enum):
     """
     Terminal states a callback can transition to from RUNNING.
@@ -751,6 +809,15 @@ class TaskInstanceState(str, Enum):
     AWAITING_INPUT = "awaiting_input"
 
 
+class TaskParamSource(str, Enum):
+    """
+    Who declared a param of a stub task.
+    """
+
+    DAG = "dag"
+    TASK = "task"
+
+
 class TaskStateStorePutBody(BaseModel):
     """
     Request body for setting a task state store value.
@@ -1150,6 +1217,18 @@ class TITerminalStatePayload(BaseModel):
     loop_decision: LoopDecisionPayload | None = None
 
 
+class TaskParam(BaseModel):
+    """
+    One param of a stub task, as its serialized Dag stores it.
+    """
+
+    value: JsonValue | None = None
+    required: Annotated[bool | None, Field(title="Required")] = False
+    description: Annotated[str | None, Field(title="Description")] = None
+    json_schema: Annotated[dict[str, JsonValue | None] | None, Field(title="Json Schema")] = None
+    source: TaskParamSource | None = None
+
+
 class XComArgBinding(BaseModel):
     """
     One positional stub-task argument pulled from an upstream task's XCom.
@@ -1310,6 +1389,14 @@ class TIRunContext(BaseModel):
             title="Execution Timeout",
         ),
     ] = None
+    params: Annotated[dict[str, TaskParam] | None, Field(title="TaskParams")] = None
+    returns_dag_result: Annotated[
+        bool | None,
+        Field(
+            description="Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.",
+            title="Returns Dag Result",
+        ),
+    ] = False
     multi_team: Annotated[bool | None, Field(title="Multi Team")] = False
 
 

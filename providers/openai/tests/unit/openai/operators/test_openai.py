@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
@@ -109,7 +110,7 @@ def _build_execute_context(try_number: int = 1) -> Context:
     # OpenAIResponseOperator.execute pushes to XCom through context["ti"], so a test that lets
     # execute run to completion has to put a task instance in the context.
     context = Context()
-    context["ti"] = Mock()
+    context["ti"] = Mock(spec=["try_number", "xcom_push"])
     context["ti"].try_number = try_number
     return context
 
@@ -288,7 +289,7 @@ def test_openai_response_operator_resolves_xcom_arg_nested_in_response_kwargs():
     # Construction must not fail or eagerly resolve the XComArg.
     assert isinstance(operator.response_kwargs["previous_response_id"], XComArg)
 
-    mock_ti = Mock()
+    mock_ti = Mock(spec=["get_relevant_upstream_map_indexes", "task", "xcom_pull"])
     mock_ti.xcom_pull.return_value = "resp_123"
     operator.render_template_fields(Context(ti=mock_ti, expanded_ti_count=None))
 
@@ -491,7 +492,7 @@ class TestOpenAIResponseOperatorTokenCeilings:
             **{param_name: upstream.output},
         )
 
-        mock_ti = Mock()
+        mock_ti = Mock(spec=["get_relevant_upstream_map_indexes", "task", "xcom_pull"])
         mock_ti.xcom_pull.return_value = None
         # Airflow 2's XComArg.resolve() reads context["expanded_ti_count"] unconditionally, so the
         # key has to be present for this to render under the compatibility test suite.
@@ -1160,7 +1161,7 @@ def test_openai_trigger_batch_operator_with_deferred(
         assert batch_id == BATCH_ID
 
 
-@mock.patch.object(OpenAITriggerBatchOperator, "log")
+@mock.patch.object(OpenAITriggerBatchOperator, "log", spec=logging.Logger)
 def test_openai_trigger_batch_operator_not_deferred_logs_active_knob(mock_log, mock_batch):
     """Non-deferred mode names wait_seconds' value and states poll_interval is unused."""
     operator = OpenAITriggerBatchOperator(
@@ -1187,7 +1188,7 @@ def test_openai_trigger_batch_operator_not_deferred_logs_active_knob(mock_log, m
     )
 
 
-@mock.patch.object(OpenAITriggerBatchOperator, "log")
+@mock.patch.object(OpenAITriggerBatchOperator, "log", spec=logging.Logger)
 def test_openai_trigger_batch_operator_deferred_logs_active_knob(mock_log, mock_batch):
     """Deferred mode names poll_interval's value and states wait_seconds is unused."""
     operator = OpenAITriggerBatchOperator(

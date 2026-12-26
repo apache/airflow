@@ -47,7 +47,7 @@ def _create_test_bucket():
 
 @mock_aws
 class TestAzureBlobToS3Operator:
-    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
     def test_operator_all_file_upload(self, mock_hook):
         """
         Destination bucket has no file (of interest) common with origin bucket i.e
@@ -69,7 +69,7 @@ class TestAzureBlobToS3Operator:
         assert sorted(MOCK_FILES) == sorted(uploaded_files)
         assert sorted(MOCK_FILES) == sorted(hook.list_keys("bucket", delimiter="/"))
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
     def test_operator_incremental_file_upload_without_replace(self, mock_hook):
         """
         Destination bucket has subset of files common with origin bucket i.e
@@ -97,7 +97,7 @@ class TestAzureBlobToS3Operator:
         assert sorted(MOCK_FILES) == sorted(hook.list_keys("bucket", delimiter="/"))
         assert get_file.call_count == len(MOCK_FILES[1:])
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
     def test_operator_incremental_file_upload_with_replace(self, mock_hook):
         """
         Destination bucket has subset of files common with origin bucket i.e
@@ -125,7 +125,7 @@ class TestAzureBlobToS3Operator:
         assert sorted(MOCK_FILES) == sorted(hook.list_keys("bucket", delimiter="/"))
         assert get_file.call_count == len(MOCK_FILES)
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
     def test_operator_no_file_upload_without_replace(self, mock_hook):
         """
         Destination bucket has all the files common with origin bucket i.e
@@ -153,7 +153,7 @@ class TestAzureBlobToS3Operator:
         assert sorted(MOCK_FILES) == sorted(hook.list_keys("bucket", delimiter="/"))
         assert get_file.call_count == 0
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
     def test_operator_no_file_upload_with_replace(self, mock_hook):
         """
         Destination bucket has all the files common with origin bucket i.e
@@ -182,9 +182,9 @@ class TestAzureBlobToS3Operator:
         # this ensures that upload happened
         assert get_file.call_count == len(MOCK_FILES)
 
-    @mock.patch("tempfile.NamedTemporaryFile")
-    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.S3Hook")
+    @mock.patch("tempfile.NamedTemporaryFile", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.S3Hook", autospec=True)
     def test_operator_should_pass_dest_s3_extra_args_and_s3_acl_policy(
         self, s3_hook_mock, wasb_hook_mock, mock_tempfile
     ):
@@ -219,7 +219,7 @@ class TestAzureBlobToS3Operator:
         )
 
     @pytest.mark.parametrize("replace", [False, True])
-    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.azure_blob_to_s3.WasbHook", autospec=True)
     def test_execute_skips_overlapping_folder_markers(self, mock_hook, replace):
         mock_hook.return_value.get_blobs_list_recursive.return_value = [
             "src/",
