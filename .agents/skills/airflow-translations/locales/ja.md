@@ -15,7 +15,6 @@ The following terms **must remain in English unchanged** (case-sensitive):
 
 - `Dag` / `Dags` — Airflow concept; never write "DAG" or "ダグ"
 - `XCom` / `XComs` — Cross-communication mechanism
-- `Asset` / `Assets` — Data dependency (formerly Dataset)
 - `Plugin` / `Plugins`
 - `Pool` / `Pools`
 - `Provider` / `Providers`
@@ -39,6 +38,7 @@ The following terms **must remain in English unchanged** (case-sensitive):
 | Variable | 変数 | |
 | Audit Log | 監査ログ | |
 | State | 状態 | |
+| Asset(s) | アセット | |
 
 ## 3. Task/Run States
 
