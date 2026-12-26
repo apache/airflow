@@ -53,7 +53,7 @@ from airflow.models.taskinstance import (
 )
 from airflow.models.taskreschedule import TaskReschedule
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.operators.python import BranchPythonOperator, PythonOperator
 from airflow.providers.standard.sensors.python import PythonSensor
 from airflow.sdk import task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
@@ -1150,6 +1150,82 @@ class TestClearTasks:
         assert (cleared_ti0.id, cleared_ti1.id) == pending_ids
         assert (cleared_ti1.max_tries, cleared_ti1.try_number) == (2, 0)
         assert (cleared_ti0.try_number, cleared_ti0.max_tries) == (2, 1)
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_dag_clear_only_skipped(self, dag_maker, session, dry_run):
+        states = {
+            "failed": TaskInstanceState.FAILED,
+            "skipped": TaskInstanceState.SKIPPED,
+            "success": TaskInstanceState.SUCCESS,
+            "upstream_failed": TaskInstanceState.UPSTREAM_FAILED,
+        }
+        with dag_maker("test_dag_clear_only_skipped"):
+            for task_id in states:
+                EmptyOperator(task_id=task_id)
+        dr = dag_maker.create_dagrun()
+        for ti in dr.task_instances:
+            ti.state = states[ti.task_id]
+        session.commit()
+
+        result = dag_maker.serialized_dag.clear(
+            run_id=dr.run_id, only_skipped=True, dry_run=dry_run, session=session
+        )
+        session.expire_all()
+
+        after = {ti.task_id: ti.state for ti in dr.get_task_instances(session=session)}
+        if dry_run:
+            assert [ti.task_id for ti in result] == ["skipped"]
+            assert after == states
+        else:
+            assert result == 1
+            assert after == {**states, "skipped": None}
+
+    @pytest.mark.parametrize("other_filter", ["only_failed", "only_running", "only_new"])
+    def test_dag_clear_only_skipped_rejects_other_filters(self, dag_maker, session, other_filter):
+        with dag_maker("test_dag_clear_only_skipped_rejects"):
+            EmptyOperator(task_id="task")
+        dr = dag_maker.create_dagrun()
+
+        with pytest.raises(
+            ValueError, match="only_skipped cannot be combined with only_failed, only_running or only_new"
+        ):
+            dag_maker.serialized_dag.clear(
+                run_id=dr.run_id, only_skipped=True, **{other_filter: True}, session=session
+            )
+
+    def test_tasks_skipped_by_a_run_timeout_run_again_after_only_skipped_clear(self, dag_maker, session):
+        with dag_maker("only_skipped_timeout", serialized=True):
+            EmptyOperator(task_id="done") >> EmptyOperator(task_id="next") >> EmptyOperator(task_id="last")
+        dr = dag_maker.create_dagrun()
+        # A Dag run timeout marks every unfinished task instance as skipped.
+        for ti in dr.task_instances:
+            ti.state = TaskInstanceState.SUCCESS if ti.task_id == "done" else TaskInstanceState.SKIPPED
+        session.commit()
+
+        assert dag_maker.serialized_dag.clear(run_id=dr.run_id, only_skipped=True, session=session) == 2
+        decision = dr.task_instance_scheduling_decisions(session=session)
+
+        assert [ti.task_id for ti in decision.schedulable_tis] == ["next"]
+        assert dr.get_task_instance("last", session=session).state is None
+
+    def test_tasks_skipped_by_a_branch_are_skipped_again_after_only_skipped_clear(self, dag_maker, session):
+        with dag_maker("only_skipped_branch", serialized=True):
+            BranchPythonOperator(task_id="branch", python_callable=lambda: "chosen") >> [
+                EmptyOperator(task_id="chosen"),
+                EmptyOperator(task_id="other"),
+            ]
+        dr = dag_maker.create_dagrun()
+        dag_maker.run_ti("branch", dr)
+        dr.get_task_instance("chosen", session=session).state = TaskInstanceState.SUCCESS
+        dr.get_task_instance("other", session=session).state = TaskInstanceState.SKIPPED
+        session.commit()
+
+        assert dag_maker.serialized_dag.clear(run_id=dr.run_id, only_skipped=True, session=session) == 1
+        assert dr.get_task_instance("other", session=session).state is None
+        decision = dr.task_instance_scheduling_decisions(session=session)
+
+        assert decision.schedulable_tis == []
+        assert dr.get_task_instance("other", session=session).state == TaskInstanceState.SKIPPED
 
     def test_dags_clear(self, dag_maker, session):
         sdk_dags, ser_dags, tis = [], [], []

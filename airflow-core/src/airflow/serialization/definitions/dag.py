@@ -1182,6 +1182,7 @@ class SerializedDAG:
         run_id: str,
         only_failed: bool = False,
         only_running: bool = False,
+        only_skipped: bool = False,
         only_new: Literal[True],
         dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         session: Session = NEW_SESSION,
@@ -1201,6 +1202,7 @@ class SerializedDAG:
         run_id: str,
         only_failed: bool = False,
         only_running: bool = False,
+        only_skipped: bool = False,
         only_new: Literal[False] = False,
         dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         session: Session = NEW_SESSION,
@@ -1220,6 +1222,7 @@ class SerializedDAG:
         run_id: str,
         only_failed: bool = False,
         only_running: bool = False,
+        only_skipped: bool = False,
         only_new: bool,
         dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         session: Session = NEW_SESSION,
@@ -1238,6 +1241,7 @@ class SerializedDAG:
         run_id: str,
         only_failed: bool = False,
         only_running: bool = False,
+        only_skipped: bool = False,
         only_new: bool = False,
         dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         dry_run: Literal[False] = False,
@@ -1259,6 +1263,7 @@ class SerializedDAG:
         end_date: datetime.datetime | None = None,
         only_failed: bool = False,
         only_running: bool = False,
+        only_skipped: bool = False,
         dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         session: Session = NEW_SESSION,
         exclude_task_ids: frozenset[str] | frozenset[tuple[str, int]] | None = frozenset(),
@@ -1277,6 +1282,7 @@ class SerializedDAG:
         end_date: datetime.datetime | None = None,
         only_failed: bool = False,
         only_running: bool = False,
+        only_skipped: bool = False,
         dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         dry_run: Literal[False] = False,
         session: Session = NEW_SESSION,
@@ -1297,6 +1303,7 @@ class SerializedDAG:
         end_date: datetime.datetime | None = None,
         only_failed: bool = False,
         only_running: bool = False,
+        only_skipped: bool = False,
         only_new: bool = False,
         dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         dry_run: bool = False,
@@ -1316,6 +1323,9 @@ class SerializedDAG:
         :param end_date: The maximum logical_date to clear
         :param only_failed: Only clear failed tasks
         :param only_running: Only clear running tasks.
+        :param only_skipped: Only clear skipped tasks. Cannot be combined with the other ``only_*``
+            filters. A cleared task is skipped again when its trigger rule or an upstream branching or
+            short-circuit task still says so.
         :param only_new: Only newly added tasks in the latest version without clearing existing tasks
         :param dag_run_state: state to set DagRun to. If set to False, dagrun state will not
             be changed.
@@ -1340,6 +1350,9 @@ class SerializedDAG:
             select_loop_clear_scope,
         )
 
+        if only_skipped and (only_failed or only_running or only_new):
+            raise ValueError("only_skipped cannot be combined with only_failed, only_running or only_new")
+
         if only_new:
             if task_ids is not None:
                 raise ValueError("only_new and task_ids are mutually exclusive")
@@ -1362,6 +1375,8 @@ class SerializedDAG:
         if only_running:
             # Yes, having `+=` doesn't make sense, but this was the existing behaviour
             state += [TaskInstanceState.RUNNING]
+        if only_skipped:
+            state += [TaskInstanceState.SKIPPED]
 
         if task_ids is not None:
             plain_task_ids: set[str] = {tid[0] if isinstance(tid, tuple) else tid for tid in task_ids}
@@ -1392,7 +1407,7 @@ class SerializedDAG:
 
         if dry_run:
             dry_run_tis = list(tis_result)
-            if only_failed or only_running:
+            if state:
                 return dry_run_tis
             listed_ids = {ti.id for ti in dry_run_tis}
             archive_ids: set[UUID] = set()
@@ -1423,12 +1438,11 @@ class SerializedDAG:
             run_on_latest_version=run_on_latest_version,
             keep_task_state=keep_task_state,
             prevent_running_task=prevent_running_task,
-            later_loop_iterations=not (only_failed or only_running),
+            later_loop_iterations=not state,
             whole_task_keys={
                 (ti.dag_id, ti.run_id, ti.task_id)
                 for ti in tis
-                if not only_failed
-                and not only_running
+                if not state
                 and (task_ids is None or ti.task_id in task_ids)
                 and not any(
                     isinstance(excluded, tuple) and excluded[0] == ti.task_id
@@ -1449,6 +1463,7 @@ class SerializedDAG:
         end_date=None,
         only_failed=False,
         only_running=False,
+        only_skipped=False,
         dag_run_state=DagRunState.QUEUED,
         dry_run: bool = False,
         keep_task_state: bool = False,
@@ -1460,6 +1475,7 @@ class SerializedDAG:
                     end_date=end_date,
                     only_failed=only_failed,
                     only_running=only_running,
+                    only_skipped=only_skipped,
                     dag_run_state=dag_run_state,
                     dry_run=True,
                 )
@@ -1473,6 +1489,7 @@ class SerializedDAG:
                 end_date=end_date,
                 only_failed=only_failed,
                 only_running=only_running,
+                only_skipped=only_skipped,
                 dag_run_state=dag_run_state,
                 dry_run=False,
                 keep_task_state=keep_task_state,

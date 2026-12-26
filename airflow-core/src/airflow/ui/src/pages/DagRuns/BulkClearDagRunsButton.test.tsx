@@ -101,6 +101,20 @@ describe("BulkClearDagRunsButton", () => {
     expect(await screen.findByRole("checkbox", { name: /keepTaskState/iu })).not.toBeChecked();
   });
 
+  it("sends only_skipped and explains that tasks can be skipped again", async () => {
+    render(<BulkClearDagRunsButton deselectKeys={vi.fn()} selectedDagRuns={dagRuns} />, {
+      wrapper: Wrapper,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /runAndTaskActions\.clear\.button/iu }));
+    fireEvent.click(await screen.findByRole("button", { name: /options\.onlySkipped$/iu }));
+
+    expect(screen.getByText(/onlySkippedInfo/iu)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /modal\.confirm/iu }));
+
+    await waitFor(() => expect(clearBody).toBeDefined());
+    expect(clearBody).toMatchObject({ only_failed: false, only_new: false, only_skipped: true });
+  });
+
   it("hides the box and sends no keep_task_state when only adding new tasks", async () => {
     localStorage.setItem(CLEAR_KEEP_TASK_STATE_KEY, JSON.stringify(true));
     render(<BulkClearDagRunsButton deselectKeys={vi.fn()} selectedDagRuns={dagRuns} />, {

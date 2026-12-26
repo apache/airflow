@@ -1662,6 +1662,12 @@ export const $BulkDAGRunClearBody = {
             title: 'Only Failed',
             default: false
         },
+        only_skipped: {
+            type: 'boolean',
+            title: 'Only Skipped',
+            description: 'Only clear skipped tasks. Cannot be combined with the other ``only_*`` filters. A task is skipped again when its trigger rule or an upstream branching or short-circuit task still says so.',
+            default: false
+        },
         only_new: {
             type: 'boolean',
             title: 'Only New',
@@ -2490,6 +2496,12 @@ export const $ClearTaskInstancesBody = {
         only_running: {
             type: 'boolean',
             title: 'Only Running',
+            default: false
+        },
+        only_skipped: {
+            type: 'boolean',
+            title: 'Only Skipped',
+            description: 'Only clear skipped tasks. Cannot be combined with the other ``only_*`` filters. A task is skipped again when its trigger rule or an upstream branching or short-circuit task still says so. ``only_failed`` defaults to false when this is set.',
             default: false
         },
         reset_dag_runs: {
@@ -4168,6 +4180,12 @@ export const $DAGRunClearBody = {
         only_failed: {
             type: 'boolean',
             title: 'Only Failed',
+            default: false
+        },
+        only_skipped: {
+            type: 'boolean',
+            title: 'Only Skipped',
+            description: 'Only clear skipped tasks. Cannot be combined with the other ``only_*`` filters. A task is skipped again when its trigger rule or an upstream branching or short-circuit task still says so.',
             default: false
         },
         only_new: {

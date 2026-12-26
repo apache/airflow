@@ -51,6 +51,10 @@ export const useClearDagRunDryRun = <TData = TaskInstanceCollectionResponse, TEr
       useClearDagRunDryRunKey,
       dagId,
       dagRunId,
-      { only_failed: requestBody.only_failed, only_new: requestBody.only_new },
+      {
+        only_failed: requestBody.only_failed,
+        only_new: requestBody.only_new,
+        only_skipped: requestBody.only_skipped,
+      },
     ],
   });

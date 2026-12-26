@@ -625,15 +625,19 @@ def test_skips_a_target_run_with_no_serialized_dag(dag_maker, session):
     assert _find([mark], session, dag_bag=dag_bag) == []
 
 
-def test_only_failed_keeps_successful_target_task_instances(dag_maker, session):
+@pytest.mark.parametrize(
+    ("state_filter", "state"),
+    [("only_failed", TaskInstanceState.FAILED), ("only_skipped", TaskInstanceState.SKIPPED)],
+)
+def test_state_filter_keeps_successful_target_task_instances(dag_maker, session, state_filter, state):
     (child_run,) = _make_child(dag_maker, "child", CLEAR_DATE)
     child_run.get_task_instance("wait", session=session).state = TaskInstanceState.SUCCESS
-    child_run.get_task_instance("load", session=session).state = TaskInstanceState.FAILED
+    child_run.get_task_instance("load", session=session).state = state
     session.flush()
     (mark,) = _make_parent(dag_maker, "parent")
     _record(mark, _target("child"), session)
 
-    assert _keys(_find([mark], session, only_failed=True)) == [("child", child_run.run_id, "load")]
+    assert _keys(_find([mark], session, **{state_filter: True})) == [("child", child_run.run_id, "load")]
 
 
 def _make_loop_child(dag_maker, session):
