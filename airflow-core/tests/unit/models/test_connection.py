@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import re
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
+from sqlalchemy import inspect, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
 from structlog.testing import capture_logs
 
 from airflow.exceptions import AirflowException, AirflowNotFoundException
@@ -30,14 +33,32 @@ from airflow.models import Connection
 from airflow.process_context import force_server_context
 from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
 from airflow.sdk.execution_time.comms import ErrorResponse
+from airflow.secrets import BaseSecretsBackend
+from airflow.secrets.cache import SecretCache
+from airflow.secrets.metastore import MetastoreBackend
+from airflow.utils.session import create_session
+from airflow.utils.sqlalchemy import prohibit_commit
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_connections
 
 if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
-
     from airflow.models.team import Team
+
+
+class _SessionUnawareMetastoreBackend(MetastoreBackend):
+    def get_connection(self, conn_id: str, team_name: str | None = None) -> Connection | None:  # type: ignore[override]
+        return Connection(conn_id=conn_id, conn_type="http")
+
+
+class _CustomKwargsSecretsBackend(BaseSecretsBackend):
+    def __init__(self):
+        super().__init__()
+        self.received_kwargs: dict[str, Any] = {}
+
+    def get_connection(self, conn_id: str, team_name: str | None = None, **kwargs: Any) -> Connection | None:
+        self.received_kwargs = {"team_name": team_name, **kwargs}
+        return Connection(conn_id=conn_id, conn_type="http")
 
 
 class TestConnection:
@@ -644,6 +665,233 @@ class TestConnection:
         # Verify the backends were called
         mock_env_backend.assert_called_once_with(conn_id="test_conn", team_name=testing_team.name)
         mock_db_backend.assert_called_once_with(conn_id="test_conn", team_name=testing_team.name)
+
+    @mock.patch.dict(sys.modules, {"airflow.sdk.execution_time.task_runner": None})
+    @mock.patch("airflow.sdk.Connection", autospec=True)
+    @mock.patch(
+        "airflow.secrets.environment_variables.EnvironmentVariablesBackend.get_connection", autospec=True
+    )
+    @mock.patch("airflow.secrets.metastore.MetastoreBackend.get_connection", autospec=True)
+    def test_get_connection_from_secrets_forwards_session(
+        self, mock_db_backend, mock_env_backend, mock_task_sdk_connection
+    ):
+        mock_env_backend.return_value = None
+        mock_db_backend.return_value = Connection(conn_id="test_conn", conn_type="test")
+        mock_session = mock.MagicMock(spec=Session)
+
+        result = Connection.get_connection_from_secrets("test_conn", session=mock_session)
+
+        assert result.conn_id == "test_conn"
+        mock_task_sdk_connection.get.assert_not_called()
+        mock_env_backend.assert_called_once_with(mock.ANY, conn_id="test_conn", team_name=None)
+        mock_db_backend.assert_called_once_with(
+            mock.ANY, conn_id="test_conn", team_name=None, session=mock_session
+        )
+
+    @mock.patch.dict(sys.modules, {"airflow.sdk.execution_time.task_runner": None})
+    @mock.patch("airflow.configuration.ensure_secrets_loaded", autospec=True)
+    def test_get_connection_from_secrets_omits_session_for_unaware_backend(self, mock_ensure_secrets):
+        mock_ensure_secrets.return_value = [_SessionUnawareMetastoreBackend()]
+        mock_session = mock.MagicMock(spec=Session)
+
+        result = Connection.get_connection_from_secrets("test_conn", session=mock_session)
+        assert result.conn_id == "test_conn"
+
+    @mock.patch.dict(sys.modules, {"airflow.sdk.execution_time.task_runner": None})
+    @mock.patch("airflow.configuration.ensure_secrets_loaded", autospec=True)
+    def test_get_connection_from_secrets_omits_session_for_non_metastore_kwargs_backend(
+        self, mock_ensure_secrets
+    ):
+        backend = _CustomKwargsSecretsBackend()
+        mock_ensure_secrets.return_value = [backend]
+
+        result = Connection.get_connection_from_secrets("test_conn", session=mock.Mock(spec=Session))
+        assert result.conn_id == "test_conn"
+        assert "session" not in backend.received_kwargs
+
+    @pytest.mark.parametrize("use_getter", [True, False], ids=["get_supervisor_comms", "legacy_comms"])
+    def test_get_connection_from_secrets_rejects_session_in_execution_context(self, use_getter):
+        if use_getter:
+            task_runner = mock.Mock(spec=["get_supervisor_comms"])
+            task_runner.get_supervisor_comms.return_value = mock.Mock(spec=[])
+        else:
+            task_runner = mock.Mock(spec=["SUPERVISOR_COMMS"], SUPERVISOR_COMMS=True)
+        with (
+            mock.patch.dict(sys.modules, {"airflow.sdk.execution_time.task_runner": task_runner}),
+            pytest.raises(ValueError, match="cannot use a metadata database session"),
+        ):
+            Connection.get_connection_from_secrets("test_conn", session=mock.Mock(spec=Session))
+
+    @mock.patch("airflow.configuration.ensure_secrets_loaded", autospec=True)
+    def test_get_connection_from_secrets_allows_session_under_force_server_context(self, mock_ensure_secrets):
+        task_runner = mock.Mock(spec=["get_supervisor_comms"])
+        task_runner.get_supervisor_comms.return_value = mock.Mock(spec=[])
+        backend = mock.create_autospec(MetastoreBackend, instance=True)
+        backend.get_connection.return_value = Connection(conn_id="test_conn", conn_type="http")
+        mock_ensure_secrets.return_value = [backend]
+        mock_session = mock.MagicMock(spec=Session)
+
+        with (
+            mock.patch.dict(sys.modules, {"airflow.sdk.execution_time.task_runner": task_runner}),
+            force_server_context(),
+        ):
+            result = Connection.get_connection_from_secrets("test_conn", session=mock_session)
+
+        assert result.conn_id == "test_conn"
+        backend.get_connection.assert_called_once_with(
+            team_name=None, conn_id="test_conn", session=mock_session
+        )
+
+    @pytest.mark.db_test
+    @mock.patch("airflow.secrets.metastore.create_session", autospec=True)
+    def test_get_connection_from_secrets_under_prohibit_commit(self, mock_create_session, session: Session):
+        clear_db_connections()
+        SecretCache.reset()
+        try:
+            conn = Connection(conn_id="test_prohibit_commit_conn", conn_type="http")
+            session.add(conn)
+            session.commit()
+
+            with prohibit_commit(session):
+                result = Connection.get_connection_from_secrets("test_prohibit_commit_conn", session=session)
+                assert result.conn_id == "test_prohibit_commit_conn"
+
+            mock_create_session.assert_not_called()
+        finally:
+            session.rollback()
+            clear_db_connections()
+
+    @pytest.mark.db_test
+    def test_get_connection_from_secrets_reads_uncommitted_row_and_keeps_attached(self, session: Session):
+        clear_db_connections()
+        try:
+            conn = Connection(conn_id="test_uncommitted_conn", conn_type="http", host="initial.example.com")
+            session.add(conn)
+            session.flush()
+
+            with prohibit_commit(session):
+                result = Connection.get_connection_from_secrets("test_uncommitted_conn", session=session)
+                assert result is conn
+                assert result in session
+                assert not inspect(result).detached
+
+            result.host = "updated.example.com"
+            session.commit()
+
+            with create_session() as verify_session:
+                persisted = verify_session.scalar(
+                    select(Connection).where(Connection.conn_id == "test_uncommitted_conn")
+                )
+                assert persisted is not None
+                assert persisted.host == "updated.example.com"
+        finally:
+            session.rollback()
+            clear_db_connections()
+
+    @pytest.mark.db_test
+    def test_get_connection_from_secrets_with_session_does_not_cache_uncommitted_row(self, session: Session):
+        clear_db_connections()
+        SecretCache.reset()
+        try:
+            SecretCache._initialize(ttl_seconds=15 * 60)
+            conn = Connection(conn_id="test_rollback_conn", conn_type="http")
+            session.add(conn)
+            session.flush()
+
+            result = Connection.get_connection_from_secrets("test_rollback_conn", session=session)
+            assert result.conn_id == "test_rollback_conn"
+
+            with pytest.raises(SecretCache.NotPresentException):
+                SecretCache.get_connection_uri("test_rollback_conn")
+
+            session.rollback()
+
+            with pytest.raises(AirflowNotFoundException):
+                Connection.get_connection_from_secrets("test_rollback_conn")
+        finally:
+            SecretCache.reset()
+            clear_db_connections()
+
+    @pytest.mark.db_test
+    def test_get_connection_from_secrets_with_session_bypasses_secret_cache(self, session: Session):
+        clear_db_connections()
+        SecretCache.reset()
+        try:
+            conn = Connection(conn_id="test_cached_conn", conn_type="http", host="committed.example.com")
+            session.add(conn)
+            session.commit()
+
+            SecretCache._initialize(ttl_seconds=15 * 60)
+
+            cached = Connection.get_connection_from_secrets("test_cached_conn")
+            assert cached.host == "committed.example.com"
+
+            conn.host = "uncommitted.example.com"
+            session.flush()
+
+            in_tx = Connection.get_connection_from_secrets("test_cached_conn", session=session)
+            assert in_tx.host == "uncommitted.example.com"
+
+            session.delete(conn)
+            session.flush()
+
+            with pytest.raises(AirflowNotFoundException):
+                Connection.get_connection_from_secrets("test_cached_conn", session=session)
+
+            session.rollback()
+
+            after_rollback = Connection.get_connection_from_secrets("test_cached_conn")
+            assert after_rollback.host == "committed.example.com"
+        finally:
+            SecretCache.reset()
+            clear_db_connections()
+
+    @pytest.mark.db_test
+    def test_get_connection_from_secrets_reraises_sqlalchemy_error_with_session(self, session: Session):
+        clear_db_connections()
+        prev_autoflush = session.autoflush
+        try:
+            session.add(Connection(conn_id="dup_conn", conn_type="http"))
+            session.flush()
+            session.add(Connection(conn_id="dup_conn", conn_type="http"))
+            session.autoflush = True
+            with pytest.raises(IntegrityError):
+                Connection.get_connection_from_secrets("missing_conn", session=session)
+        finally:
+            session.autoflush = prev_autoflush
+            session.rollback()
+            clear_db_connections()
+
+    @mock.patch.dict(sys.modules, {"airflow.sdk.execution_time.task_runner": None})
+    @mock.patch("airflow.configuration.ensure_secrets_loaded", autospec=True)
+    def test_get_connection_from_secrets_handles_sqlalchemy_error_by_session_forwarding(
+        self, mock_ensure_secrets
+    ):
+        SecretCache.reset()
+        try:
+            other_backend = mock.create_autospec(BaseSecretsBackend, instance=True)
+            other_backend.get_connection.side_effect = SQLAlchemyError("non-metastore failure")
+            metastore = mock.create_autospec(MetastoreBackend, instance=True)
+            expected = Connection(conn_id="test_conn", conn_type="http")
+            metastore.get_connection.return_value = expected
+            mock_ensure_secrets.return_value = [other_backend, metastore]
+
+            caller_session = mock.Mock(spec=Session)
+            assert Connection.get_connection_from_secrets("test_conn", session=caller_session) is expected
+            metastore.get_connection.assert_called_once_with(
+                team_name=None, conn_id="test_conn", session=caller_session
+            )
+
+            metastore.get_connection.side_effect = SQLAlchemyError("db failure")
+            mock_ensure_secrets.return_value = [metastore]
+
+            with pytest.raises(AirflowNotFoundException):
+                Connection.get_connection_from_secrets("test_conn")
+
+            with pytest.raises(SQLAlchemyError, match="db failure"):
+                Connection.get_connection_from_secrets("test_conn", session=caller_session)
+        finally:
+            SecretCache.reset()
 
     @pytest.mark.db_test
     def test_get_team_name(self, testing_team: Team, session: Session):
