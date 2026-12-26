@@ -281,6 +281,13 @@ class GitHubClient:
             {"state": "closed"},
         )
 
+    def reopen(self, pr: int) -> None:
+        self._mutate(
+            f"#{pr}: reopen",
+            ["api", "-X", "PATCH", f"repos/{self.repo}/pulls/{pr}"],
+            {"state": "open"},
+        )
+
     def rerun_run(self, pr: int, run_id: int) -> None:
         """Rerun a gated workflow after project CI is authorized."""
         self._mutate(
