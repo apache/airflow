@@ -35,6 +35,10 @@ produces embedding vectors. :doc:`operators/llamaindex_retrieval` pulls the clos
 out for a question, ready to drop into an :doc:`LLMOperator <operators/llm>` prompt. Each step
 is a task, so indexing can run on a schedule while querying runs on demand.
 
+:doc:`document_specs` check the loaded documents against a YAML or JSON spec before they are
+embedded: the fields each must carry, the fields that identify it, and the sections it must
+contain.
+
 The LlamaIndex operators read their embedding and language models from a ``llamaindex``
 connection. :doc:`hooks/llamaindex` returns those LlamaIndex objects for use in a plain
 ``@task`` when the operators do not fit.
@@ -47,6 +51,7 @@ whole shape end to end.
     :titlesonly:
 
     Load documents <operators/document_loader>
+    Check documents against a spec <document_specs>
     Embed documents <operators/llamaindex_embedding>
     Retrieve context <operators/llamaindex_retrieval>
     LlamaIndex connection <connections/llamaindex>
