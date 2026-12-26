@@ -19,10 +19,16 @@
 import { useEffect, useState } from "react";
 
 import { Button, Flex, useDisclosure } from "@chakra-ui/react";
+import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CgRedo } from "react-icons/cg";
 
-import { useDagRunServiceGetDagRun, useDagServiceGetDagDetails } from "openapi/queries";
+import {
+  useDagRunServiceGetDagRun,
+  UseDagRunServiceGetDagRunKeyFn,
+  useDagServiceGetDagDetails,
+} from "openapi/queries";
+import { DagRunService } from "openapi/requests/services.gen";
 import type {
   ClearTaskInstancesBody,
   DagVersionResponse,
@@ -212,7 +218,27 @@ const ClearTaskInstanceDialog = (props: Props) => {
     enabled: openDialog && singleRun,
   });
 
-  const isFinishedDagRun = singleRun && (dagRun?.state === "success" || dagRun?.state === "failed");
+  const multiRunQueries = useQueries({
+    queries:
+      openDialog && !singleRun
+        ? groups.map((group) => ({
+            queryFn: () => DagRunService.getDagRun({ dagId: group.dagId, dagRunId: group.dagRunId }),
+            queryKey: UseDagRunServiceGetDagRunKeyFn({ dagId: group.dagId, dagRunId: group.dagRunId }),
+          }))
+        : [],
+  });
+
+  const finishedRunStates = singleRun
+    ? dagRun?.state === "success" || dagRun?.state === "failed"
+      ? [dagRun.state]
+      : []
+    : [
+        ...new Set(
+          multiRunQueries
+            .map((query) => query.data?.state)
+            .filter((state): state is "failed" | "success" => state === "success" || state === "failed"),
+        ),
+      ];
 
   const runVersions = new Map((dagRun?.dag_versions ?? []).map((version) => [version.id, version]));
   const selectedVersions = targets.flatMap((target) => {
@@ -508,11 +534,15 @@ const ClearTaskInstanceDialog = (props: Props) => {
             ]}
           />
         </Flex>
-        {isFinishedDagRun ? (
+        {finishedRunStates.length > 0 ? (
           <Alert my={3} status="warning">
-            {translate("dags:runAndTaskActions.clear.finishedRunWarning", {
-              state: dagRun.state,
-            })}
+            {singleRun
+              ? translate("dags:runAndTaskActions.clear.finishedRunWarning", {
+                  state: finishedRunStates[0],
+                })
+              : translate("dags:runAndTaskActions.clear.finishedRunsWarning", {
+                  states: finishedRunStates.join(", "),
+                })}
           </Alert>
         ) : undefined}
         <ErrorAlert error={dryRunError} />
