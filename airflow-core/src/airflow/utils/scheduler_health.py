@@ -34,7 +34,7 @@ class HealthServer(BaseHTTPRequestHandler):
     """Small webserver to serve scheduler health check."""
 
     def do_GET(self):
-        if self.path == "/health":
+        if self.path.partition("?")[0] == "/health":
             try:
                 with create_session() as session:
                     scheduler_job = session.scalar(
