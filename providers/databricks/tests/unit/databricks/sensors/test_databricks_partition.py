@@ -18,7 +18,7 @@
 #
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest import mock
 from unittest.mock import patch
 
@@ -125,6 +125,38 @@ class TestDatabricksPartitionSensor:
             self.partition_sensor._generate_partition_query(
                 prefix="", suffix="", joiner_val="", table_name=""
             )
+
+    @pytest.mark.parametrize(
+        ("value", "condition"),
+        [
+            pytest.param("2026-12-24", "ds='2026-12-24'", id="str"),
+            pytest.param(20261224, "ds=20261224", id="int"),
+            pytest.param(date(2026, 12, 24), "ds='2026-12-24'", id="date"),
+            pytest.param(datetime(2026, 12, 24, 1, 2, 3), "ds='2026-12-24 01:02:03.000000'", id="datetime"),
+        ],
+    )
+    @patch.object(DatabricksPartitionSensor, "_sql_sensor", autospec=True)
+    def test_partition_query_filters_on_every_partition(self, mock_sql_sensor, value, condition):
+        mock_sql_sensor.return_value = [[None] * 7 + [["ds", "region"]]]
+        self.partition_sensor.partitions = {"ds": value, "region": "eu"}
+
+        self.partition_sensor._check_table_partitions()
+
+        mock_sql_sensor.assert_called_with(
+            self.partition_sensor,
+            f"SELECT 1 FROM catalog1.schema1.table1 WHERE {condition} AND region='eu'  LIMIT 1",
+        )
+
+    @pytest.mark.parametrize("value", [None, {"day": 24}])
+    @patch.object(DatabricksPartitionSensor, "_sql_sensor", autospec=True)
+    def test_unsupported_partition_value_raises(self, mock_sql_sensor, value):
+        mock_sql_sensor.return_value = [[None] * 7 + [["ds", "region"]]]
+        self.partition_sensor.partitions = {"ds": value, "region": "eu"}
+
+        with pytest.raises(
+            TypeError, match=f"Unsupported type {type(value).__name__} for partition column ds"
+        ):
+            self.partition_sensor._check_table_partitions()
 
     @patch(
         "airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor"
