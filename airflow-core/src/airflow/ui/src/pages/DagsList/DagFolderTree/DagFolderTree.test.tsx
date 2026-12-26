@@ -48,6 +48,25 @@ const node = (label: string) =>
     (item) => item.querySelector('[data-part="branch-text"], [data-part="item-text"]')?.textContent === label,
   );
 
+// happy-dom does not resolve Chakra's CSS variables, so inspect the winning rule for the selected
+// state instead of the computed colour.
+const selectedStateRule = (element: Element | null | undefined) => {
+  if (element === null || element === undefined) {
+    return undefined;
+  }
+
+  const classNames = [...element.classList];
+
+  return [...document.styleSheets]
+    .flatMap((sheet) => [...sheet.cssRules])
+    .map((rule) => rule.cssText)
+    .reverse()
+    .find(
+      (text) =>
+        text.includes("data-selected") && classNames.some((className) => text.includes(`.${className}:is(`)),
+    );
+};
+
 it.each([
   {
     bundleName: "dags-folder",
@@ -376,6 +395,40 @@ describe("DagFolderTree (multiple bundles)", () => {
     expect(node("analytics")).toHaveAttribute("aria-selected", "true");
     expect(node("ml")).toHaveAttribute("aria-selected", "false");
   });
+
+  it("highlights the selected bundle row so it stands out from the panel background", () => {
+    render(
+      <DagFolderTree
+        folders={MULTI_BUNDLE}
+        onSelectFolder={vi.fn()}
+        selectedBundle="analytics"
+        selectedFolder={undefined}
+      />,
+      { wrapper: BaseWrapper },
+    );
+
+    const rule = selectedStateRule(node("analytics")?.querySelector('[data-part="branch-control"]'));
+
+    expect(rule).toContain("var(--chakra-colors-blue-subtle)");
+    expect(rule).toContain("font-weight");
+  });
+});
+
+it("highlights the selected folder row so it stands out from the panel background", () => {
+  render(
+    <DagFolderTree
+      folders={SINGLE_BUNDLE}
+      onSelectFolder={vi.fn()}
+      selectedBundle={undefined}
+      selectedFolder="team_a/etl"
+    />,
+    { wrapper: BaseWrapper },
+  );
+
+  const rule = selectedStateRule(node("etl"));
+
+  expect(rule).toContain("var(--chakra-colors-blue-subtle)");
+  expect(rule).toContain("font-weight");
 });
 
 it("selects the correct bundle when names and folder paths contain colons", async () => {

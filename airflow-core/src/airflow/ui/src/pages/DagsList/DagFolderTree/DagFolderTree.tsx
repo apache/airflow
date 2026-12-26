@@ -64,7 +64,7 @@ const NodeIcon = ({ node }: { readonly node: FolderTreeNode }) => (
 // as a native tooltip.
 const renderNode = (node: FolderTreeNode, isBranch: boolean) =>
   isBranch ? (
-    <TreeView.BranchControl width="100%">
+    <TreeView.BranchControl _selected={{ bg: "blue.subtle", fontWeight: "bold" }} width="100%">
       <TreeView.BranchIndicator flexShrink={0}>
         <FiChevronRight />
       </TreeView.BranchIndicator>
@@ -74,7 +74,7 @@ const renderNode = (node: FolderTreeNode, isBranch: boolean) =>
       </TreeView.BranchText>
     </TreeView.BranchControl>
   ) : (
-    <TreeView.Item width="100%">
+    <TreeView.Item _selected={{ bg: "blue.subtle", fontWeight: "bold" }} width="100%">
       {/* Reserve the width of the expand indicator so leaves line up with their sibling folders. */}
       <Box aria-hidden as="span" flexShrink={0} visibility="hidden">
         <FiChevronRight />

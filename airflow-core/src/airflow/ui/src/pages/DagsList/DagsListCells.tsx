@@ -69,6 +69,10 @@ export const DagNameCell = ({ row: { original } }: CellProps) => (
   </RouterLink>
 );
 
+export const BundleCell = ({ row: { original } }: CellProps) => (
+  <Box whiteSpace="nowrap">{original.bundle_name}</Box>
+);
+
 export const ScheduleCell = ({ row: { original } }: CellProps) => (
   <Box whiteSpace="nowrap">
     <Schedule
