@@ -23,6 +23,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import requests
+from boto3.s3.transfer import S3Transfer
 from botocore import UNSIGNED
 from requests import HTTPError
 
@@ -46,7 +47,34 @@ class SignError(Exception):
     """Raises when unable to sign a S3 request."""
 
 
-def get_fs(conn_id: str | None, storage_options: dict[str, str] | None = None) -> AbstractFileSystem:
+# The arguments boto3 accepts for uploads and copies, as ``S3Hook(extra_args=...)`` does.
+_S3_REQUEST_STORAGE_OPTIONS = frozenset(S3Transfer.ALLOWED_UPLOAD_ARGS) | frozenset(
+    S3Transfer.ALLOWED_COPY_ARGS
+)
+
+
+def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -> AbstractFileSystem:
+    """
+    Build an ``s3fs`` filesystem from an AWS connection.
+
+    ``storage_options`` are split by what they configure:
+
+    * The upload and copy arguments of boto3 (``S3Transfer.ALLOWED_UPLOAD_ARGS`` and
+      ``ALLOWED_COPY_ARGS``: ``ServerSideEncryption``, ``SSEKMSKeyId``, ``ACL``,
+      ``StorageClass``, ``ContentType``, ...) are S3 request parameters, the ones
+      ``S3Hook(extra_args=...)`` accepts. s3fs sends each of them with every S3 call that
+      accepts it, so ``ACL`` is also sent when ``mkdir`` creates a bucket. Any other name
+      starting with an uppercase letter raises ``ValueError``.
+    * The keys of an ``s3_additional_kwargs`` mapping are passed to s3fs as they are.
+    * ``verify`` (``False`` or a CA bundle path) is the TLS verification of the S3 client.
+      It defaults to the ``verify`` of the connection.
+    * Every other option is a botocore client setting and is merged into the connection's
+      ``config_kwargs``, as before.
+
+    A caller that needs per-task options (for example one KMS key per task) gets a
+    filesystem of its own by calling this function, rather than changing the store that
+    ``ObjectStoragePath`` shares between tasks.
+    """
     try:
         from s3fs import S3FileSystem
     except ImportError:
@@ -60,8 +88,22 @@ def get_fs(conn_id: str | None, storage_options: dict[str, str] | None = None) -
     session = s3_hook.get_session(deferrable=True)
     endpoint_url = s3_hook.conn_config.get_service_endpoint_url(service_name="s3")
 
+    options = dict(storage_options or {})
+    s3_additional_kwargs: dict[str, Any] = dict(options.pop("s3_additional_kwargs", None) or {})
+    s3_additional_kwargs.update(
+        {key: options.pop(key) for key in _S3_REQUEST_STORAGE_OPTIONS & options.keys()}
+    )
+    # botocore client settings are all snake_case, so these can only be misspelled request parameters.
+    if unknown := sorted(key for key in options if key[:1].isupper()):
+        raise ValueError(
+            f"Storage options {', '.join(unknown)} are not upload or copy arguments of boto3. "
+            "Pass any other S3 request parameter in the 's3_additional_kwargs' storage option."
+        )
+    verify = options.pop("verify", s3_hook.verify)
+    client_kwargs: dict[str, Any] = {} if verify is None else {"verify": verify}
+
     config_kwargs: dict[str, Any] = s3_hook.conn_config.extra_config.get("config_kwargs", {})
-    config_kwargs.update(storage_options or {})
+    config_kwargs.update(options)
 
     register_events: dict[str, Callable[[Properties], None]] = {}
 
@@ -94,7 +136,14 @@ def get_fs(conn_id: str | None, storage_options: dict[str, str] | None = None) -
         log.info("No credentials found, using anonymous access")
         anon = True
 
-    fs = S3FileSystem(session=session, config_kwargs=config_kwargs, endpoint_url=endpoint_url, anon=anon)
+    fs = S3FileSystem(
+        session=session,
+        config_kwargs=config_kwargs,
+        endpoint_url=endpoint_url,
+        anon=anon,
+        s3_additional_kwargs=s3_additional_kwargs,
+        client_kwargs=client_kwargs,
+    )
 
     for event_name, event_function in register_events.items():
         fs.s3.meta.events.register_last(event_name, event_function, unique_id=1925)
