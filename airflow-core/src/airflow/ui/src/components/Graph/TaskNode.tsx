@@ -53,12 +53,14 @@ export const TaskNode = ({
     isGroup,
     isLoop,
     isMapped,
+    isOnLongestPath,
     isOpen,
     isSelected,
     label,
     loopMaxIterations,
     mappedInstances,
     mappedTotal,
+    onLongestPathSelect,
     operator,
     setupTeardownType,
     taskInstance,
@@ -146,7 +148,13 @@ export const TaskNode = ({
           <Flex
             bg={nodeBg}
             borderColor={
-              isSelected ? "blue.500" : taskInstance?.state ? `${taskInstance.state}.solid` : "border"
+              isOnLongestPath
+                ? "green.500"
+                : isSelected
+                  ? "blue.500"
+                  : taskInstance?.state
+                    ? `${taskInstance.state}.solid`
+                    : "border"
             }
             borderRadius={5}
             borderWidth={isSelected ? 4 : 2}
@@ -161,22 +169,35 @@ export const TaskNode = ({
           >
             <HStack>
               {isGroup ? <AiOutlineGroup /> : <TaskIcon />}
-              <LinkOverlay asChild>
-                <TaskLink
-                  hasTaskInstance={hasTaskInstance}
-                  id={id}
-                  isGroup={isGroup}
-                  isLoop={isLoop}
-                  isMapped={isMapped}
-                  isOpen={isOpen}
-                  label={displayLabel}
-                  latestRegionId={taskInstance?.latest_region_id}
-                  latestRegionIndex={taskInstance?.latest_region_index}
-                  loopIterationsRan={taskInstance?.loop_iterations_count}
-                  loopMaxIterations={loopMaxIterations}
-                  setupTeardownType={setupTeardownType}
-                />
-              </LinkOverlay>
+              {onLongestPathSelect === undefined ? (
+                <LinkOverlay asChild>
+                  <TaskLink
+                    hasTaskInstance={hasTaskInstance}
+                    id={id}
+                    isGroup={isGroup}
+                    isLoop={isLoop}
+                    isMapped={isMapped}
+                    isOpen={isOpen}
+                    label={displayLabel}
+                    latestRegionId={taskInstance?.latest_region_id}
+                    latestRegionIndex={taskInstance?.latest_region_index}
+                    loopIterationsRan={taskInstance?.loop_iterations_count}
+                    loopMaxIterations={loopMaxIterations}
+                    setupTeardownType={setupTeardownType}
+                  />
+                </LinkOverlay>
+              ) : (
+                <Button
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onLongestPathSelect(id);
+                  }}
+                  size="xs"
+                  variant="plain"
+                >
+                  {displayLabel}
+                </Button>
+              )}
             </HStack>
             <Text
               color={isGroup ? "inherit" : (uiFgcolor ?? readableFgColor ?? "fg.muted")}

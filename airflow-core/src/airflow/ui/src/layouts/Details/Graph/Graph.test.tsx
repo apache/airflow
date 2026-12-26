@@ -63,6 +63,14 @@ vi.mock("src/queries/useGridTISummaries.ts", () => ({
   useGridTiSummariesStream: vi.fn(() => ({ summariesByRunId: new Map() })),
 }));
 
+vi.mock("./hooks/useHistoricalTaskDurations", () => ({
+  useHistoricalTaskDurations: vi.fn(() => ({
+    durations: new Map<string, number>(),
+    isError: false,
+    isLoading: false,
+  })),
+}));
+
 vi.mock("src/queries/useMappedTaskInstances", () => ({
   useMappedTaskInstances: vi.fn(() => []),
 }));
