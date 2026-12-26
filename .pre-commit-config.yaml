@@ -2015,6 +2015,16 @@ repos:
           ^uv\.lock$
         pass_filenames: false
         require_serial: true
+      - id: ty
+        name: Run type checking via TY
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        language: python
+        entry: ty check --baseline ty-baseline.json
+        # This is a filter for iterative rollout/enablement of path's to type checking
+        # Only Edge Provider as starting point
+        # Similar to this the pyroject.toml in [tool.ty.src] must be adjusted
+        files: providers/edge3/src/.*\.py$
       - id: mypy-devel-common
         name: Run mypy for devel-common
         env:

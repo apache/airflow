@@ -38,41 +38,11 @@ from airflow.providers.common.compat.sdk import (
     AirflowNotFoundException,
     AirflowSkipException,
 )
+from airflow.providers.common.compat.standard.operators import PythonOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import Variable
+from airflow.sdk import Param, Variable, task, task_group
+from airflow.sdk.definitions._internal.types import ArgNotSet, is_arg_set
 from airflow.sdk.execution_time.context import context_to_airflow_vars
-
-try:
-    from airflow.sdk import task, task_group
-except ImportError:
-    from airflow.decorators import task, task_group  # type: ignore[attr-defined,no-redef]
-try:
-    from airflow.sdk import BaseHook
-except ImportError:
-    from airflow.hooks.base import BaseHook  # type: ignore[attr-defined,no-redef]
-try:
-    from airflow.sdk import Param
-except ImportError:
-    from airflow.models import Param  # type: ignore[attr-defined,no-redef]
-try:
-    from airflow.sdk import TriggerRule
-except ImportError:
-    from airflow.utils.trigger_rule import TriggerRule  # type: ignore[no-redef,attr-defined]
-try:
-    from airflow.providers.common.compat.standard.operators import PythonOperator
-except ImportError:
-    from airflow.operators.python import PythonOperator  # type: ignore[no-redef]
-try:
-    from airflow.sdk.definitions._internal.types import NOTSET, ArgNotSet
-except ImportError:
-    from airflow.utils.types import NOTSET, ArgNotSet  # type: ignore[attr-defined,no-redef]
-try:
-    from airflow.sdk.definitions._internal.types import is_arg_set
-except ImportError:
-
-    def is_arg_set(value):  # type: ignore[misc,no-redef]
-        return value is not NOTSET
-
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
@@ -138,7 +108,7 @@ class CmdOperator(BaseOperator):
 
     """
 
-    template_fields: Sequence[str] = ("command", "env", "cwd")
+    template_fields = ("command", "env", "cwd")
     template_fields_renderers = {"command": "bash", "env": "json"}
     template_ext: Sequence[str] = (".bat",)
 
@@ -223,8 +193,12 @@ class CmdOperator(BaseOperator):
             ti = context["ti"]
             self.refresh_command(ti)
 
+        if isinstance(self.command, list):
+            cmd = " ".join(self.command)
+        else:
+            raise SubprocessError("No command given.")
         self.subprocess = Popen(
-            args=self.command,  # type: ignore # here we assume the arg has been replaced by a string array
+            args=cmd,
             shell=True,
             env=env,
             stderr=STDOUT,
@@ -238,7 +212,7 @@ class CmdOperator(BaseOperator):
         if exit_code != 0:
             raise SubprocessError(f"Command failed. The command returned a non-zero exit code {exit_code}.")
 
-        return self.output_processor(outs)
+        return self.output_processor(str(outs))
 
     def on_kill(self) -> None:
         if self.subprocess:
@@ -310,10 +284,14 @@ with DAG(
         @task
         def connection():
             try:
+                from airflow.sdk import BaseHook
+
                 conn = BaseHook.get_connection("integration_test")
                 print(f"Got connection {conn.conn_id}")
             except AirflowNotFoundException:
                 print("Connection 'integration_test' not found... but also OK.")
+            except ImportError:
+                print("airflow.sdk in 3.0 does not export BaseHook (arrived in 3.1).")
 
         command = CmdOperator(task_id="command", command="echo Hello World")
 
@@ -339,7 +317,7 @@ with DAG(
             if context["ti"].try_number == 1:
                 raise ValueError("This task is supposed to fail")
 
-        @task(trigger_rule=TriggerRule.ONE_SUCCESS)
+        @task()
         def capture_fail():
             print("all good, we accept the fail and report OK")
 
