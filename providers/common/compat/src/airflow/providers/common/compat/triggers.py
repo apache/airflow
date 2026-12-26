@@ -24,6 +24,7 @@ from airflow.providers.common.compat._compat_utils import create_module_getattr
 
 if TYPE_CHECKING:
     from airflow.triggers.base import BaseEventTrigger as BaseEventTrigger
+    from airflow.triggers.polling import PollingTrigger as PollingTrigger
 
 
 # Airflow 3.0 added BaseEventTrigger to mark triggers usable as event-driven scheduling sources.
@@ -33,6 +34,13 @@ _RENAME_MAP: dict[str, tuple[str, str, str]] = {
     "BaseEventTrigger": ("airflow.triggers.base", "airflow.triggers.base", "BaseTrigger"),
 }
 
-__getattr__ = create_module_getattr(import_map={}, rename_map=_RENAME_MAP)
+_IMPORT_MAP: dict[str, tuple[str, str]] = {
+    "PollingTrigger": (
+        "airflow.triggers.polling",
+        "airflow.providers.common.compat._polling_trigger",
+    ),
+}
 
-__all__ = list(_RENAME_MAP.keys())
+__getattr__ = create_module_getattr(import_map=_IMPORT_MAP, rename_map=_RENAME_MAP)
+
+__all__ = [*_RENAME_MAP, *_IMPORT_MAP]
