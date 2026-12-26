@@ -1,0 +1,14 @@
+The Airflow UI sends a ``Content-Security-Policy`` header
+
+The pages of the UI and the login page of the simple auth manager are sent with a policy that only allows their own
+scripts and the scripts that these load. The browser no longer runs inline scripts, inline event handlers,
+``javascript:`` URLs and ``eval`` in these pages. This limits what a missing escape in the UI can lead to.
+
+React plugins work without a change, also when their bundle comes from another host, unless the bundle uses ``eval``.
+
+**What you may need to change:**
+
+- A middleware that adds an inline ``<script>`` to the page has to add the nonce from the ``Content-Security-Policy``
+  header of the response to it.
+- If a plugin needs ``eval``, set your own policy in ``[api] content_security_policy``. An empty value turns the header
+  off.
