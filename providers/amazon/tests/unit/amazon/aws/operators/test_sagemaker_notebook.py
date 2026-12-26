@@ -31,6 +31,7 @@ from airflow.providers.amazon.aws.operators.sagemaker import (
     SageMakerStopNotebookOperator,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 INSTANCE_NAME = "notebook"
@@ -81,7 +82,7 @@ class TestSageMakerHook:
 
 
 class TestSagemakerCreateNotebookOperator:
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_create_notebook_without_wait_for_completion(self, mock_hook_conn):
         operator = SageMakerCreateNotebookOperator(
             task_id="task_test",
@@ -95,7 +96,7 @@ class TestSagemakerCreateNotebookOperator:
         mock_hook_conn.create_notebook_instance.assert_called_once()
         mock_hook_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_create_notebook_formats_tags_at_execute_time(self, mock_hook_conn):
         operator = SageMakerCreateNotebookOperator(
             task_id="task_test",
@@ -114,7 +115,7 @@ class TestSagemakerCreateNotebookOperator:
         assert call_kwargs["tags"] == [{"Key": "team", "Value": "data"}]
         assert operator.create_instance_kwargs == {"tags": {"team": "data"}}
 
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_create_notebook_wait_for_completion(self, mock_hook_conn):
         operator = SageMakerCreateNotebookOperator(
             task_id="task_test",
@@ -137,7 +138,7 @@ class TestSagemakerCreateNotebookOperator:
 
 
 class TestSageMakerStopNotebookOperator:
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_stop_notebook_without_wait_for_completion(self, mock_hook_conn, hook):
         operator = SageMakerStopNotebookOperator(
             task_id="stop_test", instance_name=INSTANCE_NAME, wait_for_completion=False
@@ -146,7 +147,7 @@ class TestSageMakerStopNotebookOperator:
         hook.conn.stop_notebook_instance.assert_called_once()
         mock_hook_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_stop_notebook_wait_for_completion(self, mock_hook_conn, hook):
         operator = SageMakerStopNotebookOperator(
             task_id="stop_test", instance_name=INSTANCE_NAME, wait_for_completion=True
@@ -163,7 +164,7 @@ class TestSageMakerStopNotebookOperator:
 
 
 class TestSageMakerDeleteNotebookOperator:
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_delete_notebook_without_wait_for_completion(self, mock_hook_conn, hook):
         operator = SageMakerDeleteNotebookOperator(
             task_id="delete_test", instance_name=INSTANCE_NAME, wait_for_completion=False
@@ -172,7 +173,7 @@ class TestSageMakerDeleteNotebookOperator:
         hook.conn.delete_notebook_instance.assert_called_once()
         mock_hook_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_delete_notebook_wait_for_completion(self, mock_hook_conn, hook):
         operator = SageMakerDeleteNotebookOperator(
             task_id="delete_test", instance_name=INSTANCE_NAME, wait_for_completion=True
@@ -189,7 +190,7 @@ class TestSageMakerDeleteNotebookOperator:
 
 
 class TestSageMakerStartNotebookOperator:
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_start_notebook_without_wait_for_completion(self, mock_hook_conn, hook):
         operator = SageMakerStartNoteBookOperator(
             task_id="start_test", instance_name=INSTANCE_NAME, wait_for_completion=False
@@ -198,7 +199,7 @@ class TestSageMakerStartNotebookOperator:
         hook.conn.start_notebook_instance.assert_called_once()
         mock_hook_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(SageMakerHook, "conn")
+    @mock.patch.object(SageMakerHook, "conn", spec=get_client_class("sagemaker"))
     def test_start_notebook_wait_for_completion(self, mock_hook_conn, hook):
         operator = SageMakerStartNoteBookOperator(
             task_id="start_test", instance_name=INSTANCE_NAME, wait_for_completion=True

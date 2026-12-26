@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.sns import SnsHook
 from airflow.providers.amazon.aws.operators.sns import SnsPublishOperator
 
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
@@ -66,7 +67,7 @@ class TestSnsPublishOperator:
         assert op.hook._config is not None
         assert op.hook._config.read_timeout == 42
 
-    @mock.patch.object(SnsPublishOperator, "hook")
+    @mock.patch.object(SnsPublishOperator, "hook", spec=SnsHook)
     @pytest.mark.parametrize(
         ("message_deduplication_id_", "message_group_id_"),
         [

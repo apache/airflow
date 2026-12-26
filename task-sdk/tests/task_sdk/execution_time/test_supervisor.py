@@ -143,6 +143,7 @@ from airflow.sdk.execution_time.comms import (
     PutVariable,
     RescheduleTask,
     ResendLoggingFD,
+    ResolveArgBindings,
     RetryTask,
     SentFDs,
     SetAssetStateStoreByName,
@@ -482,6 +483,24 @@ class TestSuperviseTaskLaunchError:
 
         assert client.task_instances.finish.call_args.kwargs["retry_reason"] == expected
         assert "hunter2" not in (tmp_path / "etl/extract.log").read_text()
+
+    @pytest.mark.parametrize(
+        ("final_state", "expected"),
+        [
+            pytest.param(TaskInstanceState.SKIPPED, 0, id="skipped"),
+            pytest.param(TaskInstanceState.AWAITING_INPUT, 0, id="parked"),
+            pytest.param(TaskInstanceState.FAILED, -signal.SIGKILL, id="failed"),
+        ],
+    )
+    def test_a_killed_runtime_exits_cleanly_only_when_the_task_did_not_fail(
+        self, client, ti, upload_to_remote, final_state, expected
+    ):
+        """A language SDK runtime is killed to end a skipped instance, and executors read this exit code."""
+
+        def stopped(**kwargs):
+            return BaseCoordinator.ExecutionResult(exit_code=-signal.SIGKILL, final_state=final_state)
+
+        assert self._supervise(client, ti, stopped) == expected
 
     def test_uploads_the_task_log(self, client, ti, upload_to_remote):
         self._supervise(client, ti, TaskLaunchError("no jar"))
@@ -4835,7 +4854,8 @@ class TestHandleRequest:
             assert decoder.validate_python(frame.body) == client_mock.response
 
     def test_registered_message_types(self):
-        expected = set(get_args(get_args(ToSupervisor)[0])) - {UpdateHITLDetail}
+        # Only a Dag definition's runtime sends its Dag, to a language SDK's supervisor.
+        expected = set(get_args(get_args(ToSupervisor)[0])) - {UpdateHITLDetail, ResolveArgBindings}
         assert set(ActivitySubprocess._request_handlers) == expected
         assert {type(case.message) for case in REQUEST_TEST_CASES} == expected
 

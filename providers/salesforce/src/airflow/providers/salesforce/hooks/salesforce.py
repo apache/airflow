@@ -375,7 +375,7 @@ class SalesforceHook(BaseHook):
         # that's because None/np.nan cannot exist in an integer column
         # we should write all of our timestamps as FLOATS in our final schema
         df = pd.DataFrame.from_records(query_results, exclude=["attributes"])
-        df.rename(columns=str.lower, inplace=True)
+        df = df.rename(columns=str.lower)
 
         # convert columns with datetime strings to datetimes
         # not all strings will be datetimes, so we ignore any errors that occur

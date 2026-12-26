@@ -17,8 +17,6 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
 import pytest
 import ydb
 
@@ -50,14 +48,14 @@ class TestYDBExecuteQueryOperator:
 
         self.dag = DAG("test_ydb_dag_id", default_args=args)
 
-        self.mock_context = MagicMock()
+        self.context = {}
 
     def test_execute_hello(self):
         operator = YDBExecuteQueryOperator(
             task_id="simple_sql", sql="select 987", is_ddl=False, handler=fetch_all_handler
         )
 
-        results = operator.execute(self.mock_context)
+        results = operator.execute(self.context)
         assert results == [(987,)]
 
     def test_bulk_upsert(self):
@@ -73,7 +71,7 @@ class TestYDBExecuteQueryOperator:
             is_ddl=True,
         )
 
-        create_table_op.execute(self.mock_context)
+        create_table_op.execute(self.context)
 
         age_sum_op = YDBExecuteQueryOperator(task_id="age_sum", sql="SELECT SUM(age) as age_sum FROM team")
 
@@ -92,5 +90,5 @@ class TestYDBExecuteQueryOperator:
         ]
         hook.bulk_upsert("team", rows=rows, column_types=column_types)
 
-        result = age_sum_op.execute(self.mock_context)
+        result = age_sum_op.execute(self.context)
         assert result == [(48,)]

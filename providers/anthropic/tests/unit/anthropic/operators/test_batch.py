@@ -33,30 +33,26 @@ from airflow.providers.common.compat.sdk import AirflowSkipException
 
 pytest.importorskip("anthropic")
 
+from anthropic.types.messages import MessageBatchRequestCounts
+
 REQUESTS = [{"custom_id": "a", "params": {"model": "claude-opus-4-8", "max_tokens": 8, "messages": []}}]
 
 
 def _counts(succeeded=0, errored=0, canceled=0, expired=0, processing=0):
-    counts = mock.MagicMock()
-    counts.succeeded = succeeded
-    counts.errored = errored
-    counts.canceled = canceled
-    counts.expired = expired
-    counts.processing = processing
-    return counts
+    return MessageBatchRequestCounts(
+        succeeded=succeeded, errored=errored, canceled=canceled, expired=expired, processing=processing
+    )
 
 
 def _context():
-    return {"ti": mock.MagicMock()}
+    return {"ti": mock.MagicMock(spec=["xcom_push"])}
 
 
 class TestAnthropicBatchOperatorExecute:
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_sync_waits_and_returns_batch_id(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_sync_waits_and_returns_batch_id(self, hook):
         hook.create_batch.return_value.id = "batch_1"
         hook.wait_for_batch.return_value.request_counts = _counts(succeeded=1)
-        mock_hook_prop.return_value = hook
 
         op = AnthropicBatchOperator(task_id="t", requests=REQUESTS, deferrable=False)
         context = _context()
@@ -66,11 +62,9 @@ class TestAnthropicBatchOperatorExecute:
         hook.wait_for_batch.assert_called_once()
         context["ti"].xcom_push.assert_called_once_with(key="batch_id", value="batch_1")
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_deferrable_defers_with_trigger(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_deferrable_defers_with_trigger(self, hook):
         hook.create_batch.return_value.id = "batch_1"
-        mock_hook_prop.return_value = hook
 
         op = AnthropicBatchOperator(task_id="t", requests=REQUESTS, deferrable=True)
         with pytest.raises(TaskDeferred) as exc:
@@ -80,33 +74,27 @@ class TestAnthropicBatchOperatorExecute:
         assert exc.value.method_name == "execute_complete"
         hook.wait_for_batch.assert_not_called()
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_no_wait_returns_immediately(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_no_wait_returns_immediately(self, hook):
         hook.create_batch.return_value.id = "batch_1"
-        mock_hook_prop.return_value = hook
 
         op = AnthropicBatchOperator(task_id="t", requests=REQUESTS, wait_for_completion=False)
         assert op.execute(_context()) == "batch_1"
         hook.wait_for_batch.assert_not_called()
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_sync_applies_policy_skip_on_full_cancel(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_sync_applies_policy_skip_on_full_cancel(self, hook):
         hook.create_batch.return_value.id = "batch_1"
         hook.wait_for_batch.return_value.request_counts = _counts(canceled=2)
-        mock_hook_prop.return_value = hook
 
         op = AnthropicBatchOperator(task_id="t", requests=REQUESTS, deferrable=False)
         with pytest.raises(AirflowSkipException):
             op.execute(_context())
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_sync_applies_policy_fail_on_partial_error_when_strict(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_sync_applies_policy_fail_on_partial_error_when_strict(self, hook):
         hook.create_batch.return_value.id = "batch_1"
         hook.wait_for_batch.return_value.request_counts = _counts(succeeded=4, errored=1)
-        mock_hook_prop.return_value = hook
 
         op = AnthropicBatchOperator(
             task_id="t", requests=REQUESTS, deferrable=False, fail_on_partial_error=True
@@ -114,37 +102,31 @@ class TestAnthropicBatchOperatorExecute:
         with pytest.raises(AnthropicBatchJobError):
             op.execute(_context())
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_sync_timeout_cancels_and_raises(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_sync_timeout_cancels_and_raises(self, hook):
         hook.create_batch.return_value.id = "batch_1"
         hook.wait_for_batch.side_effect = AnthropicBatchTimeout("too slow")
-        mock_hook_prop.return_value = hook
 
         op = AnthropicBatchOperator(task_id="t", requests=REQUESTS, deferrable=False)
         with pytest.raises(AnthropicBatchTimeout, match="too slow"):
             op.execute(_context())
         hook.cancel_batch.assert_called_once_with("batch_1")
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_sync_non_timeout_error_cancels_and_raises(self, mock_hook_prop):
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_sync_non_timeout_error_cancels_and_raises(self, hook):
         # A non-timeout failure while waiting (SDK 5xx, auth expiry) also leaves the batch
         # running, so the broadened except cancels it best-effort before re-raising.
-        hook = mock.MagicMock(spec=AnthropicHook)
         hook.create_batch.return_value.id = "batch_1"
         hook.wait_for_batch.side_effect = RuntimeError("api 5xx")
-        mock_hook_prop.return_value = hook
 
         op = AnthropicBatchOperator(task_id="t", requests=REQUESTS, deferrable=False)
         with pytest.raises(RuntimeError, match="api 5xx"):
             op.execute(_context())
         hook.cancel_batch.assert_called_once_with("batch_1")
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_execute_forwards_model_to_hook(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_execute_forwards_model_to_hook(self, hook):
         hook.create_batch.return_value.id = "batch_1"
-        mock_hook_prop.return_value = hook
 
         op = AnthropicBatchOperator(
             task_id="t", requests=REQUESTS, model="claude-haiku-4-5", wait_for_completion=False
@@ -152,10 +134,8 @@ class TestAnthropicBatchOperatorExecute:
         op.execute(_context())
         hook.create_batch.assert_called_once_with(REQUESTS, model="claude-haiku-4-5")
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_empty_requests_raises_before_any_api_call(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
-        mock_hook_prop.return_value = hook
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_empty_requests_raises_before_any_api_call(self, hook):
 
         op = AnthropicBatchOperator(task_id="t", requests=[])
         with pytest.raises(ValueError, match="at least one request"):
@@ -218,19 +198,15 @@ class TestExecuteComplete:
 
 
 class TestOnKill:
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_on_kill_cancels_known_batch(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
-        mock_hook_prop.return_value = hook
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_on_kill_cancels_known_batch(self, hook):
         op = AnthropicBatchOperator(task_id="t", requests=REQUESTS)
         op.batch_id = "batch_1"
         op.on_kill()
         hook.cancel_batch.assert_called_once_with("batch_1")
 
-    @mock.patch.object(AnthropicBatchOperator, "hook", new_callable=mock.PropertyMock)
-    def test_on_kill_noop_without_batch(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
-        mock_hook_prop.return_value = hook
+    @mock.patch.object(AnthropicBatchOperator, "hook", spec=AnthropicHook)
+    def test_on_kill_noop_without_batch(self, hook):
         op = AnthropicBatchOperator(task_id="t", requests=REQUESTS)
         op.on_kill()
         hook.cancel_batch.assert_not_called()

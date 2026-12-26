@@ -80,6 +80,24 @@ def make_terminal_pod(
     )
 
 
+def make_pod_list(pods, continue_token=None):
+    return k8s.V1PodList(metadata=k8s.V1ListMeta(_continue=continue_token), items=pods)
+
+
+def make_pod(name, phase, reason=None, restart_policy="Never"):
+    return k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name=name, creation_timestamp=NOW - timedelta(hours=1)),
+        spec=k8s.V1PodSpec(containers=[], restart_policy=restart_policy),
+        status=k8s.V1PodStatus(phase=phase, reason=reason),
+    )
+
+
+def assert_list_namespaced_pod_called_once(mock_list_pods, **expected_kwargs):
+    assert mock_list_pods.call_count == 1
+    assert mock_list_pods.call_args.args == ()
+    assert mock_list_pods.call_args.kwargs == expected_kwargs
+
+
 class TestGenerateDagYamlCommand:
     @classmethod
     def setup_class(cls):
@@ -148,202 +166,166 @@ class TestCleanUpPodsCommand:
             cls.parser = cli_parser.get_parser()
 
     def test_delete_pod(self):
-        kube_client = MagicMock()
+        kube_client = MagicMock(spec=kubernetes.client.CoreV1Api)
         kubernetes_command._delete_pod("dummy", "awesome-namespace", kube_client)
         kube_client.delete_namespaced_pod.assert_called_with(
             body=mock.ANY, name="dummy", namespace="awesome-namespace"
         )
 
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config.load_incluster_config", autospec=True)
     def test_running_pods_are_not_cleaned(self, load_incluster_config, list_namespaced_pod, delete_pod):
-        pod1 = MagicMock()
-        pod1.metadata.name = "dummy"
-        pod1.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod1.status.phase = "Running"
-        pod1.status.reason = None
-        pods = MagicMock()
-        pods.metadata._continue = None
-        pods.items = [pod1]
+        pods = make_pod_list([make_pod("dummy", "Running")])
         list_namespaced_pod.return_value = pods
         kubernetes_command.cleanup_pods(
             self.parser.parse_args(["kubernetes", "cleanup-pods", "--namespace", "awesome-namespace"])
         )
-        list_namespaced_pod.assert_called_once_with(
-            namespace="awesome-namespace", limit=500, label_selector=self.label_selector
+        assert_list_namespaced_pod_called_once(
+            list_namespaced_pod, namespace="awesome-namespace", limit=500, label_selector=self.label_selector
         )
         delete_pod.assert_not_called()
         load_incluster_config.assert_called_once()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config.load_incluster_config", autospec=True)
     def test_cleanup_succeeded_pods(self, load_incluster_config, list_namespaced_pod, delete_pod):
-        pod1 = MagicMock()
-        pod1.metadata.name = "dummy"
-        pod1.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod1.status.phase = "Succeeded"
-        pod1.status.reason = None
-        pods = MagicMock()
-        pods.metadata._continue = None
-        pods.items = [pod1]
+        pods = make_pod_list([make_pod("dummy", "Succeeded")])
         list_namespaced_pod.return_value = pods
         kubernetes_command.cleanup_pods(
             self.parser.parse_args(["kubernetes", "cleanup-pods", "--namespace", "awesome-namespace"])
         )
-        list_namespaced_pod.assert_called_once_with(
-            namespace="awesome-namespace", limit=500, label_selector=self.label_selector
+        assert_list_namespaced_pod_called_once(
+            list_namespaced_pod, namespace="awesome-namespace", limit=500, label_selector=self.label_selector
         )
         delete_pod.assert_called_with("dummy", "awesome-namespace", mock.ANY)
         load_incluster_config.assert_called_once()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("kubernetes.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("kubernetes.config.load_incluster_config", autospec=True)
     def test_no_cleanup_failed_pods_wo_restart_policy_never(
         self, load_incluster_config, list_namespaced_pod, delete_pod
     ):
-        pod1 = MagicMock()
-        pod1.metadata.name = "dummy2"
-        pod1.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod1.status.phase = "Failed"
-        pod1.status.reason = None
-        pod1.spec.restart_policy = "Always"
-        pods = MagicMock()
-        pods.metadata._continue = None
-        pods.items = [pod1]
+        pods = make_pod_list([make_pod("dummy2", "Failed", restart_policy="Always")])
         list_namespaced_pod.return_value = pods
         kubernetes_command.cleanup_pods(
             self.parser.parse_args(["kubernetes", "cleanup-pods", "--namespace", "awesome-namespace"])
         )
-        list_namespaced_pod.assert_called_once_with(
-            namespace="awesome-namespace", limit=500, label_selector=self.label_selector
+        assert_list_namespaced_pod_called_once(
+            list_namespaced_pod, namespace="awesome-namespace", limit=500, label_selector=self.label_selector
         )
         delete_pod.assert_not_called()
         load_incluster_config.assert_called_once()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("kubernetes.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("kubernetes.config.load_incluster_config", autospec=True)
     def test_cleanup_failed_pods_w_restart_policy_never(
         self, load_incluster_config, list_namespaced_pod, delete_pod
     ):
-        pod1 = MagicMock()
-        pod1.metadata.name = "dummy3"
-        pod1.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod1.status.phase = "Failed"
-        pod1.status.reason = None
-        pod1.spec.restart_policy = "Never"
-        pods = MagicMock()
-        pods.metadata._continue = None
-        pods.items = [pod1]
+        pods = make_pod_list([make_pod("dummy3", "Failed")])
         list_namespaced_pod.return_value = pods
         kubernetes_command.cleanup_pods(
             self.parser.parse_args(["kubernetes", "cleanup-pods", "--namespace", "awesome-namespace"])
         )
-        list_namespaced_pod.assert_called_once_with(
-            namespace="awesome-namespace", limit=500, label_selector=self.label_selector
+        assert_list_namespaced_pod_called_once(
+            list_namespaced_pod, namespace="awesome-namespace", limit=500, label_selector=self.label_selector
         )
         delete_pod.assert_called_with("dummy3", "awesome-namespace", mock.ANY)
         load_incluster_config.assert_called_once()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("kubernetes.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("kubernetes.config.load_incluster_config", autospec=True)
     def test_cleanup_evicted_pods(self, load_incluster_config, list_namespaced_pod, delete_pod):
-        pod1 = MagicMock()
-        pod1.metadata.name = "dummy4"
-        pod1.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod1.status.phase = "Failed"
-        pod1.status.reason = "Evicted"
-        pod1.spec.restart_policy = "Never"
-        pods = MagicMock()
-        pods.metadata._continue = None
-        pods.items = [pod1]
+        pods = make_pod_list([make_pod("dummy4", "Failed", reason="Evicted")])
         list_namespaced_pod.return_value = pods
         kubernetes_command.cleanup_pods(
             self.parser.parse_args(["kubernetes", "cleanup-pods", "--namespace", "awesome-namespace"])
         )
-        list_namespaced_pod.assert_called_once_with(
-            namespace="awesome-namespace", limit=500, label_selector=self.label_selector
+        assert_list_namespaced_pod_called_once(
+            list_namespaced_pod, namespace="awesome-namespace", limit=500, label_selector=self.label_selector
         )
         delete_pod.assert_called_with("dummy4", "awesome-namespace", mock.ANY)
         load_incluster_config.assert_called_once()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("kubernetes.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("kubernetes.config.load_incluster_config", autospec=True)
     def test_cleanup_pending_pods(self, load_incluster_config, list_namespaced_pod, delete_pod):
-        pod1 = MagicMock()
-        pod1.metadata.name = "dummy5"
-        pod1.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod1.status.phase = "Pending"
-        pod1.status.reason = "Unschedulable"
-        pods = MagicMock()
-        pods.metadata._continue = None
-        pods.items = [pod1]
+        pods = make_pod_list([make_pod("dummy5", "Pending", reason="Unschedulable")])
         list_namespaced_pod.return_value = pods
         kubernetes_command.cleanup_pods(
             self.parser.parse_args(["kubernetes", "cleanup-pods", "--namespace", "awesome-namespace"])
         )
-        list_namespaced_pod.assert_called_once_with(
-            namespace="awesome-namespace", limit=500, label_selector=self.label_selector
+        assert_list_namespaced_pod_called_once(
+            list_namespaced_pod, namespace="awesome-namespace", limit=500, label_selector=self.label_selector
         )
         delete_pod.assert_called_with("dummy5", "awesome-namespace", mock.ANY)
         load_incluster_config.assert_called_once()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("kubernetes.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("kubernetes.config.load_incluster_config", autospec=True)
     def test_cleanup_api_exception_continue(self, load_incluster_config, list_namespaced_pod, delete_pod):
         delete_pod.side_effect = kubernetes.client.rest.ApiException(status=0)
-        pod1 = MagicMock()
-        pod1.metadata.name = "dummy"
-        pod1.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod1.status.phase = "Succeeded"
-        pod1.status.reason = None
-        pods = MagicMock()
-        pods.metadata._continue = None
-        pods.items = [pod1]
+        pods = make_pod_list([make_pod("dummy", "Succeeded")])
         list_namespaced_pod.return_value = pods
         kubernetes_command.cleanup_pods(
             self.parser.parse_args(["kubernetes", "cleanup-pods", "--namespace", "awesome-namespace"])
         )
-        list_namespaced_pod.assert_called_once_with(
-            namespace="awesome-namespace", limit=500, label_selector=self.label_selector
+        assert_list_namespaced_pod_called_once(
+            list_namespaced_pod, namespace="awesome-namespace", limit=500, label_selector=self.label_selector
         )
         load_incluster_config.assert_called_once()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("kubernetes.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("kubernetes.config.load_incluster_config", autospec=True)
     def test_list_pod_with_continue_token(self, load_incluster_config, list_namespaced_pod, delete_pod):
-        pod1 = MagicMock()
-        pod1.metadata.name = "dummy"
-        pod1.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod1.status.phase = "Succeeded"
-        pod1.status.reason = None
-        pods = MagicMock()
-        pods.metadata._continue = "dummy-token"
-        pods.items = [pod1]
-        next_pods = MagicMock()
-        next_pods.metadata._continue = None
-        next_pods.items = [pod1]
+        pod1 = make_pod("dummy", "Succeeded")
+        pods = make_pod_list([pod1], continue_token="dummy-token")
+        next_pods = make_pod_list([pod1])
         list_namespaced_pod.side_effect = [pods, next_pods]
         kubernetes_command.cleanup_pods(
             self.parser.parse_args(["kubernetes", "cleanup-pods", "--namespace", "awesome-namespace"])
         )
         calls = [
-            call.first(namespace="awesome-namespace", limit=500, label_selector=self.label_selector),
-            call.second(
+            call(namespace="awesome-namespace", limit=500, label_selector=self.label_selector),
+            call(
                 namespace="awesome-namespace",
                 limit=500,
                 label_selector=self.label_selector,
                 _continue="dummy-token",
             ),
         ]
-        list_namespaced_pod.assert_has_calls(calls)
+        assert list_namespaced_pod.call_args_list == calls
         delete_pod.assert_called_with("dummy", "awesome-namespace", mock.ANY)
         load_incluster_config.assert_called_once()
 
@@ -400,15 +382,11 @@ class TestCleanUpPodsCommand:
     ):
         if not has_resolve_executor_name:
             monkeypatch.delattr(kubernetes_command.ExecutorLoader, "resolve_executor_name", raising=False)
-        kube_client = (get_executor_kube_client if team_client_kwargs else get_kube_client).return_value
-        pod = MagicMock()
-        pod.metadata.name = "dummy"
-        pod.metadata.creation_timestamp = parse("2021-12-20T08:01:07Z")
-        pod.status.phase = "Succeeded"
-        pod.status.reason = None
-        kube_client.list_namespaced_pod.return_value = MagicMock(
-            items=[pod], metadata=MagicMock(_continue=None)
-        )
+        client_factory = get_executor_kube_client if team_client_kwargs else get_kube_client
+        client_factory.return_value = MagicMock(spec=kubernetes.client.CoreV1Api)
+        kube_client = client_factory.return_value
+        pod = make_pod("dummy", "Succeeded")
+        kube_client.list_namespaced_pod.return_value = make_pod_list([pod])
         kubernetes_command.cleanup_pods(self.parser.parse_args(["kubernetes", "cleanup-pods", *cli_args]))
         if team_client_kwargs:
             get_executor_kube_client.assert_called_once_with(**team_client_kwargs)
@@ -499,8 +477,9 @@ class TestCleanUpPodsCommand:
         self, get_executor_kube_client, extra_conf
     ):
         # The other scope has no namespace set, so it has team_a's built-in default, but makes no pods.
+        get_executor_kube_client.return_value = MagicMock(spec=kubernetes.client.CoreV1Api)
         kube_client = get_executor_kube_client.return_value
-        kube_client.list_namespaced_pod.return_value = MagicMock(items=[], metadata=MagicMock(_continue=None))
+        kube_client.list_namespaced_pod.return_value = make_pod_list([])
         with conf_vars({("core", "multi_team"): "True", **extra_conf}):
             kubernetes_command.cleanup_pods(
                 self.parser.parse_args(["kubernetes", "cleanup-pods", "--team", "team_a"])
@@ -569,9 +548,12 @@ class TestCleanUpPodsCommand:
         ],
     )
     @time_machine.travel(NOW, tick=False)
-    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod")
-    @mock.patch("kubernetes.client.CoreV1Api.list_namespaced_pod")
-    @mock.patch("kubernetes.config.load_incluster_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.cli.kubernetes_command._delete_pod", autospec=True)
+    @mock.patch(
+        "kubernetes.client.CoreV1Api.list_namespaced_pod",
+        new_callable=lambda: MagicMock(spec=kubernetes.client.CoreV1Api.list_namespaced_pod),
+    )
+    @mock.patch("kubernetes.config.load_incluster_config", autospec=True)
     def test_cleanup_pods_min_completed_minutes(
         self,
         load_incluster_config,
@@ -581,7 +563,8 @@ class TestCleanUpPodsCommand:
         min_completed_minutes,
         expect_deleted,
     ):
-        pods = MagicMock()
+        pods = MagicMock(spec=k8s.V1PodList)
+        pods.metadata = MagicMock(spec=k8s.V1ListMeta)
         pods.metadata._continue = None
         pods.items = [make_terminal_pod("run-o1sxc2on", **pod_kwargs)]
         list_namespaced_pod.return_value = pods

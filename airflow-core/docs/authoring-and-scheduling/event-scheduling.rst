@@ -75,6 +75,17 @@ To publish an update for a specific asset partition, yield ``AssetTriggerEvent``
 
 Airflow uses this key for partition-aware scheduling.
 
+A watcher event carries a partition key but no partition date. With the default ``IdentityMapper``,
+``dag_run.partition_date`` is therefore ``None`` in the consuming Dag, even when the key looks like a date. To get a
+``partition_date``, use a temporal mapper in the consuming Dag, with an ``input_format`` that matches the key::
+
+    from airflow.sdk import PartitionedAssetTimetable, StartOfDayMapper
+
+    schedule = PartitionedAssetTimetable(
+        assets=my_asset,
+        default_partition_mapper=StartOfDayMapper(input_format="%Y-%m-%d"),
+    )
+
 See :ref:`asset-partitions` for configuring downstream consumers.
 
 Sharing one poll across sibling triggers

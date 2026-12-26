@@ -19,7 +19,16 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -573,6 +582,53 @@ describe("runPack", () => {
     expect(metadata).toHaveProperty("task_handlers.noisy_dag");
 
     execFileSync(process.execPath, [bundlePath, "--airflow-metadata"], { encoding: "utf-8" });
+  });
+
+  it("maps a stack trace from the bundle back to the author's files", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const entry = path.join(outdir, "entry.ts");
+    const failing = path.join(outdir, "failing.ts");
+    writeFileSync(
+      entry,
+      [
+        // Dropped from the code region, which moves every line the map points at.
+        "#!/usr/bin/env node",
+        `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
+        'import { failWhenAsked } from "./failing.js";',
+        "failWhenAsked();",
+        'const dag = new Dag("mapped_dag");',
+        'dag.task("solo", async () => undefined);',
+        // Line breaks V8 counts besides "\n", embedded above the code with the rest of this file.
+        "/* \r \u2028 \u2029 \r\n */",
+        "await new Bundle(dag).serve();",
+      ].join("\n"),
+    );
+    writeFileSync(
+      failing,
+      [
+        "export function failWhenAsked(): void {",
+        "  if (process.env.AIRFLOW_TS_PACK_TEST_FAIL) {",
+        '    throw new Error("asked to fail");',
+        "  }",
+        "}",
+      ].join("\n"),
+    );
+    await runPack([entry, "--outdir", path.join(outdir, "dist")]);
+    // Deployed somewhere else than where it was packed, as in a Dags folder.
+    const deployed = path.join(outdir, "dags", "deeper", "bundle.min.mjs");
+    mkdirSync(path.dirname(deployed), { recursive: true });
+    copyFileSync(path.join(outdir, "dist", "bundle.min.mjs"), deployed);
+
+    const result = spawnSync(process.execPath, ["--enable-source-maps", deployed], {
+      encoding: "utf-8",
+      env: { ...process.env, AIRFLOW_TS_PACK_TEST_FAIL: "1" },
+    });
+
+    const projectPath = (file: string) =>
+      path.relative(process.cwd(), realpathSync(file)).split(path.sep).join("/");
+    expect(result.stderr).toContain(`ts-project:${projectPath(failing)}:3:`);
+    expect(result.stderr).toContain(`ts-project:${projectPath(entry)}:4:`);
+    expect(existsSync(path.join(outdir, "dist", "bundle.pack-staging.mjs.map"))).toBe(false);
   });
 
   it("leaves no bundle behind when the metadata exceeds the embedded size limit", async () => {

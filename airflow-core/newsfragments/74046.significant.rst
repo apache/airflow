@@ -1,0 +1,33 @@
+The task lifecycle metrics are emitted by the API server
+
+The metrics ``ti.start``, ``ti.finish``, ``ti_successes``, ``ti_failures``, ``operator_successes``,
+``operator_failures`` and ``task.duration`` are now emitted by the API server and not by the task
+process. With OpenTelemetry the task process could not accumulate them, because every task ran in a
+process of its own, so a counter such as ``ti_successes`` never grew past 1.
+
+A worker with an older Task SDK keeps emitting these metrics itself. The API server emits them
+only for a Task SDK that uses Execution API version ``2027-02-28`` or later, so they are not
+counted twice.
+
+**Before upgrading:**
+
+- The API server needs the same ``[metrics]`` configuration as the workers, and it has to be able
+  to reach the StatsD host or the OpenTelemetry collector. Otherwise these metrics are no longer
+  reported.
+- With OpenTelemetry, the ``service.name`` and ``service.instance.id`` of these metrics are now
+  those of the API server. Prometheus shows them as the ``job`` and ``instance`` labels. Update the
+  dashboards and alerts that filter these metrics on the labels of a worker.
+
+**Behaviour changes:**
+
+- A task whose process ends without reporting, for example when it is killed or runs out of memory,
+  is now counted in ``ti.finish``, ``ti_failures``, ``operator_failures`` and ``task.duration``.
+- The scheduler now emits ``ti.finish`` and ``task.duration`` for a task that it fails itself, for
+  example after a heartbeat timeout or a failure reported by the executor.
+- ``task.duration`` is not recorded when a task is rescheduled, because the attempt has not
+  finished. A sensor in ``reschedule`` mode never recorded it. A task rescheduled by a retry policy
+  used to record it, and no longer does.
+
+The other metrics that a task process emits, and custom metrics from tasks, are not changed. See
+`Custom metrics from tasks with OpenTelemetry <https://airflow.apache.org/docs/apache-airflow/stable/administration-and-deployment/logging-monitoring/metrics.html#custom-metrics-from-tasks-with-opentelemetry>`__
+for how to accumulate them with OpenTelemetry.

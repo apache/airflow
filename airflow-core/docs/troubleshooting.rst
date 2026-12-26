@@ -200,6 +200,8 @@ Task stuck in queued state
 
 A task remains ``queued`` while it is waiting to be executed. If it stays queued longer than :ref:`scheduler.task_queued_timeout <config:scheduler__task_queued_timeout>` (default 600 seconds), it may be retried or marked as failed. There will often be no task logs in the UI, because a worker never ran the task.
 
+Executor callbacks, such as Deadline Alert callbacks, follow the same timeout. A callback that stays ``queued`` longer than the timeout is marked as failed, with an output that names the timeout, and is not retried. This only applies to executors that can remove a queued callback.
+
 Here are some of the common causes:
 
 - Not enough worker capacity.

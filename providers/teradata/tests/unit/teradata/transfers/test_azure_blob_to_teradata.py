@@ -45,8 +45,8 @@ class TestAzureBlobStorageToTeradataOperator:
         assert operator.teradata_table == TERADATA_TABLE
         assert operator.task_id == TASK_ID
 
-    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.TeradataHook")
-    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.WasbHook")
+    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.TeradataHook", autospec=True)
+    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.WasbHook", autospec=True)
     def test_execute(self, mock_hook_wasb, mock_hook_teradata):
         op = AzureBlobStorageToTeradataOperator(
             azure_conn_id=AZURE_CONN_ID,
@@ -61,8 +61,8 @@ class TestAzureBlobStorageToTeradataOperator:
         sql = "SQL"
         mock_hook_teradata.run(sql)
 
-    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.TeradataHook")
-    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.WasbHook")
+    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.TeradataHook", autospec=True)
+    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.WasbHook", autospec=True)
     def test_execute_keeps_inline_credentials_out_of_the_log(
         self, mock_hook_wasb, mock_hook_teradata, caplog
     ):
@@ -90,8 +90,8 @@ class TestAzureBlobStorageToTeradataOperator:
         sent_sql = mock_hook_teradata.return_value.run.call_args.args[0]
         assert f"ACCESS_KEY= '{access_secret}'" in sent_sql
 
-    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.TeradataHook")
-    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.WasbHook")
+    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.TeradataHook", autospec=True)
+    @mock.patch("airflow.providers.teradata.transfers.azure_blob_to_teradata.WasbHook", autospec=True)
     def test_execute_leaves_sql_logging_alone_with_authorization_object(
         self, mock_hook_wasb, mock_hook_teradata
     ):
@@ -103,6 +103,7 @@ class TestAzureBlobStorageToTeradataOperator:
             teradata_authorization_name="auth_obj",
             task_id=TASK_ID,
         )
+        mock_hook_teradata.return_value.log_sql = True
         op.execute(context=None)
 
-        assert mock_hook_teradata.return_value.log_sql is not False
+        assert mock_hook_teradata.return_value.log_sql is True

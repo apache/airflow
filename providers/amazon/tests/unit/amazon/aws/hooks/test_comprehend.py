@@ -23,6 +23,8 @@ import pytest
 from airflow.providers.amazon.aws.hooks.comprehend import ComprehendHook
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 class TestComprehendHook:
     @pytest.mark.parametrize(
@@ -33,7 +35,7 @@ class TestComprehendHook:
         comprehend_hook = ComprehendHook()
         assert comprehend_hook.conn is not None
 
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_validate_document_classifier_training_status_for_success(self, mock_conn):
         mock_conn.describe_document_classifier.return_value = {
             "DocumentClassifierProperties": {
@@ -81,7 +83,7 @@ class TestComprehendHook:
         classifier_arn = "arn:aws:comprehend:us-east-1:123456789012:document-classifier/docs-clasf/version/v1"
         ComprehendHook().validate_document_classifier_training_status(document_classifier_arn=classifier_arn)
 
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_validate_document_classifier_training_status_for_warning(self, mock_conn):
         mock_conn.describe_document_classifier.return_value = {
             "DocumentClassifierProperties": {

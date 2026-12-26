@@ -60,18 +60,18 @@ class TestDmsReplicationCompleteTrigger(TestBaseDmsTrigger):
         assert kwargs.get("replication_config_arn") == self.REPLICATION_CONFIG_ARN
 
     @pytest.mark.asyncio
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_async_conn")
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_async_conn", autospec=True)
     async def test_complete(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = DmsReplicationCompleteTrigger(replication_config_arn=self.REPLICATION_CONFIG_ARN)
         generator = trigger.run()
         response = await generator.asend(None)
         assert response == TriggerEvent(
             {"status": "success", "replication_config_arn": self.REPLICATION_CONFIG_ARN}
         )
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
 
 class TestDmsReplicationTerminalStatusTrigger(TestBaseDmsTrigger):
@@ -87,11 +87,11 @@ class TestDmsReplicationTerminalStatusTrigger(TestBaseDmsTrigger):
         assert kwargs.get("replication_config_arn") == self.REPLICATION_CONFIG_ARN
 
     @pytest.mark.asyncio
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_async_conn")
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_async_conn", autospec=True)
     async def test_complete(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = DmsReplicationTerminalStatusTrigger(replication_config_arn=self.REPLICATION_CONFIG_ARN)
         generator = trigger.run()
         response = await generator.asend(None)
@@ -100,7 +100,7 @@ class TestDmsReplicationTerminalStatusTrigger(TestBaseDmsTrigger):
         )
         assert_expected_waiter_type(mock_get_waiter, self.EXPECTED_WAITER_NAME)
 
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
 
 class TestDmsReplicationConfigDeletedTrigger(TestBaseDmsTrigger):
@@ -116,11 +116,11 @@ class TestDmsReplicationConfigDeletedTrigger(TestBaseDmsTrigger):
         assert kwargs.get("replication_config_arn") == self.REPLICATION_CONFIG_ARN
 
     @pytest.mark.asyncio
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_async_conn")
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_async_conn", autospec=True)
     async def test_complete(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = DmsReplicationConfigDeletedTrigger(replication_config_arn=self.REPLICATION_CONFIG_ARN)
         generator = trigger.run()
         response = await generator.asend(None)
@@ -129,7 +129,7 @@ class TestDmsReplicationConfigDeletedTrigger(TestBaseDmsTrigger):
         )
         assert_expected_waiter_type(mock_get_waiter, self.EXPECTED_WAITER_NAME)
 
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
 
 class TestDmsReplicationStoppedTrigger(TestBaseDmsTrigger):
@@ -148,11 +148,11 @@ class TestDmsReplicationStoppedTrigger(TestBaseDmsTrigger):
         assert kwargs.get("replication_config_arn") == self.REPLICATION_CONFIG_ARN
 
     @pytest.mark.asyncio
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_async_conn")
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_async_conn", autospec=True)
     async def test_complete(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = DmsReplicationStoppedTrigger(replication_config_arn=self.REPLICATION_CONFIG_ARN)
         generator = trigger.run()
         response = await generator.asend(None)
@@ -160,7 +160,7 @@ class TestDmsReplicationStoppedTrigger(TestBaseDmsTrigger):
             {"status": "success", "replication_config_arn": self.REPLICATION_CONFIG_ARN}
         )
         assert_expected_waiter_type(mock_get_waiter, self.EXPECTED_WAITER_NAME)
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
 
 class TestDmsReplicationDeprovisionedTrigger(TestBaseDmsTrigger):
@@ -176,11 +176,11 @@ class TestDmsReplicationDeprovisionedTrigger(TestBaseDmsTrigger):
         assert kwargs.get("replication_config_arn") == self.REPLICATION_CONFIG_ARN
 
     @pytest.mark.asyncio
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_async_conn")
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_async_conn", autospec=True)
     async def test_complete(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = DmsReplicationDeprovisionedTrigger(replication_config_arn=self.REPLICATION_CONFIG_ARN)
         generator = trigger.run()
         response = await generator.asend(None)
@@ -188,7 +188,7 @@ class TestDmsReplicationDeprovisionedTrigger(TestBaseDmsTrigger):
             {"status": "success", "replication_config_arn": self.REPLICATION_CONFIG_ARN}
         )
         assert_expected_waiter_type(mock_get_waiter, self.EXPECTED_WAITER_NAME)
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
 
 class TestDmsTaskModifyCompleteTrigger:
@@ -202,24 +202,25 @@ class TestDmsTaskModifyCompleteTrigger:
         assert kwargs["replication_task_arn"] == self.TASK_ARN
 
     @pytest.mark.asyncio
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_async_conn")
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = DmsTaskModifyCompleteTrigger(replication_task_arn=self.TASK_ARN, waiter_delay=0)
         response = await trigger.run().__anext__()
         assert response == TriggerEvent({"status": "success", "replication_task_arn": self.TASK_ARN})
         assert_expected_waiter_type(mock_get_waiter, self.EXPECTED_WAITER_NAME)
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
     @pytest.mark.asyncio
-    @mock.patch.object(DmsHook, "get_waiter")
-    @mock.patch.object(DmsHook, "get_async_conn")
+    @mock.patch.object(DmsHook, "get_waiter", autospec=True)
+    @mock.patch.object(DmsHook, "get_async_conn", autospec=True)
     async def test_run_error(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock(
-            side_effect=AirflowException("Replication task modification failed to complete.")
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(
+            spec=["__call__"],
+            side_effect=AirflowException("Replication task modification failed to complete."),
         )
         trigger = DmsTaskModifyCompleteTrigger(replication_task_arn=self.TASK_ARN, waiter_delay=0)
         response = await trigger.run().__anext__()
