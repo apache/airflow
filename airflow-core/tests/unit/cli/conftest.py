@@ -24,7 +24,7 @@ import pytest
 from airflow.dag_processing.dagbag import DagBag
 from airflow.executors import local_executor
 from airflow.providers.celery.executors import celery_executor
-from airflow.providers.cncf.kubernetes.executors import kubernetes_executor
+from airflow.providers.cncf.kubernetes.executors import kubernetes_executor  # noqa: TID251
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.stream_capture_manager import (

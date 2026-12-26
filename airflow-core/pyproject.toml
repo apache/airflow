@@ -351,3 +351,7 @@ extend = "../pyproject.toml"
 
 [tool.ruff.lint.flake8-tidy-imports.extend-banned-api]
 "httpx".msg = "Use httpx2; httpx objects do not interoperate with the httpx2-based Task SDK client. See https://github.com/apache/airflow/issues/70522"
+"airflow.kubernetes".msg = "Import kubernetes code from `airflow.providers.cncf.kubernetes`."
+"openlineage.client.facet".msg = "Import from `airflow.providers.common.compat.openlineage.facet` instead."
+"openlineage.client.run".msg = "Import from `airflow.providers.common.compat.openlineage.facet` instead."
+"airflow.providers.cncf.kubernetes".msg = "Only a few k8s executor exceptions may use `airflow.providers.cncf.kubernetes`."

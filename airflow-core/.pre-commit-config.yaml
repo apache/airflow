@@ -32,43 +32,6 @@ repos:
         language: python
         files: ^src/airflow/.*\.py$
         pass_filenames: true
-      - id: check-airflow-k8s-not-used
-        name: Check airflow.kubernetes imports are not used
-        env:
-          PYTHONPYCACHEPREFIX: .build/pycache
-        language: python
-        files: ^src/airflow/.*\.py$
-        require_serial: true
-        entry: ../scripts/ci/prek/check_airflow_imports.py
-          --pattern '^airflow\.kubernetes'
-          --message "You should only import kubernetes code from `airflow.providers.cncf.kubernetes`."
-      - id: check-common-compat-used-for-openlineage
-        name: Check common.compat is used for OL deprecated classes
-        env:
-          PYTHONPYCACHEPREFIX: .build/pycache
-        language: python
-        files: ^src/airflow/.*\.py$
-        require_serial: true
-        entry: ../scripts/ci/prek/check_airflow_imports.py
-          --pattern '^openlineage\.client\.(facet|run)'
-          --message "You should import from `airflow.providers.common.compat.openlineage.facet` instead."
-      - id: check-cncf-k8s-only-for-executors
-        name: Check cncf.kubernetes imports used for executors only
-        env:
-          PYTHONPYCACHEPREFIX: .build/pycache
-        language: python
-        files: ^src/airflow/.*\.py$
-        require_serial: true
-        exclude: >
-          (?x)
-          ^src/airflow/exceptions\.py$|
-          ^src/airflow/models/renderedtifields\.py$|
-          ^src/airflow/serialization/serialized_objects\.py$|
-          ^src/airflow/utils/sqlalchemy\.py$
-        entry: ../scripts/ci/prek/check_airflow_imports.py
-          --pattern '^airflow\.providers\.cncf\.kubernetes'
-          --message
-          "Only few k8s executors exceptions are allowed to use `airflow.providers.cncf.kubernetes`."
       - id: check-extra-packages-references
         name: Checks setup extra packages
         env:
