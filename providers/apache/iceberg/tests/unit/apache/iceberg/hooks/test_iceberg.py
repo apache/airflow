@@ -18,8 +18,10 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pyarrow as pa
 import pytest
 import requests_mock
+from pyiceberg.exceptions import CommitFailedException
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.transforms import DayTransform, IdentityTransform
@@ -79,6 +81,15 @@ def _make_mock_table():
     from pyiceberg.table import Table
 
     return MagicMock(spec=Table)
+
+
+def _make_mock_schema(arrow_schema):
+    """Create a mock Iceberg schema with spec matching the real Schema interface."""
+    from pyiceberg.schema import Schema
+
+    mock_schema = MagicMock(spec=Schema)
+    mock_schema.as_arrow.return_value = arrow_schema
+    return mock_schema
 
 
 def _make_hook_with_mock_catalog(mock_catalog):
@@ -433,6 +444,482 @@ class TestIcebergHookCatalog:
         mock_arrow.slice.assert_called_once_with(offset=15, length=5)
 
 
+class TestIcebergHookAppend:
+    """Unit tests for IcebergHook.append (mocked catalog)."""
+
+    ARROW_SCHEMA = pa.schema(
+        [pa.field("id", pa.int64(), nullable=False), pa.field("name", pa.string(), nullable=True)]
+    )
+
+    NESTED_SCHEMA = pa.schema(
+        [
+            pa.field("id", pa.int64(), nullable=False),
+            pa.field(
+                "addr",
+                pa.struct([pa.field("city", pa.string()), pa.field("zip", pa.int64(), nullable=False)]),
+            ),
+        ]
+    )
+
+    def _hook(self, arrow_schema=None):
+        mock_table = _make_mock_table()
+        mock_table.schema.return_value = _make_mock_schema(arrow_schema or self.ARROW_SCHEMA)
+        mock_cat = _make_mock_catalog()
+        mock_cat.load_table.return_value = mock_table
+        return _make_hook_with_mock_catalog(mock_cat), mock_cat, mock_table
+
+    def test_append_dicts_writes_aligned_table(self):
+        """list[dict] rows are written as a pyarrow Table in schema order."""
+        hook, mock_cat, mock_table = self._hook()
+
+        hook.append("demo.events", [{"name": "alpha", "id": 1}])
+
+        mock_cat.load_table.assert_called_once_with("demo.events")
+        written = mock_table.append.call_args[0][0]
+        assert isinstance(written, pa.Table)
+        assert written.schema.equals(self.ARROW_SCHEMA)
+        assert written.to_pylist() == [{"id": 1, "name": "alpha"}]
+
+    def test_append_pa_table_reordered_columns(self):
+        """pa.Table columns are matched by name, not position."""
+        hook, _, mock_table = self._hook()
+
+        hook.append("demo.events", pa.table({"name": ["a"], "id": [1]}))
+
+        written = mock_table.append.call_args[0][0]
+        assert written.schema.equals(self.ARROW_SCHEMA)
+        assert written.to_pylist() == [{"id": 1, "name": "a"}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1}], id="list-of-dicts"),
+            pytest.param(pa.table({"id": [1]}), id="pa-table"),
+        ],
+    )
+    def test_append_missing_optional_column_is_null(self, records):
+        """An optional column that is left out is written as null for both input types."""
+        hook, _, mock_table = self._hook()
+
+        hook.append("demo.events", records)
+
+        written = mock_table.append.call_args[0][0]
+        assert written.schema.equals(self.ARROW_SCHEMA)
+        assert written.to_pylist() == [{"id": 1, "name": None}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1, "nme": "typo"}], id="list-of-dicts"),
+            pytest.param(pa.table({"id": [1], "nme": ["typo"]}), id="pa-table"),
+        ],
+    )
+    def test_append_unknown_columns_raise_by_default(self, records):
+        """Unknown keys or columns raise instead of being silently dropped."""
+        hook, _, mock_table = self._hook()
+
+        with pytest.raises(ValueError, match=r"not in the schema of demo\.events: \['nme'\]"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1, "name": "a", "note": "x"}, {"id": 2, "other": 1}], id="list-of-dicts"),
+            pytest.param(
+                pa.table({"id": [1, 2], "name": ["a", "b"], "note": ["x", "y"], "other": [1, 2]}),
+                id="pa-table",
+            ),
+        ],
+    )
+    def test_append_drop_unknown_columns_logs_and_writes(self, records, caplog):
+        """drop_unknown_columns=True drops unknown keys and logs their names."""
+        hook, _, mock_table = self._hook()
+
+        with caplog.at_level("WARNING"):
+            hook.append("demo.events", records, drop_unknown_columns=True)
+
+        written = mock_table.append.call_args[0][0]
+        assert written.column_names == ["id", "name"]
+        assert "['note', 'other']" in caplog.text
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"name": "c"}], id="dict-key-absent"),
+            pytest.param([{"id": None, "name": "c"}], id="dict-none"),
+            pytest.param(pa.table({"name": ["c"]}), id="pa-table-column-absent"),
+            pytest.param(pa.table({"id": [1, None], "name": ["a", "b"]}), id="pa-table-nulls"),
+        ],
+    )
+    def test_append_missing_required_value_raises(self, records):
+        """A required column that is missing or null raises before anything is written."""
+        hook, _, mock_table = self._hook()
+
+        with pytest.raises(ValueError, match=r"Required columns of demo\.events .*\['id'\]"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1, "addr": {"ctiy": "a", "zip": 1}}], id="list-of-dicts"),
+            pytest.param(
+                pa.Table.from_pylist(
+                    [{"id": 1, "addr": {"ctiy": "a", "zip": 1}}],
+                    schema=pa.schema(
+                        [
+                            ("id", pa.int64()),
+                            ("addr", pa.struct([("ctiy", pa.string()), ("zip", pa.int64())])),
+                        ]
+                    ),
+                ),
+                id="pa-table",
+            ),
+        ],
+    )
+    def test_append_unknown_nested_key_raises_by_default(self, records):
+        """A typo inside a struct raises and names the nested field."""
+        hook, _, mock_table = self._hook(self.NESTED_SCHEMA)
+
+        with pytest.raises(ValueError, match=r"not in the schema of demo\.events: \['addr\.ctiy'\]"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+
+    def test_append_missing_optional_struct_with_required_child(self):
+        """An omitted optional struct column is written as null even if the struct has required fields."""
+        hook, _, mock_table = self._hook(self.NESTED_SCHEMA)
+
+        hook.append("demo.events", pa.table({"id": [1]}))
+
+        written = mock_table.append.call_args[0][0]
+        assert written.schema.equals(self.NESTED_SCHEMA)
+        assert written.to_pylist() == [{"id": 1, "addr": None}]
+
+    def test_append_casts_compatible_types(self):
+        """Columns are cast to the table's Arrow types."""
+        hook, _, mock_table = self._hook()
+
+        hook.append("demo.events", pa.table({"id": pa.array([1], pa.int32()), "name": ["a"]}))
+
+        assert mock_table.append.call_args[0][0].schema.equals(self.ARROW_SCHEMA)
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param(({"id": i, "name": "x"} for i in range(3)), id="generator"),
+            pytest.param(({"id": 1, "name": "x"},), id="tuple"),
+            pytest.param(pa.table({"id": [1], "name": ["x"]}).to_reader(), id="record-batch-reader"),
+        ],
+    )
+    def test_append_rejects_non_list_input(self, records):
+        """Generators, tuples and RecordBatchReader raise TypeError instead of writing nothing."""
+        hook, mock_cat, mock_table = self._hook()
+
+        with pytest.raises(TypeError, match=f"got {type(records).__name__}$"):
+            hook.append("demo.events", records)
+
+        mock_cat.load_table.assert_not_called()
+        mock_table.append.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([], id="empty-list"),
+            pytest.param(pa.table({"id": pa.array([], pa.int64())}), id="empty-pa-table"),
+        ],
+    )
+    def test_append_empty_input_does_not_commit(self, records, caplog):
+        """Empty input returns without writing or committing."""
+        hook, _, mock_table = self._hook()
+
+        with caplog.at_level("INFO"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+        assert "No rows to append to demo.events" in caplog.text
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1.5, "name": "a"}], id="list-of-dicts"),
+            pytest.param(pa.table({"id": [1.5], "name": ["a"]}), id="pa-table"),
+        ],
+    )
+    def test_append_fractional_float_for_integer_column_raises(self, records):
+        """A fractional float for an integer column is rejected for both input types."""
+        hook, _, mock_table = self._hook()
+
+        with pytest.raises((ValueError, pa.ArrowInvalid), match="1.5|fractional|Fractional|truncated"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+
+    def test_append_integral_float_for_integer_column_is_written(self):
+        """A float without a fractional part is accepted for an integer column."""
+        hook, _, mock_table = self._hook()
+
+        hook.append("demo.events", [{"id": 2.0, "name": "a"}])
+
+        assert mock_table.append.call_args[0][0].to_pylist() == [{"id": 2, "name": "a"}]
+
+    def test_append_rejects_unqualified_name(self):
+        """append raises ValueError for names without a namespace."""
+        hook = _make_hook_with_mock_catalog(_make_mock_catalog())
+        with pytest.raises(ValueError, match="namespace.table"):
+            hook.append("bare", [{"id": 1}])
+
+    def test_append_commit_failed_is_not_wrapped_or_retried(self):
+        """CommitFailedException propagates as is; the hook does not reload or retry."""
+        hook, mock_cat, mock_table = self._hook()
+        mock_table.append.side_effect = CommitFailedException("conflict")
+
+        with pytest.raises(CommitFailedException, match="conflict"):
+            hook.append("demo.events", [{"id": 1}])
+
+        mock_cat.load_table.assert_called_once_with("demo.events")
+        mock_table.append.assert_called_once()
+
+
+class TestIcebergHookAppendRealCatalog:
+    """Run append against a SQLite-backed SqlCatalog with a local warehouse."""
+
+    @pytest.fixture
+    def hook_and_catalog(self, tmp_path):
+        sql = pytest.importorskip(
+            "pyiceberg.catalog.sql", exc_type=ImportError, reason="SqlCatalog needs SQLAlchemy 2"
+        )
+        SqlCatalog = sql.SqlCatalog
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import LongType, NestedField, StringType
+
+        catalog = SqlCatalog(
+            "test", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}/warehouse"
+        )
+        catalog.create_namespace("demo")
+        catalog.create_table(
+            "demo.events",
+            Schema(
+                NestedField(1, "id", LongType(), required=True),
+                NestedField(2, "name", StringType(), required=False),
+            ),
+        )
+        return _make_hook_with_mock_catalog(catalog), catalog
+
+    def _rows(self, catalog):
+        return sorted(catalog.load_table("demo.events").scan().to_arrow().to_pylist(), key=lambda r: r["id"])
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"name": "a", "id": 1}], id="dict-reordered"),
+            pytest.param(pa.table({"name": ["a"], "id": [1]}), id="pa-table-reordered"),
+        ],
+    )
+    def test_reordered_columns(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        hook.append("demo.events", records)
+        assert self._rows(catalog) == [{"id": 1, "name": "a"}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1}], id="dict"),
+            pytest.param(pa.table({"id": [1]}), id="pa-table"),
+        ],
+    )
+    def test_missing_optional_column(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        hook.append("demo.events", records)
+        assert self._rows(catalog) == [{"id": 1, "name": None}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"name": "c"}], id="dict"),
+            pytest.param(pa.table({"name": ["c"]}), id="pa-table"),
+        ],
+    )
+    def test_missing_required_column_writes_nothing(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        with pytest.raises(ValueError, match="Required columns"):
+            hook.append("demo.events", records)
+        assert self._rows(catalog) == []
+
+    def test_unknown_key_raises_and_can_be_dropped(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        with pytest.raises(ValueError, match="nme"):
+            hook.append("demo.events", [{"id": 2, "nme": "b"}])
+        assert self._rows(catalog) == []
+
+        hook.append("demo.events", [{"id": 2, "nme": "b"}], drop_unknown_columns=True)
+        assert self._rows(catalog) == [{"id": 2, "name": None}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([], id="empty-list"),
+            pytest.param(pa.table({"id": pa.array([], pa.int64())}), id="empty-pa-table"),
+        ],
+    )
+    def test_empty_input_commits_no_snapshot(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        hook.append("demo.events", records)
+        assert catalog.load_table("demo.events").metadata.snapshots == []
+
+    def test_generator_input_raises(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        with pytest.raises(TypeError, match="got generator"):
+            hook.append("demo.events", ({"id": i, "name": "x"} for i in range(3)))
+        assert catalog.load_table("demo.events").metadata.snapshots == []
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1.5}], id="list-of-dicts"),
+            pytest.param(pa.table({"id": [1.5]}), id="pa-table"),
+        ],
+    )
+    def test_fractional_float_for_integer_column_writes_nothing(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        with pytest.raises((ValueError, pa.ArrowInvalid)):
+            hook.append("demo.events", records)
+        assert self._rows(catalog) == []
+
+    def test_commit_conflict_raises_commit_failed_exception(self, hook_and_catalog):
+        from pyiceberg.table import Table
+
+        hook, _ = hook_and_catalog
+        with patch.object(Table, "_do_commit", autospec=True, side_effect=CommitFailedException("conflict")):
+            with pytest.raises(CommitFailedException):
+                hook.append("demo.events", [{"id": 1, "name": "a"}])
+
+
+class TestIcebergHookAppendRealCatalogNested:
+    """Run append against a SQLite-backed SqlCatalog with struct, list and map columns."""
+
+    ADDR_ARROW = pa.struct([("city", pa.string()), ("zip", pa.int64())])
+    TYPO_ARROW = pa.struct([("ctiy", pa.string()), ("zip", pa.int64())])
+
+    @pytest.fixture
+    def hook_and_catalog(self, tmp_path):
+        sql = pytest.importorskip(
+            "pyiceberg.catalog.sql", exc_type=ImportError, reason="SqlCatalog needs SQLAlchemy 2"
+        )
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import ListType, LongType, MapType, NestedField, StringType, StructType
+
+        def addr(first_id):
+            return StructType(
+                NestedField(first_id, "city", StringType(), required=False),
+                NestedField(first_id + 1, "zip", LongType(), required=True),
+            )
+
+        catalog = sql.SqlCatalog(
+            "test", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}/warehouse"
+        )
+        catalog.create_namespace("demo")
+        catalog.create_table(
+            "demo.places",
+            Schema(
+                NestedField(1, "id", LongType(), required=True),
+                NestedField(2, "addr", addr(3), required=False),
+                NestedField(10, "stops", ListType(11, addr(12), element_required=False), required=False),
+                NestedField(
+                    20,
+                    "by_name",
+                    MapType(21, StringType(), 22, addr(23), value_required=False),
+                    required=False,
+                ),
+            ),
+        )
+        return _make_hook_with_mock_catalog(catalog), catalog
+
+    def _table(self, catalog):
+        return catalog.load_table("demo.places")
+
+    @staticmethod
+    def _pa_table(rows, addr_type, column="addr"):
+        types = {"addr": addr_type, "stops": pa.list_(addr_type), "by_name": pa.map_(pa.string(), addr_type)}
+        return pa.Table.from_pylist(rows, schema=pa.schema([("id", pa.int64()), (column, types[column])]))
+
+    def test_missing_optional_struct_with_required_child(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        hook.append("demo.places", pa.table({"id": [1]}))
+        hook.append("demo.places", [{"id": 2}])
+        rows = sorted(self._table(catalog).scan().to_arrow().to_pylist(), key=lambda r: r["id"])
+        assert [r["addr"] for r in rows] == [None, None]
+
+    @pytest.mark.parametrize(
+        ("column", "as_pa_table"),
+        [
+            pytest.param("addr", False, id="struct-list-of-dicts"),
+            pytest.param("addr", True, id="struct-pa-table"),
+            pytest.param("stops", False, id="list-list-of-dicts"),
+            pytest.param("stops", True, id="list-pa-table"),
+            pytest.param("by_name", False, id="map-list-of-dicts"),
+            pytest.param("by_name", True, id="map-pa-table"),
+        ],
+    )
+    def test_typo_inside_nested_column_raises(self, hook_and_catalog, column, as_pa_table):
+        hook, catalog = hook_and_catalog
+        typo = {"ctiy": "a", "zip": 1}
+        value = {
+            "addr": typo,
+            "stops": [typo],
+            "by_name": {"home": typo} if not as_pa_table else [("home", typo)],
+        }
+        rows = [{"id": 1, column: value[column]}]
+        records = self._pa_table(rows, self.TYPO_ARROW, column) if as_pa_table else rows
+
+        with pytest.raises(ValueError, match=rf"{column}\.ctiy"):
+            hook.append("demo.places", records)
+
+        assert self._table(catalog).scan().to_arrow().num_rows == 0
+
+    def test_typo_inside_struct_dropped_when_allowed(self, hook_and_catalog, caplog):
+        hook, catalog = hook_and_catalog
+        records = self._pa_table(
+            [{"id": 1, "addr": {"ctiy": "x", "city": "a", "zip": 1}}],
+            pa.struct([("ctiy", pa.string()), ("city", pa.string()), ("zip", pa.int64())]),
+        )
+        with caplog.at_level("WARNING"):
+            hook.append("demo.places", records, drop_unknown_columns=True)
+            hook.append(
+                "demo.places",
+                [{"id": 2, "addr": {"ctiy": "x", "city": "b", "zip": 2}}],
+                drop_unknown_columns=True,
+            )
+
+        rows = sorted(self._table(catalog).scan().to_arrow().to_pylist(), key=lambda r: r["id"])
+        assert [r["addr"] for r in rows] == [{"city": "a", "zip": 1}, {"city": "b", "zip": 2}]
+        assert "addr.ctiy" in caplog.text
+
+    @pytest.mark.parametrize("as_pa_table", [False, True], ids=["list-of-dicts", "pa-table"])
+    def test_missing_required_struct_child_writes_nothing(self, hook_and_catalog, as_pa_table):
+        hook, catalog = hook_and_catalog
+        rows = [{"id": 1, "addr": {"city": "a"}}]
+        records = self._pa_table(rows, pa.struct([("city", pa.string())])) if as_pa_table else rows
+
+        with pytest.raises(pa.ArrowInvalid):
+            hook.append("demo.places", records)
+
+        assert self._table(catalog).scan().to_arrow().num_rows == 0
+
+    def test_struct_children_matched_by_name(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        records = self._pa_table(
+            [{"id": 1, "addr": {"zip": 1}}, {"id": 2, "addr": None}], pa.struct([("zip", pa.int64())])
+        )
+        hook.append("demo.places", records)
+        rows = sorted(self._table(catalog).scan().to_arrow().to_pylist(), key=lambda r: r["id"])
+        assert rows[0]["addr"] == {"city": None, "zip": 1}
+        assert rows[1]["addr"] is None
+
+
 class TestPyicebergAPICompatibility:
     """Verify the pyiceberg APIs that IcebergHook depends on still exist.
 
@@ -455,10 +942,10 @@ class TestPyicebergAPICompatibility:
         assert callable(load_catalog)
 
     def test_table_has_required_attributes(self):
-        """Table exposes schema, spec, properties, and inspect."""
+        """Table exposes schema, spec, properties, inspect, and append."""
         from pyiceberg.table import Table
 
-        for attr in ("schema", "spec", "properties", "inspect"):
+        for attr in ("schema", "spec", "properties", "inspect", "append"):
             assert hasattr(Table, attr), f"pyiceberg Table missing {attr}"
 
     def test_inspect_table_has_snapshots(self):
@@ -468,13 +955,14 @@ class TestPyicebergAPICompatibility:
         assert hasattr(InspectTable, "snapshots")
 
     def test_schema_has_fields_and_find_field(self):
-        """Schema instance exposes fields and find_field."""
+        """Schema instance exposes fields, find_field, and as_arrow."""
         from pyiceberg.schema import Schema
         from pyiceberg.types import LongType, NestedField
 
         schema = Schema(NestedField(1, "id", LongType(), required=True))
         assert hasattr(schema, "fields")
         assert hasattr(schema, "find_field")
+        assert hasattr(schema, "as_arrow")
 
     def test_partition_spec_has_fields(self):
         """PartitionSpec instance exposes fields."""
