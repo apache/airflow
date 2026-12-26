@@ -35,9 +35,11 @@ from sqlalchemy import delete
 
 import airflow.sdk.api.client as client_module
 from airflow._shared.timezones import timezone
+from airflow.dag_processing.bundles.manifest import build_bundle_version_manifest
 from airflow.models.asset import AssetActive, AssetModel
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.models.connection import Connection
+from airflow.models.dag_bundle_manifest import DagBundleManifest
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.variable import Variable
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModelV2
@@ -47,6 +49,7 @@ from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
     AssetStateStoreResponse,
+    BundleManifestResponse,
     ConnectionResponse,
     TaskStateStoreResponse,
     VariableResponse,
@@ -323,6 +326,46 @@ class TestAssetOperations:
     def test_get_not_found(self, task_sdk_client, by):
         result = task_sdk_client.assets.get(**by)
         assert result == ErrorResponse(error=ErrorType.ASSET_NOT_FOUND, detail=by)
+
+
+class TestBundleOperations:
+    @pytest.fixture(autouse=True)
+    def _clear_manifests(self, session):
+        def clear():
+            session.execute(delete(DagBundleManifest))
+            session.commit()
+
+        clear()
+        yield
+        clear()
+
+    @pytest.fixture
+    def manifest(self, tmp_path):
+        (tmp_path / "dag.py").write_text("print('dag')")
+        return build_bundle_version_manifest(
+            bundle_name="bundle",
+            root=tmp_path,
+            backend_type="versioned-objects",
+            file_version_ids={"dag.py": "v1"},
+        ).manifest
+
+    def test_get_manifest(self, task_sdk_client, session, manifest):
+        session.add(
+            DagBundleManifest(bundle_name="bundle", bundle_version=manifest["version"], manifest=manifest)
+        )
+        session.commit()
+
+        result = task_sdk_client.bundles.get_manifest("bundle", manifest["version"])
+
+        assert result == BundleManifestResponse(manifest=manifest)
+
+    def test_get_manifest_not_found(self, task_sdk_client):
+        result = task_sdk_client.bundles.get_manifest("bundle", "sha256-missing")
+
+        assert result == ErrorResponse(
+            error=ErrorType.BUNDLE_MANIFEST_NOT_FOUND,
+            detail={"bundle_name": "bundle", "version": "sha256-missing"},
+        )
 
 
 def _exception_names(node: ast.expr | None) -> set[str]:

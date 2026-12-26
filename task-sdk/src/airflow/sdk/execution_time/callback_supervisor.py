@@ -45,6 +45,7 @@ from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
     DagRunResult,
     ErrorResponse,
+    GetBundleManifest,
     GetConnection,
     GetDagRun,
     GetVariable,
@@ -58,6 +59,7 @@ from airflow.sdk.execution_time.context import (
     render_callback_kwargs,
 )
 from airflow.sdk.execution_time.request_handlers import (
+    handle_get_bundle_manifest,
     handle_get_connection,
     handle_get_variable,
     handle_get_variable_keys,
@@ -97,9 +99,10 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name="callback_superviso
 
 # The set of messages that a callback subprocess can send to the supervisor.
 # This is a minimal subset of ToSupervisor: read-only access to Connections,
-# Variables, XCom values and the callback's Dag run, plus MaskSecret for the secrets masker.
+# Variables, XCom values, the manifest of the callback's bundle and the callback's Dag run, plus
+# MaskSecret for the secrets masker.
 CallbackToSupervisor = Annotated[
-    GetConnection | GetDagRun | GetVariable | GetVariableKeys | GetXCom | MaskSecret,
+    GetBundleManifest | GetConnection | GetDagRun | GetVariable | GetVariableKeys | GetXCom | MaskSecret,
     Field(discriminator="type"),
 ]
 
@@ -513,7 +516,9 @@ class CallbackSubprocess(WatchedSubprocess):
         resp: BaseModel | None = None
         dump_opts: dict[str, bool] = {}
 
-        if isinstance(msg, GetConnection):
+        if isinstance(msg, GetBundleManifest):
+            resp, dump_opts = handle_get_bundle_manifest(self.client, msg)
+        elif isinstance(msg, GetConnection):
             resp, dump_opts = handle_get_connection(self.client, msg)
         elif isinstance(msg, GetDagRun):
             resp = DagRunResult.from_api_response(self.client.dag_runs.get_detail(msg.dag_id, msg.run_id))

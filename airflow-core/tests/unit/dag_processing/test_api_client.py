@@ -33,6 +33,7 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
     DagParseResultBody,
 )
 from airflow.api_fastapi.execution_api.datamodels.job import DagParseTokenBody, JobState, TerminalJobState
+from airflow.api_fastapi.execution_api.versions import bundle as api_versions
 from airflow.callbacks.callback_requests import DagCallbackRequest
 from airflow.dag_processing import api_client
 from airflow.dag_processing.api_client import (
@@ -46,8 +47,22 @@ from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
 from airflow.dag_processing.bundles.local import LocalDagBundle
 from airflow.sdk.api.client import API_RETRIES, Client
 from airflow.sdk.api.datamodels import _generated
+from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time import task_runner
-from airflow.sdk.execution_time.comms import GetVariable, GetXCom, MaskSecret, VariableResult
+from airflow.sdk.execution_time.comms import (
+    BundleManifestPutResult,
+    BundleManifestResult,
+    BundleRefResult,
+    ErrorResponse,
+    GetBundleManifest,
+    GetBundleRef,
+    GetVariable,
+    GetXCom,
+    MaskSecret,
+    PutBundleManifest,
+    PutBundleRef,
+    VariableResult,
+)
 from airflow.sdk.execution_time.secrets.execution_api import ExecutionAPISecretsBackend
 
 from tests_common.test_utils.config import conf_vars
@@ -793,6 +808,95 @@ def test_secrets_comms_answers_lookups_for_the_selected_bundle(make_client, make
     assert result == VariableResult(key="my_key", value="my_value")
     assert requests[1].url.path == "/execution/variables/my_key"
     assert requests[1].headers["Airflow-Dag-Bundle"] == "bundle-a"
+
+
+@pytest.mark.parametrize(
+    ("message", "response", "method", "path", "expected"),
+    [
+        pytest.param(
+            GetBundleManifest(bundle_name="bundle-a", version="v1"),
+            httpx2.Response(200, json={"manifest": {"version": "v1"}}),
+            "GET",
+            "/execution/jobs/1/bundles/bundle-a/manifests/v1",
+            BundleManifestResult(manifest={"version": "v1"}),
+            id="get-manifest",
+        ),
+        pytest.param(
+            GetBundleManifest(bundle_name="bundle-a", version="v1"),
+            httpx2.Response(404, json={"detail": {"reason": "not_found"}}),
+            "GET",
+            "/execution/jobs/1/bundles/bundle-a/manifests/v1",
+            ErrorResponse(
+                error=ErrorType.BUNDLE_MANIFEST_NOT_FOUND, detail={"bundle_name": "bundle-a", "version": "v1"}
+            ),
+            id="manifest-not-found",
+        ),
+        pytest.param(
+            PutBundleManifest(bundle_name="bundle-a", version="v1", manifest={"version": "v1"}),
+            httpx2.Response(200, json={"manifest": {"version": "v1"}, "created": True}),
+            "PUT",
+            "/execution/jobs/1/bundles/bundle-a/manifests/v1",
+            BundleManifestPutResult(manifest={"version": "v1"}, created=True),
+            id="put-manifest",
+        ),
+        pytest.param(
+            GetBundleRef(bundle_name="bundle-a"),
+            httpx2.Response(200, json={"payload": {"version": "v1"}, "revision": 3}),
+            "GET",
+            "/execution/jobs/1/bundles/bundle-a/ref",
+            BundleRefResult(payload={"version": "v1"}, revision=3),
+            id="get-ref",
+        ),
+        pytest.param(
+            PutBundleRef(bundle_name="bundle-a", payload={"version": "v2"}, expected_revision=3),
+            httpx2.Response(200, json={"payload": {"version": "v2"}, "revision": 4}),
+            "PUT",
+            "/execution/jobs/1/bundles/bundle-a/ref",
+            BundleRefResult(payload={"version": "v2"}, revision=4),
+            id="put-ref",
+        ),
+        pytest.param(
+            PutBundleRef(bundle_name="bundle-a", payload={"version": "v2"}, expected_revision=3),
+            httpx2.Response(409, json={"detail": {"reason": "ref_conflict"}}),
+            "PUT",
+            "/execution/jobs/1/bundles/bundle-a/ref",
+            ErrorResponse(error=ErrorType.BUNDLE_REF_CONFLICT, detail={"bundle_name": "bundle-a"}),
+            id="ref-conflict",
+        ),
+        pytest.param(
+            PutBundleRef(bundle_name="bundle-a", payload={"version": "v2"}, expected_revision=3),
+            httpx2.Response(404, json={"detail": {"reason": "manifest_not_published"}}),
+            "PUT",
+            "/execution/jobs/1/bundles/bundle-a/ref",
+            ErrorResponse(error=ErrorType.BUNDLE_MANIFEST_NOT_FOUND, detail={"bundle_name": "bundle-a"}),
+            id="ref-names-a-manifest-that-is-not-published",
+        ),
+        pytest.param(
+            GetBundleRef(bundle_name="bundle-a"),
+            httpx2.Response(403, json={"detail": {"reason": "bundle_not_granted"}}),
+            "GET",
+            "/execution/jobs/1/bundles/bundle-a/ref",
+            ErrorResponse(
+                error=ErrorType.PERMISSION_DENIED, detail={"bundle_name": "bundle-a", "status_code": 403}
+            ),
+            id="bundle-not-granted",
+        ),
+    ],
+)
+def test_secrets_comms_answers_bundle_manifest_requests(
+    make_client, make_registration_response, message, response, method, path, expected
+):
+    client, requests = make_client(make_registration_response(), response)
+    client.register_job()
+    comms = DagProcessorSecretsComms(client)
+
+    with client.use_bundle("bundle-a"):
+        result = comms.send(message)
+
+    assert result == expected
+    assert (requests[1].method, requests[1].url.path) == (method, path)
+    assert requests[1].headers["Airflow-Dag-Bundle"] == "bundle-a"
+    assert requests[1].headers["Airflow-API-Version"] == api_versions.version_values[0]
 
 
 def test_secrets_comms_ignores_masking_and_rejects_other_messages(make_client):

@@ -34,6 +34,12 @@ import structlog
 from pydantic import TypeAdapter, ValidationError
 from uuid6 import uuid7
 
+from airflow.api_fastapi.execution_api.datamodels.bundle import (
+    BundleManifestPutBody,
+    BundleManifestPutResponse,
+    BundleRefPutBody,
+    BundleRefResponse,
+)
 from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
     MAX_PROCESSOR_WORK_CLAIM_BUNDLES,
     MAX_PROCESSOR_WORK_CLAIM_LIMIT,
@@ -59,9 +65,25 @@ from airflow.api_fastapi.execution_api.datamodels.job import (
 from airflow.api_fastapi.execution_api.versions import bundle
 from airflow.dag_processing import DagProcessorRegistrationRetired as DagProcessorRegistrationRetired
 from airflow.dag_processing.timeouts import get_job_heartbeat_timeout
-from airflow.sdk.api.client import BearerAuth, Client
-from airflow.sdk.execution_time.comms import GetConnection, GetVariable, MaskSecret
-from airflow.sdk.execution_time.request_handlers import handle_get_connection, handle_get_variable
+from airflow.sdk.api.client import BearerAuth, BundleOperations, Client, ServerResponseError
+from airflow.sdk.exceptions import ErrorType  # noqa: SDK001
+from airflow.sdk.execution_time.comms import (
+    BundleManifestPutResult,
+    BundleRefResult,
+    ErrorResponse,
+    GetBundleManifest,
+    GetBundleRef,
+    GetConnection,
+    GetVariable,
+    MaskSecret,
+    PutBundleManifest,
+    PutBundleRef,
+)
+from airflow.sdk.execution_time.request_handlers import (
+    handle_get_bundle_manifest,
+    handle_get_connection,
+    handle_get_variable,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -142,6 +164,72 @@ def _is_retryable_at_once(error: BaseException) -> bool:
     return isinstance(error, httpx2.RequestError) and not isinstance(error, httpx2.TimeoutException)
 
 
+class DagProcessorBundleOperations(BundleOperations):
+    """
+    Read and publish the manifests and release references of the bundles a Dag processor serves.
+
+    The routes sit under the processor's registered Job, which the API server checks on every request.
+    """
+
+    __slots__ = ("_processor",)
+
+    def __init__(self, client: DagProcessorAPIClient):
+        super().__init__(client)
+        self._processor = client
+
+    def _get_path(self, bundle_name: str, *tail: str) -> str:
+        return f"jobs/{self._processor._require_job_id()}/{super()._get_path(bundle_name, *tail)}"
+
+    def put_manifest(
+        self, bundle_name: str, version: str, manifest: dict[str, Any]
+    ) -> BundleManifestPutResponse | ErrorResponse:
+        """Publish the manifest of a bundle version, or get back the one already published for it."""
+        body = BundleManifestPutBody(manifest=manifest)
+        try:
+            response = self.client.put(
+                self._get_path(bundle_name, "manifests", version),
+                content=body.model_dump_json(),
+                headers=_JOB_API_HEADERS,
+            )
+        except ServerResponseError as e:
+            if error := self._get_error_response(e, {"bundle_name": bundle_name, "version": version}):
+                return error
+            raise
+        return BundleManifestPutResponse.model_validate_json(response.read())
+
+    def get_ref(self, bundle_name: str) -> BundleRefResponse | ErrorResponse:
+        """Get a bundle's release reference and its revision."""
+        try:
+            response = self.client.get(self._get_path(bundle_name, "ref"), headers=_JOB_API_HEADERS)
+        except ServerResponseError as e:
+            if error := self._get_error_response(
+                e, {"bundle_name": bundle_name}, not_found=ErrorType.BUNDLE_REF_NOT_FOUND
+            ):
+                return error
+            raise
+        return BundleRefResponse.model_validate_json(response.read())
+
+    def put_ref(
+        self, bundle_name: str, payload: dict[str, Any], expected_revision: int | None
+    ) -> BundleRefResponse | ErrorResponse:
+        """Replace a bundle's release reference if it is still at ``expected_revision``."""
+        body = BundleRefPutBody(payload=payload, expected_revision=expected_revision)
+        try:
+            response = self.client.put(
+                self._get_path(bundle_name, "ref"), content=body.model_dump_json(), headers=_JOB_API_HEADERS
+            )
+        except ServerResponseError as e:
+            if error := self._get_error_response(
+                e,
+                {"bundle_name": bundle_name},
+                not_found=ErrorType.BUNDLE_MANIFEST_NOT_FOUND,
+                conflict=ErrorType.BUNDLE_REF_CONFLICT,
+            ):
+                return error
+            raise
+        return BundleRefResponse.model_validate_json(response.read())
+
+
 class DagProcessorAPIClient(Client):
     """
     Register one processor process and use its Job token for subsequent API requests.
@@ -207,6 +295,11 @@ class DagProcessorAPIClient(Client):
     @property
     def job_id(self) -> int | None:
         return self._job_id
+
+    @property
+    def bundles(self) -> DagProcessorBundleOperations:  # type: ignore[override]
+        """Operations on the manifests of the bundles this processor serves."""
+        return DagProcessorBundleOperations(self)
 
     @property
     def restart_required(self) -> bool:
@@ -649,13 +742,35 @@ class DagProcessorAPIClient(Client):
                 return
 
 
+def _handle_put_bundle_manifest(client: DagProcessorAPIClient, msg: PutBundleManifest) -> Any:
+    stored = client.bundles.put_manifest(msg.bundle_name, msg.version, msg.manifest)
+    if isinstance(stored, BundleManifestPutResponse):
+        return BundleManifestPutResult(manifest=stored.manifest, created=stored.created)
+    return stored
+
+
+def _handle_get_bundle_ref(client: DagProcessorAPIClient, msg: GetBundleRef) -> Any:
+    ref = client.bundles.get_ref(msg.bundle_name)
+    if isinstance(ref, BundleRefResponse):
+        return BundleRefResult(payload=ref.payload, revision=ref.revision)
+    return ref
+
+
+def _handle_put_bundle_ref(client: DagProcessorAPIClient, msg: PutBundleRef) -> Any:
+    ref = client.bundles.put_ref(msg.bundle_name, msg.payload, msg.expected_revision)
+    if isinstance(ref, BundleRefResponse):
+        return BundleRefResult(payload=ref.payload, revision=ref.revision)
+    return ref
+
+
 class DagProcessorSecretsComms:
     """
     Stand-in for ``SUPERVISOR_COMMS`` in the Dag processor manager process.
 
     Installed as ``task_runner.SUPERVISOR_COMMS``, it makes ``ensure_secrets_backend_loaded()`` choose
     ``ExecutionAPISecretsBackend``, whose connection and variable lookups it answers through the manager's
-    client for the bundle selected with ``DagProcessorAPIClient.use_bundle``.
+    client for the bundle selected with ``DagProcessorAPIClient.use_bundle``. It answers the manifest and
+    release reference requests of a bundle's artifact store the same way.
     """
 
     def __init__(self, client: DagProcessorAPIClient) -> None:
@@ -666,6 +781,14 @@ class DagProcessorSecretsComms:
             return handle_get_connection(self._client, msg)[0]
         if isinstance(msg, GetVariable):
             return handle_get_variable(self._client, msg)[0]
+        if isinstance(msg, GetBundleManifest):
+            return handle_get_bundle_manifest(self._client, msg)[0]
+        if isinstance(msg, PutBundleManifest):
+            return _handle_put_bundle_manifest(self._client, msg)
+        if isinstance(msg, GetBundleRef):
+            return _handle_get_bundle_ref(self._client, msg)
+        if isinstance(msg, PutBundleRef):
+            return _handle_put_bundle_ref(self._client, msg)
         if isinstance(msg, MaskSecret):
             # mask_secret has already masked the value in this process.
             return None

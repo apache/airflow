@@ -52,6 +52,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
     AssetStateStorePutBody,
     AssetStateStoreResponse,
+    BundleManifestResponse,
     CallbackTerminalState,
     CallbackTerminalStatePayload,
     ConnectionResponse,
@@ -619,6 +620,50 @@ class VariableOperations:
             params["prefix"] = prefix
         resp = self.client.get("variables/keys", params=params)
         return VariableKeysResponse.model_validate_json(resp.read())
+
+
+class BundleOperations:
+    __slots__ = ("client",)
+
+    def __init__(self, client: Client):
+        self.client = client
+
+    def get_manifest(self, bundle_name: str, version: str) -> BundleManifestResponse | ErrorResponse:
+        """Get the manifest of the bundle version the caller is pinned to from the API server."""
+        try:
+            resp = self.client.get(self._get_path(bundle_name, "manifests", version))
+        except ServerResponseError as e:
+            detail = {"bundle_name": bundle_name, "version": version}
+            if error := self._get_error_response(e, detail, not_found=ErrorType.BUNDLE_MANIFEST_NOT_FOUND):
+                return error
+            raise
+        return BundleManifestResponse.model_validate_json(resp.read())
+
+    def _get_path(self, bundle_name: str, *tail: str) -> str:
+        """Build a bundle route path. A bundle name may contain ``/``, which the routes accept."""
+        return "/".join(
+            ["bundles", quote(bundle_name, safe=""), *(quote(segment, safe="") for segment in tail)]
+        )
+
+    @staticmethod
+    def _get_error_response(
+        error: ServerResponseError,
+        detail: dict[str, str],
+        *,
+        not_found: ErrorType | None = None,
+        conflict: ErrorType | None = None,
+    ) -> ErrorResponse | None:
+        """Map a status the caller expects to an ``ErrorResponse``; any other status is for the caller to raise."""
+        status_code = error.response.status_code
+        if status_code == HTTPStatus.NOT_FOUND and not_found is not None:
+            return ErrorResponse(error=not_found, detail=detail)
+        if status_code == HTTPStatus.CONFLICT and conflict is not None:
+            return ErrorResponse(error=conflict, detail=detail)
+        if status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+            return ErrorResponse(
+                error=ErrorType.PERMISSION_DENIED, detail={**detail, "status_code": status_code}
+            )
+        return None
 
 
 _OMITTED_MAP_INDEX_RESOLVED_VERSION = "2027-02-28"
@@ -1544,6 +1589,12 @@ class Client(httpx2.Client):
     def connections(self) -> ConnectionOperations:
         """Operations related to Connections."""
         return ConnectionOperations(self)
+
+    @lru_cache()  # type: ignore[misc]
+    @property
+    def bundles(self) -> BundleOperations:
+        """Operations related to Dag bundles."""
+        return BundleOperations(self)
 
     @lru_cache()  # type: ignore[misc]
     @property

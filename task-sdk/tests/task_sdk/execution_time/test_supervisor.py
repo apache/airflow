@@ -88,6 +88,7 @@ from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
     AssetStateStoreResult,
     AwaitInputTask,
+    BundleManifestResult,
     ClearAssetStateStoreByName,
     ClearAssetStateStoreByUri,
     ClearTaskStateStore,
@@ -112,6 +113,7 @@ from airflow.sdk.execution_time.comms import (
     GetAssetsByAlias,
     GetAssetStateStoreByName,
     GetAssetStateStoreByUri,
+    GetBundleManifest,
     GetConnection,
     GetDag,
     GetDagRun,
@@ -2479,6 +2481,26 @@ class RequestTestCase:
 
 # Test cases for request handling
 REQUEST_TEST_CASES = [
+    RequestTestCase(
+        message=GetBundleManifest(bundle_name="test_bundle", version="sha256-abc"),
+        test_id="get_bundle_manifest",
+        client_mock=ClientMock(
+            method_path="bundles.get_manifest",
+            args=("test_bundle", "sha256-abc"),
+            response=BundleManifestResult(manifest={"version": "sha256-abc", "files": []}),
+        ),
+        expected_body={"manifest": {"version": "sha256-abc", "files": []}, "type": "BundleManifestResult"},
+    ),
+    RequestTestCase(
+        message=GetBundleManifest(bundle_name="test_bundle", version="sha256-abc"),
+        test_id="get_bundle_manifest_not_found",
+        client_mock=ClientMock(
+            method_path="bundles.get_manifest",
+            args=("test_bundle", "sha256-abc"),
+            response=ErrorResponse(error=ErrorType.BUNDLE_MANIFEST_NOT_FOUND),
+        ),
+        expected_body={"error": "BUNDLE_MANIFEST_NOT_FOUND", "detail": None, "type": "ErrorResponse"},
+    ),
     RequestTestCase(
         message=GetConnection(conn_id="test_conn"),
         test_id="get_connection",
