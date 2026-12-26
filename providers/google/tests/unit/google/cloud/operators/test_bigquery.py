@@ -27,6 +27,7 @@ from unittest.mock import ANY, MagicMock
 
 import pandas as pd
 import pytest
+import requests
 from google.cloud.bigquery import DEFAULT_RETRY, QueryJob, ScalarQueryParameter, Table
 from google.cloud.bigquery.routine import Routine
 from google.cloud.exceptions import Conflict, NotFound
@@ -53,6 +54,7 @@ from airflow.providers.common.compat.sdk import (
 )
 from airflow.providers.google.cloud.openlineage.utils import BIGQUERY_NAMESPACE
 from airflow.providers.google.cloud.operators.bigquery import (
+    _RESULT_POLL_TIMEOUT,
     BigQueryCheckOperator,
     BigQueryColumnCheckOperator,
     BigQueryCreateEmptyDatasetOperator,
@@ -1441,12 +1443,75 @@ class TestBigQueryInsertJobOperator:
             project_id=TEST_GCP_PROJECT_ID,
         )
 
-        job.result.assert_called_once_with(
-            retry=DEFAULT_RETRY,
-            timeout=None,
-        )
+        job.result.assert_called_once()
+        assert job.result.call_args.kwargs["retry"] == DEFAULT_RETRY
+        assert job.result.call_args.kwargs["timeout"] == _RESULT_POLL_TIMEOUT
 
         assert result == real_job_id
+
+    @staticmethod
+    def _make_query_job_operator(mock_hook, job, **kwargs):
+        mock_hook.return_value.labels = None
+        mock_hook.return_value.generate_job_id.return_value = "generated-job-id"
+        mock_hook.return_value.insert_job.return_value = job
+        return BigQueryInsertJobOperator(
+            task_id="insert_query_job",
+            configuration={"query": {"query": "SELECT 1", "useLegacySql": False}},
+            location=TEST_DATASET_LOCATION,
+            project_id=TEST_GCP_PROJECT_ID,
+            durable=False,
+            **kwargs,
+        )
+
+    @staticmethod
+    def _execute_query_job_operator(op):
+        ti = MagicMock(spec_set=["try_number", "xcom_push"], try_number=1)
+        return op.execute({"ti": ti, "task": op})
+
+    @staticmethod
+    def _make_done_query_job():
+        return MagicMock(
+            spec=QueryJob,
+            state="DONE",
+            job_id="generated-job-id",
+            error_result=None,
+            location=TEST_DATASET_LOCATION,
+        )
+
+    @mock.patch("airflow.providers.google.cloud.operators.bigquery.BigQueryHook", autospec=True)
+    def test_waits_in_bounded_slices_when_result_timeout_is_unset(self, mock_hook):
+        job = self._make_done_query_job()
+        job.result.side_effect = [TimeoutError(), TimeoutError(), None]
+
+        result = self._execute_query_job_operator(self._make_query_job_operator(mock_hook, job))
+
+        assert job.result.call_args_list == [mock.call(timeout=_RESULT_POLL_TIMEOUT, retry=DEFAULT_RETRY)] * 3
+        assert result == "generated-job-id"
+
+    @mock.patch("airflow.providers.google.cloud.operators.bigquery.BigQueryHook", autospec=True)
+    def test_explicit_result_timeout_is_not_retried(self, mock_hook):
+        job = self._make_done_query_job()
+        job.result.side_effect = [TimeoutError(), None]
+
+        with pytest.raises(TimeoutError):
+            self._execute_query_job_operator(
+                self._make_query_job_operator(mock_hook, job, result_timeout=30.0)
+            )
+
+        job.result.assert_called_once_with(timeout=30.0, retry=DEFAULT_RETRY)
+
+    @mock.patch("airflow.providers.google.cloud.operators.bigquery.BigQueryHook", autospec=True)
+    def test_transport_timeout_escaping_result_retry_is_not_retried(self, mock_hook):
+        job = self._make_done_query_job()
+        transport_timeout = TimeoutError()
+        transport_timeout.__cause__ = requests.exceptions.Timeout()
+        # A second, successful call would only happen if the transport timeout were swallowed.
+        job.result.side_effect = [transport_timeout, None]
+
+        with pytest.raises(TimeoutError):
+            self._execute_query_job_operator(self._make_query_job_operator(mock_hook, job, result_retry=None))
+
+        job.result.assert_called_once_with(timeout=_RESULT_POLL_TIMEOUT, retry=None)
 
     @mock.patch("airflow.providers.google.cloud.operators.bigquery.BigQueryHook")
     def test_execute_reattach_to_done_state(self, mock_hook):
