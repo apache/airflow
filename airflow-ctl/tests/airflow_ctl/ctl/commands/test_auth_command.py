@@ -148,6 +148,12 @@ class TestCliAuthCommands:
 
         api_client.refresh_base_url.assert_called_once_with(base_url=expected_api_url, kind=ClientKind.AUTH)
 
+    @pytest.mark.parametrize("env_flag", ["--env", "-e"])
+    def test_get_token_rejects_env_option(self, env_flag):
+        with pytest.raises(SystemExit) as exc_info:
+            self.parser.parse_args(["auth", "token", env_flag, "staging"])
+        assert exc_info.value.code == 2
+
     @patch.dict(os.environ, {"AIRFLOW_CLI_TOKEN": "TEST_TOKEN"})
     @patch.dict(os.environ, {"AIRFLOW_CLI_ENVIRONMENT": "TEST_AUTH_LOGIN"})
     @patch("airflowctl.api.client.keyring")
