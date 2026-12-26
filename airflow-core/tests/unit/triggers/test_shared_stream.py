@@ -3621,6 +3621,12 @@ async def test_ack_mode_backpressure_uses_each_subscribers_last_get():
                     await asyncio.sleep(0.005)
 
                 await collector.wait_for(len(events_with_payloads), timeout=5.0)
+                deadline = asyncio.get_event_loop().time() + 2.0
+                while len(cls.advanced) < len(events_with_payloads):
+                    assert asyncio.get_event_loop().time() < deadline, (
+                        "producer did not advance every event after the slow subscriber drained"
+                    )
+                    await asyncio.sleep(0.005)
 
             assert group._failed_subscribers == {1}
             assert collector.error is None
