@@ -17,7 +17,7 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { GridRunsResponse } from "openapi/requests/types.gen";
@@ -27,6 +27,8 @@ import { GridSelectionProvider } from "src/context/gridSelection";
 import { GroupsProvider } from "src/context/groups";
 import { Wrapper } from "src/utils/Wrapper";
 
+import { canCompare } from "../Gantt/comparison";
+import { Bar } from "./Bar";
 import { Grid } from "./Grid";
 import { TASK_NAME_COLUMN_MIN_WIDTH_PX } from "./constants";
 
@@ -168,4 +170,35 @@ describe("Grid", () => {
     expect(olderPager?.compareDocumentPosition(runColumn as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(newerPager?.compareDocumentPosition(runColumn as Node)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
   });
+});
+
+it("uses Shift-click on a run bar for comparison without navigating to that run", () => {
+  const onCompare = vi.fn();
+  const onClick = vi.fn();
+  const run = { ...buildRun("earlier", 1), isBundleVersionChange: false, isDagVersionChange: false };
+  const { getByRole } = render(
+    <Bar isComparison max={10} onClick={onClick} onCompare={onCompare} run={run} />,
+    { wrapper: Wrapper },
+  );
+  const link = getByRole("link");
+
+  expect(link.closest("[data-comparison=true]")).toHaveAttribute("data-run-id", "earlier");
+  fireEvent.click(link, { shiftKey: true });
+  expect(onCompare).toHaveBeenCalledOnce();
+  expect(onClick).not.toHaveBeenCalled();
+  fireEvent.click(link);
+  expect(onClick).toHaveBeenCalledOnce();
+});
+
+it("only offers other completed runs from the visible Grid", () => {
+  const run = {
+    ...buildRun("earlier", 1),
+    end_date: "2026-09-22T00:01:00Z",
+    start_date: "2026-09-22T00:00:00Z",
+  };
+
+  expect(canCompare(run, "earlier")).toBe(false);
+  expect(canCompare(run, "later")).toBe(true);
+  expect(canCompare({ ...run, state: "failed" }, "later")).toBe(true);
+  expect(canCompare({ ...run, end_date: null, state: "running" }, "later")).toBe(false);
 });
