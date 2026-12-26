@@ -650,6 +650,40 @@ class TestCliDags:
         with pytest.raises(SystemExit):
             self.parser.parse_args(["dags", "list-runs", "example_bash_operator", "--limit", bad_value])
 
+    @mock.patch("airflow.cli.commands.dag_command.AirflowConsole", autospec=True)
+    def test_cli_list_dag_runs_without_dag_id(self, mock_console):
+        """When dag_id is omitted, list-runs returns runs across all DAGs and supports --state filtering."""
+        dag_command.dag_trigger(
+            self.parser.parse_args(["dags", "trigger", "example_bash_operator", "--run-id", "cli_all_dags_1"])
+        )
+        dag_command.dag_trigger(
+            self.parser.parse_args(
+                ["dags", "trigger", "example_python_operator", "--run-id", "cli_all_dags_2"]
+            )
+        )
+
+        with create_session() as session:
+            dr1 = session.scalars(select(DagRun).where(DagRun.run_id == "cli_all_dags_1")).one()
+            dr1.state = DagRunState.FAILED
+            dr2 = session.scalars(select(DagRun).where(DagRun.run_id == "cli_all_dags_2")).one()
+            dr2.state = DagRunState.RUNNING
+
+        dag_command.dag_list_dag_runs(self.parser.parse_args(["dags", "list-runs"]))
+        printed_all = mock_console.return_value.print_as.call_args.kwargs["data"]
+        assert {dr.dag_id for dr in printed_all} >= {"example_bash_operator", "example_python_operator"}
+
+        dag_command.dag_list_dag_runs(self.parser.parse_args(["dags", "list-runs", "--state", "failed"]))
+        printed_failed = mock_console.return_value.print_as.call_args.kwargs["data"]
+        assert [dr.run_id for dr in printed_failed] == ["cli_all_dags_1"]
+
+    def test_dag_parser_list_runs_rejects_positional_dag_id(self):
+        """`dag.cli()` parser must strip the optional positional dag_id just like required dag_id."""
+        dag_parser = cli_parser.get_parser(dag_parser=True)
+        args = dag_parser.parse_args(["dags", "list-runs"])
+        assert not hasattr(args, "dag_id")
+        with pytest.raises(SystemExit):
+            dag_parser.parse_args(["dags", "list-runs", "some_other_dag"])
+
     def test_cli_list_jobs_with_args(self):
         args = self.parser.parse_args(
             [

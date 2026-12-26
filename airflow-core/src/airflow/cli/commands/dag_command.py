@@ -792,29 +792,33 @@ def dag_list_jobs(args, dag: DAG | None = None, *, session: Session = NEW_SESSIO
 @providers_configuration_loaded
 @provide_session
 def dag_list_dag_runs(args, dag: DAG | None = None, *, session: Session = NEW_SESSION) -> None:
-    """List dag runs for a given DAG."""
+    """List dag runs for a given DAG or across all DAGs."""
     if dag:
         args.dag_id = dag.dag_id
-    else:
+    elif args.dag_id:
         dag = DagModel.get_dagmodel(args.dag_id, session=session)
 
         if not dag:
             raise SystemExit(f"DAG: {args.dag_id} does not exist in 'dag' table")
 
     state = args.state.lower() if args.state else None
-    dag_runs = DagRun.find(
-        dag_id=args.dag_id,
-        state=state,
-        no_backfills=args.no_backfill,
-        logical_start_date=args.start_date,
-        logical_end_date=args.end_date,
-        session=session,
-    )
-    dag_runs.sort(key=operator.attrgetter("run_after"), reverse=True)
-    # Slice after sorting so `--limit` reliably returns the most recent runs,
-    # independent of insertion order in DagRun.find().
-    if getattr(args, "limit", None):
-        dag_runs = dag_runs[: args.limit]
+    qry = select(DagRun)
+    if args.dag_id:
+        qry = qry.where(DagRun.dag_id == args.dag_id)
+    if state:
+        qry = qry.where(DagRun.state == state)
+    if args.no_backfill:
+        qry = qry.where(DagRun.run_type != DagRunType.BACKFILL_JOB)
+    if args.start_date and args.end_date:
+        qry = qry.where(DagRun.logical_date.between(args.start_date, args.end_date))
+    elif args.start_date:
+        qry = qry.where(DagRun.logical_date >= args.start_date)
+    elif args.end_date:
+        qry = qry.where(DagRun.logical_date <= args.end_date)
+    qry = qry.order_by(DagRun.run_after.desc())
+    if limit := getattr(args, "limit", None):
+        qry = qry.limit(limit)
+    dag_runs = list(session.scalars(qry).all())
 
     def _render_dagrun(dr: DagRun) -> dict[str, str]:
         return {
