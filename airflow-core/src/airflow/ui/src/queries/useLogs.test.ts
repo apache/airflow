@@ -117,6 +117,51 @@ describe("parseLogs line links", () => {
 });
 
 describe("parseLogs log groups", () => {
+  it.each([
+    { logLevelFilters: ["info", "error"], sourceFilters: undefined },
+    { logLevelFilters: undefined, sourceFilters: ["task"] },
+  ])(
+    "closes a group even if its end marker is filtered out ($logLevelFilters, $sourceFilters)",
+    (filters) => {
+      const line = (event: string) => ({ ...msg(event), logger: "task" });
+      const { parsedLogs } = parseLogs({
+        ...filters,
+        data: [
+          line("::group::Setup"),
+          line("inside"),
+          { ...msg("::endgroup::"), level: "debug", logger: "helper" },
+          { ...line("outside"), level: "error" },
+        ],
+        translate,
+        tryNumber: 1,
+      });
+
+      expect(parsedLogs).toHaveLength(3);
+      expect(parsedLogs?.[1]?.group).toMatchObject({ id: 0, type: "line" });
+      expect(parsedLogs?.[2]?.group).toBeUndefined();
+      expect(parsedLogs?.[2]?.lineNumber).toBe(1);
+    },
+  );
+
+  it("does not close a visible parent at the end of a filtered subgroup", () => {
+    const { parsedLogs } = parseLogs({
+      data: [
+        msg("::group::Outer"),
+        { ...msg("::group::Inner"), level: "debug" },
+        msg("inside"),
+        msg("::endgroup::"),
+        msg("still inside"),
+        msg("::endgroup::"),
+        msg("outside"),
+      ],
+      logLevelFilters: ["info"],
+      translate,
+      tryNumber: 1,
+    });
+
+    expect(parsedLogs?.map((entry) => entry.group?.type)).toEqual(["header", "line", "line", undefined]);
+  });
+
   it("drops a closed group with no entries", () => {
     expect(
       headers([
