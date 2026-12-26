@@ -49,7 +49,12 @@ from airflow.utils.state import TaskInstanceState
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.compat import EmptyOperator
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
+from tests_common.test_utils.version_compat import (
+    AIRFLOW_V_3_2_PLUS,
+    AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
+)
 
 if AIRFLOW_V_3_3_PLUS:
     from airflow.executors.workloads import (
@@ -59,6 +64,7 @@ if AIRFLOW_V_3_3_PLUS:
         TestConnection as ConnectionTestWorkload,
     )
     from airflow.executors.workloads.callback import CallbackDTO
+    from airflow.models.callback import ExecutorCallback
     from airflow.models.connection_test import ConnectionTestState
     from airflow.utils.state import CallbackState
 
@@ -1077,6 +1083,41 @@ class _WorkloadFactory:
             queue=queue,
             token="test_token",
         )
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Revoking callbacks requires Airflow 3.5+")
+class TestRevokeCallback(_WorkloadFactory):
+    def test_revoke_callback_removes_only_target_callback(self):
+        executor = EdgeExecutor()
+        workloads = [self._make_execute_callback(), self._make_execute_callback()]
+        with create_session() as session:
+            for workload in workloads:
+                executor.queue_workload(workload, session=session)
+                executor.last_reported_state[workload.callback.key] = TaskInstanceState.QUEUED
+        target, other = workloads
+
+        executor.revoke_callback(
+            callback=mock.create_autospec(ExecutorCallback, instance=True, key=target.callback.key)
+        )
+
+        assert executor.running == {other.callback.key}
+        assert set(executor.last_reported_state) == {other.callback.key}
+        with create_session() as session:
+            assert session.scalars(select(EdgeJobModel.task_id)).all() == [other.callback.id]
+
+    def test_revoke_callback_leaves_callers_session_intact(self):
+        executor = EdgeExecutor()
+        workload = self._make_execute_callback()
+        with create_session() as session:
+            executor.queue_workload(workload, session=session)
+            session.commit()
+
+            job = session.scalar(select(EdgeJobModel))
+            executor.revoke_callback(
+                callback=mock.create_autospec(ExecutorCallback, instance=True, key=workload.callback.key)
+            )
+
+            assert job in session
 
 
 class TestQueueWorkload(_WorkloadFactory):
