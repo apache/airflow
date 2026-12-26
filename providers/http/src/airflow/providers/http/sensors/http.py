@@ -84,6 +84,9 @@ class HttpSensor(BaseSensorOperator):
         It should return True for 'pass' and False otherwise. In deferrable mode, the
         triggerer waits for the endpoint to respond without error and the check runs on
         the worker; if it returns False, the task defers again until the check passes.
+        After the first poke, the response is rebuilt from the trigger event, so
+        ``response.elapsed`` is always zero and ``response.request`` is ``None``. The event
+        carries the whole response, including its body, and is stored in the metadata database.
     :param extra_options: Extra options for the 'requests' library, see the
         'requests' documentation (options to modify timeout, ssl, etc.)
     :param auth_type: The ``requests`` auth class every poke authenticates with.

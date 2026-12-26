@@ -560,7 +560,9 @@ class TestHttpSensorAsync:
         autospec=True,
     )
     def test_execute_not_defer_when_auth_type_is_not_none(self, mock_execute, mock_defer):
-        task = HttpSensor(task_id="run_now", endpoint="test-endpoint", auth_type=RecordingAuth, deferrable=True)
+        task = HttpSensor(
+            task_id="run_now", endpoint="test-endpoint", auth_type=RecordingAuth, deferrable=True
+        )
         task.execute({})
         mock_execute.assert_called_once()
         mock_defer.assert_not_called()
