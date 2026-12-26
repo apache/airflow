@@ -1459,10 +1459,46 @@ def _run_dag_run_to_completion(
         executor = ExecutorLoader.get_default_executor()
         executor.start()
 
+    from airflow.sdk.definitions.mappedoperator import MappedOperator
+
+    mark_success_re = re.compile(mark_success_pattern) if mark_success_pattern is not None else None
+
+    def is_marked_success(task_id: str) -> bool:
+        return mark_success_re is not None and mark_success_re.fullmatch(task_id) is not None
+
+    # A marked-success upstream pushes no XCom, so expanding a mapped task over it raises
+    # NotFullyPopulated and the scheduler marks the unexpanded TI UPSTREAM_FAILED.
+    # If the mapped task is marked success too, promote its TI to map_index 0 so it is
+    # marked success as a single TI instead. The executor path runs every task, so there
+    # the upstream pushes its XCom and normal expansion applies.
+    promoted_ti_ids: set[UUID] = set()
+    if not use_executor and mark_success_re is not None:
+        for ti in dr.get_task_instances(session=session):
+            task = dag.task_dict[ti.task_id]
+            if (
+                isinstance(task, MappedOperator)
+                and ti.map_index < 0
+                and is_marked_success(ti.task_id)
+                and any(is_marked_success(dep.task_id) for dep in task.iter_mapped_dependencies())
+            ):
+                ti.map_index = 0
+                promoted_ti_ids.add(ti.id)
+        session.commit()
+
     previous_unfinished: set[tuple[UUID, str | None]] = set()
     while dr.state == DagRunState.RUNNING:
         session.expire_all()
         schedulable_tis, _ = dr.update_state(session=session)
+        # A marked mapped upstream finishes without XCom, so the scheduler counts a map length
+        # of 0 for a promoted TI downstream of it and revises the TI to REMOVED. Mark it success
+        # instead; its downstream tasks are only decided in a later pass, so they see SUCCESS.
+        for ti in dr.get_task_instances(session=session) if promoted_ti_ids else []:
+            if ti.id in promoted_ti_ids and ti.state == TaskInstanceState.REMOVED:
+                promoted_ti_ids.discard(ti.id)
+                ti.set_state(TaskInstanceState.SUCCESS, session=session)
+                log.info(
+                    "[DAG TEST] Marking success for %s on %s", dag.task_dict[ti.task_id], ti.logical_date
+                )
         for s in schedulable_tis:
             if s.try_number == 0:
                 s.try_number = 1
@@ -1513,12 +1549,6 @@ def _run_dag_run_to_completion(
                 continue
             task = dag.task_dict[ti.task_id]
 
-            mark_success = (
-                re.compile(mark_success_pattern).fullmatch(ti.task_id) is not None
-                if mark_success_pattern is not None
-                else False
-            )
-
             if use_executor:
                 if executor.has_task(ti):
                     continue
@@ -1545,7 +1575,7 @@ def _run_dag_run_to_completion(
             else:
                 # Run the task locally
                 try:
-                    if mark_success:
+                    if is_marked_success(ti.task_id):
                         ti.set_state(TaskInstanceState.SUCCESS)
                         log.info("[DAG TEST] Marking success for %s on %s", task, ti.logical_date)
                     else:

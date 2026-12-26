@@ -47,6 +47,7 @@ from airflow.dag_processing.dagbag import BundleDagBag, DagBag
 from airflow.exceptions import AirflowException, DagNotPartitionedError, InvalidPartitionKeyError
 from airflow.executors.base_executor import BaseExecutor
 from airflow.executors.executor_loader import ExecutorLoader
+from airflow.executors.workloads import WorkloadType
 from airflow.models.asset import (
     AssetAliasModel,
     AssetDagRunQueue,
@@ -126,7 +127,8 @@ from tests_common.test_utils.db import (
     clear_db_serialized_dags,
     clear_db_teams,
 )
-from tests_common.test_utils.mapping import expand_mapped_task
+from tests_common.test_utils.mapping import expand_mapped_task, push_mapped_length
+from tests_common.test_utils.mock_executor import MockExecutor
 from tests_common.test_utils.mock_plugins import mock_plugin_manager
 from tests_common.test_utils.taskinstance import run_task_instance
 from tests_common.test_utils.timetables import cron_timetable, delta_timetable
@@ -2375,6 +2377,278 @@ class TestDag:
         mock_handle_object_2.assert_called_with("dag test_local_testing_conn_file run failed...")
         mock_task_object_1.assert_called()
         mock_task_object_2.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("mark_success_pattern", "expected_dag_run_state", "expected_mapped_tis"),
+        [
+            ("make_items|process_item", DagRunState.SUCCESS, [(0, TaskInstanceState.SUCCESS)]),
+            ("make_items", DagRunState.FAILED, [(-1, TaskInstanceState.UPSTREAM_FAILED)]),
+        ],
+        ids=["mapped-marked", "mapped-unmarked"],
+    )
+    def test_dag_test_mark_success_pattern_upstream_marked(
+        self, mark_success_pattern, expected_dag_run_state, expected_mapped_tis, testing_dag_bundle
+    ):
+        mapped_calls = []
+
+        def mapped_callable(*args):
+            mapped_calls.append(args)
+
+        @task_decorator
+        def make_items():
+            return [1, 2, 3]
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            PythonOperator.partial(
+                task_id="process_item",
+                python_callable=mapped_callable,
+            ).expand(op_args=make_items())
+
+        sync_dag_to_db(dag)
+
+        dr = dag.test(mark_success_pattern=mark_success_pattern)
+
+        assert dr.state == expected_dag_run_state
+        mapped_tis = [ti for ti in dr.get_task_instances() if ti.task_id == "process_item"]
+        assert [(ti.map_index, ti.state) for ti in mapped_tis] == expected_mapped_tis
+        assert mapped_calls == []
+
+    @pytest.mark.parametrize(
+        ("mark_success_pattern", "expected_dag_run_state", "expected_mapped_tis"),
+        [
+            ("make_xs|process_item", DagRunState.SUCCESS, [(0, TaskInstanceState.SUCCESS)]),
+            ("make_xs", DagRunState.FAILED, [(-1, TaskInstanceState.UPSTREAM_FAILED)]),
+        ],
+        ids=["mapped-marked", "mapped-unmarked"],
+    )
+    def test_dag_test_mark_success_pattern_one_of_two_upstreams_marked(
+        self, mark_success_pattern, expected_dag_run_state, expected_mapped_tis, testing_dag_bundle
+    ):
+        mapped_calls = []
+
+        def mapped_callable(*args):
+            mapped_calls.append(args)
+
+        @task_decorator
+        def make_xs():
+            return [1, 2, 3]
+
+        @task_decorator
+        def make_ys():
+            return [10, 20]
+
+        @task_decorator
+        def process_item(x, y):
+            mapped_callable(x, y)
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            process_item.expand(x=make_xs(), y=make_ys())
+
+        sync_dag_to_db(dag)
+
+        dr = dag.test(mark_success_pattern=mark_success_pattern)
+
+        assert dr.state == expected_dag_run_state
+        make_ys_ti = dr.get_task_instance("make_ys")
+        assert make_ys_ti is not None
+        assert make_ys_ti.state == TaskInstanceState.SUCCESS
+        mapped_tis = [ti for ti in dr.get_task_instances() if ti.task_id == "process_item"]
+        assert [(ti.map_index, ti.state) for ti in mapped_tis] == expected_mapped_tis
+        assert mapped_calls == []
+
+    @pytest.mark.parametrize(
+        ("mark_success_pattern", "expected_p1_tis"),
+        [
+            ("make_items|p1|p2", [(0, TaskInstanceState.SUCCESS)]),
+            (
+                "p1|p2",
+                [
+                    (0, TaskInstanceState.SUCCESS),
+                    (1, TaskInstanceState.SUCCESS),
+                    (2, TaskInstanceState.SUCCESS),
+                ],
+            ),
+        ],
+        ids=["upstream-marked", "upstream-runs"],
+    )
+    def test_dag_test_mark_success_pattern_chained_mapped_tasks(
+        self, mark_success_pattern, expected_p1_tis, testing_dag_bundle
+    ):
+        mapped_calls = []
+
+        @task_decorator
+        def make_items():
+            return [1, 2, 3]
+
+        @task_decorator
+        def p1(x):
+            mapped_calls.append(("p1", x))
+            return x
+
+        @task_decorator
+        def p2(y):
+            mapped_calls.append(("p2", y))
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            p2.expand(y=p1.expand(x=make_items())) >> EmptyOperator(task_id="after")
+
+        sync_dag_to_db(dag)
+
+        dr = dag.test(mark_success_pattern=mark_success_pattern)
+
+        assert dr.state == DagRunState.SUCCESS
+        tis = sorted(dr.get_task_instances(), key=lambda ti: (ti.task_id, ti.map_index))
+        assert [(ti.map_index, ti.state) for ti in tis if ti.task_id == "p1"] == expected_p1_tis
+        assert [(ti.map_index, ti.state) for ti in tis if ti.task_id == "p2"] == [
+            (0, TaskInstanceState.SUCCESS)
+        ]
+        assert [ti.state for ti in tis if ti.task_id == "after"] == [TaskInstanceState.SUCCESS]
+        assert mapped_calls == []
+
+    # The marked p1 leaves the map length unknown, so p2 is one SUCCESS TI even when make_ys
+    # returns [], as in the non-chained case where only one of two upstreams is marked.
+    @pytest.mark.parametrize(
+        "ys", [[10, 20], []], ids=["non-empty-unmarked-upstream", "empty-unmarked-upstream"]
+    )
+    def test_dag_test_mark_success_pattern_chained_mapped_tasks_with_unmarked_upstream(
+        self, ys, testing_dag_bundle
+    ):
+        mapped_calls = []
+
+        @task_decorator
+        def make_xs():
+            return [1, 2, 3]
+
+        @task_decorator
+        def make_ys():
+            return ys
+
+        @task_decorator
+        def p1(x):
+            mapped_calls.append(("p1", x))
+            return x
+
+        @task_decorator
+        def p2(x, y):
+            mapped_calls.append(("p2", x, y))
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            p2.expand(x=p1.expand(x=make_xs()), y=make_ys())
+
+        sync_dag_to_db(dag)
+
+        dr = dag.test(mark_success_pattern="p1|p2")
+
+        assert dr.state == DagRunState.SUCCESS
+        p2_tis = [ti for ti in dr.get_task_instances() if ti.task_id == "p2"]
+        assert [(ti.map_index, ti.state) for ti in p2_tis] == [(0, TaskInstanceState.SUCCESS)]
+        assert mapped_calls == []
+
+    @pytest.mark.parametrize(
+        ("upstream_items", "expected_mapped_tis"),
+        [
+            (
+                [1, 2, 3],
+                [
+                    (0, TaskInstanceState.SUCCESS),
+                    (1, TaskInstanceState.SUCCESS),
+                    (2, TaskInstanceState.SUCCESS),
+                ],
+            ),
+            ([], [(-1, TaskInstanceState.SKIPPED)]),
+        ],
+        ids=["non-empty-upstream", "empty-upstream"],
+    )
+    def test_dag_test_mark_success_pattern_upstream_runs(
+        self, upstream_items, expected_mapped_tis, testing_dag_bundle
+    ):
+        mapped_calls = []
+
+        def mapped_callable(*args):
+            mapped_calls.append(args)
+
+        @task_decorator
+        def make_items():
+            return upstream_items
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            PythonOperator.partial(
+                task_id="process_item",
+                python_callable=mapped_callable,
+            ).expand(op_args=make_items())
+
+        sync_dag_to_db(dag)
+
+        dr = dag.test(mark_success_pattern="process_item")
+
+        assert dr.state == DagRunState.SUCCESS
+        mapped_tis = sorted(
+            (ti for ti in dr.get_task_instances() if ti.task_id == "process_item"),
+            key=lambda ti: ti.map_index,
+        )
+        assert [(ti.map_index, ti.state) for ti in mapped_tis] == expected_mapped_tis
+        assert mapped_calls == []
+
+    @mock.patch.object(ExecutorLoader, "get_default_executor", autospec=True)
+    def test_dag_test_mark_success_pattern_ignored_with_executor(
+        self, mock_get_default_executor, testing_dag_bundle
+    ):
+        class EmptyUpstreamExecutor(MockExecutor):
+            """Succeed every queued try, with ``make_items`` returning ``[]``."""
+
+            def heartbeat(self):
+                with create_session() as session:
+                    for workload in self.executor_queues[WorkloadType.EXECUTE_TASK].values():
+                        if workload.ti.task_id == "make_items":
+                            push_mapped_length(workload.ti, [], session=session)
+                super().heartbeat()
+
+        mock_get_default_executor.return_value = EmptyUpstreamExecutor()
+
+        @task_decorator
+        def make_items():
+            return []
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            PythonOperator.partial(
+                task_id="process_item",
+                python_callable=lambda *args: None,
+            ).expand(op_args=make_items())
+        sync_dag_to_db(dag)
+
+        dr = dag.test(use_executor=True, mark_success_pattern="make_items|process_item")
+
+        assert dr.state == DagRunState.SUCCESS
+        mapped_tis = [ti for ti in dr.get_task_instances() if ti.task_id == "process_item"]
+        assert [(ti.map_index, ti.state) for ti in mapped_tis] == [(-1, TaskInstanceState.SKIPPED)]
+
+    def test_dag_test_mark_success_pattern_literal_mapped_task(self, testing_dag_bundle):
+        mapped_calls = []
+
+        def mapped_callable(*args):
+            mapped_calls.append(args)
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            PythonOperator.partial(
+                task_id="process_item",
+                python_callable=mapped_callable,
+            ).expand(op_args=[1, 2, 3])
+
+        sync_dag_to_db(dag)
+
+        dr = dag.test(mark_success_pattern="process_item")
+
+        assert dr.state == DagRunState.SUCCESS
+        mapped_tis = sorted(
+            (ti for ti in dr.get_task_instances() if ti.task_id == "process_item"),
+            key=lambda ti: ti.map_index,
+        )
+        assert [(ti.map_index, ti.state) for ti in mapped_tis] == [
+            (0, TaskInstanceState.SUCCESS),
+            (1, TaskInstanceState.SUCCESS),
+            (2, TaskInstanceState.SUCCESS),
+        ]
+        assert mapped_calls == []
 
     @staticmethod
     def _make_awaiting_input_dag(dag_id, resume_calls, add_tasks=None):
