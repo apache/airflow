@@ -36,6 +36,15 @@ Changelog
     ``extra_upload_options`` to ``DataLakeFileClient.upload_data``, so ADLS Gen1 options such as ``chunksize``
     are no longer accepted.
 
+.. note::
+  ``MSGraphAsyncOperator`` now awaits its requests on the worker on Airflow 3.2 and later, instead of always
+  sending them from the triggerer. A task holds its worker slot until the last page is processed, a failed
+  request raises its own exception instead of an ``AirflowException`` with its message, and the pages are
+  no longer pushed as an intermediate XCom under ``key``. Set ``deferrable=True`` on the operator, or
+  ``[operators] default_deferrable`` for all operators, to keep sending the requests from the triggerer. A
+  subclass that overrides ``execute_complete`` or ``trigger_next_link`` needs ``deferrable=True``, as only a
+  deferred task calls them. Tasks with an ``event_handler`` or ``start_from_trigger=True`` keep deferring.
+
 15.6.0
 ......
 
