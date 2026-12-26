@@ -52,6 +52,10 @@ Python has no equivalent of the second, but a Go rule policy needs both.
    since they share the `airflow` namespace with the rest of the SDK.
 3. **`airflow.RetryPolicy` is a sealed interface.** An `airflow.RetryPolicyFunc`,
    `airflow.RetryRules`, `airflow.RetryChain` and `python.RetryPolicyRef` implement it.
+
+   The SDK builds the Go policies only. `python.RetryPolicyRef` needs the `python` package of core
+   ADR-0019 and the Python sidecar's evaluation of a reference, and neither exists, so a Go Dag's
+   policy is Go code.
 4. **A decision is an `airflow.RetryDecision` value.** `airflow.DecideRetry`, `DecideFail`,
    `DecideReschedule` and `DecideDefault` build one. Delays are `time.Duration`. `Delay` is a
    pointer, since a zero delay is a valid immediate retry. `MaxReschedules` and

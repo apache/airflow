@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/apache/airflow/go-sdk/internal/retry"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
@@ -165,6 +166,11 @@ func checkTaskSpec(spec TaskSpec) error {
 	}
 	if err := checkPriorityWeight(spec.PriorityWeight); err != nil {
 		return err
+	}
+	if spec.RetryPolicy != nil {
+		if problem := retry.Unusable(spec.RetryPolicy); problem != "" {
+			return errors.New("airflow.TaskSpec.RetryPolicy " + problem)
+		}
 	}
 	if err := checkTime("airflow.TaskSpec.StartDate", spec.StartDate); err != nil {
 		return err

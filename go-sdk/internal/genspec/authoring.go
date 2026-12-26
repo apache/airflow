@@ -130,6 +130,12 @@ var dagShape = authoringShape{
 			"type":        "string",
 			"description": "Queue is the queue that each task of the Dag runs on, unless the TaskSpec of the task sets a Queue. The queue_to_coordinator option in the [sdk] section of the Airflow configuration maps the queue to the coordinator that runs Go code. A task from TriggerDagRun takes the queue too, because the Go runtime runs it.",
 		},
+		// A Python Dag gives every task a policy through default_args. The schema has only the
+		// has_retry_policy flag of each task, which the serializer derives.
+		"retry_policy": {
+			"goJSONSchema": map[string]any{"type": "RetryPolicy"},
+			"description":  "RetryPolicy is the retry policy of each task of the Dag whose TaskSpec sets none. A TaskSpec opts out of it with RetryNone. airflow.Dag panics on RetryNone here.",
+		},
 	},
 }
 
@@ -160,6 +166,7 @@ var taskShape = authoringShape{
 		"has_on_skipped_callback":       "derived from whether a callback is registered",
 		"has_on_success_callback":       "derived from whether a callback is registered",
 		"has_on_retry_callback":         "derived from whether a callback is registered",
+		"has_retry_policy":              "marks a task that has a retry policy, so an author cannot set it",
 		"start_from_trigger":            "deferral is Python's, per decision 11 of ADR 8",
 		"start_trigger_args":            "deferral is Python's, per decision 11 of ADR 8",
 		"multiple_outputs":              "derived from the Go function's return type",
@@ -219,6 +226,12 @@ var taskShape = authoringShape{
 		"task_id": {
 			goType: "string",
 			doc:    "TaskID is the task_id of the task. When TaskID is empty, the task_id is the name of the Go function that the task runs. A task from TriggerDagRun runs no Go function, so it needs a TaskID. A task added through a task group takes the group_id as a prefix of its task_id, unless the TaskGroupSpec of the group sets PrefixGroupID to false.",
+		},
+	}, inject: map[string]map[string]any{
+		// The schema has only the has_retry_policy flag, which the serializer derives from this.
+		"retry_policy": {
+			"goJSONSchema": map[string]any{"type": "RetryPolicy"},
+			"description":  "RetryPolicy decides what to do when the task fails, from the error it failed with. When RetryPolicy is nil, the task takes the RetryPolicy of its DagSpec. RetryNone opts the task out of that one. A loop's gate does not ask it about the gate's own failures, which are never retried.",
 		},
 	},
 }

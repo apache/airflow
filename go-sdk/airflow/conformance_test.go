@@ -92,6 +92,8 @@ type conformanceDag struct {
 	Loops      []conformanceLoop  `yaml:"loops"`
 	Tasks      []conformanceTask  `yaml:"tasks"`
 	OrderEdges [][]string         `yaml:"order_edges"`
+	// RetryPolicy true gives the Dag a policy, which each task that sets none takes.
+	RetryPolicy yaml.Node `yaml:"retry_policy"`
 }
 
 // conformanceLoop makes a group a task loop. Until names the gate's function, which takes no input.
@@ -129,6 +131,8 @@ type conformanceTask struct {
 	// IsSetup is set for a task that Setup adds, and IsTeardown for one that Teardown adds.
 	IsSetup    bool `yaml:"is_setup"`
 	IsTeardown bool `yaml:"is_teardown"`
+	// RetryPolicy true gives the task a policy, and null opts it out of the Dag's.
+	RetryPolicy yaml.Node `yaml:"retry_policy"`
 }
 
 // conformanceBranch makes a task a condition, when it has Then, or a switch, when it has Cases.
@@ -151,6 +155,7 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 	t.Helper()
 	var spec airflow.DagSpec
 	setConformanceSpec(t, &spec, dagCase.Spec, dagCase.DagID)
+	spec.RetryPolicy = conformanceRetryPolicy(t, dagCase.RetryPolicy, dagCase.DagID, false)
 	dag := airflow.Dag(dagCase.DagID, spec)
 
 	// test_dags.yaml gives the full group_id, so the parent of a group is what comes before the last
@@ -189,6 +194,7 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		label := dagCase.DagID + "." + task.TaskID
 		setConformanceSpec(t, &taskSpec, task.Spec, label)
 		taskSpec.TaskID = task.TaskID
+		taskSpec.RetryPolicy = conformanceRetryPolicy(t, task.RetryPolicy, label, true)
 		// Each upstream task passes its result to a parameter of the task, which gives the task the edge
 		// that test_dags.yaml asks for. A literal fills a parameter after those.
 		// A task outside a loop reads every iteration of a task in it, as an XComSequence.
@@ -312,6 +318,31 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		node(edge[0]).Before(downstream)
 	}
 	return dag
+}
+
+// conformanceRetryPolicy returns the policy that the retry_policy key of test_dags.yaml asks for: a
+// policy for true, RetryNone for null on a task, and nil when the key is absent. compare.py
+// compares only has_retry_policy, so any policy will do.
+func conformanceRetryPolicy(
+	t *testing.T, node yaml.Node, label string, onTask bool,
+) airflow.RetryPolicy {
+	t.Helper()
+	if node.Kind == 0 {
+		return nil
+	}
+	if node.Tag == "!!null" {
+		require.True(
+			t,
+			onTask,
+			"%s: only a task opts out of a policy with retry_policy: null",
+			label,
+		)
+		return airflow.RetryNone()
+	}
+	var set bool
+	require.NoError(t, node.Decode(&set), "%s: retry_policy", label)
+	require.True(t, set, "%s: retry_policy is true or null", label)
+	return airflow.RetryRules()
 }
 
 // conformanceAdder is what a Dag and a task group both offer for adding a task.

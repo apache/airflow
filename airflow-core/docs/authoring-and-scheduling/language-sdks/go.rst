@@ -465,6 +465,92 @@ When ``Deferrable`` is unset, it follows ``[operators] default_deferrable``. A d
 triggerer, which needs the standard provider installed. Without it, ``WaitForCompletion`` polls from the task
 and holds its worker slot.
 
+.. _go-sdk/retry-policy:
+
+Retry policies
+~~~~~~~~~~~~~~
+
+A retry policy looks at the error a task failed with and decides what happens next, as Python's
+``retry_policy`` does. Set ``RetryPolicy`` on a ``TaskSpec``, or on the ``DagSpec`` for every task that sets none:
+
+.. code-block:: go
+
+    dag := airflow.Dag("orders_sync", airflow.DagSpec{
+        Queue: "golang",
+        RetryPolicy: airflow.RetryRules(
+            airflow.RetryOn[*AuthError](airflow.DecideFail("bad credentials")),
+            airflow.RetryOnIs(context.DeadlineExceeded,
+                airflow.DecideRetry(airflow.WithRetryDelay(30*time.Second))),
+            airflow.RetryOn[*ClusterBusyError](airflow.DecideReschedule(
+                12, time.Hour, airflow.WithRetryDelay(5*time.Minute))),
+        ),
+    })
+
+    dag.Task(fetchOrders, airflow.TaskSpec{
+        Retries: 5,
+        RetryPolicy: airflow.RetryPolicyFunc(func(ctx airflow.RetryContext, err error) airflow.RetryDecision {
+            var limited *RateLimitError
+            if !errors.As(err, &limited) {
+                return airflow.DecideDefault()
+            }
+            return airflow.DecideRetry(
+                airflow.WithRetryDelay(limited.RetryAfter), airflow.WithRetryReason("rate limited"))
+        }),
+    })
+    dag.Task(audit, airflow.TaskSpec{Retries: 2, RetryPolicy: airflow.RetryNone()})
+
+A task's own policy replaces the Dag's, and ``airflow.RetryNone()`` opts a task out of it, as
+``retry_policy=None`` does in Python. A policy decides one of four things:
+
+* ``DecideRetry`` runs the task again if it has a retry left, after ``WithRetryDelay`` or else the task's
+  ``RetryDelay``. It never adds to ``Retries``, so a task without a retry left fails.
+* ``DecideFail`` fails the task without using its retries.
+* ``DecideReschedule(maxReschedules, timeout)`` sets the task to ``up_for_reschedule`` and runs it again without
+  using a retry, until the try was rescheduled ``maxReschedules`` times or ``timeout`` has passed since its first
+  reschedule. ``0`` leaves a bound unset, and it needs at least one. Past a bound, the task's retries apply.
+* ``DecideDefault`` leaves the task to its ``Retries``.
+
+A task that sets no ``Retries`` has none and one that sets no ``RetryDelay`` waits 300 seconds, as Airflow reads
+such a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
+
+The reason of a ``DecideRetry`` or ``DecideFail`` becomes the task instance's retry reason, and so does a
+reschedule past its bound, with a reason that names the bound, such as ``Reschedule limit reached
+(max_reschedules=12)``. The reason of ``DecideDefault`` and of a reschedule within its bounds only goes to the
+task log. The error itself only goes to the task log too, so a task that fails without a decision has no retry
+reason.
+
+``airflow.RetryRules`` tries its rules in order, the first rule that matches decides, and no match decides
+``DecideDefault``. ``RetryOn[T]`` matches when ``errors.As`` finds a ``T`` on the error's chain, ``RetryOnIs``
+matches a sentinel error with ``errors.Is``, and ``RetryOtherwise`` matches any error. A rule's decision with no
+reason gets ``Matched rule for <type>``, such as ``Matched rule for *net/url.Error``. ``airflow.RetryChain`` asks
+its policies in order and the first decision other than ``DecideDefault`` wins, with a reason that names the
+policy, such as ``RetryRules: bad credentials (after RetryPolicyFunc: no decision)``, as Python's
+``ChainRetryPolicy`` does.
+
+A policy is asked about an error or a panic of the task's function, of reading its arguments, of a task from
+``airflow.TriggerDagRun``, and of the ``Until`` function of a loop's gate, and about a task that ran past its
+``execution_timeout``. It is not asked when Airflow stops the task, or when Airflow cannot start the task, such
+as for a malformed argument binding. Those take the task's ``Retries``. Nor is it asked when the gate of a loop
+fails on its own, which is never retried. A policy that panics, or returns a decision that the builders would
+reject, counts as ``DecideDefault``, and a chain asks its next policy.
+
+The policy runs under a ``RetryContext`` that gives the ``TryNumber``, ``MaxTries`` and ``TaskInstance`` of the try
+that failed, once the task's function has returned. A function that has not returned when Airflow's SIGTERM arrives
+after its ``execution_timeout`` is left running, and its policy runs beside it, so a policy that shares state with
+its task has to synchronize with it. After an ``execution_timeout``, the policy's
+``RetryContext`` is not cancelled, but the policy has only what is left of
+:ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>`. A policy still running then is
+stopped with the task, which takes the state its exit gives it.
+
+To fail a task without asking its policy and without using its retries, as ``AirflowFailException`` does in
+Python, return ``airflow.FailTask(err)``, wrapped or not:
+
+.. code-block:: go
+
+    if os.Getenv("REGION") == "" {
+        return Orders{}, airflow.FailTask(errors.New("REGION is not set"))
+    }
+
 Generating Dags from data
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -629,7 +715,8 @@ that runs under ``context.WithoutCancel(actx)``. A helper that takes a plain ``c
 When the task runs past its ``execution_timeout``, ``Done()`` fires with ``sdk.TaskTimeout`` as the cause, so
 ``errors.Is(context.Cause(actx), sdk.TaskTimeout)`` tells a timeout from Airflow stopping the task. The task then
 has :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds to clean up and return.
-It fails with the timeout whatever it returns, and retries if it has retries. A value it returns after the timeout
+It fails with the timeout whatever it returns, and its :ref:`retry policy <go-sdk/retry-policy>` or its
+retries decide what happens next. A value it returns after the timeout
 is not pushed as an XCom. A task that has not returned by then is reported as timed out and its process is stopped.
 As in Python, only the task function counts against the timeout: reading its arguments from upstream XComs,
 pushing its return value and skipping downstream tasks do not.
@@ -643,7 +730,8 @@ A nil pointer or nil interface stores null. A nil slice or map is pushed as an e
 list or mapping, or an empty string for a ``[]byte``. A nil slice or map whose type has its own ``MarshalJSON``
 or ``MarshalText`` method is not replaced, so that method decides what is stored. A nil ``json.RawMessage``
 stores null.
-A non-nil ``error``, or a panic, fails the task, and retries it if the task has retries.
+A non-nil ``error``, or a panic, fails the task. Its :ref:`retry policy <go-sdk/retry-policy>`, or else its
+retries, decide whether it runs again.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:
 
@@ -1015,3 +1103,5 @@ Limitations
 * **A task cannot read its params.** The worker sends the resolved params to the runtime, but the SDK does not
   pass them to the task.
 * **One process per task instance.** Tasks cannot share in-process state; use XComs or an external store.
+* **A retry policy of a Go Dag is Go code.** It cannot name a Python policy, such as the Common AI provider's
+  ``LLMRetryPolicy``. A ``TaskHandler`` takes no retry policy, and a stub task of a Python Dag cannot set one.

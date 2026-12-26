@@ -1,0 +1,635 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package execution
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/contexttest"
+	"github.com/apache/airflow/go-sdk/internal/retry"
+	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
+	"github.com/apache/airflow/go-sdk/sdk"
+)
+
+var failedAt = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+
+// policyBundle is a testBundle whose tasks have the retry settings in settings, by task_id.
+type policyBundle struct {
+	testBundle
+	settings map[string]bundle.RetrySettings
+}
+
+func (b policyBundle) LookupRetrySettings(_, taskID string) (bundle.RetrySettings, bool) {
+	s, ok := b.settings[taskID]
+	return s, ok
+}
+
+func decideWith(d retry.Decision) retry.Policy {
+	return retry.Func(func(retry.Context, error) retry.Decision { return d })
+}
+
+// newFailure returns a failure for a task with settings, at failedAt.
+func newFailure(
+	t *testing.T,
+	settings bundle.RetrySettings,
+	adjust func(*genmodels.TIRunContext),
+	comm *CoordinatorComm,
+) *failure {
+	t.Helper()
+	details := newStartupDetails("task")
+	details.TI.TryNumber = 2
+	details.TIContext.MaxTries = 3
+	details.TIContext.ShouldRetry = true
+	if adjust != nil {
+		adjust(&details.TIContext)
+	}
+	if comm == nil {
+		comm = NewCoordinatorComm(bytes.NewReader(nil), io.Discard, discardLogger())
+	}
+	return &failure{
+		details:  details,
+		settings: settings,
+		client:   NewCoordinatorClient(comm, details.TI.ID),
+		logger:   taskLogger(t),
+		now:      func() time.Time { return failedAt },
+	}
+}
+
+func durationPtr(d time.Duration) *time.Duration { return &d }
+
+func TestFailSendsWhatTheDecisionSays(t *testing.T) {
+	end := genmodels.Time(failedAt)
+	tests := map[string]struct {
+		decision    retry.Decision
+		shouldRetry bool
+		want        any
+	}{
+		"fail, with a retry left": {
+			retry.Fail("bad credentials"), true,
+			genmodels.TaskState{
+				State: genmodels.TaskStateStateFailed, EndDate: &end, RetryReason: "bad credentials",
+			},
+		},
+		"retry with a delay": {
+			retry.Retry(retry.WithDelay(30*time.Second), retry.WithReason("rate limited")), true,
+			genmodels.RetryTask{
+				EndDate: end, RetryDelaySeconds: ptr(30.0), RetryReason: "rate limited",
+			},
+		},
+		"retry with an immediate delay": {
+			retry.Retry(retry.WithDelay(0)), true,
+			genmodels.RetryTask{EndDate: end, RetryDelaySeconds: ptr(0.0)},
+		},
+		"retry without a retry left": {
+			retry.Retry(retry.WithReason("rate limited")), false,
+			genmodels.TaskState{
+				State: genmodels.TaskStateStateFailed, EndDate: &end, RetryReason: "rate limited",
+			},
+		},
+		"default with a reason, which is only logged": {
+			retry.Decision{Action: retry.ActionDefault, Reason: "not mine"},
+			true,
+			genmodels.RetryTask{EndDate: end},
+		},
+		"a reason with a NUL": {
+			retry.Fail("bad\x00name"), false,
+			genmodels.TaskState{
+				State: genmodels.TaskStateStateFailed, EndDate: &end, RetryReason: "bad\uFFFDname",
+			},
+		},
+		"a reason that is not UTF-8": {
+			retry.Fail("bad \xff"), false,
+			genmodels.TaskState{
+				State: genmodels.TaskStateStateFailed, EndDate: &end, RetryReason: "bad \uFFFD",
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newFailure(t, bundle.RetrySettings{Policy: decideWith(tt.decision)},
+				func(c *genmodels.TIRunContext) { c.ShouldRetry = tt.shouldRetry }, nil)
+
+			assert.Equal(t, tt.want, f.fail(context.Background(), errors.New("boom")))
+		})
+	}
+}
+
+func TestAnImmediateRetrySendsItsZeroDelay(t *testing.T) {
+	f := newFailure(t, bundle.RetrySettings{
+		Policy: decideWith(retry.Retry(retry.WithDelay(0))),
+	}, nil, nil)
+
+	frame, err := encodeRequest(1, f.fail(context.Background(), errors.New("boom")))
+	require.NoError(t, err)
+	decoded, err := decodeFrame(frame)
+	require.NoError(t, err)
+	body := rawToMap(t, decoded.Body)
+
+	assert.Contains(t, body, "retry_delay_seconds",
+		"without it, Airflow waits the task's retry_delay instead of retrying at once")
+	assert.EqualValues(t, 0, body["retry_delay_seconds"])
+}
+
+func TestFailLogsTheDecision(t *testing.T) {
+	f := newFailure(t, bundle.RetrySettings{Policy: decideWith(retry.Fail("bad"))}, nil, nil)
+
+	f.fail(context.Background(), errors.New("boom"))
+
+	assert.Contains(t, loggedText(t), "Retry policy decision action=fail reason=bad")
+}
+
+func TestFailWithoutAPolicyTakesTheStandardLogicWithoutAReason(t *testing.T) {
+	end := genmodels.Time(failedAt)
+	f := newFailure(t, bundle.RetrySettings{}, nil, nil)
+	assert.Equal(
+		t,
+		genmodels.RetryTask{EndDate: end},
+		f.fail(context.Background(), errors.New("x")),
+	)
+
+	f = newFailure(t, bundle.RetrySettings{},
+		func(c *genmodels.TIRunContext) { c.ShouldRetry = false }, nil)
+	assert.Equal(t,
+		genmodels.TaskState{State: genmodels.TaskStateStateFailed, EndDate: &end},
+		f.fail(context.Background(), errors.New("x")),
+	)
+}
+
+func TestFailTaskErrorFailsWithoutAskingThePolicy(t *testing.T) {
+	asked := false
+	f := newFailure(t, bundle.RetrySettings{Policy: retry.Func(
+		func(retry.Context, error) retry.Decision {
+			asked = true
+			return retry.Retry()
+		},
+	)}, nil, nil)
+
+	end := genmodels.Time(failedAt)
+	got := f.fail(context.Background(), fmt.Errorf("start: %w", retry.FailTask(errors.New("x"))))
+
+	assert.Equal(t, genmodels.TaskState{State: genmodels.TaskStateStateFailed, EndDate: &end}, got)
+	assert.False(t, asked)
+}
+
+func TestThePolicyGetsTheTryAndAContextTheTimeoutDoesNotReach(t *testing.T) {
+	var got retry.Context
+	var gotErr error
+	f := newFailure(t, bundle.RetrySettings{Policy: retry.Func(
+		func(ctx retry.Context, err error) retry.Decision {
+			got, gotErr = ctx, err
+			return retry.Default()
+		},
+	)}, nil, nil)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(sdk.TaskTimeout)
+
+	f.fail(ctx, io.ErrUnexpectedEOF)
+
+	require.NoError(t, got.Err(), "a timed-out task's policy is not cut short")
+	assert.Equal(t, 2, got.TryNumber())
+	assert.Equal(t, 3, got.MaxTries())
+	assert.Equal(t, "task", got.TaskInstance().TaskID)
+	assert.Same(t, io.ErrUnexpectedEOF, gotErr)
+}
+
+func TestATaskAirflowStoppedFailsWithoutAskingThePolicy(t *testing.T) {
+	asked := false
+	policy := retry.Func(func(retry.Context, error) retry.Decision {
+		asked = true
+		return retry.Fail("from the policy")
+	})
+	end := genmodels.Time(failedAt)
+
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	f := newFailure(t, bundle.RetrySettings{Policy: policy}, nil, nil)
+	assert.Equal(t, genmodels.RetryTask{EndDate: end}, f.fail(stopped, context.Canceled),
+		"Python fails a task Airflow stopped without its policy, as AirflowTaskTerminated")
+	assert.False(t, asked)
+
+	timedOut, timeOut := context.WithCancelCause(context.Background())
+	timeOut(sdk.TaskTimeout)
+	state, ok := f.fail(timedOut, sdk.TaskTimeout).(genmodels.TaskState)
+	require.True(t, ok)
+	assert.Equal(t, "from the policy", state.RetryReason, "a timeout reaches the policy")
+	assert.True(t, asked)
+}
+
+func TestFailPanicHandsThePolicyAnError(t *testing.T) {
+	var got []error
+	f := newFailure(t, bundle.RetrySettings{Policy: retry.Func(
+		func(_ retry.Context, err error) retry.Decision {
+			got = append(got, err)
+			return retry.Default()
+		},
+	)}, nil, nil)
+
+	f.failPanic(context.Background(), io.EOF)
+	f.failPanic(context.Background(), 42)
+
+	require.Len(t, got, 2)
+	assert.Same(t, io.EOF, got[0], "a panic with an error passes the error itself")
+	assert.EqualError(t, got[1], "42", "any other value becomes an error with its text")
+}
+
+func TestRescheduleWithinItsBoundsSendsRescheduleTask(t *testing.T) {
+	tests := map[string]struct {
+		decision retry.Decision
+		settings bundle.RetrySettings
+		after    time.Duration
+	}{
+		"after the decision's delay": {
+			retry.Reschedule(3, 0, retry.WithDelay(5*time.Minute)),
+			bundle.RetrySettings{RetryDelay: durationPtr(time.Minute)},
+			5 * time.Minute,
+		},
+		"after the task's RetryDelay": {
+			retry.Reschedule(3, 0),
+			bundle.RetrySettings{RetryDelay: durationPtr(time.Minute)},
+			time.Minute,
+		},
+		"after the retry_delay Airflow gives a task without one": {
+			retry.Reschedule(3, 0), bundle.RetrySettings{}, 300 * time.Second,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			settings := tt.settings
+			settings.Policy = decideWith(tt.decision)
+			f := newFailure(t, settings,
+				func(c *genmodels.TIRunContext) { c.TaskRescheduleCount = 2 }, nil)
+
+			assert.Equal(t, genmodels.RescheduleTask{
+				RescheduleDate: genmodels.Time(failedAt.Add(tt.after)),
+				EndDate:        genmodels.Time(failedAt),
+			}, f.fail(context.Background(), errors.New("busy")))
+		})
+	}
+}
+
+func TestReschedulePastItsBoundTakesTheStandardLogicAndNamesTheBound(t *testing.T) {
+	end := genmodels.Time(failedAt)
+	firstAt := genmodels.Time(failedAt.Add(-2 * time.Hour))
+	tests := map[string]struct {
+		decision retry.Decision
+		adjust   func(*genmodels.TIRunContext)
+		want     any
+	}{
+		"max_reschedules, checked first": {
+			retry.Reschedule(2, time.Hour, retry.WithReason("cluster busy")),
+			func(c *genmodels.TIRunContext) {
+				c.TaskRescheduleCount = 2
+				c.FirstTaskRescheduleStartDate = &firstAt
+			},
+			genmodels.RetryTask{
+				EndDate:     end,
+				RetryReason: "Reschedule limit reached (max_reschedules=2): cluster busy",
+			},
+		},
+		"reschedule_timeout from the first reschedule the server sent": {
+			retry.Reschedule(0, 2*time.Hour),
+			func(c *genmodels.TIRunContext) {
+				c.TaskRescheduleCount = 1
+				c.FirstTaskRescheduleStartDate = &firstAt
+			},
+			genmodels.RetryTask{
+				EndDate: end, RetryReason: "Reschedule limit reached (reschedule_timeout=2:00:00)",
+			},
+		},
+		"without a retry left": {
+			retry.Reschedule(1, 0),
+			func(c *genmodels.TIRunContext) {
+				c.TaskRescheduleCount = 1
+				c.ShouldRetry = false
+			},
+			genmodels.TaskState{
+				State: genmodels.TaskStateStateFailed, EndDate: &end,
+				RetryReason: "Reschedule limit reached (max_reschedules=1)",
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newFailure(t, bundle.RetrySettings{Policy: decideWith(tt.decision)},
+				tt.adjust, nil)
+
+			assert.Equal(t, tt.want, f.fail(context.Background(), errors.New("busy")))
+		})
+	}
+}
+
+func TestRescheduleTimeoutStartsAtTheFirstRescheduleOfTheTry(t *testing.T) {
+	firstAt := genmodels.Time(failedAt.Add(-time.Hour + time.Second))
+	f := newFailure(t, bundle.RetrySettings{Policy: decideWith(retry.Reschedule(0, time.Hour))},
+		func(c *genmodels.TIRunContext) {
+			c.TaskRescheduleCount = 4
+			c.FirstTaskRescheduleStartDate = &firstAt
+		}, nil)
+
+	_, rescheduled := f.fail(context.Background(), errors.New("busy")).(genmodels.RescheduleTask)
+	assert.True(t, rescheduled, "a second before the timeout, the task still reschedules")
+}
+
+// answeringComm is a comm whose supervisor answers each request with answer.
+func answeringComm(
+	t *testing.T,
+	answer func(map[string]any) (body, errBody map[string]any),
+) *CoordinatorComm {
+	t.Helper()
+	reqR, reqW := io.Pipe()
+	respR, respW := io.Pipe()
+	t.Cleanup(func() {
+		reqR.Close()
+		reqW.Close()
+		respR.Close()
+		respW.Close()
+	})
+	go func() {
+		for {
+			frame, err := readFrame(reqR)
+			if err != nil {
+				return
+			}
+			body, errBody := answer(rawToMap(t, frame.Body))
+			if err := writeFrame(respW, encodeResponseFrame(t, frame.ID, body, errBody)); err != nil {
+				return
+			}
+		}
+	}()
+	return NewCoordinatorComm(respR, reqW, discardLogger())
+}
+
+func TestRescheduleTimeoutAsksTheSupervisorForAServerThatSendsNoDate(t *testing.T) {
+	tests := map[string]struct {
+		settings  bundle.RetrySettings
+		startDate any
+		wantTry   int8
+		wantLimit bool
+	}{
+		"the task's retries": {
+			settings: bundle.RetrySettings{Retries: 2}, startDate: "2026-03-01T10:00:00Z",
+			wantTry: 2, wantLimit: true,
+		},
+		"the retries Airflow gives a task without them": {
+			startDate: "2026-03-01T10:00:00Z", wantTry: 4, wantLimit: true,
+		},
+		"a try that was never rescheduled": {
+			settings: bundle.RetrySettings{Retries: 2}, startDate: nil, wantTry: 2,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var asked []map[string]any
+			comm := answeringComm(t, func(req map[string]any) (map[string]any, map[string]any) {
+				asked = append(asked, req)
+				return map[string]any{
+					"type": "TaskRescheduleStartDate", "start_date": tt.startDate,
+				}, nil
+			})
+			settings := tt.settings
+			settings.Policy = decideWith(retry.Reschedule(0, time.Hour))
+			f := newFailure(t, settings,
+				func(c *genmodels.TIRunContext) { c.TaskRescheduleCount = 1 }, comm)
+
+			got := f.fail(context.Background(), errors.New("busy"))
+
+			require.Len(t, asked, 1)
+			assert.Equal(t, "GetTaskRescheduleStartDate", asked[0]["type"])
+			assert.EqualValues(t, tt.wantTry, asked[0]["try_number"], "max_tries - retries + 1")
+			_, rescheduled := got.(genmodels.RescheduleTask)
+			assert.Equal(t, !tt.wantLimit, rescheduled)
+		})
+	}
+}
+
+func TestRescheduleDoesNotAskForTheFirstRescheduleOfATryThatHasNone(t *testing.T) {
+	comm := answeringComm(t, func(map[string]any) (map[string]any, map[string]any) {
+		t.Error("the runtime must not ask the supervisor")
+		return nil, nil
+	})
+	f := newFailure(t, bundle.RetrySettings{Policy: decideWith(retry.Reschedule(0, time.Hour))},
+		nil, comm)
+
+	_, rescheduled := f.fail(context.Background(), errors.New("busy")).(genmodels.RescheduleTask)
+	assert.True(t, rescheduled)
+}
+
+func TestRescheduleTakesTheStandardLogicWhenTheLookupFails(t *testing.T) {
+	comm := answeringComm(t, func(map[string]any) (map[string]any, map[string]any) {
+		return nil, map[string]any{
+			"type": "ErrorResponse", "error": "API_SERVER_ERROR", "detail": map[string]any{},
+		}
+	})
+	f := newFailure(t, bundle.RetrySettings{Policy: decideWith(retry.Reschedule(0, time.Hour))},
+		func(c *genmodels.TIRunContext) { c.TaskRescheduleCount = 1 }, comm)
+
+	assert.Equal(t,
+		genmodels.RetryTask{EndDate: genmodels.Time(failedAt)},
+		f.fail(context.Background(), errors.New("busy")),
+	)
+	assert.Contains(t, loggedText(t), "Cannot read when the task was first rescheduled")
+}
+
+func TestPythonTimedeltaWritesADurationAsPythonsStrDoes(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		time.Hour:                          "1:00:00",
+		90 * time.Second:                   "0:01:30",
+		24 * time.Hour:                     "1 day, 0:00:00",
+		50*time.Hour + 30*time.Minute:      "2 days, 2:30:00",
+		1500 * time.Millisecond:            "0:00:01.500000",
+		time.Second + 1500*time.Nanosecond: "0:00:01.000002",
+		2500 * time.Nanosecond:             "0:00:00.000002",
+	} {
+		assert.Equal(t, want, pythonTimedelta(d), d.String())
+	}
+}
+
+func TestRunTaskAsksTheTasksPolicy(t *testing.T) {
+	tests := map[string]struct {
+		task func(contexttest.Context) error
+		want string
+	}{
+		"for an error": {
+			task: func(contexttest.Context) error { return errors.New("model unavailable") },
+			want: "model unavailable",
+		},
+		"for a panic": {
+			task: func(contexttest.Context) error { panic("boom") },
+			want: "boom",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var seen error
+			b := policyBundle{
+				testBundle: testBundle{"test_dag": testDag{}},
+				settings: map[string]bundle.RetrySettings{"task": {Policy: retry.Func(
+					func(_ retry.Context, err error) retry.Decision {
+						seen = err
+						return retry.Fail("from the policy")
+					},
+				)}},
+			}
+			b.testBundle["test_dag"].AddTaskWithName("task", tt.task)
+			details := newStartupDetails("task")
+			details.TIContext.ShouldRetry = true
+			comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, discardLogger())
+
+			result := RunTask(context.Background(), b, details, comm, taskLogger(t))
+
+			state, ok := result.(genmodels.TaskState)
+			require.True(t, ok, "expected TaskState, got %#v", result)
+			assert.Equal(t, "from the policy", state.RetryReason)
+			require.Error(t, seen)
+			assert.Equal(t, tt.want, seen.Error())
+		})
+	}
+}
+
+func TestRunTaskAsksTheGatesPolicyOnlyAboutItsUntilFunction(t *testing.T) {
+	asked := 0
+	policy := retry.Func(func(retry.Context, error) retry.Decision {
+		asked++
+		return retry.Fail("from the policy")
+	})
+	run := func(gate bundle.Task, loop *genmodels.LoopContext) any {
+		b := policyBundle{
+			testBundle: testBundle{"test_dag": testDag{"refine.gate": gate}},
+			settings:   map[string]bundle.RetrySettings{"refine.gate": {Policy: policy}},
+		}
+		details := newStartupDetails("refine.gate")
+		details.TIContext.Loop = loop
+		details.TIContext.ShouldRetry = true
+		comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, discardLogger())
+		return RunTask(context.Background(), b, details, comm, taskLogger(t))
+	}
+
+	failing := newUntilGate(t, func(contexttest.Context) (gateVerdict, error) {
+		return gateVerdict{}, errors.New("model unavailable")
+	})
+	state, ok := run(failing, loopAt(1, 3)).(genmodels.TaskState)
+	require.True(t, ok)
+	assert.Equal(t, "from the policy", state.RetryReason)
+	assert.Equal(t, 1, asked)
+
+	exhausted := newUntilGate(t, func(contexttest.Context) (gateVerdict, error) {
+		return gateVerdict{stop: false}, nil
+	})
+	state, ok = run(exhausted, loopAt(3, 3)).(genmodels.TaskState)
+	require.True(t, ok)
+	assert.Equal(t, genmodels.TaskStateStateFailed, state.State)
+	assert.Nil(t, state.RetryReason, "a gate's own failure is never retried")
+	assert.Equal(t, 1, asked, "a gate's own failure does not ask the policy")
+}
+
+// runTriggerTaskWithPolicy runs a task from TriggerDagRun whose retry policy is policy.
+func runTriggerTaskWithPolicy(
+	t *testing.T,
+	spec bundle.TriggerSpec,
+	supervisor *triggerSupervisor,
+	policy retry.Policy,
+	adjust func(*genmodels.StartupDetails),
+) any {
+	t.Helper()
+	b := policyBundle{
+		testBundle: testBundle{"test_dag": testDag{"trigger": &bundle.TriggerTask{Spec: spec}}},
+		settings:   map[string]bundle.RetrySettings{"trigger": {Policy: policy}},
+	}
+	details := newStartupDetails("trigger")
+	details.TIContext.ShouldRetry = true
+	if adjust != nil {
+		adjust(details)
+	}
+	return RunTask(context.Background(), b, details, supervisor.comm(t), taskLogger(t))
+}
+
+func TestATriggerTaskHandsItsPolicyTheErrorItself(t *testing.T) {
+	triggerTestEnv(t, nil)
+	asked := 0
+	policy := retry.Chain(
+		retry.Func(func(retry.Context, error) retry.Decision {
+			asked++
+			return retry.Default()
+		}),
+		retry.Rules(retry.On[*APIError](retry.Fail("the API server failed"))),
+	)
+
+	result := runTriggerTaskWithPolicy(t, bundle.TriggerSpec{DagID: "downstream"},
+		&triggerSupervisor{triggerErr: "API_SERVER_ERROR"}, policy, nil)
+
+	state, ok := result.(genmodels.TaskState)
+	require.True(t, ok, "expected TaskState, got %#v", result)
+	assert.Equal(t,
+		"RetryRules: the API server failed (after RetryPolicyFunc: no decision)", state.RetryReason,
+		"a rule on the error's own type matches it",
+	)
+	assert.Equal(t, 1, asked)
+}
+
+func TestATriggerTaskAtItsExecutionTimeoutAsksItsPolicyOnce(t *testing.T) {
+	triggerTestEnv(t, nil)
+	defaultTriggerEnv.sleep = sleepUntilCancelled
+	poke := time.Hour
+	var seen []error
+	policy := retry.Func(func(_ retry.Context, err error) retry.Decision {
+		seen = append(seen, err)
+		return retry.Fail("too slow")
+	})
+
+	result := runTriggerTaskWithPolicy(t,
+		bundle.TriggerSpec{DagID: "downstream", WaitForCompletion: true, PokeInterval: &poke},
+		&triggerSupervisor{states: []string{"running"}}, policy,
+		func(details *genmodels.StartupDetails) { details.TIContext.ExecutionTimeout = 0.05 },
+	)
+
+	require.Len(t, seen, 1, "asked once, about the timeout")
+	assert.ErrorIs(t, seen[0], sdk.TaskTimeout)
+	state, ok := result.(genmodels.TaskState)
+	require.True(t, ok, "expected TaskState, got %#v", result)
+	assert.Equal(t, "too slow", state.RetryReason)
+}
+
+func TestRunTaskAsksThePolicyOfATaskFromTriggerDagRun(t *testing.T) {
+	supervisor := &triggerSupervisor{paused: true}
+	b := policyBundle{
+		testBundle: testBundle{"test_dag": testDag{"trigger": &bundle.TriggerTask{
+			Spec: bundle.TriggerSpec{DagID: "downstream", FailWhenDagIsPaused: true},
+		}}},
+		settings: map[string]bundle.RetrySettings{"trigger": {
+			Policy: decideWith(retry.Fail("paused downstream")),
+		}},
+	}
+	details := newStartupDetails("trigger")
+	details.TIContext.ShouldRetry = true
+
+	result := RunTask(context.Background(), b, details, supervisor.comm(t), taskLogger(t))
+
+	state, ok := result.(genmodels.TaskState)
+	require.True(t, ok, "expected TaskState, got %#v", result)
+	assert.Equal(t, "paused downstream", state.RetryReason)
+}
