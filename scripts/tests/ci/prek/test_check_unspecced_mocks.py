@@ -210,6 +210,35 @@ class TestUnspeccedMockAllowlistManager:
         code = "mock.patch('airflow.models.Variable.name', new_callable=lambda: mock.MagicMock())"
         assert count_violations(code) == 2
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(spec=TaskInstance)",
+                id="class-spec-assigned-to-method",
+            ),
+            pytest.param(
+                "mock_hook.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)",
+                id="unbound-method-spec",
+            ),
+        ],
+    )
+    def test_method_class_mismatch_is_counted(self, count_violations, code):
+        assert count_violations(code) == 1
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            pytest.param("client = mock.MagicMock(spec=Client)", id="class-spec-assigned-to-object"),
+            pytest.param(
+                "obj.method = mock.MagicMock(spec=obj.method)",
+                id="bound-method-spec",
+            ),
+        ],
+    )
+    def test_valid_mock_assignment_is_not_counted(self, count_violations, code):
+        assert count_violations(code) == 0
+
     def test_invalid_utf8_is_still_counted(self, tmp_path):
         path = tmp_path / "invalid_utf8.py"
         path.write_bytes(b"# bad byte: \xff\nMagicMock()\n")

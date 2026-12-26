@@ -218,6 +218,8 @@ dev/registry/tests/test_extract_metadata.py::36
 dev/registry/tests/test_extract_parameters.py::35
 devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
+providers/apache/beam/tests/unit/apache/beam/triggers/test_beam.py::2
+providers/apache/livy/tests/unit/apache/livy/hooks/test_livy.py::4
 providers/apache/spark/tests/unit/apache/spark/operators/test_spark_submit.py::1
 providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py::1
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/backcompat/test_backwards_compat_converters.py::15
@@ -245,7 +247,7 @@ providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_pod_generator.py::3
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_secret.py::3
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_template_rendering.py::7
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_job.py::13
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_pod.py::78
+providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_pod.py::82
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_container.py::2
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_pod_manager.py::277
 providers/common/ai/tests/unit/common/ai/batch/test_pydantic_ai_backend.py::2
@@ -261,7 +263,7 @@ providers/common/ai/tests/unit/common/ai/hooks/test_langchain.py::39
 providers/common/ai/tests/unit/common/ai/hooks/test_llamaindex.py::22
 providers/common/ai/tests/unit/common/ai/hooks/test_mcp.py::51
 providers/common/ai/tests/unit/common/ai/hooks/test_pydantic_ai.py::77
-providers/common/ai/tests/unit/common/ai/mixins/test_approval.py::31
+providers/common/ai/tests/unit/common/ai/mixins/test_approval.py::32
 providers/common/ai/tests/unit/common/ai/mixins/test_cancellable_run.py::2
 providers/common/ai/tests/unit/common/ai/mixins/test_hitl_review.py::9
 providers/common/ai/tests/unit/common/ai/mixins/test_usage_budget.py::14
@@ -286,7 +288,7 @@ providers/common/ai/tests/unit/common/ai/test_skills.py::18
 providers/common/ai/tests/unit/common/ai/tools/test_openai_codex.py::4
 providers/common/ai/tests/unit/common/ai/toolsets/test_datafusion.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_hook.py::16
-providers/common/ai/tests/unit/common/ai/toolsets/test_logging.py::31
+providers/common/ai/tests/unit/common/ai/toolsets/test_logging.py::32
 providers/common/ai/tests/unit/common/ai/toolsets/test_mcp.py::13
 providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_sql.py::88
@@ -316,6 +318,7 @@ providers/common/sql/tests/unit/common/sql/operators/test_sql.py::143
 providers/common/sql/tests/unit/common/sql/operators/test_sql_execute.py::5
 providers/common/sql/tests/unit/common/sql/sensors/test_sql.py::11
 providers/common/sql/tests/unit/common/sql/triggers/test_sql.py::5
+providers/databricks/tests/unit/databricks/hooks/test_agent.py::6
 providers/databricks/tests/unit/databricks/hooks/test_databricks.py::134
 providers/databricks/tests/unit/databricks/hooks/test_databricks_azure_workload_identity.py::3
 providers/databricks/tests/unit/databricks/hooks/test_databricks_azure_workload_identity_async.py::4
@@ -634,6 +637,7 @@ providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_container_volume
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_cosmos.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_data_factory.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_wasb.py::1
+providers/microsoft/azure/tests/unit/microsoft/azure/test_utils.py::1
 providers/mysql/tests/unit/mysql/hooks/test_mysql.py::30
 providers/mysql/tests/unit/mysql/hooks/test_mysql_connector_python.py::6
 providers/mysql/tests/unit/mysql/transfers/test_presto_to_mysql.py::4

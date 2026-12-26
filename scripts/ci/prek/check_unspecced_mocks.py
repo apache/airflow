@@ -121,6 +121,35 @@ _DEFAULT_NAMES = frozenset(
 _MOCK_CLASSES = frozenset({"Mock", "MagicMock", "AsyncMock", "NonCallableMock", "NonCallableMagicMock"})
 
 _UNSPECCED_FACTORIES = _MOCK_CLASSES | {"PropertyMock"}
+_METHOD_ATTRIBUTE_HINTS = (
+    "await_",
+    "check_",
+    "close",
+    "create_",
+    "delete_",
+    "defer",
+    "execute",
+    "finish",
+    "get_",
+    "has_",
+    "is_",
+    "list_",
+    "open",
+    "pull",
+    "push",
+    "read_",
+    "receive",
+    "run",
+    "save_",
+    "send",
+    "set_",
+    "start",
+    "stop",
+    "update_",
+    "wait",
+    "write_",
+    "xcom_",
+)
 
 
 class _SpecRule(NamedTuple):
@@ -267,6 +296,60 @@ def _iter_unspecced_mock_calls(path: Path) -> Iterator[tuple[ast.Call, str]]:
             yield node, name
 
 
+def _get_keyword_value(call: ast.Call, name: str) -> ast.expr | None:
+    return next((keyword.value for keyword in call.keywords if keyword.arg == name), None)
+
+
+def _is_class_reference(value: ast.expr) -> bool:
+    name = _get_dotted_name(value)
+    return name is not None and name.split(".")[-1][:1].isupper()
+
+
+def _is_unbound_method_reference(value: ast.expr, attribute: str) -> bool:
+    name = _get_dotted_name(value)
+    if name is None:
+        return False
+    parts = name.split(".")
+    return parts[-1] == attribute and len(parts) > 1 and parts[-2][:1].isupper()
+
+
+def _is_likely_method_attribute(name: str) -> bool:
+    return name in {
+        "close",
+        "defer",
+        "execute",
+        "finish",
+        "open",
+        "receive",
+        "run",
+        "send",
+        "start",
+        "stop",
+        "wait",
+    } or name.startswith(_METHOD_ATTRIBUTE_HINTS)
+
+
+def _iter_mismatched_mock_assignments(path: Path) -> Iterator[tuple[ast.Call, str]]:
+    source = path.read_text(encoding="utf-8", errors="replace")
+    tree = ast.parse(source, str(path))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        name = _get_dotted_name(node.value.func)
+        if name is None or name.split(".")[-1] not in _MOCK_CLASSES:
+            continue
+        spec = _get_keyword_value(node.value, "spec")
+        if spec is None or not isinstance(spec, (ast.Name, ast.Attribute)):
+            continue
+        for target in node.targets:
+            if not isinstance(target, ast.Attribute):
+                continue
+            if _is_unbound_method_reference(spec, target.attr):
+                yield node.value, f"{name} (unbound method spec)"
+            elif _is_class_reference(spec) and _is_likely_method_attribute(target.attr):
+                yield node.value, f"{name} (class spec assigned to method)"
+
+
 class UnspeccedMockAllowlistManager(AllowlistManager):
     def __init__(self, allowlist_file: Path) -> None:
         super().__init__(allowlist_file, repo_root=REPO_ROOT)
@@ -285,7 +368,12 @@ class UnspeccedMockAllowlistManager(AllowlistManager):
             return 1
 
     def count_occurrences(self, path: Path) -> int:
-        return sum(1 for _ in _iter_unspecced_mock_calls(path))
+        return sum(1 for _ in self._iter_violations(path))
+
+    @staticmethod
+    def _iter_violations(path: Path) -> Iterator[tuple[ast.Call, str]]:
+        yield from _iter_unspecced_mock_calls(path)
+        yield from _iter_mismatched_mock_assignments(path)
 
     def violation_panel_text(self) -> str:
         return textwrap.dedent(
@@ -297,6 +385,9 @@ class UnspeccedMockAllowlistManager(AllowlistManager):
               [cyan]mock.MagicMock(spec=SomeClass)
               mock.patch("package.module.SomeClass.method", autospec=True)[/cyan]
 
+              For a method replacement, use [cyan]create_autospec(bound_method)[/cyan] or
+              [cyan]patch.object(..., autospec=True)[/cyan] instead of using a class spec.
+
             If this usage is intentional and pre-existing, run:
 
               [cyan]uv run ./scripts/ci/prek/check_unspecced_mocks.py --generate[/cyan]
@@ -306,7 +397,7 @@ class UnspeccedMockAllowlistManager(AllowlistManager):
         )
 
     def format_violation_details(self, path: Path) -> list[str]:
-        calls = sorted(_iter_unspecced_mock_calls(path), key=lambda item: item[0].lineno)
+        calls = sorted(self._iter_violations(path), key=lambda item: item[0].lineno)
         return [f"      [dim]L{call.lineno}[/dim] {name}(...)" for call, name in calls]
 
 
