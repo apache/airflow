@@ -390,13 +390,13 @@ func TestRunPack_UsesMetadataFile(t *testing.T) {
 	), 0o644))
 	out := filepath.Join(dir, "bundle")
 
-	err := runPack(io.Discard, io.Discard, &packOptions{
+	opts := packOptions{
 		executable:      exe,
 		source:          source,
 		airflowMetadata: meta,
 		output:          out,
-	})
-	require.NoError(t, err)
+	}
+	require.NoError(t, runPack(io.Discard, io.Discard, &opts))
 
 	gotSource, gotMeta, err := bundlefooter.Read(out)
 	require.NoError(t, err)
@@ -414,6 +414,8 @@ func TestRunPack_UsesMetadataFile(t *testing.T) {
 	require.NoError(t, err)
 	binaryRegion := bundleBytes[:len(bundleBytes)-len(gotSource)-len(gotMeta)-bundlefooter.TrailerSize]
 	assert.Equal(t, exeBytes, binaryRegion, "the supplied --executable must be packed verbatim")
+
+	assertStrictPack(t, opts, "task_handler_dags=1, native_dags=0")
 }
 
 func TestRunPack_PacksABundleWithOnlyNativeDags(t *testing.T) {
@@ -431,18 +433,31 @@ func TestRunPack_PacksABundleWithOnlyNativeDags(t *testing.T) {
 	out := filepath.Join(dir, "bundle")
 
 	var stdout bytes.Buffer
-	err := runPack(&stdout, io.Discard, &packOptions{
+	opts := packOptions{
 		executable:      exe,
 		source:          source,
 		airflowMetadata: meta,
 		output:          out,
-	})
-	require.NoError(t, err)
+	}
+	require.NoError(t, runPack(&stdout, io.Discard, &opts))
 
 	_, gotMeta, err := bundlefooter.Read(out)
 	require.NoError(t, err)
 	assert.Contains(t, string(gotMeta), `"native_dag": "main.go"`)
 	assert.Contains(t, stdout.String(), "task_handler_dags=0, native_dags=1")
+
+	assertStrictPack(t, opts, "task_handler_dags=0, native_dags=1")
+}
+
+func assertStrictPack(t *testing.T, opts packOptions, wantSummary string) {
+	t.Helper()
+	opts.strict = true
+	opts.output += "-strict"
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, runPack(&stdout, &stderr, &opts))
+	assert.FileExists(t, opts.output)
+	assert.Contains(t, stdout.String(), wantSummary)
+	assert.NotContains(t, stderr.String(), "no Dags or task handlers")
 }
 
 // A bundle that generates its Dags at run time registers nothing at pack time.
@@ -479,6 +494,22 @@ func TestRunPack_PacksABundleWithNoDags(t *testing.T) {
 		"warning: no Dags or task handlers were registered at pack time",
 	)
 	assert.Contains(t, stdout.String(), "task_handler_dags=0, native_dags=0")
+
+	strictOut := filepath.Join(dir, "bundle-strict")
+	var strictStdout, strictStderr bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SilenceUsage = true
+	cmd.SetOut(&strictStdout)
+	cmd.SetErr(&strictStderr)
+	cmd.SetArgs([]string{
+		"--strict", "--executable", exe, "--source", source,
+		"--airflow-metadata", meta, "--output", strictOut,
+	})
+	const wantErr = "no Dags or task handlers were registered at pack time, and --strict"
+	require.ErrorContains(t, cmd.Execute(), wantErr)
+	assert.NotContains(t, strictStderr.String(), "warning: no Dags or task handlers")
+	assert.Empty(t, strictStdout.String())
+	assert.NoFileExists(t, strictOut)
 }
 
 // --airflow-metadata also accepts a YAML manifest, not only the JSON the
