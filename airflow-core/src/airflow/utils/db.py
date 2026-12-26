@@ -61,7 +61,7 @@ from airflow.exceptions import AirflowException
 from airflow.models import import_all_models
 from airflow.utils import helpers
 from airflow.utils.db_manager import RunDBManager
-from airflow.utils.session import NEW_SESSION, provide_session
+from airflow.utils.session import NEW_SESSION, create_session, provide_session
 from airflow.utils.sqlalchemy import get_dialect_name
 
 _USE_PSYCOPG3: bool
@@ -907,21 +907,23 @@ def check_migrations(timeout):
     """
     timeout = timeout or 1  # run the loop at least 1
     external_db_manager = RunDBManager()
-    with _configured_alembic_environment() as env:
-        context = env.get_context()
-        source_heads = None
-        db_heads = None
-        for ticker in range(timeout):
+    source_heads = None
+    db_heads = None
+    for ticker in range(timeout):
+        with _configured_alembic_environment() as env:
+            context = env.get_context()
             source_heads = set(env.script.get_heads())
             db_heads = set(context.get_current_heads())
-            if source_heads == db_heads and external_db_manager.check_migration(settings.Session()):
-                return
-            time.sleep(1)
-            log.info("Waiting for migrations... %s second(s)", ticker)
-        raise TimeoutError(
-            f"There are still unapplied migrations after {timeout} seconds. Migration"
-            f"Head(s) in DB: {db_heads} | Migration Head(s) in Source Code: {source_heads}"
-        )
+        if source_heads == db_heads:
+            with create_session() as session:
+                if external_db_manager.check_migration(session):
+                    return
+        time.sleep(1)
+        log.info("Waiting for migrations... %s second(s)", ticker)
+    raise TimeoutError(
+        f"There are still unapplied migrations after {timeout} seconds. Migration"
+        f"Head(s) in DB: {db_heads} | Migration Head(s) in Source Code: {source_heads}"
+    )
 
 
 @contextlib.contextmanager

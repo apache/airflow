@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from contextlib import nullcontext, redirect_stdout
+from contextlib import AbstractContextManager, nullcontext, redirect_stdout
 from io import StringIO
 
 import pytest
@@ -31,7 +31,7 @@ from alembic.migration import MigrationContext
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Column, Integer, MetaData, String, Table, delete, select, text
-from sqlalchemy.orm import declarative_base
+from sqlalchemy.orm import Session as SASession, declarative_base
 
 from airflow import settings
 from airflow.models import Base as airflow_base
@@ -262,6 +262,81 @@ class TestDb:
         # Should run without error. Can't easily test the behaviour, but we can check it works
         check_migrations(0)
         check_migrations(1)
+
+    def test_check_migrations_releases_resources_before_retry_and_timeout(self, mocker):
+        sessions = [mocker.create_autospec(SASession, instance=True)]
+        mocker.patch.object(settings, "Session", side_effect=sessions, autospec=True)
+
+        db_heads = [{"old-head"}, {"head"}]
+        env_contexts = [mocker.MagicMock(spec=AbstractContextManager) for _ in db_heads]
+        for env_context, current_heads in zip(env_contexts, db_heads):
+            env = mocker.MagicMock(spec=EnvironmentContext)
+            env.script = mocker.MagicMock(spec=ScriptDirectory)
+            env.script.get_heads.return_value = ["head"]
+            alembic_context = mocker.create_autospec(MigrationContext, instance=True)
+            alembic_context.get_current_heads.return_value = current_heads
+            env.get_context.return_value = alembic_context
+            env_context.__enter__.return_value = env
+
+        configured_environment = mocker.patch(
+            "airflow.utils.db._configured_alembic_environment", side_effect=env_contexts, autospec=True
+        )
+        manager = mocker.create_autospec(RunDBManager, instance=True)
+        manager.check_migration.return_value = False
+        mocker.patch("airflow.utils.db.RunDBManager", return_value=manager, autospec=True)
+
+        sleep_count = 0
+
+        def check_resources_before_sleep(_seconds):
+            nonlocal sleep_count
+            env_contexts[sleep_count].__exit__.assert_called_once_with(None, None, None)
+            if sleep_count == 0:
+                manager.check_migration.assert_not_called()
+                assert not sessions[0].close.called
+            else:
+                manager.check_migration.assert_called_once_with(sessions[0])
+                sessions[0].commit.assert_called_once_with()
+                sessions[0].close.assert_called_once_with()
+            sleep_count += 1
+
+        mocker.patch("airflow.utils.db.time.sleep", autospec=True, side_effect=check_resources_before_sleep)
+
+        with pytest.raises(TimeoutError, match="There are still unapplied migrations"):
+            check_migrations(2)
+
+        assert sleep_count == 2
+        assert configured_environment.call_count == 2
+
+    def test_check_migrations_rolls_back_and_closes_session_when_external_manager_fails(self, mocker):
+        session = mocker.create_autospec(SASession, instance=True)
+        mocker.patch.object(settings, "Session", return_value=session, autospec=True)
+
+        env_context = mocker.MagicMock(spec=AbstractContextManager)
+        env = mocker.MagicMock(spec=EnvironmentContext)
+        env.script = mocker.MagicMock(spec=ScriptDirectory)
+        env.script.get_heads.return_value = ["head"]
+        alembic_context = mocker.create_autospec(MigrationContext, instance=True)
+        alembic_context.get_current_heads.return_value = {"head"}
+        env.get_context.return_value = alembic_context
+        env_context.__enter__.return_value = env
+        mocker.patch(
+            "airflow.utils.db._configured_alembic_environment", return_value=env_context, autospec=True
+        )
+
+        manager = mocker.create_autospec(RunDBManager, instance=True)
+        manager.check_migration.side_effect = RuntimeError("external migration check failed")
+        mocker.patch("airflow.utils.db.RunDBManager", return_value=manager, autospec=True)
+        sleep = mocker.patch("airflow.utils.db.time.sleep", autospec=True)
+
+        with pytest.raises(RuntimeError, match="external migration check failed"):
+            check_migrations(1)
+
+        env_context.__exit__.assert_called_once_with(None, None, None)
+        manager.check_migration.assert_called_once_with(session)
+        session.rollback.assert_called_once_with()
+        session.close.assert_called_once_with()
+        session.commit.assert_not_called()
+        sleep.assert_not_called()
 
     @pytest.mark.usefixtures("initialized_db")
     def test_check_team_names_can_be_lower_cased_passes_when_no_names_collide(self):
