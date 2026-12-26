@@ -61,6 +61,7 @@ from opentelemetry.trace import Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import joinedload
 from structlog.contextvars import bind_contextvars as bind_log_contextvars
 
@@ -83,7 +84,7 @@ from airflow.jobs.job import perform_heartbeat
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun
 from airflow.models.task_coordinates import TaskCoordinateResolver
-from airflow.models.trigger import RecordedFailure, Trigger, TriggerKind
+from airflow.models.trigger import RecordedFailure, Trigger, TriggerKind, UnstorableTriggerEventError
 from airflow.observability.metrics import stats_utils
 from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
 from airflow.sdk.bases.xcom import _current_trigger_ti
@@ -398,7 +399,7 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name=__name__)
 # traceback stays in the logs.
 TRIGGER_ERROR_MAX_LENGTH = 1000
 
-# A trigger that stays up this long after it was last (re-)created has recovered, so one that crashes after
+# A trigger that stays up this long has recovered, so one that crashes after
 # running a while is not counted as failing ever since its first crash.
 TRIGGER_RECOVERY_UPTIME = 120.0
 
@@ -419,16 +420,29 @@ def format_trigger_error(exc: list[str] | None) -> str:
     """
     if not exc:
         return "The trigger exited without yielding an event"
-    error = str(redact(exc[-1].strip()))[:TRIGGER_ERROR_MAX_LENGTH]
-    # Escape what a text column refuses (NUL on Postgres, a lone surrogate in UTF-8), as repr() would, so
-    # writing the failure cannot raise out of the triggerer's loop.
-    return error.replace("\x00", "\\x00").encode("utf-8", "backslashreplace").decode("utf-8")
+    return _escape_unstorable(str(redact(exc[-1].strip()))[:TRIGGER_ERROR_MAX_LENGTH])
+
+
+def _escape_unstorable(text: str) -> str:
+    """
+    Escape what a text column or msgpack refuses, as repr() would.
+
+    That is NUL (refused by Postgres) and a lone surrogate (not encodable as UTF-8), so sending or
+    writing a trigger failure cannot raise out of the triggerer's loop.
+    """
+    return text.replace("\x00", "\\x00").encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _format_trigger_exception(exc: BaseException) -> list[str]:
+    """Format the traceback of a trigger failure so that it can always be sent and stored."""
+    return [_escape_unstorable(line) for line in format_exception(type(exc), exc, exc.__traceback__)]
 
 
 @attrs.define
 class _TriggerFailures:
     consecutive: int = 0
-    # When the trigger was last (re-)created, on the monotonic clock; None until it is running again.
+    # When the trigger was last (re-)created, or had an event refused by the database while it kept running,
+    # on the monotonic clock; None until it is running again.
     started_at: float | None = None
 
 
@@ -438,7 +452,8 @@ class TriggerFailureTracker:
     Count the failures of each trigger since it last recovered, for the triggers assigned to this triggerer.
 
     A trigger recovers when it fires an event, or once it has stayed up for ``recovery_uptime`` seconds
-    since it was last (re-)created. Only triggers that failed since they last recovered are tracked.
+    since it was last (re-)created or, if it kept running, since the database last refused one of its events.
+    Only triggers that failed since they last recovered are tracked.
     """
 
     recovery_uptime: float = TRIGGER_RECOVERY_UPTIME
@@ -533,7 +548,7 @@ class messages:
         to_release: set[int] = Field(default_factory=set)
         # Triggers whose row is paused or unassigned; the runner drops them without on_kill()
         to_pause: set[int] = Field(default_factory=set)
-        # Seqs of shared-stream trigger events the supervisor has persisted
+        # Seqs of shared-stream trigger events the supervisor has persisted or refused for good
         # since the previous sync; the runner releases the matching broker
         # advances on receipt.
         events_persisted: list[int] | None = None
@@ -774,6 +789,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # Maps trigger IDs that we think are running in the sub process
     running_triggers: set[int] = attrs.field(factory=set, init=False)
 
+    # Finished triggers whose log stays open until handle_events() has stored their events, so that it can
+    # say there why one was refused
+    finished_with_queued_events: set[int] = attrs.field(factory=set, init=False)
+
     logger_cache: dict[int, TriggerLoggingFactory] = attrs.field(factory=dict, init=False)
     watcher_logs: WatcherLogs = attrs.field(
         default=attrs.Factory(
@@ -825,7 +844,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # Outbound queue of events
     events: deque[TriggerEventEntry] = attrs.field(factory=deque, init=False)
 
-    # Seqs of shared-stream trigger events persisted since the last state
+    # Seqs of shared-stream trigger events persisted or refused for good since the last state
     # sync; drained into TriggerStateSync.events_persisted.
     persisted_event_seqs: deque[int] = attrs.field(factory=deque, init=False)
     # Drained into TriggerStateSync.events_discarded.
@@ -934,13 +953,17 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 for trigger_id, _ in msg.failures:
                     self.failure_tracker.record_failure(trigger_id, now)
                     self.recovered_triggers.discard(trigger_id)
+            ids_with_queued_events = {entry.trigger_id for entry in self.events}
             for id in msg.finished or ():
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
                 self.releasing_triggers.discard(id)
                 self.pausing_triggers.discard(id)
                 self.held_discarded_seqs.pop(id, None)
-                self.finalize_trigger_log(id)
+                if id in ids_with_queued_events:
+                    self.finished_with_queued_events.add(id)
+                else:
+                    self.finalize_trigger_log(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
 
@@ -1371,11 +1394,21 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             if entry.persist_seq is not None and self._is_shutting_down():
                 self._events_for_redelivery += 1
                 continue
-            # Tell the model to wake up its tasks
-            persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
-            # Only reached when on_trigger_event returned; a raise above leaves the seq
-            # unconfirmed so the bound shared-stream advance fails out and the broker
-            # redelivers. An event discarded because every watcher is paused is dropped:
+            try:
+                # Tell the model to wake up its tasks
+                persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
+            except (DataError, UnstorableTriggerEventError) as e:
+                # MySQL refuses a NaN or Infinity in an event with OperationalError, which still raises;
+                # tracked at https://github.com/apache/airflow/issues/78596
+                self._fail_trigger_of_refused_event(entry.trigger_id, e)
+                # Confirmed like a persisted event, as a redelivery would be refused again.
+                persisted = True
+            else:
+                # Emit stat event
+                stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
+            # Only reached when on_trigger_event returned or the event was refused for good; any
+            # other raise leaves the seq unconfirmed so the bound shared-stream advance fails out and the
+            # broker redelivers. An event discarded because every watcher is paused is dropped:
             # not confirmed but reported, so it does not hold back a stream other
             # triggers still read. An override that predates the return value returns
             # None, which still confirms.
@@ -1385,8 +1418,44 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     self.held_discarded_seqs.setdefault(entry.trigger_id, []).append(entry.persist_seq)
                 else:
                     self.persisted_event_seqs.append(entry.persist_seq)
-            # Emit stat event
-            stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
+        if self.finished_with_queued_events:
+            # A batch can leave some of a finished trigger's events for the next pass; keep its log open for them.
+            still_queued = {entry.trigger_id for entry in self.events}
+            for trigger_id in self.finished_with_queued_events - still_queued:
+                self.finalize_trigger_log(trigger_id)
+            self.finished_with_queued_events &= still_queued
+
+    def _fail_trigger_of_refused_event(
+        self, trigger_id: int, error: DataError | UnstorableTriggerEventError
+    ) -> None:
+        """Fail the trigger of an event that cannot be stored, as storing it would fail on every retry."""
+        statement = None
+        if isinstance(error, DataError):
+            cause = error.orig or error
+            # Postgres adds a CONTEXT line that quotes the refused JSON, and the API shows the reason.
+            message = str(cause).partition("\nCONTEXT:")[0].strip()
+            reason = f"The database refused the trigger event: {type(cause).__name__}: {message}"
+            statement = error.statement
+        else:
+            reason = str(error)
+        # Not log.exception: the error's text includes the refused values, which are logged only at DEBUG.
+        log.error("Trigger event cannot be stored", trigger_id=trigger_id, reason=reason, statement=statement)
+        if factory := self.logger_cache.get(trigger_id):
+            from airflow.sdk.log import logging_processors  # noqa: SDK001
+
+            # The file only: the line is in the triggerer's output already.
+            factory(logging_processors(json_output=True)).log_to_file(
+                logging.ERROR, "Trigger event cannot be stored", reason=reason
+            )
+        # The same intake as a failure the runner sends, so the success recorded when the event arrived
+        # cannot clear it.
+        self.failed_triggers.append((trigger_id, [f"{reason}\n"]))
+        now = time.monotonic()
+        self.failure_tracker.record_failure(trigger_id, now)
+        if trigger_id in self.running_triggers:
+            # A watcher keeps running after a refused event, so count its uptime from now.
+            self.failure_tracker.record_started((trigger_id,), now)
+        self.recovered_triggers.discard(trigger_id)
 
     def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> bool:
         """Record that a trigger fired an event; return False if every watcher discarded it as paused."""
@@ -2018,12 +2087,29 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         TriggerRunner().run()
 
 
+# Deeper payloads could be stored, but not read: a task parses its run context with pydantic, which stops at
+# 200 nested levels for the whole document, and a watcher event's payload is already 5 levels into it.
+MAX_EVENT_PAYLOAD_DEPTH = 190
+
+
+def _is_nested_too_deeply(payload: Any) -> bool:
+    level = [payload]
+    for _ in range(MAX_EVENT_PAYLOAD_DEPTH + 1):
+        # By id, so that a payload that contains itself several times doesn't multiply on each level.
+        containers = {id(v): v for v in level if isinstance(v, (dict, list, tuple, set, frozenset))}
+        if not containers:
+            return False
+        level = [v for c in containers.values() for v in (c.values() if isinstance(c, dict) else c)]
+    return True
+
+
 class TriggerDetails(TypedDict):
     """Type class for the trigger details dictionary."""
 
     task: asyncio.Task
     is_watcher: bool
     is_asset_watcher: NotRequired[bool]
+    is_callback: NotRequired[bool]
     name: str
     events: int
 
@@ -2467,6 +2553,7 @@ class TriggerRunner:
                 ),
                 "is_watcher": isinstance(trigger_instance, BaseEventTrigger),
                 "is_asset_watcher": workload.watched_assets is not None,
+                "is_callback": isinstance(trigger_instance, CallbackTrigger),
                 "name": trigger_name,
                 "events": 0,
             }
@@ -2533,11 +2620,13 @@ class TriggerRunner:
                             trigger_id=trigger_id,
                         )
                 # See if this exited without sending an event, or if a watcher
-                # failed after sending an event. A deferred task is resumed by
-                # its first event, but a watcher is restarted and must still
-                # record a failure so repeated crashes are visible.
+                # or a callback failed after sending an event. A deferred task is
+                # resumed by its first event, but a watcher is restarted and must
+                # still record a failure so repeated crashes are visible, and a
+                # callback's first event only says that it is running.
                 if details["events"] == 0 or (
-                    details.get("is_asset_watcher", False) and saved_exc is not None
+                    (details.get("is_asset_watcher", False) or details.get("is_callback", False))
+                    and saved_exc is not None
                 ):
                     if details["events"] == 0:
                         self.log.error(
@@ -2547,7 +2636,7 @@ class TriggerRunner:
                         )
                     else:
                         self.log.error(
-                            "Watcher exited with an error after sending an event.",
+                            "Trigger exited with an error after sending an event.",
                             name=details["name"],
                             trigger_id=trigger_id,
                         )
@@ -2568,7 +2657,7 @@ class TriggerRunner:
 
         while self.failed_triggers:
             trigger_id, exc = self.failed_triggers.popleft()
-            tb = format_exception(type(exc), exc, exc.__traceback__) if exc else None
+            tb = _format_trigger_exception(exc) if exc else None
             failures_to_send.append((trigger_id, tb))
             if trigger_id not in self.triggers and trigger_id not in finished_to_send:
                 finished_to_send.append(trigger_id)
@@ -2583,6 +2672,7 @@ class TriggerRunner:
     def sanitize_trigger_events(self, msg: messages.TriggerStateChanges) -> messages.TriggerStateChanges:
         req_encoder = _new_encoder()
         events_to_send: list[TriggerEventEntry] = []
+        failures = list(msg.failures or ())
 
         if msg.events:
             for entry in msg.events:
@@ -2593,19 +2683,21 @@ class TriggerRunner:
                         "Trigger returned non-serializable result %r. Cancelling trigger.",
                         entry.event,
                         trigger_id=entry.trigger_id,
+                        error=f"{type(e).__name__}: {e}",
                     )
                     # The dropped event's seq (if any) is never confirmed, so
                     # the bound shared-stream advance times out as failed and
                     # the broker redelivers — the safe direction for an event
                     # that was never persisted.
-                    self.failed_triggers.append((entry.trigger_id, e))
+                    # Sent now: a finished trigger whose failure arrives a sync later is re-created first.
+                    failures.append((entry.trigger_id, _format_trigger_exception(e)))
                 else:
                     events_to_send.append(entry)
 
         return messages.TriggerStateChanges(
             events=events_to_send if events_to_send else None,
             finished=msg.finished,
-            failures=msg.failures,
+            failures=failures or None,
             running_ids=msg.running_ids,
         )
 
@@ -2615,9 +2707,14 @@ class TriggerRunner:
         # Tell the monitor that we've finished triggers so it can update things
         try:
             resp = await self.asend(msg)
-        except NotImplementedError:
-            # A non-serializable trigger event was detected, remove it and fail associated trigger
-            resp = await self.asend(self.sanitize_trigger_events(msg))
+        except Exception:
+            # Remove each trigger event msgpack cannot encode, and fail its trigger. The error's type depends
+            # on the value, e.g. OverflowError for an integer over 64 bits.
+            sanitized = self.sanitize_trigger_events(msg)
+            if sanitized.failures == (msg.failures or None):
+                # No event is at fault, and the supervisor may have handled the message: don't send it twice.
+                raise
+            resp = await self.asend(sanitized)
 
         if resp:
             self.to_create.extend(resp.to_create)
@@ -2752,11 +2849,20 @@ class TriggerRunner:
                     # inflate log storage on every execution. DEBUG is used instead so developers
                     # can still inspect the payload when needed without cluttering production logs.
                     await self.log.ainfo("Trigger fired event", name=self.triggers[trigger_id]["name"])
+                    self.triggers[trigger_id]["events"] += 1
+                    if _is_nested_too_deeply(event.payload):
+                        # Only the event is refused. Raising would end a watcher too, and a shared stream left
+                        # without subscribers redelivers the message, to be refused again.
+                        error = ValueError(
+                            f"The event's payload is nested more than {MAX_EVENT_PAYLOAD_DEPTH} levels deep"
+                        )
+                        await self.log.aerror("Trigger event refused", name=name, error=str(error))
+                        self.failed_triggers.append((trigger_id, error))
+                        continue
                     await self.log.adebug(
                         "Trigger fired event payload", name=self.triggers[trigger_id]["name"], result=event
                     )
 
-                    self.triggers[trigger_id]["events"] += 1
                     seq: int | None = None
                     if shared_key is not None:
                         # Bind and append back to back with no await in
