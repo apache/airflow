@@ -6956,7 +6956,8 @@ class TestSchedulerJob:
         scheduler_job = Job()
         self.job_runner = SchedulerJobRunner(job=scheduler_job)
 
-        callback = self.job_runner._schedule_dag_run(dr, session)
+        with mock.patch.object(DagRun, "_emit_dagrun_span", autospec=True) as mock_emit:
+            callback = self.job_runner._schedule_dag_run(dr, session)
         session.flush()
 
         session.refresh(dr)
@@ -6966,6 +6967,7 @@ class TestSchedulerJob:
         assert callback.dag_id == dr.dag_id
         assert callback.run_id == dr.run_id
         assert callback.msg == "timed_out"
+        mock_emit.assert_called_once_with(dr, state=DagRunState.FAILED)
 
         session.rollback()
         session.close()
