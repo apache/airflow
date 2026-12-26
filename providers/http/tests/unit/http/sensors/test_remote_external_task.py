@@ -39,10 +39,8 @@ from airflow.providers.http.exceptions import (
     RemoteAirflowApiUnavailableException,
     RemoteExternalTaskFailedError,
 )
-from airflow.providers.http.sensors.remote_external_task import (
-    DEFAULT_REQUEST_TIMEOUT_SECONDS,
-    RemoteExternalTaskSensor,
-)
+from airflow.providers.http.sensors.remote_external_task import RemoteExternalTaskSensor
+from airflow.providers.http.utils.remote_airflow import DEFAULT_REQUEST_TIMEOUT_SECONDS
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 

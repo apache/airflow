@@ -55,3 +55,7 @@ class RemoteAirflowApiUnavailableException(HttpErrorException):
 
 class RemoteExternalTaskFailedError(AirflowException):
     """Raised when the remote DAG run or task instances a RemoteExternalTaskSensor waits for reach failed_states."""
+
+
+class RemoteDagRunFailedError(AirflowException):
+    """Raised when the remote Dag run a RemoteTriggerDagRunOperator waits for fails or is deleted."""

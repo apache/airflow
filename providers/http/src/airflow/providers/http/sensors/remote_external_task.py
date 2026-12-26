@@ -25,10 +25,6 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
-from requests.adapters import HTTPAdapter
-from requests.auth import AuthBase
-from urllib3.util.retry import Retry
-
 from airflow.providers.common.compat.sdk import (
     AirflowFailException,
     AirflowSkipException,
@@ -38,24 +34,15 @@ from airflow.providers.common.compat.sdk import (
     determine_kwargs,
     timezone,
 )
-from airflow.providers.http.exceptions import (
-    RemoteAirflowApiUnavailableException,
-    RemoteExternalTaskFailedError,
-)
-from airflow.providers.http.hooks.http import HttpHook, _parse_retry_after
+from airflow.providers.http.exceptions import RemoteExternalTaskFailedError
+from airflow.providers.http.utils.remote_airflow import RemoteAirflowApiMixin, _validate_api_version
 
 if TYPE_CHECKING:
-    from requests import PreparedRequest, Response
+    from requests import Response
 
     from airflow.sdk import Context
 
-SUPPORTED_API_VERSIONS = ("v1", "v2")
-# 429 Too Many Requests can be a temporary problem of the remote Airflow, like any 5xx answer (checked
-# separately): let the task retries handle them.
-RETRYABLE_STATUS_CODES = frozenset({429})
 TASK_INSTANCES_PAGE_LIMIT = 100
-# Used when the connection extra has no "timeout"; without one a stalled remote would hang the poke.
-DEFAULT_REQUEST_TIMEOUT_SECONDS = 60
 # Map indexes left over from a longer expansion are set to "removed" when a mapped task is rerun with fewer
 # items. The remote run ignores them when it decides its own state, so the sensor ignores them too.
 IGNORED_TASK_STATES = frozenset({TaskInstanceState.REMOVED.value})
@@ -71,58 +58,12 @@ _MISSING_DAG_DETAIL = re.compile(
 )
 
 
-def _retrying_adapter() -> HTTPAdapter:
-    """
-    Retry a request a few times on connection errors, read timeouts, 429 and 5xx before giving up.
-
-    A sensor polls across a network for hours, so one blip should not fail the try. ``allowed_methods=None``
-    retries every method: the list endpoints of the v1 API are POSTs, which urllib3 does not retry by
-    default, and all requests of this sensor are reads. ``Retry-After`` is not honoured here: a server
-    asking for an hour would hold the worker slot inside one request for each retry, even in reschedule
-    mode. It is kept on the error raised after the retries instead, for an ``HttpStatusRetryPolicy``.
-    """
-    return HTTPAdapter(
-        max_retries=Retry(
-            total=3,
-            backoff_factor=1,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=None,
-            raise_on_status=False,
-            respect_retry_after_header=False,
-        )
-    )
-
-
-def _request_timeout(value: Any) -> float | tuple[float, float]:
-    """
-    Return the ``timeout`` of the connection extra as requests takes it: seconds, or a (connect, read) pair.
-
-    JSON has no tuples, so a pair arrives as a list, and a number typed in a form can arrive as a string;
-    requests takes neither.
-    """
-    if isinstance(value, (list, tuple)):
-        connect, read = value
-        return float(connect), float(read)
-    return float(value)
-
-
 def _state_values(states: Iterable[str] | None) -> list[str]:
     """States as plain strings: the API filters by value, and enum members may be passed."""
     return [str(getattr(state, "value", state)) for state in states or []]
 
 
-class _BearerTokenAuth(AuthBase):
-    """Send an Airflow 3 API access token in the ``Authorization`` header."""
-
-    def __init__(self, token: str) -> None:
-        self.token = token
-
-    def __call__(self, request: PreparedRequest) -> PreparedRequest:
-        request.headers["Authorization"] = f"Bearer {self.token}"
-        return request
-
-
-class RemoteExternalTaskSensor(BaseSensorOperator):
+class RemoteExternalTaskSensor(RemoteAirflowApiMixin, BaseSensorOperator):
     """
     Wait for a DAG, or tasks of a DAG, in another Airflow instance to reach a state.
 
@@ -192,11 +133,7 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         api_version: Literal["v1", "v2"] = "v2",
         **kwargs: Any,
     ) -> None:
-        if api_version not in SUPPORTED_API_VERSIONS:
-            raise ValueError(
-                f"api_version must be one of {SUPPORTED_API_VERSIONS}: "
-                "'v1' for a remote Airflow 2, 'v2' for a remote Airflow 3."
-            )
+        _validate_api_version(api_version)
         if external_task_id is not None and external_task_ids is not None:
             raise ValueError("Only one of `external_task_id` or `external_task_ids` may be provided.")
         if execution_delta is not None and execution_date_fn is not None:
@@ -233,8 +170,6 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         self._has_checked_existence = False
         # The dates of the last poke, as in ExternalTaskSensor: listeners (OpenLineage) read this attribute.
         self.external_dates_filter: str | None = None
-        self._access_token: str | None = None
-        self._request_timeout: float | tuple[float, float] = DEFAULT_REQUEST_TIMEOUT_SECONDS
 
     @property
     def _task_ids(self) -> list[str]:
@@ -242,41 +177,6 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         if self.external_task_id is not None:
             return [self.external_task_id]
         return list(self.external_task_ids or [])
-
-    # --- connecting to the remote Airflow ------------------------------------------------------------
-
-    def _get_remote_api_hook(self, method: str, *, authenticated: bool = True) -> HttpHook:
-        """HttpHook for the remote Airflow, authenticated for the configured API version, with retries."""
-        hook_kwargs: dict[str, Any] = {}
-        if authenticated and self.api_version == "v2" and self._access_token:
-            token = self._access_token
-            hook_kwargs["auth_type"] = lambda *_: _BearerTokenAuth(token)
-        # Otherwise HttpHook sends the login with basic authentication (v1), or no authentication at all.
-        return HttpHook(
-            method=method, http_conn_id=self.http_conn_id, adapter=_retrying_adapter(), **hook_kwargs
-        )
-
-    def _send(
-        self,
-        method: str,
-        endpoint: str,
-        *,
-        params: dict[str, Any] | None = None,
-        json: dict[str, Any] | None = None,
-        authenticated: bool = True,
-        not_found_message: str | None = None,
-    ) -> Response:
-        """Send one request to the remote Airflow and fail the task on an error answer."""
-        response = self._get_remote_api_hook(method, authenticated=authenticated).run(
-            endpoint,
-            data=params,
-            json=json,
-            extra_options={"check_response": False, "timeout": self._request_timeout},
-        )
-        if not_found_message and response.status_code == 404:
-            raise AirflowFailException(f"{not_found_message}: {response.url}")
-        self._raise_for_remote_error(response)
-        return response
 
     def _list_under_dag(self, method: str, endpoint: str, **request: Any) -> dict[str, Any] | None:
         """
@@ -318,44 +218,10 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         match = _MISSING_DAG_DETAIL.search(detail) if isinstance(detail, str) else None
         return match is not None and match.group("dag_id") == str(self.external_dag_id)
 
-    def _fetch_access_token(self) -> str | None:
-        """Exchange the connection login and password for an Airflow 3 API access token."""
-        conn = HttpHook.get_connection(self.http_conn_id)
-        if not conn.login:
-            return None
-        response = self._send(
-            "POST",
-            "auth/token",
-            json={"username": conn.login, "password": conn.password or ""},
-            authenticated=False,
-        )
-        return response.json()["access_token"]
-
-    def _build_remote_api_endpoint(self, path: str) -> str:
-        return f"api/{self.api_version}/{path.lstrip('/')}"
-
     def _build_remote_dag_endpoint(self, path: str = "") -> str:
         """Endpoint under the external DAG; its id is quoted, as DAG ids may contain URL characters."""
         dag_path = f"dags/{quote(str(self.external_dag_id), safe='')}"
         return self._build_remote_api_endpoint(f"{dag_path}/{path}" if path else dag_path)
-
-    @staticmethod
-    def _raise_for_remote_error(response: Response) -> None:
-        if response.status_code < 400:
-            return
-        message = (
-            f"{response.request.method} {response.url} returned {response.status_code}: {response.text[:500]}"
-        )
-        if response.status_code >= 500 or response.status_code in RETRYABLE_STATUS_CODES:
-            # Still failing after the retries of the adapter: fail this try, keep the task retries. The
-            # status and Retry-After let an HttpStatusRetryPolicy on the sensor decide on the retry.
-            raise RemoteAirflowApiUnavailableException(
-                message,
-                http_status_code=response.status_code,
-                retry_after=_parse_retry_after(response.headers.get("Retry-After")),
-            )
-        # A wrong URL, filter or credentials give the same error on the next try: fail without retries.
-        raise AirflowFailException(message)
 
     # --- dates ---------------------------------------------------------------------------------------
 
@@ -619,12 +485,8 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
             ", ".join(date.isoformat() for date in dates),
         )
 
-        extra = HttpHook.get_connection(self.http_conn_id).extra_dejson
-        self._request_timeout = _request_timeout(extra.get("timeout", DEFAULT_REQUEST_TIMEOUT_SECONDS))
-
-        if self.api_version == "v2":
-            # A fresh token on every poke: a sensor can wait longer than a token lives.
-            self._access_token = self._fetch_access_token()
+        # On every poke, for a fresh token: a sensor can wait longer than a token lives.
+        self._connect_to_remote()
 
         if self.check_existence and not self._has_checked_existence:
             self._check_remote_dag_and_tasks_exist()
