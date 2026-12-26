@@ -33,6 +33,14 @@ on:  # yamllint disable-line rule:truthy
     # runners at exactly the same minute.
     - cron: '28 7,19 * * *'
   workflow_dispatch:
+    inputs:
+      post-ci-passed-status:
+        # Set by `upgrade-check.yml`, which dispatches this run on the branch of the PR it opened.
+        description: >-
+          Also post the result as a `CI passed` commit status, for a pull request whose own runs
+          do not start because GITHUB_TOKEN opened it.
+        type: boolean
+        default: false
 permissions:
   # All other permissions are set to none by default
   contents: read
@@ -1929,6 +1937,42 @@ jobs:
       - name: "All CI jobs passed or were skipped"
         if: "!contains(needs.*.result, 'cancelled')"
         run: echo "All CI jobs passed or were skipped."
+
+  report-ci-passed:
+    # A pull request that GITHUB_TOKEN opens or updates gets its `pull_request` runs held for
+    # approval, so `upgrade-check.yml` dispatches this workflow on the PR branch and deletes the held
+    # runs. GitHub attaches a dispatched run's check runs to no pull request, so its `CI passed` check
+    # leaves the PR blocked. A commit status belongs to the commit, and the required checks are not
+    # pinned to the GitHub Actions app (see `.asf.yaml`), so a `CI passed` status satisfies them.
+    # A cancelled run posts nothing: `CI passed` stays missing, as for a cancelled PR run.
+    name: "Report CI passed to the pull request"
+    needs: [ci-passed]
+    if: >-
+      always() && !cancelled() &&
+      github.event_name == 'workflow_dispatch' && inputs.post-ci-passed-status
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: "Post the CI passed commit status"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.ci-passed.result }}
+        run: |
+          state=failure
+          [[ "${RESULT}" == "success" ]] && state=success
+          gh api -X POST "repos/${REPOSITORY}/statuses/${SHA}" \
+            -f state="${state}" -f context="CI passed" -f target_url="${RUN_URL}" \
+            -f description="Dispatched CI run: ${RESULT}" --silent
+          echo "CI passed: ${state} (${RESULT})" >> "${GITHUB_STEP_SUMMARY}"
 
   notify-slack:
     name: "Notify Slack"
