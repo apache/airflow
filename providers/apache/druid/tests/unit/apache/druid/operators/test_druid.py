@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -132,10 +132,9 @@ def test_init_defaults():
     assert expected_default_verify_ssl == operator.verify_ssl
 
 
-@patch("airflow.providers.apache.druid.operators.druid.DruidHook")
+@patch("airflow.providers.apache.druid.operators.druid.DruidHook", autospec=True)
 def test_execute_calls_druid_hook_with_the_right_parameters(mock_druid_hook):
-    mock_druid_hook_instance = MagicMock()
-    mock_druid_hook.return_value = mock_druid_hook_instance
+    mock_druid_hook_instance = mock_druid_hook.return_value
     json_index_file = "sql.json"
     druid_ingest_conn_id = "druid_ingest_default"
     max_ingestion_time = 5

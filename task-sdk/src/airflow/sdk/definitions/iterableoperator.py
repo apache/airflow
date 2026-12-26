@@ -807,7 +807,8 @@ class Checkpoints:
 
         A checkpoint from before a clear (an older ``try_number`` than :attr:`since`) or for another
         input (another ``input_fingerprint``) is not trusted. Nor is any checkpoint of an input
-        that has no fingerprint, one serde cannot serialize (a ``Path``, ``bytes``): nothing says
+        that has no fingerprint, one serde cannot serialize (a ``Path``, ``bytes``) or one that
+        depends on an upstream value that cannot be resolved again: nothing says
         the index still holds what the checkpoint was written for, and replaying a result for an
         input that changed hands downstream a wrong value. That indexed task runs again, which is
         said once per run.
@@ -821,9 +822,9 @@ class Checkpoints:
         if not self._warned_no_fingerprint:
             self._warned_no_fingerprint = True
             self._log.warning(
-                "An input of the iterated task has no fingerprint (serde cannot serialize it), so "
-                "its checkpoint cannot be matched to it: such indexed tasks run again on a retry "
-                "instead of being replayed"
+                "An input of the iterated task has no fingerprint (serde cannot serialize it, or an "
+                "upstream value it depends on cannot be resolved again), so its checkpoint cannot be "
+                "matched to it: such indexed tasks run again on a retry instead of being replayed"
             )
 
     async def read(self, task: IndexedTaskInstance) -> IndexedTaskState | None:
@@ -1638,7 +1639,7 @@ class IndexedTaskUnmapper:
         self._partial_object_copies = PartialObjectCopies(operator, mapped_operator)
         # One per run, as it keeps what is the same for every index of the run.
         self._input_fingerprint = InputFingerprint(
-            operator.partial_kwargs, stop_requested=stop_requested, log=operator.log
+            operator.partial_kwargs, stop_requested=stop_requested, log=operator.log, context=context
         )
         #: The outlets the indexed operators have that the iterated task does not declare, added in
         #: their ``__init__`` or while they ran, in the order they were noted; appended to from worker
@@ -1672,6 +1673,7 @@ class IndexedTaskUnmapper:
     def unmap(self, index: int, mapped_kwargs: Mapping[str, Any]) -> IndexedTaskInstance:
         """Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted."""
         context = self._context
+        mapped_kwargs, resolved_kwargs = self._expand_input.unwrap_item_kwargs(mapped_kwargs)
         unmapped_task = self._mapped_operator.unmap(self._with_own_params(mapped_kwargs))
         self._partial_object_copies.copy_into(unmapped_task, mapped_kwargs)
         self.do_xcom_push = unmapped_task.do_xcom_push
@@ -1697,13 +1699,11 @@ class IndexedTaskUnmapper:
 
         # Rendered against the context the indexed task will execute with (its own ti, task, params
         # and store view), not the parent's: a template must read the same values as execute() does.
-        unmapped_task._do_render_template_fields(
-            parent=unmapped_task,
-            template_fields=self._mapped_operator.template_fields,
+        self._mapped_operator._render_unmapped_template_fields(
+            unmapped_task,
+            resolved_kwargs=resolved_kwargs,
             context=indexed_ti.context_for(context),
             jinja_env=self._jinja_env,
-            # The values an upstream returned are data, not templates, as for a mapped task instance.
-            seen_oids=self._expand_input.get_resolved_oids(mapped_kwargs),
         )
         # Taken once rendered, so the partial kwargs an upstream provides are in it with their value.
         indexed_ti.input_fingerprint = self._input_fingerprint.compute(mapped_kwargs, unmapped_task)

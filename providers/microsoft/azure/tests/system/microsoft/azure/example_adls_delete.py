@@ -37,11 +37,14 @@ with models.DAG(
 ) as dag:
     upload_file = LocalFilesystemToADLSOperator(
         task_id="upload_task",
+        file_system_name="mycontainer",
         local_path=LOCAL_FILE_PATH,
         remote_path=REMOTE_FILE_PATH,
     )
     # [START howto_operator_adls_delete]
-    remove_file = ADLSDeleteOperator(task_id="delete_task", path=REMOTE_FILE_PATH, recursive=True)
+    remove_file = ADLSDeleteOperator(
+        task_id="delete_task", file_system_name="mycontainer", path=REMOTE_FILE_PATH, recursive=True
+    )
     # [END howto_operator_adls_delete]
 
     upload_file >> remove_file

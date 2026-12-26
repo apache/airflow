@@ -26,9 +26,16 @@ New bodies in this version:
   the manager for permission and waits for the answer, so requests that never started can be retried safely.
 - ``DagCallbacksNotFound``: a parse process reports that its import found nothing to run
   for one callback request of its batch.
+- ``ResolveArgBindings``: a Dag definition's runtime sends its serialized Dag to have the arguments of
+  a mapped task resolved.
+- ``ArgBindingsResult``: the supervisor's reply to ``ResolveArgBindings``, with the resolved arguments.
+- ``ArgBindingsFailed``: the supervisor's reply to ``ResolveArgBindings`` when they cannot be resolved,
+  with how to end the task.
 """
 
 from __future__ import annotations
+
+from typing import Annotated, Any
 
 from cadwyn_core import (
     RequestInfo,
@@ -39,9 +46,17 @@ from cadwyn_core import (
     enum,
     schema,
 )
+from pydantic import Field, RootModel
 
 from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
-from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
+from airflow.sdk.api.datamodels._generated import (
+    AssetResponse,
+    LiteralArgBinding,
+    TIRunContext,
+    TISuccessStatePayload,
+    VariableResponse,
+    XComArgBinding,
+)
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
 
@@ -57,6 +72,21 @@ class AddCallbackContextToDagFileParseRequest(VersionChange):
     )
 
 
+class AddDescriptionToAssetResult(VersionChange):
+    """
+    Add the ``description`` stored on an asset to ``AssetResult`` and to the asset of an asset event.
+
+    The supervisor-schema mirror of the execution API's ``AddAssetDescriptionField``.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        # AssetResult inherits the field, and Cadwyn only removes a field from the class that declares it.
+        schema(AssetResponse).field("description").didnt_exist,
+    )
+
+
 class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
     """
     Add the ``execution_timeout`` field carrying the task's timeout, which the supervisor enforces.
@@ -69,6 +99,34 @@ class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
 
     instructions_to_migrate_to_previous_version = (
         schema(TIRunContext).field("execution_timeout").didnt_exist,
+    )
+
+
+class AddParamsToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``params`` field carrying the params of a stub task, which the supervisor resolves.
+
+    The supervisor-schema mirror of the execution API's ``AddParamsToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("params").didnt_exist,)
+
+
+class AddReturnsDagResultToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``returns_dag_result`` flag a runtime uses to mark the XComs of a Dag result task.
+
+    The supervisor-schema mirror of the execution API's ``AddReturnsDagResultToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("returns_dag_result").didnt_exist,
     )
 
 
@@ -125,6 +183,16 @@ class AddXComBackendErrorType(VersionChange):
             response.body["error"] = ErrorType.GENERIC_ERROR.value
 
 
+class AddBundleConfigToDagFileParseRequest(VersionChange):
+    """Carry accepted importer settings and team ownership to the parsing process."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(DagFileParseRequest).field("bundle_config").didnt_exist,
+    )
+
+
 class AddRegionToGetXCom(VersionChange):
     """
     Add ``region_id`` and ``region_index`` to ``GetXCom``, naming the producer's region and pass.
@@ -139,3 +207,30 @@ class AddRegionToGetXCom(VersionChange):
         schema(GetXCom).field("region_id").didnt_exist,
         schema(GetXCom).field("region_index").didnt_exist,
     )
+
+
+class TaskArgBinding(RootModel[XComArgBinding | LiteralArgBinding]):
+    """The ``TaskArgBinding`` union before this version, named alike so older schemas keep the definition name."""
+
+    root: Annotated[XComArgBinding | LiteralArgBinding, Field(discriminator="kind", title="TaskArgBinding")]
+
+
+class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``sequence``, ``param`` and ``kwargs`` binding kinds and ``needs_mapped_length``.
+
+    The supervisor-schema mirror of the execution API's ``AddMappedStubArgBindings``, named apart so
+    the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
+        schema(TIRunContext).field("needs_mapped_length").didnt_exist,
+    )
+
+
+def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
+    """Whether *binding* is of a kind this version added."""
+    return binding["kind"] in ("sequence", "param", "kwargs")

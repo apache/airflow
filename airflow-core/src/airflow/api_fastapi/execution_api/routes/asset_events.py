@@ -83,6 +83,7 @@ def _get_asset_events_through_sql_clauses(
                         uri=event.asset.uri,
                         group=event.asset.group,
                         extra=event.asset.extra,
+                        description=event.asset.description,
                     ),
                     created_dagruns=event.created_dagruns,
                     source_task_id=event.source_task_id,

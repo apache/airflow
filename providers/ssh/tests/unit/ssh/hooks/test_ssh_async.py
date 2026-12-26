@@ -39,6 +39,16 @@ def _parse_extra_dict(hook: SSHHookAsync, extra: dict, host: str = "test.host") 
     hook._parse_extras(_connection(extra, host=host), extra)
 
 
+def _make_forwarding_conn(listener):
+    async def forward_local_port(*args):
+        return listener
+
+    conn = mock.create_autospec(asyncssh.SSHClientConnection, instance=True)
+    # asyncssh wraps forward_local_port in a decorator, so autospec does not see that it is awaitable.
+    conn.forward_local_port.side_effect = forward_local_port
+    return conn
+
+
 class TestSSHHookAsync:
     def test_init_with_conn_id(self):
         """Test initialization with connection ID."""
@@ -168,7 +178,9 @@ class TestSSHHookAsync:
             autospec=True,
             return_value=mock_conn_obj,
         ):
-            with mock.patch("asyncssh.connect", new_callable=mock.AsyncMock) as mock_connect:
+            with mock.patch(
+                "asyncssh.connect", new_callable=mock.AsyncMock, spec=asyncssh.connect
+            ) as mock_connect:
                 mock_connect.return_value = mock_ssh_client
                 result = await hook._get_conn()
 
@@ -186,7 +198,7 @@ class TestSSHHookAsync:
         return_value={"no_host_key_check": "true"},
     )
     # asyncssh.connect is wrapped by @async_context_manager, so autospec would not be awaitable.
-    @mock.patch("asyncssh.connect", new_callable=mock.AsyncMock)
+    @mock.patch("asyncssh.connect", new_callable=mock.AsyncMock, spec=asyncssh.connect)
     @mock.patch("airflow.providers.ssh.hooks.ssh.get_async_connection", autospec=True)
     @pytest.mark.asyncio
     async def test_get_conn_reads_extra_asynchronously(
@@ -211,7 +223,7 @@ class TestSSHHookAsync:
             pytest.param({"compress": False}, ["none"], id="false-bool"),
         ],
     )
-    @mock.patch("asyncssh.connect", new_callable=mock.AsyncMock)
+    @mock.patch("asyncssh.connect", new_callable=mock.AsyncMock, spec=asyncssh.connect)
     @mock.patch("airflow.providers.ssh.hooks.ssh.get_async_connection", autospec=True)
     @pytest.mark.asyncio
     async def test_get_conn_compresses_like_sync_hook(
@@ -232,11 +244,11 @@ class TestSSHHookAsync:
         """
         assert get_default_compression_algs()[0] == b"none"
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.os.path.isfile", return_value=False)
-    @mock.patch("asyncssh.connect", new_callable=mock.AsyncMock)
+    @mock.patch("airflow.providers.ssh.hooks.ssh.os.path.isfile", return_value=False, autospec=True)
+    @mock.patch("asyncssh.connect", new_callable=mock.AsyncMock, spec=asyncssh.connect)
     @mock.patch(
         "airflow.providers.ssh.hooks.ssh.get_async_connection",
-        new_callable=mock.AsyncMock,
+        autospec=True,
     )
     @pytest.mark.asyncio
     async def test_get_conn_omits_missing_default_known_hosts(
@@ -255,17 +267,12 @@ class TestSSHHookAsync:
         """Test running a command."""
         hook = SSHHookAsync(ssh_conn_id="test_conn")
 
-        mock_result = mock.MagicMock()
-        mock_result.exit_status = 0
-        mock_result.stdout = "output"
-        mock_result.stderr = ""
+        mock_conn = mock.create_autospec(asyncssh.SSHClientConnection, instance=True)
+        mock_conn.run.return_value = asyncssh.SSHCompletedProcess(exit_status=0, stdout="output", stderr="")
+        mock_conn.__aenter__.return_value = mock_conn
+        mock_conn.__aexit__.return_value = None
 
-        mock_conn = mock.AsyncMock()
-        mock_conn.run = mock.AsyncMock(return_value=mock_result)
-        mock_conn.__aenter__ = mock.AsyncMock(return_value=mock_conn)
-        mock_conn.__aexit__ = mock.AsyncMock(return_value=None)
-
-        with mock.patch.object(hook, "_get_conn", return_value=mock_conn):
+        with mock.patch.object(hook, "_get_conn", return_value=mock_conn, autospec=True):
             exit_code, stdout, stderr = await hook.run_command("echo test")
 
             assert exit_code == 0
@@ -278,7 +285,7 @@ class TestSSHHookAsync:
         """Test running a command and getting output."""
         hook = SSHHookAsync(ssh_conn_id="test_conn")
 
-        with mock.patch.object(hook, "run_command", return_value=(0, "test output", "")):
+        with mock.patch.object(hook, "run_command", return_value=(0, "test output", ""), autospec=True):
             output = await hook.run_command_output("echo test")
             assert output == "test output"
 
@@ -289,9 +296,9 @@ class TestSSHHookAsync:
 
         hook = SSHHookAsync(ssh_conn_id="test_conn")
 
-        mock_ssh_conn = mock.MagicMock()
+        mock_ssh_conn = mock.MagicMock(spec=asyncssh.SSHClientConnection)
 
-        with mock.patch.object(hook, "_get_conn", new_callable=mock.AsyncMock, return_value=mock_ssh_conn):
+        with mock.patch.object(hook, "_get_conn", autospec=True, return_value=mock_ssh_conn):
             tunnel = await hook.get_tunnel(remote_port=5432)
             assert isinstance(tunnel, AsyncSSHTunnel)
 
@@ -301,17 +308,11 @@ class TestSSHHookAsync:
 
         hook = SSHHookAsync(ssh_conn_id="test_conn")
 
-        mock_listener = mock.MagicMock()
+        mock_listener = mock.create_autospec(asyncssh.SSHListener, instance=True)
         mock_listener.get_port.return_value = 15432
-        mock_listener.close = mock.MagicMock()
-        mock_listener.wait_closed = mock.AsyncMock()
+        mock_ssh_conn = _make_forwarding_conn(mock_listener)
 
-        mock_ssh_conn = mock.MagicMock()
-        mock_ssh_conn.forward_local_port = mock.AsyncMock(return_value=mock_listener)
-        mock_ssh_conn.close = mock.MagicMock()
-        mock_ssh_conn.wait_closed = mock.AsyncMock()
-
-        with mock.patch.object(hook, "_get_conn", new_callable=mock.AsyncMock, return_value=mock_ssh_conn):
+        with mock.patch.object(hook, "_get_conn", autospec=True, return_value=mock_ssh_conn):
             async with await hook.get_tunnel(remote_port=5432) as tunnel:
                 assert tunnel.local_bind_port == 15432
                 mock_ssh_conn.forward_local_port.assert_called_once_with("localhost", 0, "localhost", 5432)
@@ -327,17 +328,11 @@ class TestSSHHookAsync:
         """Test AsyncSSHTunnel with explicit local port."""
         hook = SSHHookAsync(ssh_conn_id="test_conn")
 
-        mock_listener = mock.MagicMock()
+        mock_listener = mock.create_autospec(asyncssh.SSHListener, instance=True)
         mock_listener.get_port.return_value = 19999
-        mock_listener.close = mock.MagicMock()
-        mock_listener.wait_closed = mock.AsyncMock()
+        mock_ssh_conn = _make_forwarding_conn(mock_listener)
 
-        mock_ssh_conn = mock.MagicMock()
-        mock_ssh_conn.forward_local_port = mock.AsyncMock(return_value=mock_listener)
-        mock_ssh_conn.close = mock.MagicMock()
-        mock_ssh_conn.wait_closed = mock.AsyncMock()
-
-        with mock.patch.object(hook, "_get_conn", new_callable=mock.AsyncMock, return_value=mock_ssh_conn):
+        with mock.patch.object(hook, "_get_conn", autospec=True, return_value=mock_ssh_conn):
             async with await hook.get_tunnel(remote_port=5432, local_port=19999) as tunnel:
                 assert tunnel.local_bind_port == 19999
                 mock_ssh_conn.forward_local_port.assert_called_once_with(

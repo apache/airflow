@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.segment.hooks.segment import SegmentHook
 from airflow.providers.segment.operators.segment_track_event import SegmentTrackEventOperator
@@ -31,7 +32,7 @@ WRITE_KEY = "foo"
 
 class TestSegmentHook:
     def setup_method(self):
-        self.conn = conn = mock.MagicMock()
+        self.conn = conn = mock.MagicMock(spec=Connection)
         conn.write_key = WRITE_KEY
         self.expected_write_key = WRITE_KEY
         self.conn.extra_dejson = {"write_key": self.expected_write_key}
@@ -57,8 +58,10 @@ class TestSegmentHook:
 
 
 class TestSegmentTrackEventOperator:
-    @mock.patch("airflow.providers.segment.operators.segment_track_event.SegmentHook")
+    @mock.patch("airflow.providers.segment.operators.segment_track_event.SegmentHook", spec=SegmentHook)
     def test_execute(self, mock_hook):
+        # SegmentHook has no `track` method, so the instance mock is specced by name.
+        mock_hook.return_value = mock.Mock(spec=["track"])
         # Given
         user_id = "user_id"
         event = "event"

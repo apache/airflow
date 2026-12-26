@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from unittest import mock
 
+import aiohttp
 import pytest
 
 from airflow.models import Connection
@@ -31,7 +32,6 @@ from tests_common.test_utils.compat import connection_as_json
 @pytest.fixture
 def mocked_jira_client():
     with mock.patch("airflow.providers.atlassian.jira.hooks.jira.Jira", autospec=True) as m:
-        m.return_value = mock.Mock(name="jira_client")
         yield m
 
 
@@ -72,8 +72,7 @@ class TestJiraHook:
             api_version="2",
             api_root="rest/api",
         )
-        assert isinstance(jira_hook.client, mock.Mock)
-        assert jira_hook.client.name == mocked_jira_client.return_value.name
+        assert jira_hook.client is mocked_jira_client.return_value
 
 
 class TestJiraAsyncHook:
@@ -160,7 +159,9 @@ class TestJiraAsyncHook:
             "summary": "test rest",
             "description": "rest rest",
         }
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_function:
             await hook.create_issue(fields)
             assert mocked_function.call_args.kwargs.get("verify_ssl") is False
             assert mocked_function.call_args.kwargs.get("auth").login == "login"
@@ -176,7 +177,9 @@ class TestJiraAsyncHook:
             "summary": "test rest",
             "description": "rest rest",
         }
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_post:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_post:
             mocked_post.return_value = MockAiohttpClientResponse(
                 status=200,
                 method="POST",

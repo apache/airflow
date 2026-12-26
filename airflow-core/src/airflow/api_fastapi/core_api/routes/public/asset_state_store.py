@@ -33,7 +33,7 @@ from airflow.api_fastapi.core_api.datamodels.asset_state_store import (
     AssetStateStoreResponse,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
-from airflow.api_fastapi.core_api.security import requires_access_asset
+from airflow.api_fastapi.core_api.security import ReadableDagsFilterDep, requires_access_asset
 from airflow.models.asset import AssetModel
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.state.metastore import _get_db_backend
@@ -57,6 +57,11 @@ def _get_asset_or_404(asset_id: int, session: SessionDep) -> int:
 AssetIdDep = Annotated[int, Depends(_get_asset_or_404)]
 
 
+def _is_writer_readable(writer_dag_id: str | None, readable_dag_ids: set[str] | None) -> bool:
+    """Whether the caller may see who wrote an entry: a task writer names its Dag, run and task."""
+    return writer_dag_id is None or writer_dag_id in (readable_dag_ids or set())
+
+
 @asset_state_store_router.get(
     "",
     responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
@@ -66,6 +71,7 @@ def list_asset_state_store(
     asset_id: AssetIdDep,
     limit: QueryLimit,
     offset: QueryOffset,
+    readable_dags_filter: ReadableDagsFilterDep,
     session: SessionDep,
 ) -> AssetStateStoreCollectionResponse:
     """List all state store entries for an asset."""
@@ -113,6 +119,7 @@ def list_asset_state_store(
                 try_number=r.last_updated_by_try_number,
             )
             if r.last_updated_by_kind is not None
+            and _is_writer_readable(r.last_updated_by_dag_id, readable_dags_filter.value)
             else None,
         )
         for r in rows
@@ -128,6 +135,7 @@ def list_asset_state_store(
 def get_asset_state_store(
     asset_id: AssetIdDep,
     key: str,
+    readable_dags_filter: ReadableDagsFilterDep,
     session: SessionDep,
 ) -> AssetStateStoreResponse:
     """Get a single asset state store entry."""
@@ -171,6 +179,7 @@ def get_asset_state_store(
             try_number=row.last_updated_by_try_number,
         )
         if row.last_updated_by_kind is not None
+        and _is_writer_readable(row.last_updated_by_dag_id, readable_dags_filter.value)
         else None,
     )
 

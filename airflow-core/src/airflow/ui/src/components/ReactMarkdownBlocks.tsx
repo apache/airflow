@@ -135,6 +135,14 @@ const MarkdownPlainCodeBlock = ({
   );
 };
 
+const renderMath = (value: string) => {
+  try {
+    return renderKatexToString(value, { displayMode: true, throwOnError: true });
+  } catch {
+    return undefined;
+  }
+};
+
 const MarkdownMathBlock = ({ style, value }: { readonly style: SyntaxTheme; readonly value: string }) => {
   const { t: translate } = useTranslation("components");
 
@@ -142,32 +150,32 @@ const MarkdownMathBlock = ({ style, value }: { readonly style: SyntaxTheme; read
     void katexStyleLoader.load();
   }, []);
 
-  try {
-    const markup = renderKatexToString(value, { displayMode: true, throwOnError: true });
+  const markup = renderMath(value);
 
-    return (
-      <MarkdownBlockFrame
-        action={
-          <LazyClipboard
-            aria-label={translate("clipboard.copy")}
-            data-testid="markdown-copy-button"
-            getValue={() => value}
-            title={translate("clipboard.copy")}
-          />
-        }
-        label="math"
-      >
-        <Box data-testid="markdown-math-content" maxWidth="100%" minWidth={0} overflowX="auto" p={3}>
-          <Box
-            /* oxlint-disable-next-line react/no-danger -- Trusting KaTeX to escape user content in the generated HTML */
-            dangerouslySetInnerHTML={{ __html: markup }}
-          />
-        </Box>
-      </MarkdownBlockFrame>
-    );
-  } catch {
+  if (markup === undefined) {
     return <MarkdownPlainCodeBlock language="math" style={style} value={value} />;
   }
+
+  return (
+    <MarkdownBlockFrame
+      action={
+        <LazyClipboard
+          aria-label={translate("clipboard.copy")}
+          data-testid="markdown-copy-button"
+          getValue={() => value}
+          title={translate("clipboard.copy")}
+        />
+      }
+      label="math"
+    >
+      <Box data-testid="markdown-math-content" maxWidth="100%" minWidth={0} overflowX="auto" p={3}>
+        <Box
+          /* oxlint-disable-next-line react/no-danger -- Trusting KaTeX to escape user content in the generated HTML */
+          dangerouslySetInnerHTML={{ __html: markup }}
+        />
+      </Box>
+    </MarkdownBlockFrame>
+  );
 };
 
 export const MarkdownMermaid = ({

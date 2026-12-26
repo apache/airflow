@@ -31,7 +31,7 @@ SPEC = DocumentSpec.load(SPEC_FILE)
 APPLE = {"cik": "0000320193", "ticker": "AAPL", "form_type": "10-K"}
 MDA = "Item 7. Management's Discussion and Analysis of Financial Condition and Results of Operations"
 
-# The four items the spec requires, each with more than the 200 characters it asks for. The same
+# The four items the spec requires, each repeated past the 2,000 characters it asks for. The same
 # text stands for every year, as boilerplate does.
 _ITEMS = {
     "Item 1. Business": "The Company designs, manufactures and markets smartphones, personal "
@@ -43,13 +43,14 @@ _ITEMS = {
     "Item 8. Financial Statements and Supplementary Data": "The consolidated statements of "
     "operations, comprehensive income, balance sheets, shareholders' equity and cash flows follow. ",
 }
-_FILING = "\n".join(f"{heading}\n{text * 2}" for heading, text in _ITEMS.items())
+_REPEATS = 20
+_FILING = "\n".join(f"{heading}\n{text * _REPEATS}" for heading, text in _ITEMS.items())
 
 
 def test_the_10k_spec_checks_metadata_and_labels_documents():
     ok = {**APPLE, "fiscal_period_end": "2025-09-27"}
 
-    assert SPEC.version == "0.1"
+    assert SPEC.version == "0.2"
     assert SPEC.find_problems(ok) == []
     assert SPEC.find_problems({**ok, "form_type": "10-KT"}) == []
     assert SPEC.find_problems({"ticker": "AAPL", "form_type": "10-K/A"}) == [
@@ -73,15 +74,50 @@ def test_the_10k_spec_checks_metadata_and_labels_documents():
             "Item\xa01A.\xa0Risk\xa0Factors",
             id="non-breaking-spaces",
         ),
+        pytest.param(Section(item="1A", title="Risk Factors"), "| Item 1A. | Risk Factors |", id="table-row"),
+        pytest.param(
+            Section(item="1A", title="Risk Factors"),
+            "|  | Item 1A. | Risk Factors |",
+            id="table-row-with-an-empty-first-cell",
+        ),
         pytest.param(
             SPEC.required_sections[2],
             "Item 7. Management\u2019s Discussion and Analysis of Financial Condition and Results of Operations",
             id="curly-apostrophe",
         ),
+        pytest.param(
+            SPEC.required_sections[3],
+            "Item 8. Consolidated Financial Statements and Supplementary Data",
+            id="another-title-the-spec-lists",
+        ),
     ],
 )
 def test_an_item_is_found_by_its_heading(section, text):
     assert section.extract(text) == text
+
+
+def test_an_item_is_not_found_under_a_title_the_spec_does_not_list():
+    statements = Section(item="8", title="Financial Statements and Supplementary Data")
+
+    assert statements.extract("Item 8. Consolidated Financial Statements and Supplementary Data") == ""
+
+
+def test_an_item_under_another_title_is_labeled_by_its_main_title():
+    # ServiceNow titles Item 8 "Consolidated Financial Statements and Supplementary Data".
+    filing = _FILING.replace("Item 8. Financial", "Item 8. Consolidated Financial")
+    documents = [
+        {"text": filing, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
+    ]
+
+    report = SPEC.check(documents, by_section=True)
+
+    assert report.held_back == {}
+    statements = report.passed[3]
+    assert statements["metadata"]["section"] == "Item 8. Financial Statements and Supplementary Data"
+    assert (
+        statements["text"].split("\n")[1]
+        == "Item 8. Consolidated Financial Statements and Supplementary Data"
+    )
 
 
 @pytest.mark.parametrize(
@@ -108,6 +144,43 @@ def test_an_item_runs_to_the_next_items_heading_not_to_a_reference():
     assert Section(item="1A", title="Risk Factors").extract(text) == (
         "Item 1A. Risk Factors\nDemand can fall; see Item 7 of this report.\nItem 7 of this report covers sales."
     )
+
+
+def test_a_heading_laid_out_as_a_table_row_ends_the_item_before_it():
+    # The loader's HTML parser writes a heading laid out as a table as one row, with "|" after
+    # the number in place of a full stop.
+    text = "| Item 1A. | Risk Factors |\nDemand can fall.\n| Item 1B | Unresolved Staff Comments |\nNone."
+
+    assert Section(item="1A", title="Risk Factors").extract(text) == (
+        "| Item 1A. | Risk Factors |\nDemand can fall."
+    )
+
+
+def test_a_cross_reference_row_ends_an_item_but_never_replaces_it():
+    # A cross-reference index lists items as table rows too. A row ends the item before it,
+    # and the item's own text, the longest span, still wins over the row's.
+    item = "Item 8. Financial Statements and Supplementary Data\n" + "The statements follow. " * 3
+    index = "| Item 7 | see page 40 |\n| Item 8 | Financial Statements and Supplementary Data | 50 |"
+    text = f"{item}\nItem 9. Changes in Accountants\nNone.\n{index}"
+
+    statements = Section(item="8", title="Financial Statements and Supplementary Data")
+    risk_factors = Section(item="1A", title="Risk Factors")
+    with_row = "Item 1A. Risk Factors\nDemand can fall.\n| Item 7 | see page 40 |\nMore text."
+
+    assert statements.extract(text) == item.strip()
+    assert risk_factors.extract(with_row) == "Item 1A. Risk Factors\nDemand can fall."
+
+
+def test_a_page_header_before_a_table_row_does_not_end_an_item():
+    # As in MSFT's 10-K, which repeats "Item 8" alone at the top of every page of the item. A page
+    # that opened with a table used to end Item 8 there, with most of its notes left out.
+    item = (
+        "Item 8. Financial Statements and Supplementary Data\nIncome statements.\n"
+        "Item 8\n| (In millions) | 2026 |\nNotes to the statements."
+    )
+    text = f"{item}\nItem 9. Changes in Accountants\nNone."
+
+    assert Section(item="8", title="Financial Statements and Supplementary Data").extract(text) == item
 
 
 def test_a_reference_that_ends_a_sentence_does_not_end_an_item():
@@ -143,21 +216,88 @@ def test_the_item_itself_wins_over_its_table_of_contents_entry():
 def test_a_table_of_contents_entry_alone_does_not_count():
     toc_only = _FILING.replace(
         "Item 1A. Risk Factors\n", "Item 1A. Risk Factors 5\nItem 1B. Unresolved 17\n"
-    ).replace(_ITEMS["Item 1A. Risk Factors"] * 2, "")
+    ).replace(_ITEMS["Item 1A. Risk Factors"] * _REPEATS, "")
     documents = [
         {"text": toc_only, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
     ]
 
     assert SPEC.check(documents).held_back == {
-        "a.htm": ["Item 1A. Risk Factors has 23 characters, fewer than 200"]
+        "a.htm": ["Item 1A. Risk Factors has 23 characters, fewer than 2000"]
     }
+
+
+@pytest.mark.parametrize(
+    ("item", "pointer"),
+    [
+        pytest.param(
+            "Item 8. Financial Statements and Supplementary Data",
+            # NVIDIA's Item 8; its statements are under Item 15.
+            "Item 8. Financial Statements and Supplementary Data\nThe information required by this Item is "
+            "set forth in our Consolidated Financial Statements and Notes thereto included in this Annual "
+            "Report on Form 10-K.",
+            id="a-sentence",
+        ),
+        pytest.param(
+            MDA,
+            # Intel's cross-reference index, which maps the item to sections of its annual report.
+            f"| {MDA.replace('7. ', '7. | ')}: |  |\n"
+            "|  | Liquidity and capital resources | Pages 29-32 |\n"
+            "|  | Results of operations | Pages 18-29 |\n"
+            "|  | Critical accounting estimates | Pages 34-36, 65-72 |",
+            id="a-cross-reference-index",
+        ),
+    ],
+)
+def test_an_item_that_only_points_elsewhere_does_not_count(item, pointer):
+    # Embedding it would index a pointer in place of the item.
+    filing = _FILING.replace(f"{item}\n{_ITEMS[item] * _REPEATS}", pointer)
+    documents = [
+        {"text": filing, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
+    ]
+
+    assert SPEC.check(documents).held_back == {
+        "a.htm": [f"{item} has {len(pointer)} characters, fewer than 2000"]
+    }
+
+
+MARKET_RISK = "Item 7A. Quantitative and Qualitative Disclosures About Market Risk"
+
+
+@pytest.mark.parametrize(
+    ("text", "held_back"),
+    [
+        pytest.param(
+            # Written out in full and still under 2,000 characters, as Lyft's Item 7A is.
+            "We are exposed to market risks in the ordinary course of our business, which primarily "
+            "relate to fluctuations in interest rates and foreign currency exchange. " * 10,
+            {},
+            id="written-out",
+        ),
+        pytest.param(
+            "See Market Risk in Item 7 of this report.",
+            {"a.htm": [f"{MARKET_RISK} has 109 characters, fewer than 1000"]},
+            id="a-pointer",
+        ),
+    ],
+)
+def test_an_item_may_set_its_own_minimum(text, held_back):
+    market_risk = Section(
+        item="7A", title="Quantitative and Qualitative Disclosures About Market Risk", min_chars=1000
+    )
+    spec = SPEC.model_copy(update={"required_sections": [*SPEC.required_sections, market_risk]})
+    filing = _FILING.replace("Item 8. ", f"{MARKET_RISK}\n{text}\nItem 8. ")
+    documents = [
+        {"text": filing, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
+    ]
+
+    assert spec.check(documents).held_back == held_back
 
 
 def test_items_are_found_across_a_filings_pages():
     # The loader gives one document per PDF page, and each item starts on a different page.
     pages = [
         {
-            "text": f"{heading}\n{text * 2}",
+            "text": f"{heading}\n{text * _REPEATS}",
             "metadata": {
                 **APPLE,
                 "fiscal_period_end": "2025-09-27",
@@ -177,7 +317,7 @@ def test_items_are_found_across_a_filings_pages():
 def test_by_section_gives_one_labeled_document_per_required_item():
     # Two pages of one filing, two items on each: page_number differs between them, so it is
     # not carried over.
-    items = [f"{heading}\n{text * 2}" for heading, text in _ITEMS.items()]
+    items = [f"{heading}\n{text * _REPEATS}" for heading, text in _ITEMS.items()]
     metadata = {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "aapl-10k.pdf"}
     pages = [
         {"text": "\n".join(items[:2]), "metadata": {**metadata, "page_number": 1}},
@@ -236,7 +376,7 @@ class TestAcceptance:
         report = SPEC.check(documents)
 
         assert report == SpecCheck(
-            spec="form_10k 0.1",
+            spec="form_10k 0.2",
             passed=[
                 {
                     "text": f"AAPL | 10-K | fiscal year ended {end}\n{_FILING}",
@@ -257,7 +397,7 @@ class TestAcceptance:
         documents = _load(tmp_path, "aapl-10k-2025.txt", **APPLE)
 
         assert SPEC.check(documents) == SpecCheck(
-            spec="form_10k 0.1",
+            spec="form_10k 0.2",
             passed=[],
             held_back={"aapl-10k-2025.txt": ["missing fiscal_period_end"]},
         )
@@ -269,7 +409,7 @@ class TestAcceptance:
         )
 
         assert SPEC.check(documents) == SpecCheck(
-            spec="form_10k 0.1",
+            spec="form_10k 0.2",
             passed=[],
             held_back={"aapl-8k-2025.txt": ["form_type='8-K' is not one of ['10-K', '10-KT']"]},
         )
@@ -277,14 +417,16 @@ class TestAcceptance:
     def test_a_filing_missing_a_required_item_is_held_back_with_the_reason(self, tmp_path):
         """AT4: a 10-K without Item 1A, Risk Factors, is held back, and the report names the missing item."""
         without_risk_factors = "\n".join(
-            f"{heading}\n{text * 2}" for heading, text in _ITEMS.items() if heading != "Item 1A. Risk Factors"
+            f"{heading}\n{text * _REPEATS}"
+            for heading, text in _ITEMS.items()
+            if heading != "Item 1A. Risk Factors"
         )
         documents = _load(
             tmp_path, "aapl-10k-2025.txt", without_risk_factors, **APPLE, fiscal_period_end="2025-09-27"
         )
 
         assert SPEC.check(documents) == SpecCheck(
-            spec="form_10k 0.1",
+            spec="form_10k 0.2",
             passed=[],
             held_back={"aapl-10k-2025.txt": ["missing Item 1A. Risk Factors"]},
         )

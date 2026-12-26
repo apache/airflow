@@ -100,5 +100,5 @@ Adapting it
   Asset when the upstream Dag that drops the PDFs emits one.
 * Raise ``top_k`` for broad questions, lower it for precise ones. Keep the excerpts-only
   instruction in the prompt; it stops the model filling gaps from memory.
-* :doc:`compare_10k_filings` grows this into a fan-out over several indexes with a human at
-  both ends.
+* :doc:`compare_10k_filings` grows this into several companies' filings in one pgvector table,
+  searched one company at a time, with a human at both ends.

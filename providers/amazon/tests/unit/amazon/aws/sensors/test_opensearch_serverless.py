@@ -27,6 +27,8 @@ from airflow.providers.amazon.aws.sensors.opensearch_serverless import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 class TestOpenSearchServerlessCollectionActiveSensor:
     def setup_method(self):
@@ -103,19 +105,19 @@ class TestOpenSearchServerlessCollectionActiveSensor:
                 OpenSearchServerlessCollectionActiveSensor(**call_args)
 
     @pytest.mark.parametrize("state", list(OpenSearchServerlessCollectionActiveSensor.SUCCESS_STATES))
-    @mock.patch.object(OpenSearchServerlessHook, "conn")
+    @mock.patch.object(OpenSearchServerlessHook, "conn", spec=get_client_class("opensearchserverless"))
     def test_poke_success_states(self, mock_conn, state):
         mock_conn.batch_get_collection.return_value = {"collectionDetails": [{"status": state}]}
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", list(OpenSearchServerlessCollectionActiveSensor.INTERMEDIATE_STATES))
-    @mock.patch.object(OpenSearchServerlessHook, "conn")
+    @mock.patch.object(OpenSearchServerlessHook, "conn", spec=get_client_class("opensearchserverless"))
     def test_poke_intermediate_states(self, mock_conn, state):
         mock_conn.batch_get_collection.return_value = {"collectionDetails": [{"status": state}]}
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", list(OpenSearchServerlessCollectionActiveSensor.FAILURE_STATES))
-    @mock.patch.object(OpenSearchServerlessHook, "conn")
+    @mock.patch.object(OpenSearchServerlessHook, "conn", spec=get_client_class("opensearchserverless"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.batch_get_collection.return_value = {"collectionDetails": [{"status": state}]}
         sensor = OpenSearchServerlessCollectionActiveSensor(**self.default_op_kwargs, aws_conn_id=None)

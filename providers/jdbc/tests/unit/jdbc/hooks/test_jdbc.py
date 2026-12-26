@@ -34,7 +34,13 @@ from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 from airflow.providers.jdbc.hooks.jdbc import JdbcHook, suppress_and_warn
 
-jdbc_conn_mock = Mock(name="jdbc_conn")
+jdbc_conn_mock = Mock(
+    spec=jaydebeapi.Connection,
+    name="jdbc_conn",
+    # ``jconn`` is set on the connection instance by jaydebeapi, so it is not part of the class spec.
+    jconn=Mock(spec=["setAutoCommit", "getAutoCommit"]),
+)
+jdbc_conn_mock.name = "jdbc_conn"
 logger = logging.getLogger(__name__)
 
 
@@ -101,28 +107,28 @@ class TestJdbcHook:
         assert isinstance(jdbc_conn, Mock)
         assert jdbc_conn.name == jdbc_mock.return_value.name
 
-    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect")
+    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect", autospec=True)
     def test_jdbc_conn_set_autocommit(self, _):
         jdbc_hook = JdbcHook()
         jdbc_conn = jdbc_hook.get_conn()
         jdbc_hook.set_autocommit(jdbc_conn, False)
         jdbc_conn.jconn.setAutoCommit.assert_called_once_with(False)
 
-    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect")
+    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect", autospec=True)
     def test_jdbc_conn_set_autocommit_when_not_supported(self, _):
         jdbc_hook = JdbcHook()
         jdbc_conn = jdbc_hook.get_conn()
         jdbc_conn.jconn.setAutoCommit.side_effect = jaydebeapi.Error()
         jdbc_hook.set_autocommit(jdbc_conn, False)
 
-    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect")
+    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect", autospec=True)
     def test_jdbc_conn_get_autocommit(self, _):
         jdbc_hook = JdbcHook()
         jdbc_conn = jdbc_hook.get_conn()
         jdbc_hook.get_autocommit(jdbc_conn)
         jdbc_conn.jconn.getAutoCommit.assert_called_once_with()
 
-    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect")
+    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect", autospec=True)
     def test_jdbc_conn_get_autocommit_when_not_supported_then_return_false(self, _):
         jdbc_hook = JdbcHook()
         jdbc_conn = jdbc_hook.get_conn()
@@ -305,7 +311,7 @@ class TestJdbcHook:
         assert jdbc_hook.dialect_name == "hana"
 
     def test_get_conn_thread_safety(self):
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=jaydebeapi.Connection)
         open_connections = 0
 
         def connect_side_effect(*args, **kwargs):
@@ -322,7 +328,9 @@ class TestJdbcHook:
 
             return mock_conn
 
-        with patch.object(jaydebeapi, "connect", side_effect=connect_side_effect) as mock_connect:
+        with patch.object(
+            jaydebeapi, "connect", side_effect=connect_side_effect, autospec=True
+        ) as mock_connect:
             jdbc_hook = get_hook()
 
             def call_get_conn():
@@ -340,7 +348,7 @@ class TestJdbcHook:
 
             assert mock_connect.call_count == 10
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect", autospec=True, return_value=jdbc_conn_mock)
     def test_run_hook_lineage(self, jdbc_mock, mock_send_lineage):
         hook = get_hook()
@@ -354,7 +362,7 @@ class TestJdbcHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] is None
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect", autospec=True, return_value=jdbc_conn_mock)
     def test_insert_rows_hook_lineage(self, jdbc_mock, mock_send_lineage):
         hook = get_hook()
@@ -368,8 +376,8 @@ class TestJdbcHook:
         assert call_kw["sql"] == "INSERT INTO table  VALUES (%s)"
         assert call_kw["row_count"] == 2
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         hook = get_hook()
         sql = "SELECT 1"
@@ -381,8 +389,8 @@ class TestJdbcHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] is None
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         hook = get_hook()
         sql = "SELECT 1"

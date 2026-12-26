@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -29,6 +28,7 @@ from airflow.providers.amazon.aws.operators.cloud_formation import (
 )
 
 from tests_common.test_utils.compat import timezone
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 DEFAULT_DATE = timezone.datetime(2019, 1, 1)
@@ -37,7 +37,10 @@ DEFAULT_ARGS = {"owner": "airflow", "start_date": DEFAULT_DATE}
 
 @pytest.fixture
 def mocked_hook_client():
-    with mock.patch("airflow.providers.amazon.aws.hooks.cloud_formation.CloudFormationHook.conn") as m:
+    with mock.patch(
+        "airflow.providers.amazon.aws.hooks.cloud_formation.CloudFormationHook.conn",
+        spec=get_client_class("cloudformation"),
+    ) as m:
         yield m
 
 
@@ -83,7 +86,7 @@ class TestCloudFormationCreateStackOperator:
             dag=DAG("test_dag_id", schedule=None, default_args=DEFAULT_ARGS),
         )
 
-        operator.execute(MagicMock())
+        operator.execute({})
 
         mocked_hook_client.create_stack.assert_any_call(
             StackName=stack_name, TemplateBody=template_body, TimeoutInMinutes=timeout
@@ -155,7 +158,7 @@ class TestCloudFormationDeleteStackOperator:
             dag=DAG("test_dag_id", schedule=None, default_args=DEFAULT_ARGS),
         )
 
-        operator.execute(MagicMock())
+        operator.execute({})
 
         mocked_hook_client.delete_stack.assert_any_call(StackName=stack_name)
 

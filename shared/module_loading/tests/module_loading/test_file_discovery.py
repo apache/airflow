@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import os
 import warnings
 from pathlib import Path
@@ -225,3 +226,18 @@ class TestFindPathFromDirectory:
             detected = {Path(p).name for p in find_path_from_directory(tmp_path, ".airflowignore", "glob")}
 
         assert detected == {"keep.py"}
+
+    @pytest.mark.parametrize("bad_pattern", ["!", "dags_old\\"])
+    def test_glob_ignore_skips_invalid_pattern_with_warning(self, tmp_path, caplog, bad_pattern):
+        (tmp_path / "keep.py").write_text("")
+        (tmp_path / "skip.py").write_text("")
+        (tmp_path / ".airflowignore").write_text(f"{bad_pattern}\nskip.py\n")
+
+        with caplog.at_level("WARNING"):
+            detected = {Path(p).name for p in find_path_from_directory(tmp_path, ".airflowignore", "glob")}
+
+        assert detected == {"keep.py"}
+        assert any(
+            r.levelno == logging.WARNING and r.msg.startswith("Ignoring invalid glob pattern")
+            for r in caplog.records
+        )

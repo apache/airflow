@@ -125,7 +125,11 @@ class TestApiClient:
 
         with (
             conf_vars({("edge", "api_url"): MOCK_ENDPOINT}),
-            patch("airflow.providers.edge3.cli.api_client.request", side_effect=request_side_effect),
+            patch(
+                "airflow.providers.edge3.cli.api_client.request",
+                side_effect=request_side_effect,
+                autospec=True,
+            ),
         ):
             result1 = await _make_generic_request("GET", f"{MOCK_ENDPOINT}/mock_service")
             result2 = await _make_generic_request("POST", f"{MOCK_ENDPOINT}/service_no_content", "test")
@@ -134,7 +138,7 @@ class TestApiClient:
         assert result2 is None
         assert len(calls) == 2
 
-    @patch("asyncio.sleep", return_value=None)
+    @patch("asyncio.sleep", return_value=None, autospec=True)
     async def test_make_generic_request_retry(self, mock_sleep):
         flaky_service = f"{MOCK_ENDPOINT}/flaky_service"
         calls: list[tuple[str, str, str | None]] = []
@@ -150,7 +154,11 @@ class TestApiClient:
         )
         with (
             conf_vars({("edge", "api_url"): MOCK_ENDPOINT}),
-            patch("airflow.providers.edge3.cli.api_client.request", side_effect=request_side_effect),
+            patch(
+                "airflow.providers.edge3.cli.api_client.request",
+                side_effect=request_side_effect,
+                autospec=True,
+            ),
         ):
             result = await _make_generic_request("GET", flaky_service)
 
@@ -158,7 +166,7 @@ class TestApiClient:
         assert len(calls) == 5
         assert all(call[0] == "GET" and call[1] == flaky_service for call in calls)
 
-    @patch("asyncio.sleep", return_value=None)
+    @patch("asyncio.sleep", return_value=None, autospec=True)
     async def test_make_generic_request_unrecoverable_error(self, mock_sleep):
         unreliable_service = f"{MOCK_ENDPOINT}/bad_service"
         calls: list[tuple[str, str, str | None]] = []
@@ -169,7 +177,11 @@ class TestApiClient:
 
         with (
             conf_vars({("edge", "api_url"): MOCK_ENDPOINT}),
-            patch("airflow.providers.edge3.cli.api_client.request", side_effect=request_side_effect),
+            patch(
+                "airflow.providers.edge3.cli.api_client.request",
+                side_effect=request_side_effect,
+                autospec=True,
+            ),
         ):
             with pytest.raises(ClientResponseError) as err:
                 await _make_generic_request("POST", unreliable_service, "test")

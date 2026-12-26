@@ -292,7 +292,9 @@ const ClearTaskInstanceDialog = (props: Props) => {
     options: {
       enabled: openDialog,
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti: TaskInstanceResponse) => isStatePending(ti.state))
+        query.state.data?.task_instances.some((instance: TaskInstanceResponse) =>
+          isStatePending(instance.state),
+        )
           ? refetchInterval
           : false,
       refetchOnMount: "always",
@@ -319,7 +321,9 @@ const ClearTaskInstanceDialog = (props: Props) => {
   // Loop clears expand on the server (later iterations, whole expansions), so the
   // affected list cannot be turned back into an explicit selection there.
   const hasExclusions = !loopMode && excludedKeys.size > 0;
-  const keptTaskInstances = data.task_instances.filter((ti) => !excludedKeys.has(taskInstanceKey(ti)));
+  const keptTaskInstances = data.task_instances.filter(
+    (instance) => !excludedKeys.has(taskInstanceKey(instance)),
+  );
 
   // The dry run already resolved the full affected set, so on confirm we send those
   // task instances explicitly (minus the unticked ones) with the graph-expansion flags
@@ -330,11 +334,15 @@ const ClearTaskInstanceDialog = (props: Props) => {
   const getKeptRequests = (): Array<ClearRequest> => {
     const idsByRun = new Map<string, { dagId: string; dagRunId: string; ids: Array<string> }>();
 
-    for (const ti of keptTaskInstances) {
-      const key = JSON.stringify([ti.dag_id, ti.dag_run_id]);
-      const entry = idsByRun.get(key) ?? { dagId: ti.dag_id, dagRunId: ti.dag_run_id, ids: [] };
+    for (const instance of keptTaskInstances) {
+      const key = JSON.stringify([instance.dag_id, instance.dag_run_id]);
+      const entry = idsByRun.get(key) ?? {
+        dagId: instance.dag_id,
+        dagRunId: instance.dag_run_id,
+        ids: [],
+      };
 
-      entry.ids.push(ti.id);
+      entry.ids.push(instance.id);
       idsByRun.set(key, entry);
     }
 

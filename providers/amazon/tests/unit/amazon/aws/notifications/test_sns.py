@@ -61,7 +61,7 @@ class TestSnsNotifier:
             notifier_kwargs["region_name"] = region_name
 
         notifier = SnsNotifier(**notifier_kwargs, **PUBLISH_KWARGS)
-        with mock.patch("airflow.providers.amazon.aws.notifications.sns.SnsHook") as mock_hook:
+        with mock.patch("airflow.providers.amazon.aws.notifications.sns.SnsHook", autospec=True) as mock_hook:
             hook = notifier.hook
             assert hook is notifier.hook, "Hook property not cached"
             mock_hook.assert_called_once_with(
@@ -76,9 +76,7 @@ class TestSnsNotifier:
     @pytest.mark.asyncio
     async def test_async_notify(self):
         notifier = SnsNotifier(**PUBLISH_KWARGS)
-        with mock.patch("airflow.providers.amazon.aws.notifications.sns.SnsHook") as mock_hook:
-            mock_hook.return_value.apublish_to_target = mock.AsyncMock()
-
+        with mock.patch("airflow.providers.amazon.aws.notifications.sns.SnsHook", autospec=True) as mock_hook:
             await notifier.async_notify({})
 
             mock_hook.return_value.apublish_to_target.assert_called_once_with(**PUBLISH_KWARGS)
@@ -92,7 +90,7 @@ class TestSnsNotifier:
             message_attributes={"foo": "{{ dag.dag_id }}"},
             region_name="{{ var_region }}",
         )
-        with mock.patch("airflow.providers.amazon.aws.notifications.sns.SnsHook") as m:
+        with mock.patch("airflow.providers.amazon.aws.notifications.sns.SnsHook", autospec=True) as m:
             notifier(
                 {
                     "dag": create_dag_without_db("test_sns_notifier_templated"),

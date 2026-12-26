@@ -24,6 +24,8 @@ from airflow.providers.amazon.aws.hooks.lambda_function import LambdaHook
 from airflow.providers.amazon.aws.sensors.lambda_function import LambdaFunctionStateSensor
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 FUNCTION_NAME = "function_name"
 
 
@@ -69,7 +71,7 @@ class TestLambdaFunctionStateSensor:
         ],
     )
     def test_poke(self, get_function_output, expect_failure, expected):
-        with mock.patch.object(LambdaHook, "conn") as mock_conn:
+        with mock.patch.object(LambdaHook, "conn", spec=get_client_class("lambda")) as mock_conn:
             mock_conn.get_function.return_value = get_function_output
             sensor = LambdaFunctionStateSensor(
                 task_id="test_sensor",
@@ -93,7 +95,10 @@ class TestLambdaFunctionStateSensor:
             function_name=FUNCTION_NAME,
         )
         message = "Lambda function state sensor failed because the Lambda is in a failed state"
-        with mock.patch("airflow.providers.amazon.aws.hooks.lambda_function.LambdaHook.conn") as conn:
+        with mock.patch(
+            "airflow.providers.amazon.aws.hooks.lambda_function.LambdaHook.conn",
+            spec=get_client_class("lambda"),
+        ) as conn:
             conn.get_function.return_value = {"Configuration": {"State": "Failed"}}
             with pytest.raises(AirflowException, match=message):
                 sensor.poke(context={})

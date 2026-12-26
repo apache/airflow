@@ -1036,17 +1036,22 @@ class AsyncKubernetesHook(KubernetesHook):
                 self._cache_client_or_exec_loader(loader)
 
             return
-        self.log.debug(LOADING_KUBE_CONFIG_FILE_RESOURCE.format("default configuration file"))
 
-        loader = await async_config.load_kube_config(
-            client_configuration=self.client_configuration,
-            context=cluster_context,
-        )
+        try:
+            async_config.load_incluster_config(client_configuration=self.client_configuration)
+            self._is_in_cluster = True
+            self._client_cacheable = True
+        except async_config.ConfigException:
+            self.log.debug(LOADING_KUBE_CONFIG_FILE_RESOURCE.format("default configuration file"))
+            loader = await async_config.load_kube_config(
+                client_configuration=self.client_configuration,
+                context=cluster_context,
+            )
 
-        if self._is_exec_auth is None:
-            self._is_exec_auth = await self._default_kubeconfig_uses_exec_auth(cluster_context)
+            if self._is_exec_auth is None:
+                self._is_exec_auth = await self._default_kubeconfig_uses_exec_auth(cluster_context)
 
-        self._cache_client_or_exec_loader(loader)
+            self._cache_client_or_exec_loader(loader)
 
     def _cache_client_or_exec_loader(self, loader: async_config.kube_config.KubeConfigLoader | None) -> None:
         """Cache the client for non-exec auth; for exec auth keep the loader so its token is reused until near expiry."""

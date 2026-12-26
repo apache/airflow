@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import ftplib
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.transfers.ftp_to_s3 import FTPToS3Operator
+from airflow.providers.ftp.hooks.ftp import FTPHook
 
 TASK_ID = "test_ftp_to_s3"
 BUCKET = "test-s3-bucket"
@@ -41,10 +43,11 @@ class TestFTPToS3Operator:
     ):
         mock_local_tmp_file_value = mock_local_tmp_file.return_value.__enter__.return_value
         mock_ftp_hook_retrieve_file.assert_called_once_with(
-            local_full_path_or_buffer=mock_local_tmp_file_value.name, remote_full_path=ftp_file
+            ANY, local_full_path_or_buffer=mock_local_tmp_file_value.name, remote_full_path=ftp_file
         )
 
         mock_s3_hook_load_file.assert_called_once_with(
+            ANY,
             filename=mock_local_tmp_file_value.name,
             key=s3_file,
             bucket_name=BUCKET,
@@ -54,9 +57,9 @@ class TestFTPToS3Operator:
             replace=False,
         )
 
-    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.retrieve_file")
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.load_file")
-    @mock.patch("airflow.providers.amazon.aws.transfers.ftp_to_s3.NamedTemporaryFile")
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.retrieve_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.load_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.ftp_to_s3.NamedTemporaryFile", autospec=True)
     def test_execute(self, mock_local_tmp_file, mock_s3_hook_load_file, mock_ftp_hook_retrieve_file):
         operator = FTPToS3Operator(task_id=TASK_ID, s3_bucket=BUCKET, s3_key=S3_KEY, ftp_path=FTP_PATH)
         operator.execute(None)
@@ -69,9 +72,9 @@ class TestFTPToS3Operator:
             s3_file=operator.s3_key,
         )
 
-    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.retrieve_file")
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.load_file")
-    @mock.patch("airflow.providers.amazon.aws.transfers.ftp_to_s3.NamedTemporaryFile")
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.retrieve_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.load_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.ftp_to_s3.NamedTemporaryFile", autospec=True)
     def test_execute_multiple_files_different_names(
         self, mock_local_tmp_file, mock_s3_hook_load_file, mock_ftp_hook_retrieve_file
     ):
@@ -93,9 +96,9 @@ class TestFTPToS3Operator:
             s3_file=operator.s3_key + operator.s3_filenames[0],
         )
 
-    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.retrieve_file")
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.load_file")
-    @mock.patch("airflow.providers.amazon.aws.transfers.ftp_to_s3.NamedTemporaryFile")
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.retrieve_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.load_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.ftp_to_s3.NamedTemporaryFile", autospec=True)
     def test_execute_multiple_files_same_names(
         self, mock_local_tmp_file, mock_s3_hook_load_file, mock_ftp_hook_retrieve_file
     ):
@@ -116,10 +119,11 @@ class TestFTPToS3Operator:
             s3_file=operator.s3_key + operator.ftp_filenames[0],
         )
 
-    @mock.patch.object(FTPToS3Operator, "_FTPToS3Operator__upload_to_s3_from_ftp")
+    @mock.patch.object(FTPToS3Operator, "_FTPToS3Operator__upload_to_s3_from_ftp", autospec=True)
     @mock.patch(
         "airflow.providers.ftp.hooks.ftp.FTPHook.list_directory",
         return_value=["pre_one.txt", "xpre_two.txt", "pre_again_pre_.txt"],
+        autospec=True,
     )
     def test_execute_multiple_files_prefix(
         self,
@@ -134,13 +138,13 @@ class TestFTPToS3Operator:
             ftp_filenames="pre_",
             s3_filenames="new_",
         )
-        with mock.patch.object(operator.log, "warning") as mock_log_warning:
+        with mock.patch.object(operator.log, "warning", autospec=True) as mock_log_warning:
             operator.execute(None)
 
-        mock_ftp_hook_list_directory.assert_called_once_with(path=FTP_PATH_MULTIPLE)
+        mock_ftp_hook_list_directory.assert_called_once_with(ANY, path=FTP_PATH_MULTIPLE)
         assert mock_upload_to_s3.call_args_list == [
-            mock.call("pre_one.txt", "test/new_one.txt"),
-            mock.call("pre_again_pre_.txt", "test/new_again_pre_.txt"),
+            mock.call(ANY, "pre_one.txt", "test/new_one.txt"),
+            mock.call(ANY, "pre_again_pre_.txt", "test/new_again_pre_.txt"),
         ]
         mock_log_warning.assert_called_once_with(mock.ANY, 1, "pre_", ["xpre_two.txt"], "")
 
@@ -177,10 +181,11 @@ class TestFTPToS3Operator:
             ),
         ],
     )
-    @mock.patch.object(FTPToS3Operator, "_FTPToS3Operator__upload_to_s3_from_ftp")
+    @mock.patch.object(FTPToS3Operator, "_FTPToS3Operator__upload_to_s3_from_ftp", autospec=True)
     @mock.patch(
         "airflow.providers.ftp.hooks.ftp.FTPHook.list_directory",
         return_value=["/tmp/pre_one.txt", "/tmp/xpre_two.txt", "/tmp/pre_again_pre_.txt"],
+        autospec=True,
     )
     def test_execute_builds_s3_key_from_basename_when_nlst_returns_full_paths(
         self,
@@ -202,13 +207,14 @@ class TestFTPToS3Operator:
         )
         operator.execute(None)
 
-        mock_ftp_hook_list_directory.assert_called_once_with(path=FTP_PATH_MULTIPLE)
-        assert mock_upload_to_s3.call_args_list == [mock.call(*call) for call in expected]
+        mock_ftp_hook_list_directory.assert_called_once_with(ANY, path=FTP_PATH_MULTIPLE)
+        assert mock_upload_to_s3.call_args_list == [mock.call(ANY, *call) for call in expected]
 
-    @mock.patch.object(FTPToS3Operator, "_FTPToS3Operator__upload_to_s3_from_ftp")
+    @mock.patch.object(FTPToS3Operator, "_FTPToS3Operator__upload_to_s3_from_ftp", autospec=True)
     @mock.patch(
         "airflow.providers.ftp.hooks.ftp.FTPHook.list_directory",
         return_value=["/srv/data/report.csv", "/srv/data/summary.csv"],
+        autospec=True,
     )
     def test_execute_warns_when_only_the_directory_matched_the_old_substring_rule(
         self,
@@ -224,7 +230,7 @@ class TestFTPToS3Operator:
             ftp_path=FTP_PATH_MULTIPLE,
             ftp_filenames="data",
         )
-        with mock.patch.object(operator.log, "warning") as mock_log_warning:
+        with mock.patch.object(operator.log, "warning", autospec=True) as mock_log_warning:
             operator.execute(None)
 
         mock_upload_to_s3.assert_not_called()
@@ -251,14 +257,14 @@ class TestFTPToS3OperatorInit:
             ftp_path=FTP_PATH,
             fail_on_file_not_exist=fail_on_file_not_exist,
         )
-        op.ftp_hook = MagicMock()
-        op.s3_hook = MagicMock()
+        op.ftp_hook = MagicMock(spec=FTPHook)
+        op.s3_hook = MagicMock(spec=S3Hook)
         op.ftp_hook.retrieve_file.side_effect = ftplib.error_perm("550 No such file or directory")
 
         if fail_on_file_not_exist:
             with pytest.raises(ftplib.error_perm):
                 op._FTPToS3Operator__upload_to_s3_from_ftp(FTP_PATH, S3_KEY)
         else:
-            with patch.object(op.log, "info") as mock_log:
+            with patch.object(op.log, "info", autospec=True) as mock_log:
                 op._FTPToS3Operator__upload_to_s3_from_ftp(FTP_PATH, S3_KEY)
             mock_log.assert_called_once()

@@ -74,7 +74,8 @@ Airflow supports two mutually exclusive signing modes:
 **Symmetric (shared secret)**
    Uses a pre-shared secret key (``[api_auth] jwt_secret``) with the **HS512** algorithm.
    All components that generate or validate tokens must share the same secret. If no secret
-   is configured, Airflow auto-generates a random 16-byte key at startup — but this key is
+   is configured, Airflow auto-generates a random 64-character key (48 random bytes,
+   base64-encoded) at startup — but this key is
    ephemeral and different across processes, which will cause authentication failures in
    multi-component deployments. Deployment Managers must explicitly configure this value.
 
@@ -297,7 +298,8 @@ The Execution API uses the following token scopes. Each endpoint accepts only it
 
 **dag_processor**
    A Job credential for heartbeats, completion, Connection and Variable reads for granted bundles,
-   and parsing-token exchange.
+   reading and publishing the manifests and release references of granted bundles, and
+   parsing-token exchange.
 
 **dag_parse**
    A credential for one parsing attempt, granting parse-time access within its signed bundle.
@@ -567,7 +569,8 @@ The three credentials have different issuers and permissions:
   Job or renew that Job's credential through ``POST /jobs``.
 - ``dag_processor`` is returned by Job registration. It can heartbeat and complete that
   Job, read Connections and Variables for a granted bundle, publish parsing results and
-  bundle inventories, claim requested work, and exchange a parsing credential through
+  bundle inventories, read and publish the manifests and release references of a granted
+  bundle, claim requested work, and exchange a parsing credential through
   ``POST /jobs/{job_id}/parse-token``. It cannot outlive the session token used to obtain it.
 - ``dag_parse`` is returned by the parsing-token exchange for one attempt, bundle, and
   relative file location. It permits parse-time requests, including callback-context reads,
