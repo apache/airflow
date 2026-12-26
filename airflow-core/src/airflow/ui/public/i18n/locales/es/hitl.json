@@ -17,14 +17,17 @@
   "requiredActionState": "Estado de Acción Requerida",
   "response": {
     "created": "Respuesta creada el ",
+    "defaultOnTimeout": "Si esta solicitud excede el tiempo de espera, se aplicará {{options}}.",
     "error": "Error en la Respuesta",
     "optionsDescription": "Elige tus opciones para esta instancia de tarea",
     "optionsLabel": "Opciones",
+    "outcome": "Elegido: {{options}}",
     "received": "Respuesta recibida en ",
     "respond": "Responder",
     "responded_by_user_name": "Respondido por (Nombre de Usuario)",
     "selectAtLeastOne": "Selecciona al menos una opción",
     "success": "Respuesta de {{taskId}} exitosa",
+    "timedOut": "Sin respuesta antes del tiempo de espera. Aplicado: {{options}}",
     "title": "Instancia de Tarea Humana - {{taskId}}"
   },
   "review": {
