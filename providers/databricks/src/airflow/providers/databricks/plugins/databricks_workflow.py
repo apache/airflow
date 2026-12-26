@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import textwrap
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from airflow.exceptions import TaskInstanceNotFound
@@ -477,13 +477,16 @@ class WorkflowJobRepairAllFailedLink(BaseOperatorLink, LoggingMixin):
         return [
             t.task_id
             for t in dr.get_task_instances(
-                state=[
-                    TaskInstanceState.FAILED,
-                    TaskInstanceState.SKIPPED,
-                    TaskInstanceState.UP_FOR_RETRY,
-                    TaskInstanceState.UPSTREAM_FAILED,
-                    None,
-                ],
+                state=cast(
+                    "Any",
+                    [
+                        TaskInstanceState.FAILED,
+                        TaskInstanceState.SKIPPED,
+                        TaskInstanceState.UP_FOR_RETRY,
+                        TaskInstanceState.UPSTREAM_FAILED,
+                        None,
+                    ],
+                ),
             )
         ]
 
