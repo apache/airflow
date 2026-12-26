@@ -200,6 +200,20 @@ class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
     instructions_to_migrate_to_previous_version = ()
 
 
+class EmitTaskLifecycleMetricsFromServer(VersionChangeWithSideEffects):
+    """
+    Emit the task lifecycle metrics from the API server.
+
+    Older clients emit ``ti.start``, ``ti.finish``, ``ti_successes``, ``ti_failures``,
+    ``operator_successes``, ``operator_failures`` and ``task.duration`` from the task runner,
+    so the server does not emit them for those clients.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = ()
+
+
 class AddRegionToXComFilterParams(VersionChange):
     """Add the `region_id` and `region_index` fields to GetXcomFilterParams, to name the producer's pass."""
 

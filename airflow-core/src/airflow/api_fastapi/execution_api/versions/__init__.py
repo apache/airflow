@@ -80,6 +80,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
     AddParamsToTIRunContext,
     AddRegionToXComFilterParams,
     AddReturnsDagResultToTIRunContext,
+    EmitTaskLifecycleMetricsFromServer,
     MakeVariableValueNonNullable,
     ResolveCallbackTokenTeam,
     ResolveOmittedXComMapIndexByTaskDefinition,
@@ -102,6 +103,7 @@ bundle = VersionBundle(
         AddMappedStubArgBindings,
         AddParamsToTIRunContext,
         AddReturnsDagResultToTIRunContext,
+        EmitTaskLifecycleMetricsFromServer,
     ),
     Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(
