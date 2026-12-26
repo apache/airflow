@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import time
 import urllib
 from collections.abc import Callable, Sequence
@@ -618,7 +619,8 @@ class SageMakerEndpointOperator(SageMakerBaseOperator):
     :param check_interval: If wait is set to True, this is the time interval, in seconds, that this operation
         waits before polling the status of the endpoint creation.
     :param max_ingestion_time: If wait is set to True, this operation fails if the endpoint creation doesn't
-        finish within max_ingestion_time seconds. If you set this parameter to None it never times out.
+        finish within max_ingestion_time seconds, rounded up to the next check_interval. If you set this
+        parameter to None, the limit is 10 hours.
     :param operation: Whether to create an endpoint or update an endpoint. Must be either 'create or 'update'.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is ``None`` or empty then the default boto3 behaviour is used. If
@@ -722,12 +724,15 @@ class SageMakerEndpointOperator(SageMakerBaseOperator):
         if response["ResponseMetadata"]["HTTPStatusCode"] != 200:
             raise AirflowException(f"Sagemaker endpoint creation failed: {response}")
 
+        # The first check happens before any delay, hence the extra attempt.
+        waiter_max_attempts = math.ceil(self.max_ingestion_time / max(self.check_interval, 1)) + 1
         if should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion):
             self.defer(
                 trigger=SageMakerTrigger(
                     job_name=endpoint_info["EndpointName"],
                     job_type="endpoint",
                     waiter_delay=self.check_interval,
+                    waiter_max_attempts=waiter_max_attempts,
                     aws_conn_id=self.aws_conn_id,
                     region_name=self.region_name,
                     verify=self.verify,
@@ -739,7 +744,7 @@ class SageMakerEndpointOperator(SageMakerBaseOperator):
         elif self.wait_for_completion:
             self.hook.get_waiter("endpoint_in_service").wait(
                 EndpointName=endpoint_info["EndpointName"],
-                WaiterConfig={"Delay": self.check_interval, "MaxAttempts": self.max_ingestion_time},
+                WaiterConfig={"Delay": self.check_interval, "MaxAttempts": waiter_max_attempts},
             )
 
         return {

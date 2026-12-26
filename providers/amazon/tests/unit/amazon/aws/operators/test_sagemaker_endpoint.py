@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 from unittest import mock
 from unittest.mock import ANY
 
@@ -62,6 +63,14 @@ EXPECTED_INTEGER_FIELDS: list[list[str]] = [["EndpointConfig", "ProductionVarian
 REGION_NAME = "eu-west-2"
 VERIFY = False
 BOTOCORE_CONFIG = {"read_timeout": 42}
+
+MAX_INGESTION_TIME_CASES = [
+    pytest.param(600, 30, 21, id="multiple-of-interval"),
+    pytest.param(100, 30, 5, id="rounded-up"),
+    pytest.param(20, 60, 2, id="shorter-than-interval"),
+    pytest.param(60, 0, 61, id="no-delay"),
+    pytest.param(None, 30, 1201, id="default-limit"),
+]
 
 
 class TestSageMakerEndpointOperator:
@@ -205,6 +214,61 @@ class TestSageMakerEndpointOperator:
         assert exc.value.trigger.region_name == REGION_NAME
         assert exc.value.trigger.verify == VERIFY
         assert exc.value.trigger.botocore_config == BOTOCORE_CONFIG
+
+    @pytest.mark.parametrize(
+        ("max_ingestion_time", "check_interval", "expected_attempts"), MAX_INGESTION_TIME_CASES
+    )
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "get_waiter", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_endpoint", autospec=True)
+    def test_wait_is_limited_by_max_ingestion_time(
+        self,
+        mock_create_endpoint,
+        mock_get_waiter,
+        _,
+        __,
+        max_ingestion_time,
+        check_interval,
+        expected_attempts,
+    ):
+        mock_create_endpoint.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
+
+        SageMakerEndpointOperator(
+            task_id="test_sagemaker_operator",
+            config=CREATE_ENDPOINT_PARAMS,
+            check_interval=check_interval,
+            max_ingestion_time=max_ingestion_time,
+            deferrable=False,
+        ).execute(None)
+
+        mock_get_waiter.assert_called_once_with(ANY, "endpoint_in_service")
+        mock_get_waiter.return_value.wait.assert_called_once_with(
+            EndpointName="endpoint_name",
+            WaiterConfig={"Delay": check_interval, "MaxAttempts": expected_attempts},
+        )
+
+    @pytest.mark.parametrize(
+        ("max_ingestion_time", "check_interval", "expected_attempts"), MAX_INGESTION_TIME_CASES
+    )
+    @mock.patch.object(SageMakerHook, "create_endpoint", autospec=True)
+    def test_deferred_wait_is_limited_by_max_ingestion_time(
+        self, mock_create_endpoint, max_ingestion_time, check_interval, expected_attempts
+    ):
+        mock_create_endpoint.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
+
+        with pytest.raises(TaskDeferred) as exc:
+            SageMakerEndpointOperator(
+                task_id="test_sagemaker_operator",
+                config=CREATE_ENDPOINT_PARAMS,
+                check_interval=check_interval,
+                max_ingestion_time=max_ingestion_time,
+                deferrable=True,
+            ).execute(None)
+
+        assert exc.value.trigger.waiter_delay == check_interval
+        assert exc.value.trigger.attempts == expected_attempts
+        assert exc.value.timeout == datetime.timedelta(seconds=max_ingestion_time or 36000)
 
     def test_template_fields(self):
         validate_template_fields(self.sagemaker)
