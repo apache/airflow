@@ -268,9 +268,11 @@ def _iter_keywords(call: ast.Call) -> Iterator[tuple[str | None, ast.expr]]:
 
 
 def _is_unspecced(call: ast.Call, rule: _SpecRule) -> bool:
+    has_unpacking = any(keyword.arg is None for keyword in call.keywords)
+    has_explicit_spec = any(keyword.arg in {"spec", "spec_set"} for keyword in call.keywords)
+    if has_unpacking and not has_explicit_spec:
+        return True
     keywords = list(_iter_keywords(call))
-    if any(name is None for name, _ in keywords):
-        return False
     arguments = dict(zip(rule.positional_params, call.args[rule.target_arg_count :]))
     arguments.update((name, value) for name, value in keywords if name)
     if "new_callable" in arguments and _is_property_mock_factory(arguments["new_callable"]):
@@ -298,7 +300,7 @@ def _iter_unspecced_mock_calls(path: Path) -> Iterator[tuple[ast.Call, str]]:
 
 def _get_keyword_value(call: ast.Call, name: str) -> ast.expr | None:
     return next(
-        (value for keyword_name, value in _iter_keywords(call) if keyword_name == name),
+        (keyword.value for keyword in call.keywords if keyword.arg == name),
         None,
     )
 
@@ -351,6 +353,10 @@ def _iter_mismatched_mock_assignments(path: Path) -> Iterator[tuple[ast.Call, st
             continue
         name = _get_dotted_name(node.value.func)
         if name is None or name.split(".")[-1] not in _MOCK_CLASSES:
+            continue
+        if any(keyword.arg is None for keyword in node.value.keywords) and not any(
+            keyword.arg in {"spec", "spec_set"} for keyword in node.value.keywords
+        ):
             continue
         spec = _get_mock_spec(node.value)
         if spec is None or not isinstance(spec, (ast.Name, ast.Attribute)):

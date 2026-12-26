@@ -71,6 +71,7 @@ class TestUnspeccedMockAllowlistManager:
             pytest.param(
                 "mock.patch('airflow.models.Variable.get', return_value=1)", id="patch-return-value"
             ),
+            pytest.param("mock.patch('airflow.models.Variable.get', **kwargs)", id="patch-kwargs-unpacked"),
             pytest.param(
                 "@mock.patch('airflow.models.Variable.get')\ndef test_get(mock_get): pass",
                 id="patch-decorator",
@@ -84,6 +85,10 @@ class TestUnspeccedMockAllowlistManager:
             pytest.param("MagicMock(spec=None)", id="MagicMock-spec-None"),
             pytest.param("MagicMock(spec_set=None)", id="MagicMock-spec_set-None"),
             pytest.param("MagicMock(None)", id="MagicMock-positional-spec-None"),
+            pytest.param("MagicMock(**kwargs)", id="MagicMock-kwargs-unpacked"),
+            pytest.param("MagicMock(**{'spec': Variable})", id="MagicMock-dict-literal-spec"),
+            pytest.param("MagicMock(**{key: Variable})", id="MagicMock-dict-non-constant-key"),
+            pytest.param("MagicMock(spec=None, **kwargs)", id="MagicMock-empty-spec-with-unpacked-kwargs"),
             pytest.param("mock.patch('airflow.models.Variable.get', spec=None)", id="patch-spec-None"),
             pytest.param(
                 "mock.patch('airflow.models.Variable.get', autospec=False)", id="patch-autospec-False"
@@ -134,8 +139,11 @@ class TestUnspeccedMockAllowlistManager:
         [
             pytest.param("MagicMock(spec=Variable)", id="MagicMock-spec"),
             pytest.param("MagicMock(spec_set=Variable)", id="MagicMock-spec_set"),
+            pytest.param("MagicMock(spec=Variable, **kwargs)", id="MagicMock-spec-with-unpacked-kwargs"),
+            pytest.param(
+                "MagicMock(spec_set=Variable, **kwargs)", id="MagicMock-spec_set-with-unpacked-kwargs"
+            ),
             pytest.param("MagicMock(Variable)", id="MagicMock-positional-spec"),
-            pytest.param("MagicMock(**kwargs)", id="MagicMock-kwargs-unpacked"),
             pytest.param("mock.patch('airflow.models.Variable.get', spec=True)", id="patch-spec"),
             pytest.param("mock.patch('airflow.models.Variable.get', spec_set=True)", id="patch-spec_set"),
             pytest.param("mock.patch('airflow.models.Variable.get', autospec=True)", id="patch-autospec"),
@@ -176,8 +184,6 @@ class TestUnspeccedMockAllowlistManager:
                 "mock.patch('airflow.models.Variable.get', new_callable=MagicMock, autospec=True)",
                 id="patch-new_callable-mock-class-autospec",
             ),
-            pytest.param("MagicMock(**{'spec': Variable})", id="MagicMock-dict-literal-spec"),
-            pytest.param("MagicMock(**{key: Variable})", id="MagicMock-dict-non-constant-key"),
             pytest.param(
                 "mock.patch('airflow.models.Variable.get', DEFAULT, Variable)",
                 id="patch-positional-spec",
@@ -185,7 +191,6 @@ class TestUnspeccedMockAllowlistManager:
             pytest.param(
                 "mock.patch('airflow.models.Variable.get', Priority.DEFAULT)", id="patch-new-enum-DEFAULT"
             ),
-            pytest.param("mock.patch('airflow.models.Variable.get', **kwargs)", id="patch-kwargs-unpacked"),
             pytest.param("mock.patch.object(Variable, 'get', autospec=True)", id="patch.object-autospec"),
             pytest.param("mock.patch.object(Variable, 'get', get)", id="patch.object-positional-new"),
             pytest.param("mock.patch.dict(os.environ, {'AIRFLOW_HOME': '/tmp'})", id="patch.dict"),
