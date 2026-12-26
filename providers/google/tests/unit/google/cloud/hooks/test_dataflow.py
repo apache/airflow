@@ -340,8 +340,29 @@ class TestDataflowHook:
             drain_pipeline=self.dataflow_hook.drain_pipeline,
             cancel_timeout=self.dataflow_hook.cancel_timeout,
             wait_until_finished=self.dataflow_hook.wait_until_finished,
+            expected_terminal_state=self.dataflow_hook.expected_terminal_state,
         )
         method_wait_for_done.assert_called_once_with()
+
+    @mock.patch(DATAFLOW_STRING.format("_DataflowJobsController"))
+    @mock.patch(DATAFLOW_STRING.format("DataflowHook.get_conn"))
+    def test_wait_for_done_passes_expected_terminal_state(self, mock_conn, mock_dataflowjob):
+        hook = DataflowHook(
+            gcp_conn_id="google_cloud_default",
+            expected_terminal_state=DataflowJobStatus.JOB_STATE_CANCELLED,
+        )
+
+        hook.wait_for_done(
+            job_name="JOB_NAME",
+            project_id=TEST_PROJECT_ID,
+            job_id=TEST_JOB_ID,
+            location=TEST_LOCATION,
+        )
+
+        assert (
+            mock_dataflowjob.call_args.kwargs["expected_terminal_state"]
+            == DataflowJobStatus.JOB_STATE_CANCELLED
+        )
 
 
 @pytest.mark.db_test
