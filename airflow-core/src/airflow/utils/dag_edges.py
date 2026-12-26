@@ -28,7 +28,6 @@ except ImportError:
 
 if TYPE_CHECKING:
     from airflow.serialization.definitions.dag import SerializedDAG
-    from airflow.serialization.definitions.mappedoperator import Operator
     from airflow.serialization.definitions.node import DAGNode
 
 
@@ -115,18 +114,12 @@ def dag_edges(dag: SerializedDAG):
     edges = set()
     setup_teardown_edges = set()
 
-    tasks_to_trace = dag.roots
-    while tasks_to_trace:
-        tasks_to_trace_next: list[Operator] = []
-        for task in tasks_to_trace:
-            for child in task.downstream_list:
-                edge = (task.task_id, child.task_id)
-                if task.is_setup and child.is_teardown:
-                    setup_teardown_edges.add(edge)
-                if edge not in edges:
-                    edges.add(edge)
-                    tasks_to_trace_next.append(child)
-        tasks_to_trace = tasks_to_trace_next
+    for task in dag.tasks:
+        for child in task.downstream_list:
+            edge = (task.task_id, child.task_id)
+            edges.add(edge)
+            if task.is_setup and child.is_teardown:
+                setup_teardown_edges.add(edge)
 
     result = []
     # Build result dicts with the two ends of the edge, plus any extra metadata
