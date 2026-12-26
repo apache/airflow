@@ -1,0 +1,5 @@
+Asset URIs keep query keys that have a blank value
+
+The Task SDK used to drop a query key without a value when it normalized an asset URI, so ``file:///data/x?latest`` was stored as ``file:///data/x``. The key is now kept, and the URI is stored as ``file:///data/x?latest=``.
+
+An asset with such a URI becomes a new asset once after the upgrade. Its earlier asset events stay with the old asset. Assets with other URIs are not affected.
