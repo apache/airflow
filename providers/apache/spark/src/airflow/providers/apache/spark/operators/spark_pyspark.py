@@ -28,7 +28,15 @@ SPARK_CONTEXT_KEYS = ["spark", "sc"]
 
 
 class PySparkOperator(PythonOperator):
-    """Submit the run of a pyspark job to an external spark-connect service or directly run the pyspark job in a standalone mode."""
+    """Submit the run of a pyspark job to an external spark-connect service or directly run the pyspark job in a standalone mode.
+
+    :param python_callable: A reference to a callable object to run. It receives the Spark session
+        as the ``spark`` keyword argument.
+    :param conn_id: The Spark or Spark Connect connection id. If not set, the job runs locally
+        with ``local[*]`` as master. (templated)
+    :param config_kwargs: Spark configuration key/value pairs that override the connection's
+        extra settings. (templated)
+    """
 
     template_fields: Sequence[str] = ("conn_id", "config_kwargs", *PythonOperator.template_fields)
 

@@ -42,6 +42,7 @@ class SparkSqlHook(BaseHook):
         executor (Default: 2)
     :param executor_memory: Memory per executor (e.g. 1000M, 2G) (Default: 1G)
     :param keytab: Full path to the file that contains the keytab
+    :param principal: The name of the kerberos principal used for keytab
     :param master: spark://host:port, mesos://host:port, yarn, or local
         (Default: The ``host`` and ``port`` set in the Connection, or ``"yarn"``)
     :param name: Name of the job.
