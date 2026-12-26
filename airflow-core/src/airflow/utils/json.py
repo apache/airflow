@@ -46,8 +46,19 @@ class XComEncoder(json.JSONEncoder):
                 "Install the package to use XcomEncoder."
             ) from e
         # checked here and in serialize
-        if isinstance(o, dict) and (CLASSNAME in o or SCHEMA_ID in o):
-            raise AttributeError(f"reserved key {CLASSNAME} found in dict to serialize")
+        objects = [o]
+        seen = set()
+        while objects:
+            value = objects.pop()
+            if isinstance(value, dict):
+                if CLASSNAME in value or SCHEMA_ID in value:
+                    raise AttributeError(f"reserved key {CLASSNAME} found in dict to serialize")
+                if id(value) not in seen:
+                    seen.add(id(value))
+                    objects.extend(value.values())
+            elif isinstance(value, (list, tuple)) and id(value) not in seen:
+                seen.add(id(value))
+                objects.extend(value)
 
         # tuples are not preserved by std python serializer
         if isinstance(o, tuple):
