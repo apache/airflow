@@ -22,6 +22,7 @@
     },
     "favoriteState": "Favorisierter Zustand",
     "favoriteStatePlaceholder": "Favorisierten Zustand auswählen…",
+    "hasAssetSchedule": "Hat Datensatz (Asset)-basierte Planung",
     "hasImportErrors": "Hat Fehler mein Parsen",
     "noTimetableTypesFound": "Keine Zeitplantypen gefunden",
     "paused": {

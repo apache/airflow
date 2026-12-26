@@ -46,6 +46,7 @@
     },
     "title": "Ereignis zu Datenset (Asset) {{name}} erstellen"
   },
+  "description": "Beschreibung",
   "events": "Ereignisse",
   "filters": {
     "groupPlaceholder": "Gruppe suchen",
