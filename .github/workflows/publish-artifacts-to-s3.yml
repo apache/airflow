@@ -210,7 +210,7 @@ jobs:
       - name: "Check the AWS CLI of the runner image"
         run: aws --version
       - name: "Configure AWS credentials"
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: arn:aws:iam::827901512104:role/airflow-docs-publish
           role-session-name: airflow-docs-publish
@@ -283,7 +283,7 @@ jobs:
       - name: "Install Breeze"
         uses: ./.github/actions/breeze
       - name: "Configure AWS credentials"
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: arn:aws:iam::827901512104:role/airflow-docs-publish
           role-session-name: airflow-docs-publish
@@ -351,7 +351,7 @@ jobs:
       - name: "Check the AWS CLI of the runner image"
         run: aws --version
       - name: "Configure AWS credentials"
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: arn:aws:iam::827901512104:role/airflow-docs-publish
           role-session-name: airflow-docs-publish
@@ -469,7 +469,7 @@ jobs:
       - name: "Check the AWS CLI of the runner image"
         run: aws --version
       - name: "Configure AWS credentials"
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: arn:aws:iam::827901512104:role/airflow-docs-publish
           role-session-name: airflow-docs-publish
