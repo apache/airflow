@@ -22,6 +22,7 @@ import warnings
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import oracledb
 
@@ -545,8 +546,8 @@ class OracleHook(DbApiHook):
     def get_uri(self) -> str:
         """Get the URI for the Oracle connection."""
         conn = self.get_connection(self.get_conn_id())
-        login = conn.login
-        password = conn.password
+        login = quote(conn.login, safe="") if conn.login else conn.login
+        password = quote(conn.password, safe="") if conn.password else conn.password
         host = conn.host
         port = conn.port or DEFAULT_DB_PORT
         service_name = conn.extra_dejson.get("service_name")
