@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 import requests
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
@@ -106,6 +106,7 @@ _REMOTE_NOT_READ_AFTER_NOTICE = (
 _PART_NUMBER = re.compile(r"rotated/trigger\.(\d+)\.log")
 _TRIGGERER_NOT_READ = "Older files of a triggerer were not read once the store could not read a newer one."
 _LAST_TRIGGERER_NO_LOGS_PREFIX = "No logs found in remote storage for the last triggerer"
+_KILLED_TRIGGERER_NOTICE_PREFIX = "Last lines of triggerer job"
 _NOT_READ_PAST_CAP = f"Older lines were not shown: a request keeps at most {READ_MAX_BYTES // 2**20} MiB."
 # Most bytes a cursor read asks of a log server; past them, the cursor it returns reads on from there.
 CURSOR_READ_MAX_BYTES = 16 * 1024 * 1024
@@ -241,6 +242,12 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
     job = trigger.triggerer_job
     stale = not trigger.is_owner_alive()
     owner = (job.id, job.hostname) if job is not None and (not stale or _is_a_little_late(job)) else None
+    dead_owner_id = (
+        job.id
+        if job is not None and stale and job.end_date is None and not (owner is not None and owner[1])
+        else None
+    )
+    skip_owner_id = job.id if job is not None and dead_owner_id is None else None
     kind = trigger.kind
     if (
         kind == TriggerKind.TASK
@@ -260,12 +267,23 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 job_ids,
                 live=live,
                 owner=owner,
+                dead_owner_id=dead_owner_id,
+                skip_owner_id=skip_owner_id,
                 live_late=stale,
                 tail_lines=tail_lines,
                 session=session,
             )
         return _read_tail(
-            stored=prefix, local=[prefix], live=live, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=prefix,
+            local=[prefix],
+            live=live,
+            owner=owner,
+            live_late=stale,
+            tail_lines=tail_lines,
+            session=session,
+            task_prefix=prefix,
+            dead_owner_id=dead_owner_id,
+            skip_owner_id=skip_owner_id,
         )
     if (
         kind == TriggerKind.CALLBACK
@@ -278,9 +296,24 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
         except ValueError:
             return [StructuredLogMessage(event=f"Not reading a log outside the log folder: {path}")]
         return _read_tail(
-            stored=path, local=[path], live=path, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=path,
+            local=[path],
+            live=path,
+            owner=owner,
+            live_late=stale,
+            tail_lines=tail_lines,
+            session=session,
+            dead_owner_id=dead_owner_id,
+            skip_owner_id=skip_owner_id,
         )
-    return _read_watcher_tail(trigger, owner=owner, tail_lines=tail_lines, session=session)
+    return _read_watcher_tail(
+        trigger,
+        owner=owner,
+        tail_lines=tail_lines,
+        session=session,
+        dead_owner_id=dead_owner_id,
+        skip_owner_id=skip_owner_id,
+    )
 
 
 def read_trigger_logs_with_cursor(
@@ -984,10 +1017,28 @@ def _get_live_path(trigger: Trigger, job_id: int, *, session: Session) -> str | 
     return None
 
 
-def _read_tail(*, tail_lines: int, **read: Any) -> list[StructuredLogMessage]:
+def _read_tail(
+    *,
+    tail_lines: int,
+    session: Session | None = None,
+    task_prefix: str | None = None,
+    dead_owner_id: int | None = None,
+    skip_owner_id: int | None = None,
+    **read: Any,
+) -> list[StructuredLogMessage]:
     sources, lines, size = _read_sources(tail_lines=tail_lines, max_bytes=READ_MAX_BYTES, **read)
     if size > READ_MAX_BYTES:
         sources.append(_NOT_READ_PAST_CAP)
+    if session is not None:
+        shown_job_ids = _extract_job_ids_from_sources(sources, task_prefix=task_prefix) if task_prefix else []
+        if dead_owner_id is not None:
+            shown_job_ids.append(dead_owner_id)
+        _append_killed_triggerer_notices(
+            sources,
+            shown_job_ids,
+            skip_job_ids=(skip_owner_id,) if skip_owner_id is not None else (),
+            session=session,
+        )
     return _build_tail(sources, lines, tail_lines=tail_lines)
 
 
@@ -999,6 +1050,8 @@ def _read_task_trigger_streams(
     *,
     live: str | None,
     owner: tuple[int, str | None] | None,
+    dead_owner_id: int | None = None,
+    skip_owner_id: int | None = None,
     live_late: bool,
     tail_lines: int,
     session: Session,
@@ -1028,6 +1081,7 @@ def _read_task_trigger_streams(
         max_bytes=READ_MAX_BYTES - sum(job_size for _, _, job_size in first.values()),
         remote=False,
     )
+    shown_job_ids = _extract_job_ids_from_sources(sources, task_prefix=prefix)
     found = unreadable = 0
     ends: dict[int, datetime.datetime] | None = None
     for job_id in [*first, *(job_id for job_id in job_ids if job_id not in first)]:
@@ -1044,6 +1098,8 @@ def _read_task_trigger_streams(
         failed = _stop_remote_reads(job_sources, unreadable)
         if job_lines or any(map(_is_unread, job_sources)):
             sources.extend(job_sources)
+        if job_lines:
+            shown_job_ids.append(job_id)
         lines.extend(job_lines)
         found += sum(map(len, job_lines))
         size += job_size
@@ -1051,11 +1107,25 @@ def _read_task_trigger_streams(
             break
     if size > READ_MAX_BYTES:
         sources.append(_NOT_READ_PAST_CAP)
+    if dead_owner_id is not None:
+        shown_job_ids.append(dead_owner_id)
+    _append_killed_triggerer_notices(
+        sources,
+        shown_job_ids,
+        skip_job_ids=(skip_owner_id,) if skip_owner_id is not None else (),
+        session=session,
+    )
     return _build_tail(sources, lines, tail_lines=tail_lines)
 
 
 def _read_watcher_tail(
-    trigger: Trigger, *, owner: tuple[int, str | None] | None, tail_lines: int, session: Session
+    trigger: Trigger,
+    *,
+    owner: tuple[int, str | None] | None,
+    tail_lines: int,
+    session: Session,
+    dead_owner_id: int | None = None,
+    skip_owner_id: int | None = None,
 ) -> list[StructuredLogMessage]:
     """
     Read an asset watcher's files newest triggerer first, and stop once enough lines are read.
@@ -1118,6 +1188,8 @@ def _read_watcher_tail(
         if any(jobless_lines) or not remote or any(map(_is_unread, jobless_sources)):
             sources.extend(jobless_sources)
     ends: dict[int, datetime.datetime] | None = None
+    shown_job_ids: list[int] = []
+    stopped_owner_no_remote_logs = False
     for job_id in job_ids:
         if read >= READ_MAX_BYTES:
             sources.append(_NOT_READ_PAST_CAP)
@@ -1161,7 +1233,9 @@ def _read_watcher_tail(
         if is_owner or any(job_lines) or any(map(_is_unread, job_sources)):
             sources.extend(job_sources)
         elif job_id == stopped_owner_id and remote and get_remote_task_log() is not None:
-            sources.append(f"{_LAST_TRIGGERER_NO_LOGS_PREFIX} (job {job_id}).")
+            stopped_owner_no_remote_logs = True
+        if any(job_lines):
+            shown_job_ids.append(job_id)
         lines.extend(job_lines)
         found += sum(1 for _ in _merge_lines(job_lines))
         read += size
@@ -1172,6 +1246,16 @@ def _read_watcher_tail(
             sources.append(
                 f"Logs of triggerer jobs before {min(recent[:READ_MAX_JOBS])} were not looked for."
             )
+    if dead_owner_id is not None:
+        shown_job_ids.append(dead_owner_id)
+    killed = _append_killed_triggerer_notices(
+        sources,
+        shown_job_ids,
+        skip_job_ids={*on_live_host, *([skip_owner_id] if skip_owner_id is not None else [])},
+        session=session,
+    )
+    if stopped_owner_no_remote_logs and stopped_owner_id not in killed:
+        sources.append(f"{_LAST_TRIGGERER_NO_LOGS_PREFIX} (job {stopped_owner_id}).")
     return _build_tail(sources, [*jobless_lines, *lines], tail_lines=tail_lines)
 
 
@@ -1223,6 +1307,68 @@ def _get_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int
             last_dead.setdefault(hostname, job_id)
     found.update((job_id, hostname) for hostname, job_id in last_dead.items())
     return found
+
+
+def _get_killed_triggerer_jobs(job_ids: Iterable[int], *, session: Session) -> set[int]:
+    """
+    Return triggerer jobs in ``job_ids`` that stopped without an end date on a host with no live triggerer.
+
+    A triggerer killed before a clean stop leaves no ``end_date``, so lines logged after its last upload are lost
+    unless a live triggerer restarted on the same host and can still serve or upload them.
+    """
+    ids = list(dict.fromkeys(job_ids))
+    if not ids:
+        return set()
+    alive = Job.is_alive_clause(["TriggererJob"])
+    live_hosts = select(Job.hostname).where(Job.job_type == "TriggererJob", alive, Job.hostname.is_not(None))
+    rows = session.execute(
+        select(Job.id, alive).where(
+            Job.id.in_(ids),
+            Job.job_type == "TriggererJob",
+            Job.end_date.is_(None),
+            or_(Job.hostname.is_(None), Job.hostname.notin_(live_hosts)),
+        )
+    )
+    return {job_id for job_id, is_alive in rows if not is_alive}
+
+
+def _extract_job_ids_from_sources(sources: Iterable[str], *, task_prefix: str) -> list[int]:
+    """Return triggerer job ids named in ``sources``, in order of first appearance."""
+    job_ids: list[int] = []
+    seen: set[int] = set()
+    for source in sources:
+        if _is_unread(source):
+            continue
+        _, found, rest = source.partition(task_prefix)
+        if found:
+            candidate, dot_log, _ = rest.partition(".log")
+            if dot_log and candidate.isdigit():
+                job_id = int(candidate)
+                if job_id not in seen:
+                    seen.add(job_id)
+                    job_ids.append(job_id)
+    return job_ids
+
+
+def _append_killed_triggerer_notices(
+    sources: list[str],
+    job_ids: Iterable[int],
+    *,
+    skip_job_ids: Iterable[int] = (),
+    session: Session,
+) -> set[int]:
+    """Append a notice to ``sources`` for each shown job killed on a host with no live triggerer."""
+    skipped = set(skip_job_ids)
+    candidates = list(dict.fromkeys(job_id for job_id in job_ids if job_id not in skipped))
+    if not candidates:
+        return set()
+    killed = _get_killed_triggerer_jobs(candidates, session=session)
+    for job_id in candidates:
+        if job_id in killed:
+            sources.append(
+                f"{_KILLED_TRIGGERER_NOTICE_PREFIX} {job_id} may be missing: it stopped unexpectedly."
+            )
+    return killed
 
 
 def _get_triggerer_job_ends(job_ids: Iterable[int], *, session: Session) -> dict[int, datetime.datetime]:
@@ -1594,6 +1740,7 @@ def _is_unread(source: str) -> bool:
             _HANDLER_COULD_NOT_LIST,
             _STORE_BLOB_NOT_READ,
             _LAST_TRIGGERER_NO_LOGS_PREFIX,
+            _KILLED_TRIGGERER_NOTICE_PREFIX,
         )
     )
     return unread and not _is_folder(source)
