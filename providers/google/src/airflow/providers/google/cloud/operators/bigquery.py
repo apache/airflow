@@ -934,10 +934,17 @@ class BigQueryTableCheckOperator(
         records.columns = records.columns.str.lower()
         self.log.info("Record:\n%s", records)
 
-        for row in records.iterrows():
-            check = row[1].get("check_name")
-            result = row[1].get("check_result")
-            self.checks[check]["success"] = _parse_boolean(str(result))
+        # common.sql before 1.35.0 has no accept_none
+        accept_none = getattr(self, "accept_none", False)
+        for check, result, is_null in zip(
+            records["check_name"], records["check_result"], records["check_result"].isna()
+        ):
+            if is_null:
+                # MIN() over no rows is NULL: there was nothing to check.
+                self.log.warning("Check %s found no rows in table: %s", check, self.table)
+                self.checks[check]["success"] = accept_none
+            else:
+                self.checks[check]["success"] = _parse_boolean(str(result))
 
         failed_tests = [
             f"\tCheck: {check},\n\tCheck Values: {check_values}\n"
