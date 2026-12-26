@@ -213,7 +213,7 @@ def exactly_one(*args) -> bool:
 
     If user supplies an iterable, we raise ValueError and force them to unpack.
     """
-    if is_container(args[0]):
+    if args and is_container(args[0]):
         raise ValueError(
             "Not supported for iterable args. Use `*` to unpack your iterable in the function call."
         )
