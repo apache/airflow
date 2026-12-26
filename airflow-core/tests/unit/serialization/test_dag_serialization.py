@@ -40,6 +40,7 @@ from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import attrs
 import jsonschema
@@ -70,6 +71,10 @@ from airflow.sdk import (
     Asset,
     AssetAlias,
     BaseHook,
+    CronDataIntervalTimetable,
+    CronPartitionTimetable as SdkCronPartitionTimetable,
+    CronTriggerTimetable,
+    MultipleCronTriggerTimetable,
     TaskGroup,
     TriggerRule,
     WeightRule,
@@ -3079,6 +3084,31 @@ class TestStringifiedDAGs:
         # The encode branch stores ``[var.args]``, so the args arrive nested. Pre-existing shape,
         # asserted as it is rather than as it ought to be.
         assert result.args == (("boom",),)
+
+
+@pytest.mark.parametrize(
+    "make_timetable",
+    [
+        pytest.param(lambda tz: CronDataIntervalTimetable("0 9 * * *", timezone=tz), id="cron-data-interval"),
+        pytest.param(lambda tz: CronTriggerTimetable("0 9 * * *", timezone=tz), id="cron-trigger"),
+        pytest.param(
+            lambda tz: MultipleCronTriggerTimetable("0 9 * * *", "0 17 * * *", timezone=tz),
+            id="multiple-cron-trigger",
+        ),
+        pytest.param(lambda tz: SdkCronPartitionTimetable("0 9 * * *", timezone=tz), id="cron-partition"),
+    ],
+)
+def test_cron_timetable_accepts_zoneinfo(make_timetable):
+    """The entire Dag serializes identically with ZoneInfo or the equivalent Pendulum time zone."""
+
+    def serialize_dag(tz):
+        dag = DAG("zoneinfo_dag", schedule=make_timetable(tz), start_date=datetime(2024, 1, 1, tzinfo=UTC))
+        return DagSerialization.to_dict(dag)
+
+    serialized = serialize_dag(ZoneInfo("America/New_York"))
+
+    assert serialized == serialize_dag(pendulum.timezone("America/New_York"))
+    assert serialized["dag"]["timetable"][Encoding.VAR]["timezone"] == "America/New_York"
 
 
 def test_kubernetes_optional():

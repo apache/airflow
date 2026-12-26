@@ -16,6 +16,10 @@
 # under the License.
 from __future__ import annotations
 
+import importlib.resources
+from zoneinfo import ZoneInfo
+
+import pendulum
 import pytest
 
 from airflow.sdk.definitions.timetables._cron import CronMixin
@@ -62,3 +66,18 @@ def test_cron_data_interval_timetable_quarterly_preset():
     timetable = CronDataIntervalTimetable(expression="@quarterly", timezone=SAMPLE_TZ)
     assert timetable.expression == "0 0 1 */3 *"
     timetable.validate()
+
+
+@pytest.mark.parametrize("name", ["UTC", "America/New_York", "Asia/Kolkata"])
+def test_zoneinfo_timezone_becomes_pendulum_timezone(name):
+    cm = CronMixin(expression="0 0 * * *", timezone=ZoneInfo(name))
+    assert isinstance(cm.timezone, pendulum.Timezone)
+    assert cm.timezone == pendulum.timezone(name)
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_zoneinfo_timezone_without_key_raises(key):
+    with importlib.resources.files("tzdata.zoneinfo").joinpath("UTC").open("rb") as f:
+        tz = ZoneInfo.from_file(f, key=key)
+    with pytest.raises(ValueError, match="needs a key"):
+        CronMixin(expression="0 0 * * *", timezone=tz)
