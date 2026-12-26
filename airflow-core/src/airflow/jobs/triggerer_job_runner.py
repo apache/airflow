@@ -1245,6 +1245,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         maintenance_due = now >= self._next_maintenance
         if maintenance_due:
             self._next_maintenance = now + TRIGGER_MAINTENANCE_INTERVAL_SECONDS
+            # Before loading, so a trigger that nothing uses any more stops on this pass, not the next one.
+            self.clean_unused()
             self.load_triggers()
 
         if self.events or self.failed_triggers:
@@ -1268,8 +1270,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.handle_events()
         self.handle_recovered_triggers()
         self.handle_failed_triggers()
-        if maintenance_due:
-            self.clean_unused()
         self.heartbeat()
         self.watcher_logs.maybe_handle_orphaned_trigger_logs(self.job.id if self.job is not None else None)
 
@@ -1375,8 +1375,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
             # Only reached when on_trigger_event returned; a raise above leaves the seq
             # unconfirmed so the bound shared-stream advance fails out and the broker
-            # redelivers. An event discarded because every watcher is paused is dropped:
-            # not confirmed but reported, so it does not hold back a stream other
+            # redelivers. An event discarded because every watcher is paused or gone is
+            # dropped: not confirmed but reported, so it does not hold back a stream other
             # triggers still read. An override that predates the return value returns
             # None, which still confirms.
             if entry.persist_seq is not None:
@@ -1389,7 +1389,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
 
     def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> bool:
-        """Record that a trigger fired an event; return False if every watcher discarded it as paused."""
+        """Record that a trigger fired an event; return False if nothing was left to take it."""
         callbacks: list[Callable[[], None]] = []
         persisted = Trigger.submit_event(trigger_id=trigger_id, event=event, callback_sink=callbacks)
         # Listeners run after commit so they do not hold row locks, and do not see
