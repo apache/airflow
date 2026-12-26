@@ -2333,6 +2333,71 @@ class TestWatchedSubprocessKill:
         expected_logs.extend(({"event": "Process exited", "logger": "supervisor"},))
         assert logs == expected_logs
 
+    def test_kill_exits_promptly_after_all_sockets_close(self, client_with_ti_start, mocker):
+        """kill() must not wait out the full escalation_delay after all sockets reach EOF."""
+
+        def subprocess_main():
+            import logging
+            import signal
+            import stat
+            from contextlib import suppress
+            from time import sleep
+
+            import structlog
+
+            def _handler(sig, frame):
+                # Close only socket fds (the monitored supervisor sockets: requests/stdin, stdout,
+                # stderr, logs, including their pre-dup2 originals in _fork_main) while keeping
+                # the subprocess alive briefly so the first wait(0) misses the exit.
+                log_file = getattr(structlog.get_config().get("logger_factory"), "io", None)
+                if log_file is not None:
+                    with suppress(OSError, ValueError):
+                        log_file.close()
+                logging.shutdown()
+                for fd in range(64):
+                    with suppress(OSError):
+                        if stat.S_ISSOCK(os.fstat(fd).st_mode):
+                            os.close(fd)
+                sleep(0.3)
+                os._exit(0)
+
+            signal.signal(signal.SIGINT, _handler)
+            CommsDecoder()._get_response()
+            sleep(10)
+
+        proc = ActivitySubprocess.start(
+            dag_rel_path=os.devnull,
+            bundle_info=FAKE_BUNDLE,
+            what=TaskInstance(
+                id=uuid7(),
+                task_id="b",
+                dag_id="c",
+                run_id="d",
+                try_number=1,
+                dag_version_id=uuid7(),
+                queue="default",
+            ),
+            client=client_with_ti_start,
+            target=subprocess_main,
+        )
+
+        # Let the subprocess register its SIGINT handler.
+        time.sleep(0.1)
+        proc._service_subprocess(max_wait_time=1)
+
+        wait_spy = mocker.spy(proc._process, "wait")
+        start = time.monotonic()
+        proc.kill(signal_to_send=signal.SIGINT, escalation_delay=10.0, force=False)
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 5.0
+        assert proc._exit_code == 0
+        assert not proc.selector.get_map()
+        # First check after EOF polled wait(timeout=0) and missed the exit; the next iteration
+        # waited directly on the process with the remaining escalation budget.
+        assert wait_spy.call_args_list[0] == mock.call(timeout=0)
+        assert any(call_args.kwargs.get("timeout", 0) > 1.0 for call_args in wait_spy.call_args_list[1:])
+
     def test_service_subprocess(self, watched_subprocess, mock_process, mocker):
         """Test `_service_subprocess` processes selector events and handles subprocess exit."""
         # Given
@@ -2370,6 +2435,24 @@ class TestWatchedSubprocessKill:
         mock_on_close.assert_called_once_with(mock_stdout)
 
         # Validate that `_check_subprocess_exit` is called
+        mock_process.wait.assert_called_once_with(timeout=0)
+
+    def test_service_subprocess_sleeps_when_exit_status_already_collected(
+        self, watched_subprocess, mock_process
+    ):
+        """Sleep via selector.select instead of busy-spinning if wait() returns None."""
+        watched_subprocess.selector.get_map.return_value = {}
+        watched_subprocess.selector.select.return_value = []
+        mock_process.wait.return_value = None
+
+        assert watched_subprocess._service_subprocess(max_wait_time=1.0) is None
+        assert watched_subprocess._process_exit_monotonic is not None
+        watched_subprocess.selector.select.assert_not_called()
+
+        mock_process.wait.reset_mock()
+
+        assert watched_subprocess._service_subprocess(max_wait_time=1.0) is None
+        watched_subprocess.selector.select.assert_called_once_with(timeout=1.0)
         mock_process.wait.assert_called_once_with(timeout=0)
 
     def test_max_wait_time_prevents_cpu_spike(self, watched_subprocess, mock_process, monkeypatch):
