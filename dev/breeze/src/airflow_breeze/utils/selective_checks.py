@@ -1367,6 +1367,15 @@ class SelectiveChecks:
                 "and for now we have core tests depending on them.[/]"
             )
             return True
+        # Component and provider release branches can inherit main's branch defaults.
+        # Fork pushes compare against the default branch regardless of the pushed ref.
+        if (
+            self._devel_common_dependencies_changed
+            and self._default_branch == "main"
+            and (self._fork_push or self._target_branch in ("", "main"))
+        ):
+            console_print("[warning]Running full set of tests because devel-common/pyproject.toml changed[/]")
+            return True
         if self._test_helpers_forcing_full_tests:
             console_print(
                 "[warning]Running full set of tests because test helpers that cannot be narrowed to their "
@@ -1508,6 +1517,10 @@ class SelectiveChecks:
         return False
 
     @cached_property
+    def _devel_common_dependencies_changed(self) -> bool:
+        return bool(self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES))
+
+    @cached_property
     @_scoped_to_component_branch
     def run_mypy_providers(self) -> bool:
         # Non-provider mypy checks run as part of regular static checks (prek hooks).
@@ -1518,10 +1531,7 @@ class SelectiveChecks:
                 FileGroupForCi.ALL_PROVIDERS_DISTRIBUTION_CONFIG_FILES, CI_FILE_GROUP_MATCHES
             )
             or self._are_all_providers_affected()
-            or (
-                self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES)
-                and self._default_branch == "main"
-            )
+            or self._devel_common_dependencies_changed
             or self.full_tests_needed
         ) and self._default_branch == "main"
 
@@ -1844,8 +1854,8 @@ class SelectiveChecks:
         """
         True when unit tests run only because uv.lock changed.
 
-        Only core tests run then. A ``pyproject.toml`` change selects all providers, and a uv.lock
-        change that comes with it must not make the provider unit test jobs run.
+        A provider or airflow-ctl ``pyproject.toml`` change selects all providers but does not
+        trigger unit tests on its own, so an accompanying lock update must not run provider unit tests.
         """
         return self.is_uv_lock_update and not self._unit_tests_needed_without_uv_lock
 
@@ -2560,10 +2570,7 @@ class SelectiveChecks:
         # Non-provider mypy checks run as prek hooks in static checks.
         # Skip them when their relevant files haven't changed, unless devel-common
         # pyproject.toml changes on main (which affects all mypy checks).
-        if not (
-            self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES)
-            and self._default_branch == "main"
-        ):
+        if not (self._devel_common_dependencies_changed and self._default_branch == "main"):
             if (
                 not self._matching_files(FileGroupForCi.ALL_AIRFLOW_PYTHON_FILES, CI_FILE_GROUP_MATCHES)
                 and not self.is_uv_lock_update

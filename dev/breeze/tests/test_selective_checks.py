@@ -2200,6 +2200,59 @@ def test_expected_output_pull_request_main(
 
 
 @pytest.mark.parametrize(
+    ("files", "release_unit_tests"),
+    [
+        pytest.param(("devel-common/pyproject.toml",), False, id="toml-only"),
+        pytest.param(("devel-common/pyproject.toml", "uv.lock"), True, id="with-lock"),
+        pytest.param(
+            ("devel-common/pyproject.toml", "airflow-core/src/airflow/ui/src/pages/Dag/Dag.tsx"),
+            False,
+            id="with-ui",
+        ),
+    ],
+)
+def test_devel_common_dependencies_force_full_tests_on_main(files: tuple[str, ...], release_unit_tests: bool):
+    checks = SelectiveChecks(files=files, commit_ref=NEUTRAL_COMMIT, default_branch="main")
+    assert_outputs_are_printed(
+        {
+            "run-unit-tests": "true",
+            "skip-providers-tests": "false",
+            "providers-test-types-list-as-strings-in-json": ALL_PROVIDERS_SELECTIVE_TEST_TYPES_AS_JSON,
+            "run-providers-compatibility-tests": "true",
+            "full-tests-needed": "true",
+            "all-versions": "false",
+        },
+        str(checks),
+    )
+
+    release = SelectiveChecks(files=files, commit_ref=NEUTRAL_COMMIT, default_branch="v3-4-test")
+    assert not release.full_tests_needed
+    assert release.run_unit_tests is release_unit_tests
+    assert release.skip_providers_tests
+
+
+@pytest.mark.parametrize("branch", ["chart/v1-2x-test", "providers-fab/v1-5"])
+def test_devel_common_dependencies_use_the_target_branch_for_full_tests(branch: str):
+    files = ("devel-common/pyproject.toml",)
+    main = _component_branch_checks({"base_ref": "main"}, files)
+    assert main.full_tests_needed
+
+    release = _component_branch_checks({"base_ref": branch}, files)
+    assert not release.full_tests_needed
+    assert not release.run_kustomize_overlays_tests
+
+    fork = SelectiveChecks(
+        files=files,
+        default_branch="main",
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PUSH,
+        github_context_dict={"ref_name": branch},
+        fork_push=True,
+    )
+    assert fork.full_tests_needed
+
+
+@pytest.mark.parametrize(
     "hook",
     [
         "ktlint",
@@ -6916,7 +6969,7 @@ def test_import_graph_narrowing_can_drop_every_provider(
         ),
         pytest.param(
             "run_shared_distributions_tests",
-            "devel-common/pyproject.toml",
+            "devel-common/tests/unit/docs/utils/test_example_source.py",
             "airflow-core/src/airflow/models/dag.py",
             id="shared-distributions-tests-devel-common",
         ),
