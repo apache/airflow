@@ -51,7 +51,11 @@ export const useDagTagsInfinite = <TError = unknown>(
       lastPage: DAGTagCollectionResponse,
       _allPages: Array<DAGTagCollectionResponse>,
       lastPageParam: number,
-    ) => (lastPageParam < lastPage.total_entries ? lastPage.tags.length + lastPageParam : undefined),
+    ) => {
+      const nextOffset = lastPageParam + lastPage.tags.length;
+
+      return lastPage.tags.length > 0 && nextOffset < lastPage.total_entries ? nextOffset : undefined;
+    },
     getPreviousPageParam: (
       firstPage: DAGTagCollectionResponse,
       _allPages: Array<DAGTagCollectionResponse>,
