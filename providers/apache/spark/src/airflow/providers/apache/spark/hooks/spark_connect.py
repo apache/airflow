@@ -25,7 +25,11 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 
 
 class SparkConnectHook(BaseHook, LoggingMixin):
-    """Hook for Spark Connect."""
+    """
+    Hook for Spark Connect.
+
+    :param conn_id: The Spark Connect connection id (Default: ``spark_connect_default``)
+    """
 
     # from pyspark's ChannelBuilder
     PARAM_USE_SSL = "use_ssl"
