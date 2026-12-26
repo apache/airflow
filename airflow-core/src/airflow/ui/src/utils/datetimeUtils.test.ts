@@ -245,7 +245,10 @@ describe("renderExactDuration", () => {
     [281_445, "3d 6h 10m 45s"],
     [3600, "1h"],
     [45.5, "45.5s"],
+    [119.9999, "2m"],
+    [86_399.9999, "1d"],
     [0.083, "83ms"],
+    [0.0004, "<1ms"],
   ])("renders %s seconds in full as %s", (seconds, expected) => {
     expect(renderExactDuration(seconds, "en")).toBe(expected);
   });
