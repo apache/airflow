@@ -1372,8 +1372,9 @@ def _read_sources(
                     lines.extend(older)
                     found += len(older)
                     continue
-            if older:
+            if older or _is_unread(older_source):
                 sources.append(older_source)
+            if older:
                 streams.append(older)
                 found += len(older)
                 joined = joined or older_path in older_paths[2:3]
