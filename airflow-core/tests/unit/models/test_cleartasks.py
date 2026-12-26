@@ -1308,6 +1308,25 @@ class TestClearTasks:
             for ti in dr.task_instances:
                 assert ti.dag_version_id == old_dag_version.id
 
+    def test_clear_loads_latest_dag_once_per_dag_id(self, dag_maker, session):
+        dag_ids = ["clear_first", "clear_second"]
+        tis = []
+        for dag_id in dag_ids:
+            with dag_maker(dag_id):
+                EmptyOperator(task_id="a")
+                EmptyOperator(task_id="b")
+            tis.extend(dag_maker.create_dagrun().task_instances)
+
+        with mock.patch.object(
+            DBDagBag,
+            "get_latest_version_of_dag",
+            autospec=True,
+            side_effect=DBDagBag.get_latest_version_of_dag,
+        ) as load_dag:
+            clear_task_instances(tis, session, run_on_latest_version=True)
+
+        assert sorted(call.args[1] for call in load_dag.call_args_list) == dag_ids
+
     def test_clear_task_instances_without_dag_version_forces_latest(self, dag_maker, session):
         """A Dag run carried over from Airflow 2 has no version, so clearing must pin it to the latest."""
         dag_id = "test_clear_no_dag_version"
