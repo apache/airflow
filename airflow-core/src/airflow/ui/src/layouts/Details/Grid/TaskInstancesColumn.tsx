@@ -30,10 +30,11 @@ import type { GridCell } from "src/context/gridSelection";
 
 import { GridTI } from "./GridTI";
 import { MappedGridTI } from "./MappedGridTI";
+import { MappedGroupGridTI } from "./MappedGroupGridTI";
 import { DagVersionIndicator } from "./VersionIndicator";
 import { ROW_HEIGHT } from "./constants";
 import { getCellKey } from "./useGridSelection";
-import { getMappedCellKey } from "./useMappedRows";
+import { getMappedCellKey, getMappedGroupState } from "./useMappedRows";
 import { isMapRowListedFor, type GridTask } from "./utils";
 
 type Props = {
@@ -106,6 +107,31 @@ export const TaskInstancesColumn = ({
 
         if (!node) {
           return undefined;
+        }
+
+        if (node.mapGroupLeafIds !== undefined && node.mapIndex !== undefined) {
+          return (
+            <Box
+              {...taskInstanceCellBorderProps(hideRowBorders, virtualItem.index)}
+              height={`${ROW_HEIGHT}px`}
+              key={`${node.id}-${run.run_id}`}
+              left={0}
+              position="absolute"
+              top={0}
+              transform={`translateY(${virtualItem.start}px)`}
+            >
+              <MappedGroupGridTI
+                rowId={node.id}
+                runId={run.run_id}
+                state={getMappedGroupState({
+                  cells: mappedCells,
+                  mapIndex: node.mapIndex,
+                  runId: run.run_id,
+                  taskIds: node.mapGroupLeafIds,
+                })}
+              />
+            </Box>
+          );
         }
 
         if (node.mapParent !== undefined && node.mapIndex !== undefined) {
