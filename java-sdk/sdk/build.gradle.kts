@@ -400,9 +400,10 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        // Keys that are neither @Airflow.Task attributes nor config() keys: Python-only
-        // "operator" keys, and keys a method or annotation of their own sets, such as
-        // is_setup through @Airflow.Setup and returns_dag_result through @Airflow.Result.
+        // Keys left out of the generated @Airflow.Task attributes and SchemaFields.TASK: Python-only
+        // "operator" keys, keys a method or annotation of their own sets (is_setup through
+        // @Airflow.Setup, returns_dag_result through @Airflow.Result), and on_failure_fail_dagrun,
+        // which only a teardown takes.
         val excludedTaskKeys =
             setOf(
                 "doc",
