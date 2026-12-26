@@ -31,6 +31,7 @@ from rich.console import Console
 from airflow_breeze.branch_defaults import AIRFLOW_BRANCH
 from airflow_breeze.commands.common_options import option_project_name
 from airflow_breeze.global_constants import (
+    DOCS_AUTOBUILD_HOST_PORT,
     FAB_AUTH_MANAGER,
     KEYCLOAK_AUTH_MANAGER,
     MOUNT_SELECTED,
@@ -41,7 +42,9 @@ from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_BASE_PORTS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_DOCKER_SOCKET_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_DOCS_AUTOBUILD_PORT_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_HOST_ACCESS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
@@ -464,6 +467,24 @@ def test_sphinx_airflow_theme_is_mounted_only_when_a_path_is_given(theme_path: s
     )
     # Compose interpolates the bind source from this variable, so it must be exported together with the file.
     assert shell_params.env_variables_for_docker_commands["SPHINX_AIRFLOW_THEME_PATH"] == theme_path
+
+
+@pytest.mark.parametrize("forward_docs_port", [True, False])
+def test_docs_autobuild_port_is_forwarded_only_when_requested(monkeypatch, forward_docs_port):
+    monkeypatch.delenv("DOCS_AUTOBUILD_HOST_PORT", raising=False)
+    shell_params = ShellParams(forward_ports=False, forward_docs_autobuild_port=forward_docs_port)
+    env = shell_params.env_variables_for_docker_commands
+    compose_files = env["COMPOSE_FILE"].split(os.pathsep)
+
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_BASE_PORTS_PATH) not in compose_files
+    assert (str(SCRIPTS_CI_DOCKER_COMPOSE_DOCS_AUTOBUILD_PORT_PATH) in compose_files) is forward_docs_port
+    assert env.get("DOCS_AUTOBUILD_HOST_PORT") == (DOCS_AUTOBUILD_HOST_PORT if forward_docs_port else None)
+
+    if forward_docs_port:
+        compose = yaml.safe_load(SCRIPTS_CI_DOCKER_COMPOSE_DOCS_AUTOBUILD_PORT_PATH.read_text())
+        service = compose["services"]["airflow"]
+        assert service["ports"] == ["127.0.0.1:${DOCS_AUTOBUILD_HOST_PORT}:8000"]
+        assert service["environment"]["SPHINX_AUTOBUILD_HOST"] == "0.0.0.0"
 
 
 def test_clone_with_test_runs_only_its_own_test_type():
