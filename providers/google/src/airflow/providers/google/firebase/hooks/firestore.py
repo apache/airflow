@@ -46,6 +46,19 @@ def _normalize_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
+def _is_matching_snapshot_time(requested: Any, existing: Any) -> bool:
+    if requested is None:
+        return True
+    if not isinstance(requested, str) or not isinstance(existing, str):
+        return requested == existing
+    try:
+        return _normalize_utc(datetime.fromisoformat(requested)) == _normalize_utc(
+            datetime.fromisoformat(existing)
+        )
+    except ValueError:
+        return requested == existing
+
+
 class CloudFirestoreHook(GoogleBaseHook):
     """
     Hook for the Google Firestore APIs.
@@ -210,6 +223,9 @@ class CloudFirestoreHook(GoogleBaseHook):
 
             op_namespaces = sorted(metadata.get("namespaceIds") or [])
             if target_namespaces != op_namespaces:
+                continue
+
+            if not _is_matching_snapshot_time(body.get("snapshotTime"), metadata.get("snapshotTime")):
                 continue
 
             response_dict = op.get("response")
