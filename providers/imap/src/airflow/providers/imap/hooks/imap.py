@@ -40,6 +40,19 @@ if TYPE_CHECKING:
     from airflow.models.connection import Connection
 
 
+def _get_use_ssl(extra: dict[str, Any]) -> bool:
+    """
+    Read the ``use_ssl`` connection extra as a boolean.
+
+    Extras parsed from a connection URI (e.g. ``imap://host?use_ssl=false``) are strings,
+    and a non-empty string such as ``"false"`` is truthy.
+    """
+    use_ssl = extra.get("use_ssl", True)
+    if isinstance(use_ssl, str):
+        return use_ssl.strip().lower() not in ("false", "0", "no", "off")
+    return bool(use_ssl)
+
+
 class ImapHook(BaseHook):
     """
     This hook connects to a mail server by using the imap protocol.
@@ -87,7 +100,7 @@ class ImapHook(BaseHook):
     def _build_client(self, conn: Connection) -> imaplib.IMAP4_SSL | imaplib.IMAP4:
         mail_client: imaplib.IMAP4_SSL | imaplib.IMAP4
         host = conn.host or ""
-        use_ssl = conn.extra_dejson.get("use_ssl", True)
+        use_ssl = _get_use_ssl(conn.extra_dejson)
         if use_ssl:
             from airflow.providers.common.compat.sdk import conf
 
