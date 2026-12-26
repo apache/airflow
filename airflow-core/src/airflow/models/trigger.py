@@ -35,12 +35,13 @@ from sqlalchemy import (
     case,
     delete,
     func,
+    inspect,
     or_,
     select,
     update,
 )
 from sqlalchemy.ext.associationproxy import association_proxy
-from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
+from sqlalchemy.orm import Mapped, Session, joinedload, mapped_column, relationship, selectinload
 from sqlalchemy.sql.functions import coalesce
 
 from airflow._shared.timezones import timezone
@@ -482,6 +483,7 @@ class Trigger(Base):
             not persisted, to a shared stream; the event is dropped, not kept for when a watcher
             resumes.
         """
+        from airflow.models.callback import TriggererCallback  # to avoid circular import: Callback -> Trigger
         from airflow.models.dagbag import DBDagBag
 
         # One Dag bag for the whole event, so a trigger that ends many tasks of a Dag loads it once.
@@ -496,16 +498,20 @@ class Trigger(Base):
             handle_event_submit(event, task_instance=task_instance, session=session, dag_bag=dag_bag)
             resumed_task = True
 
-        # Send an event to assets
-        trigger = session.scalars(
-            select(cls)
-            .where(cls.id == trigger_id)
-            .options(selectinload(cls.asset_watchers).selectinload(AssetWatcherModel.asset))
-        ).one_or_none()
-        if trigger is None:
-            # Already deleted for some reason
-            return True
-        active_watchers = [watcher for watcher in trigger.asset_watchers if not watcher.is_paused]
+        # Query the watchers by trigger_id rather than loading them through the Trigger. The watcher's
+        # Trigger is still loaded for asset listeners, but without its lazy="selectin" task_instance
+        # relationship, which would add an unused task_instance query (joined to dag_run) to the event.
+        asset_watchers = list(
+            session.scalars(
+                select(AssetWatcherModel)
+                .where(AssetWatcherModel.trigger_id == trigger_id)
+                .options(
+                    joinedload(AssetWatcherModel.asset),
+                    joinedload(AssetWatcherModel.trigger).lazyload(cls.task_instance),
+                )
+            )
+        )
+        active_watchers = [watcher for watcher in asset_watchers if not watcher.is_paused]
         for asset_watcher in active_watchers:
             asset_manager.register_asset_change(
                 asset=asset_watcher.asset.to_serialized(),
@@ -515,16 +521,30 @@ class Trigger(Base):
                 session=session,
                 callback_sink=callback_sink,
             )
-        if trigger.callback:
-            trigger.callback.handle_event(event, session)
-        # Recorded for every kind of trigger; written with the rest of this transaction.
-        trigger.last_event_at = timezone.utcnow()
-        if trigger.asset_watchers and not active_watchers and not resumed_task and trigger.callback is None:
+
+        callback = session.scalar(
+            select(TriggererCallback).where(TriggererCallback.trigger_id == trigger_id).limit(1)
+        )
+        if callback is not None:
+            callback.handle_event(event, session)
+
+        event_time = timezone.utcnow()
+        trigger = session.identity_map.get(session.identity_key(cls, trigger_id))
+        if trigger is not None and not inspect(trigger).expired:
+            trigger.last_event_at = event_time
+        else:
+            session.execute(
+                update(cls)
+                .where(cls.id == trigger_id)
+                .values(last_event_at=event_time)
+                .execution_options(synchronize_session=False)
+            )
+        if asset_watchers and not active_watchers and not resumed_task and callback is None:
             # A trigger that consumes what it reads, as SQS does, has nothing left to redeliver on resume.
             log.warning(
                 "Dropped an event of trigger %s: its asset watchers %s are paused",
                 trigger_id,
-                sorted(watcher.name for watcher in trigger.asset_watchers),
+                sorted(watcher.name for watcher in asset_watchers),
             )
             return False
         return True
