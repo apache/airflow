@@ -75,7 +75,11 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
         task_group_sig.bind_partial(**kwargs)
 
     def __attrs_post_init__(self):
-        self.tg_kwargs.setdefault("group_id", self.function.__name__)
+        self.tg_kwargs = {
+            "group_id": self.function.__name__,
+            "add_suffix_on_collision": True,
+            **self.tg_kwargs,
+        }
 
     def __del__(self):
         if self.partial_kwargs and not self._task_group_created:
@@ -104,7 +108,7 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
                 object.__setattr__(task_group, "doc_md", doc)
 
     def _create_task_group(self, tg_factory: Callable[..., TaskGroup], *args: Any, **kwargs: Any) -> DAGNode:
-        with tg_factory(add_suffix_on_collision=True, **self.tg_kwargs) as task_group:
+        with tg_factory(**self.tg_kwargs) as task_group:
             self.apply_function_doc(task_group)
 
             # Invoke function to run Tasks inside the TaskGroup
@@ -232,7 +236,7 @@ def task_group(
     doc_md: str | None = None,
     ui_color: str = "CornflowerBlue",
     ui_fgcolor: str = "#000",
-    add_suffix_on_collision: bool = False,
+    add_suffix_on_collision: bool = True,
     group_display_name: str = "",
 ) -> Callable[[Callable[FParams, FReturn]], _TaskGroupFactory[FParams, FReturn]]: ...
 
