@@ -588,11 +588,13 @@ class BaseSerialization:
                 type_=DAT.AIRFLOW_EXC_SER,
             )
         elif isinstance(var, (KeyError, AttributeError)):
+            # Store the args tuple as-is; wrapping it in a list made ``exc_cls(*args)`` receive the
+            # whole tuple as one argument (``KeyError("boom")`` became ``KeyError(("boom",))``).
             return cls._encode(
                 cls.serialize(
                     {
                         "exc_cls_name": var.__class__.__name__,
-                        "args": [var.args],
+                        "args": var.args,
                         "kwargs": {},
                     },
                     strict=strict,
@@ -709,6 +711,10 @@ class BaseSerialization:
                         f"Refusing to deserialize unsupported builtin exception {exc_cls_name!r}"
                     )
                 exc_cls = builtin_exc_cls
+                if isinstance(args, list) and len(args) == 1 and isinstance(args[0], tuple):
+                    # Payloads written before the args were stored flat have the shape
+                    # ``[var.args]``; unwrap the extra list layer.
+                    args = args[0]
             return exc_cls(*args, **kwargs)
         elif type_ == DAT.SET:
             return {cls.deserialize(v) for v in var}
