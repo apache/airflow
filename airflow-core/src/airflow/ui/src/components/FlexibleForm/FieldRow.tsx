@@ -38,29 +38,31 @@ export const FieldRow = ({
   const { t: translate } = useTranslation("components");
   const { paramsDict } = useParamStore(namespace);
   const param = paramsDict[name] ?? paramPlaceholder;
-  const [error, setError] = useState<unknown>(
-    isRequired(param) && param.value === null ? translate("flexibleForm.validationErrorRequired") : undefined,
-  );
-  const [isValid, setIsValid] = useState(!(isRequired(param) && param.value === null));
+  const [updateError, setUpdateError] = useState<unknown>();
+  const required = isRequired(param);
+  // The store can clear a value without a call to onUpdate, for example when a parent param changes.
+  // The fields write param.value in place, so do not compare it in one expression with isRequired(param):
+  // the React Compiler caches that result until param is a new object.
+  const isMissing = required && param.value === null;
+  const isValid = updateError === undefined && !isMissing;
+  const error =
+    isMissing && updateError === undefined ? translate("flexibleForm.validationErrorRequired") : updateError;
 
   const onUpdate = (value?: string, _error?: unknown) => {
     if (_error) {
-      setIsValid(false);
-      setError(_error);
+      setUpdateError(_error);
       rowOnUpdate(undefined, _error);
-    } else if (isRequired(param) && (!value || value === "")) {
-      setIsValid(false);
-      setError(translate("flexibleForm.validationErrorRequired"));
+    } else if (required && (!value || value === "")) {
+      setUpdateError(translate("flexibleForm.validationErrorRequired"));
       rowOnUpdate(undefined, translate("flexibleForm.validationErrorRequired"));
     } else {
-      setIsValid(true);
-      setError(undefined);
+      setUpdateError(undefined);
       rowOnUpdate();
     }
   };
 
   return (
-    <Field.Root invalid={!isValid} orientation="horizontal" required={isRequired(param)}>
+    <Field.Root invalid={!isValid} orientation="horizontal" required={required}>
       <Stack minWidth={0} style={{ flexBasis: "30%" }}>
         <Field.Label fontSize="md" wordBreak="break-word">
           {param.schema.title ?? name} <Field.RequiredIndicator />
