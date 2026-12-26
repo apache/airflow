@@ -579,6 +579,13 @@ def clear_task_instances(
 
     scheduler_dagbag = DBDagBag(load_op_links=False)
     latest_dag_versions: dict[str, DagVersion | None] = {}
+    latest_dags: dict[str, SerializedDAG | None] = {}
+
+    def get_cached_latest_dag(dag_id: str) -> SerializedDAG | None:
+        # Each refreshed task instance would otherwise retain its own copy of the entire Dag.
+        if dag_id not in latest_dags:
+            latest_dags[dag_id] = scheduler_dagbag.get_latest_version_of_dag(dag_id, session=session)
+        return latest_dags[dag_id]
 
     def get_cached_latest_dag_version(dag_id: str) -> DagVersion | None:
         if dag_id not in latest_dag_versions:
@@ -617,7 +624,7 @@ def clear_task_instances(
             # run loop below moves it there.
             use_latest_version = run_on_latest_version or dr.created_dag_version_id is None
             if use_latest_version:
-                ti_dag = scheduler_dagbag.get_latest_version_of_dag(ti.dag_id, session=session)
+                ti_dag = get_cached_latest_dag(ti.dag_id)
             else:
                 ti_dag = scheduler_dagbag.get_dag_for_run(dag_run=dr, session=session)
             if not ti_dag:
@@ -713,7 +720,7 @@ def clear_task_instances(
             # Refresh the bundle even if an unchanged serialized Dag reused its version row.
             use_latest_version = run_on_latest_version or dr.created_dag_version_id is None
             if use_latest_version:
-                dr_dag = scheduler_dagbag.get_latest_version_of_dag(dr.dag_id, session=session)
+                dr_dag = get_cached_latest_dag(dr.dag_id)
                 dag_version = get_cached_latest_dag_version(dr.dag_id)
                 if not dr_dag:
                     log.warning("No serialized dag found for dag '%s'", dr.dag_id)
