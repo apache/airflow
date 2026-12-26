@@ -43,14 +43,13 @@ const rangeError = "Start Date must be before the End Date";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string) => ({ "backfill.errorStartDateBeforeEndDate": rangeError })[key] ?? key,
   }),
 }));
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
-  useBackfillServiceListBackfillsUi: vi.fn(() => ({ data: undefined })),
+  useBackfillServiceListBackfills: vi.fn(() => ({ data: undefined })),
   useDagRunServiceGetDagRuns: vi.fn(() => ({ data: undefined })),
   useDagServiceGetDagDetails: vi.fn(() => ({ data: baseDag })),
 }));

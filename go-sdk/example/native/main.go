@@ -50,6 +50,13 @@ func main() {
 		newPipelineDag(),
 		newTriggerDag(),
 		newReportDag(),
+		newSetupTeardownDag(),
+		newTeardownAfterFailureDag(),
+		newTeardownFailureDag("go_native_teardown_fails_strict", true),
+		newTeardownFailureDag("go_native_teardown_fails_lenient", false),
+		newLoopDag(),
+		newCappedLoopDag(),
+		newParamsDag(),
 	)
 
 	if err := bundle.Serve(); err != nil {

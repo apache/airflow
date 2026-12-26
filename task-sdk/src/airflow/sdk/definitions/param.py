@@ -28,8 +28,11 @@ from airflow.sdk._shared.timezones.rfc3339 import is_iso8601_datetime, is_rfc333
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
 from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warning
+from airflow.sdk.log import mask_secret
 
 if TYPE_CHECKING:
+    from referencing import Registry
+
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.types import Operator
@@ -66,6 +69,9 @@ class Param:
     __version__: ClassVar[int] = 1
 
     CLASS_IDENTIFIER = "__class"
+
+    # Where a $ref in the schema resolves; None keeps jsonschema's default, which also fetches remote ones.
+    _schema_registry: ClassVar[Registry | None] = None
 
     def __init__(
         self,
@@ -128,12 +134,14 @@ class Param:
                 final_val,
                 self.schema,
                 format_checker=format_checker,
+                **({} if self._schema_registry is None else {"registry": self._schema_registry}),
             )
 
         except ValidationError as err:
             if suppress_exception:
                 return None
-            raise ParamValidationError(err) from None
+            validator = err.validator if isinstance(err.validator, str) else None
+            raise ParamValidationError(err, validator=validator) from None
         self.value = final_val
         return final_val
 
@@ -381,6 +389,35 @@ class DagParam(ResolveMixin):
         return cls(current_dag=current_dag, name=data["name"], default=data["default"])
 
 
+def merge_conf_and_validate_params(params: ParamsDict, dagrun_conf: dict[str, Any] | None) -> dict[str, Any]:
+    """
+    Overlay ``dagrun_conf`` on *params* and validate them, returning the resolved values.
+
+    The conf only applies when ``[core] dag_run_conf_overrides_params`` is on for this process.
+    String values whose schema has ``format="password"`` are registered with the secrets masker.
+    """
+    from airflow.sdk.configuration import conf
+
+    if dagrun_conf:
+        # Mask dagrun_conf's password-format values unconditionally, regardless of
+        # dag_run_conf_overrides_params: dag_run.conf remains accessible to task code and
+        # templates via context["dag_run"].conf even when this setting is False, so those values
+        # need to be registered with the masker either way, not only when merged into task params.
+        _mask_password_values(params, dagrun_conf)
+
+    if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
+        # Mask params' own current values before logging params below: dag.params/task.params
+        # may carry a password-format default that was never overridden by dagrun_conf, and that
+        # default would otherwise be logged raw here before the final masking call after validate().
+        _mask_password_values(params, params.dump())
+        logger.debug("Updating task params (%s) with DagRun.conf (%s)", params, dagrun_conf)
+        params.update(dagrun_conf)
+
+    resolved_params = params.validate()
+    _mask_password_values(params, resolved_params)
+    return resolved_params
+
+
 def process_params(
     dag: DAG,
     task: Operator,
@@ -389,16 +426,24 @@ def process_params(
     suppress_exception: bool,
 ) -> dict[str, Any]:
     """Merge, validate params, and convert them into a simple dict."""
-    from airflow.sdk.configuration import conf
-
-    dagrun_conf = dagrun_conf or {}
-
     params = ParamsDict(suppress_exception=suppress_exception)
     with contextlib.suppress(AttributeError):
         params.update(dag.params)
     if task.params:
         params.update(task.params)
-    if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
-        logger.debug("Updating task params (%s) with DagRun.conf (%s)", params, dagrun_conf)
-        params.update(dagrun_conf)
-    return params.validate()
+    return merge_conf_and_validate_params(params, dagrun_conf)
+
+
+def _mask_password_values(params: ParamsDict, values: dict[str, Any]) -> None:
+    """Register string values declared with schema format="password" as secrets."""
+    for key, value in values.items():
+        if not isinstance(value, str):
+            continue
+        try:
+            param_schema = params.get_param(key).schema
+        except KeyError:
+            continue
+        schema_type = param_schema.get("type")
+        is_string = schema_type == "string" or (isinstance(schema_type, list) and "string" in schema_type)
+        if is_string and param_schema.get("format") == "password":
+            mask_secret(value)

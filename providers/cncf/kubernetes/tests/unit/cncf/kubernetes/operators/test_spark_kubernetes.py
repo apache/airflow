@@ -30,7 +30,7 @@ import pendulum
 import pytest
 import pytest_asyncio
 import yaml
-from kubernetes.client import models as k8s
+from kubernetes.client import CoreV1Api, models as k8s
 
 from airflow import DAG
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -38,7 +38,7 @@ from airflow.models import Connection, DagRun, TaskInstance
 from airflow.providers.cncf.kubernetes.operators.spark_kubernetes import SparkKubernetesOperator
 from airflow.providers.cncf.kubernetes.pod_generator import MAX_LABEL_LEN
 from airflow.providers.cncf.kubernetes.triggers.pod import KubernetesPodTrigger
-from airflow.providers.cncf.kubernetes.utils.pod_manager import PodPhase
+from airflow.providers.cncf.kubernetes.utils.pod_manager import PodManager, PodPhase
 from airflow.providers.common.compat.sdk import TaskDeferred, timezone
 from airflow.utils.types import DagRunType
 
@@ -51,13 +51,19 @@ POD_MANAGER_CLASS = "airflow.providers.cncf.kubernetes.utils.pod_manager.PodMana
 @pytest_asyncio.fixture(autouse=True, scope="function")
 async def patch_pod_manager_methods():
     # Patch watch_pod_events
-    patch_watch_pod_events = mock.patch(f"{POD_MANAGER_CLASS}.watch_pod_events", new_callable=mock.AsyncMock)
+    patch_watch_pod_events = mock.patch(
+        f"{POD_MANAGER_CLASS}.watch_pod_events",
+        new_callable=lambda **kwargs: mock.AsyncMock(spec=PodManager.watch_pod_events, **kwargs),
+    )
     mock_watch_pod_events = patch_watch_pod_events.start()
     mock_watch_pod_events.return_value = asyncio.Future()
     mock_watch_pod_events.return_value.set_result(None)
 
     # Patch await_pod_start
-    patch_await_pod_start = mock.patch(f"{POD_MANAGER_CLASS}.await_pod_start", new_callable=mock.AsyncMock)
+    patch_await_pod_start = mock.patch(
+        f"{POD_MANAGER_CLASS}.await_pod_start",
+        new_callable=lambda **kwargs: mock.AsyncMock(spec=PodManager.await_pod_start, **kwargs),
+    )
     mock_await_pod_start = patch_await_pod_start.start()
     mock_await_pod_start.return_value = asyncio.Future()
     mock_await_pod_start.return_value.set_result(None)
@@ -164,7 +170,7 @@ def _get_expected_application_dict_without_task_context_labels(task_name="defaul
     }
 
 
-@patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
+@patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook", autospec=True)
 def test_spark_kubernetes_operator(mock_kubernetes_hook, data_file):
     operator = SparkKubernetesOperator(
         task_id="task_id",
@@ -202,7 +208,7 @@ def test_init_spark_kubernetes_operator(data_file, container_logs, expected_cont
     assert operator.container_logs == expected_container_logs
 
 
-@patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
+@patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook", autospec=True)
 def test_spark_kubernetes_operator_hook(mock_kubernetes_hook, data_file):
     operator = SparkKubernetesOperator(
         task_id="task_id",
@@ -247,7 +253,7 @@ def create_context(task):
         task_instance = TaskInstance(task=task)
     task_instance.dag_run = dag_run
     task_instance.dag_id = dag.dag_id
-    task_instance.xcom_push = mock.Mock()
+    task_instance.xcom_push = mock.create_autospec(task_instance.xcom_push)
     return {
         "dag": dag,
         "run_id": dag_run.run_id,
@@ -257,12 +263,21 @@ def create_context(task):
     }
 
 
-@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.fetch_requested_container_logs")
-@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.await_pod_completion")
-@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.create_pod")
-@patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client")
-@patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup")
-@patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object_status")
+@patch(
+    "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.fetch_requested_container_logs",
+    autospec=True,
+)
+@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.await_pod_completion", autospec=True)
+@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.create_pod", autospec=True)
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client",
+    new_callable=lambda **kwargs: mock.PropertyMock(return_value=mock.MagicMock(spec=CoreV1Api), **kwargs),
+)
+@patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup", autospec=True)
+@patch(
+    "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object_status",
+    autospec=True,
+)
 @patch(
     "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
     autospec=True,
@@ -532,22 +547,39 @@ class TestSparkKubernetesOperatorCreateApplication:
         )
 
 
-@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.fetch_requested_container_logs")
-@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.await_pod_completion")
-@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.create_pod")
-@patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client")
-@patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.create_job_name")
-@patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup")
-@patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object_status")
+@patch(
+    "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.fetch_requested_container_logs",
+    autospec=True,
+)
+@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.await_pod_completion", autospec=True)
+@patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.create_pod", autospec=True)
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client",
+    new_callable=lambda **kwargs: mock.PropertyMock(return_value=mock.MagicMock(spec=CoreV1Api), **kwargs),
+)
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.create_job_name",
+    autospec=True,
+)
+@patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup", autospec=True)
+@patch(
+    "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object_status",
+    autospec=True,
+)
 @patch(
     "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
     autospec=True,
     side_effect=lambda self, *, body, **kwargs: body,
 )
-@patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.execute", return_value=None)
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.execute",
+    return_value=None,
+    autospec=True,
+)
 @patch(
     "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.is_in_cluster",
     new_callable=mock.PropertyMock,
+    spec=bool,
     return_value=False,
 )
 class TestSparkKubernetesOperator:
@@ -570,7 +602,7 @@ class TestSparkKubernetesOperator:
         mock_create_job_name.return_value = task_name
 
         if mock_get_kube_client:
-            mock_get_kube_client.list_namespaced_pod.return_value.items = []
+            mock_get_kube_client.return_value.list_namespaced_pod.return_value.items = []
 
         op = SparkKubernetesOperator(
             template_spec=job_spec,
@@ -804,8 +836,9 @@ class TestSparkKubernetesOperator:
         task_name = "test_get_logs_from_driver"
         job_spec = yaml.safe_load(data_file("spark/application_template.yaml").read_text())
 
-        def mock_parent_execute_side_effect(context):
+        def mock_parent_execute_side_effect(_operator, context):
             mock_fetch_requested_container_logs(
+                _operator.pod_manager,
                 pod=mock_create_pod.return_value,
                 containers="spark-kubernetes-driver",
                 follow_logs=True,
@@ -816,9 +849,10 @@ class TestSparkKubernetesOperator:
 
         mock_parent_execute.side_effect = mock_parent_execute_side_effect
 
-        self.execute_operator(task_name, mock_create_job_name, job_spec=job_spec)
+        op = self.execute_operator(task_name, mock_create_job_name, job_spec=job_spec)
 
         mock_fetch_requested_container_logs.assert_called_once_with(
+            op.pod_manager,
             pod=mock_create_pod.return_value,
             containers="spark-kubernetes-driver",
             follow_logs=True,
@@ -855,13 +889,13 @@ class TestSparkKubernetesOperator:
         op.execute(context)
         label_selector = op._build_find_pod_label_selector(context) + ",spark-role=driver"
         op.find_spark_job(context)
-        mock_get_kube_client.list_namespaced_pod.assert_called_with(
+        mock_get_kube_client.return_value.list_namespaced_pod.assert_called_with(
             "default",
             label_selector=label_selector,
             field_selector=op._get_field_selector(),
         )
 
-    @patch("airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook")
+    @patch("airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook", autospec=True)
     def test_adds_task_context_labels_to_driver_and_executor(
         self,
         mock_kubernetes_hook,
@@ -927,17 +961,17 @@ class TestSparkKubernetesOperator:
         )
         context = create_context(op)
 
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=k8s.V1Pod())
         mock_pod.metadata.name = f"{task_name}-driver"
         mock_pod.metadata.labels = op._get_ti_pod_labels(context)
         mock_pod.metadata.labels["spark-role"] = "driver"
         mock_pod.metadata.labels["try_number"] = str(context["ti"].try_number)
-        mock_get_kube_client.list_namespaced_pod.return_value.items = [mock_pod]
+        mock_get_kube_client.return_value.list_namespaced_pod.return_value.items = [mock_pod]
 
         op.execute(context)
 
         label_selector = op._build_find_pod_label_selector(context) + ",spark-role=driver"
-        mock_get_kube_client.list_namespaced_pod.assert_called_with(
+        mock_get_kube_client.return_value.list_namespaced_pod.assert_called_with(
             "default",
             label_selector=label_selector,
             field_selector=op._get_field_selector(),
@@ -977,21 +1011,21 @@ class TestSparkKubernetesOperator:
         context = create_context(op)
 
         # Non-terminating pod should be selected.
-        non_terminating_pod = mock.MagicMock()
+        non_terminating_pod = mock.MagicMock(spec=k8s.V1Pod())
         non_terminating_pod.metadata.creation_timestamp = timezone.datetime(2025, 1, 1, tzinfo=timezone.utc)
         non_terminating_pod.metadata.name = "spark-driver"
         non_terminating_pod.metadata.labels = {"try_number": "1"}
         non_terminating_pod.status.phase = PodPhase.RUNNING
 
         # Terminating pod should not be selected.
-        terminating_pod = mock.MagicMock()
+        terminating_pod = mock.MagicMock(spec=k8s.V1Pod())
         terminating_pod.metadata.creation_timestamp = timezone.datetime(2025, 1, 1, tzinfo=timezone.utc)
         terminating_pod.metadata.deletion_timestamp = timezone.datetime(2025, 1, 2, tzinfo=timezone.utc)
         terminating_pod.metadata.name = "spark-driver"
         terminating_pod.metadata.labels = {"try_number": "1"}
         terminating_pod.status.phase = PodPhase.RUNNING
 
-        mock_get_kube_client.list_namespaced_pod.return_value.items = [
+        mock_get_kube_client.return_value.list_namespaced_pod.return_value.items = [
             non_terminating_pod,
             terminating_pod,
         ]
@@ -1032,20 +1066,20 @@ class TestSparkKubernetesOperator:
         context = create_context(op)
 
         # Pending pod should be selected.
-        pending_pod = mock.MagicMock()
+        pending_pod = mock.MagicMock(spec=k8s.V1Pod())
         pending_pod.metadata.creation_timestamp = timezone.datetime(2025, 1, 1, tzinfo=timezone.utc)
         pending_pod.metadata.name = "spark-driver"
         pending_pod.metadata.labels = {"try_number": "1"}
         pending_pod.status.phase = PodPhase.PENDING
 
         # Running pod should not be selected.
-        running_pod = mock.MagicMock()
+        running_pod = mock.MagicMock(spec=k8s.V1Pod())
         running_pod.metadata.creation_timestamp = timezone.datetime(2025, 1, 1, tzinfo=timezone.utc)
         running_pod.metadata.name = "spark-driver"
         running_pod.metadata.labels = {"try_number": "1"}
         running_pod.status.phase = PodPhase.RUNNING
 
-        mock_get_kube_client.list_namespaced_pod.return_value.items = [
+        mock_get_kube_client.return_value.list_namespaced_pod.return_value.items = [
             running_pod,
             pending_pod,
         ]
@@ -1086,20 +1120,20 @@ class TestSparkKubernetesOperator:
         context = create_context(op)
 
         # Succeeded pod should be selected.
-        succeeded_pod = mock.MagicMock()
+        succeeded_pod = mock.MagicMock(spec=k8s.V1Pod())
         succeeded_pod.metadata.creation_timestamp = timezone.datetime(2025, 1, 1, tzinfo=timezone.utc)
         succeeded_pod.metadata.name = "spark-driver"
         succeeded_pod.metadata.labels = {"try_number": "1"}
         succeeded_pod.status.phase = PodPhase.SUCCEEDED
 
         # Pending pod should not be selected.
-        pending_pod = mock.MagicMock()
+        pending_pod = mock.MagicMock(spec=k8s.V1Pod())
         pending_pod.metadata.creation_timestamp = timezone.datetime(2025, 1, 1, tzinfo=timezone.utc)
         pending_pod.metadata.name = "spark-driver"
         pending_pod.metadata.labels = {"try_number": "1"}
         pending_pod.status.phase = PodPhase.PENDING
 
-        mock_get_kube_client.list_namespaced_pod.return_value.items = [
+        mock_get_kube_client.return_value.list_namespaced_pod.return_value.items = [
             pending_pod,
             succeeded_pod,
         ]
@@ -1142,20 +1176,20 @@ class TestSparkKubernetesOperator:
         context = create_context(op)
 
         # Latest pod should be selected.
-        new_pod = mock.MagicMock()
+        new_pod = mock.MagicMock(spec=k8s.V1Pod())
         new_pod.metadata.creation_timestamp = timezone.datetime(2025, 1, 3, tzinfo=timezone.utc)
         new_pod.metadata.name = "spark-driver"
         new_pod.metadata.labels = {"try_number": "1"}
         new_pod.status.phase = PodPhase.RUNNING
 
         # Older pod should not be selected.
-        old_pod = mock.MagicMock()
+        old_pod = mock.MagicMock(spec=k8s.V1Pod())
         old_pod.metadata.creation_timestamp = timezone.datetime(2025, 1, 1, tzinfo=timezone.utc)
         old_pod.metadata.name = "spark-driver"
         old_pod.metadata.labels = {"try_number": "1"}
         old_pod.status.phase = PodPhase.RUNNING
 
-        mock_get_kube_client.list_namespaced_pod.return_value.items = [
+        mock_get_kube_client.return_value.list_namespaced_pod.return_value.items = [
             old_pod,
             new_pod,
         ]
@@ -1200,20 +1234,23 @@ class TestSparkKubernetesOperator:
         ts = timezone.datetime(2025, 1, 1, tzinfo=timezone.utc)
 
         # Pod with lexicographically smaller name should not be selected.
-        invalid_mock_pod = mock.MagicMock()
+        invalid_mock_pod = mock.MagicMock(spec=k8s.V1Pod())
         invalid_mock_pod.metadata.creation_timestamp = ts
         invalid_mock_pod.metadata.name = "spark-driver-abc"
         invalid_mock_pod.metadata.labels = {"try_number": "1"}
         invalid_mock_pod.status.phase = PodPhase.RUNNING
 
         # Pod with lexicographically greater name should be selected.
-        valid_mock_pod = mock.MagicMock()
+        valid_mock_pod = mock.MagicMock(spec=k8s.V1Pod())
         valid_mock_pod.metadata.creation_timestamp = ts
         valid_mock_pod.metadata.name = "spark-driver-xyz"
         valid_mock_pod.metadata.labels = {"try_number": "1"}
         valid_mock_pod.status.phase = PodPhase.RUNNING
 
-        mock_get_kube_client.list_namespaced_pod.return_value.items = [invalid_mock_pod, valid_mock_pod]
+        mock_get_kube_client.return_value.list_namespaced_pod.return_value.items = [
+            invalid_mock_pod,
+            valid_mock_pod,
+        ]
 
         returned_pod = op.find_spark_job(context)
 
@@ -1244,7 +1281,7 @@ class TestSparkKubernetesOperator:
             reattach_on_restart=False,
         )
         context = create_context(op)
-        mock_execute_async = mocker.patch.object(op, "execute_async")
+        mock_execute_async = mocker.patch.object(op, "execute_async", autospec=True)
 
         result = op.execute(context)
 
@@ -1279,7 +1316,7 @@ class TestSparkKubernetesOperator:
 
         op.execute(context)
 
-        mock_parent_execute.assert_called_once_with(context)
+        mock_parent_execute.assert_called_once_with(op, context)
 
     @pytest.mark.asyncio
     def test_execute_deferrable(
@@ -1480,8 +1517,10 @@ def test_create_job_name_should_truncate_long_names():
 
 
 class TestSparkKubernetesLifecycle:
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher", autospec=True
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook", autospec=True)
     def test_launcher_access_without_execute(self, mock_hook, mock_launcher_cls):
         """Test that launcher is accessible even if execute is not called (e.g. after deferral)."""
         op = SparkKubernetesOperator(
@@ -1492,7 +1531,9 @@ class TestSparkKubernetesLifecycle:
         )
 
         # Mock the template body loading since we don't have a real file
-        with mock.patch.object(SparkKubernetesOperator, "manage_template_specs") as mock_manage:
+        with mock.patch.object(
+            SparkKubernetesOperator, "manage_template_specs", autospec=True
+        ) as mock_manage:
             mock_manage.return_value = {"spark": {"spec": {}}}
 
             # Access launcher
@@ -1501,8 +1542,10 @@ class TestSparkKubernetesLifecycle:
             assert launcher is not None
             assert mock_launcher_cls.called
 
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher", autospec=True
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook", autospec=True)
     def test_on_kill_works_without_execute(self, mock_hook, mock_launcher_cls):
         """Test that on_kill works without execute being called."""
         op = SparkKubernetesOperator(
@@ -1514,7 +1557,9 @@ class TestSparkKubernetesLifecycle:
 
         mock_launcher_instance = mock_launcher_cls.return_value
 
-        with mock.patch.object(SparkKubernetesOperator, "manage_template_specs") as mock_manage:
+        with mock.patch.object(
+            SparkKubernetesOperator, "manage_template_specs", autospec=True
+        ) as mock_manage:
             mock_manage.return_value = {"spark": {"spec": {}}}
 
             op.on_kill()
@@ -1527,8 +1572,10 @@ class TestSparkKubernetesLifecycle:
             # We expect spark_job_name="test-job"
             assert call_args.kwargs.get("spark_job_name") == "test-job"
 
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher", autospec=True
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook", autospec=True)
     def test_on_kill_keeps_spark_job_when_pod_kept_after_timeout(self, mock_hook, mock_launcher_cls):
         op = SparkKubernetesOperator(
             task_id="test_task",
@@ -1543,9 +1590,14 @@ class TestSparkKubernetesLifecycle:
 
         mock_launcher_cls.return_value.delete_spark_job.assert_not_called()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesPodOperator.execute")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher", autospec=True
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesPodOperator.execute",
+        autospec=True,
+    )
     def test_reattach_skips_launcher_creation_in_execute(
         self, mock_super_execute, mock_hook, mock_launcher_cls
     ):
@@ -1561,13 +1613,18 @@ class TestSparkKubernetesLifecycle:
         mock_pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="existing-pod"))
 
         with (
-            mock.patch.object(SparkKubernetesOperator, "find_spark_job", return_value=mock_pod),
             mock.patch.object(
-                SparkKubernetesOperator, "manage_template_specs", return_value={"spark": {"spec": {}}}
+                SparkKubernetesOperator, "find_spark_job", return_value=mock_pod, autospec=True
             ),
-            mock.patch.object(SparkKubernetesOperator, "_get_ti_pod_labels", return_value={}),
+            mock.patch.object(
+                SparkKubernetesOperator,
+                "manage_template_specs",
+                return_value={"spark": {"spec": {}}},
+                autospec=True,
+            ),
+            mock.patch.object(SparkKubernetesOperator, "_get_ti_pod_labels", return_value={}, autospec=True),
         ):
-            context = {"ti": mock.MagicMock(), "run_id": "test_run"}
+            context = {"ti": mock.create_autospec(TaskInstance, instance=True), "run_id": "test_run"}
 
             # Run execute
             op.execute(context)
@@ -1593,7 +1650,12 @@ class TestSparkKubernetesLifecycle:
             op.on_kill()
             mock_launcher_cls.return_value.delete_spark_job.assert_called()
 
-    @patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client")
+    @patch(
+        "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client",
+        new_callable=lambda **kwargs: mock.PropertyMock(
+            return_value=mock.MagicMock(spec=CoreV1Api), **kwargs
+        ),
+    )
     def test_spark_application_name_env_injected(self, mock_client):
         op = SparkKubernetesOperator(
             task_id="test_task",
@@ -1610,8 +1672,13 @@ class TestSparkKubernetesLifecycle:
         )
         op.name = "my-spark-app-abc123"
 
-        with mock.patch.object(op, "get_or_create_spark_crd", return_value=mock.MagicMock()):
-            op._setup_spark_configuration(mock.MagicMock())
+        with mock.patch.object(
+            op,
+            "get_or_create_spark_crd",
+            return_value=mock.MagicMock(spec=["metadata", "spec"]),
+            autospec=True,
+        ):
+            op._setup_spark_configuration(mock.MagicMock(spec=["metadata", "spec"]))
 
         body = op.launcher.body
         for component in ["driver", "executor"]:
@@ -1621,7 +1688,12 @@ class TestSparkKubernetesLifecycle:
             value = next(e["value"] for e in env if e["name"] == "SPARK_APPLICATION_NAME")
             assert value == "my-spark-app-abc123"
 
-    @patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client")
+    @patch(
+        "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client",
+        new_callable=lambda **kwargs: mock.PropertyMock(
+            return_value=mock.MagicMock(spec=CoreV1Api), **kwargs
+        ),
+    )
     def test_spark_application_name_env_not_duplicated(self, mock_client):
         op = SparkKubernetesOperator(
             task_id="test_task",
@@ -1638,8 +1710,13 @@ class TestSparkKubernetesLifecycle:
         )
         op.name = "my-spark-app-abc123"
 
-        with mock.patch.object(op, "get_or_create_spark_crd", return_value=mock.MagicMock()):
-            op._setup_spark_configuration(mock.MagicMock())
+        with mock.patch.object(
+            op,
+            "get_or_create_spark_crd",
+            return_value=mock.MagicMock(spec=["metadata", "spec"]),
+            autospec=True,
+        ):
+            op._setup_spark_configuration(mock.MagicMock(spec=["metadata", "spec"]))
 
         body = op.launcher.body
         for component in ["driver", "executor"]:

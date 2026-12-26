@@ -47,7 +47,7 @@ INTERVAL = timedelta(hours=12)
 
 @pytest.fixture
 def context():
-    return {"ti": mock.Mock()}
+    return {"ti": mock.sentinel.ti}
 
 
 class TestBashOperator:
@@ -287,9 +287,12 @@ class TestBashOperator:
         assert task.bash_command == 'echo "test_templated_fields_dag"'
         assert task.cwd == Path(__file__).absolute().parent.as_posix()
 
-    @mock.patch.object(BashOperator, "_run_inline_command")
+    @mock.patch.object(BashOperator, "_run_inline_command", autospec=True)
     @mock.patch.object(
-        BashOperator, "_run_rendered_script_file", return_value=SubprocessResult(exit_code=0, output="ok")
+        BashOperator,
+        "_run_rendered_script_file",
+        return_value=SubprocessResult(exit_code=0, output="ok"),
+        autospec=True,
     )
     def test_execute_detects_script_after_bash_command_is_rendered(
         self, mock_run_rendered_script_file, mock_run_inline_command, context

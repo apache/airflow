@@ -85,7 +85,7 @@ class TestSecret:
             secret_ref=k8s.V1SecretEnvSource(name="secret")
         )
 
-    @mock.patch("uuid.uuid4")
+    @mock.patch("uuid.uuid4", autospec=True)
     def test_to_volume_secret(self, mock_uuid):
         mock_uuid.return_value = "0"
         secret = Secret("volume", "/etc/foo", "secret_b")
@@ -94,7 +94,7 @@ class TestSecret:
             k8s.V1VolumeMount(mount_path="/etc/foo", name="secretvol0", read_only=True),
         )
 
-    @mock.patch("uuid.uuid4")
+    @mock.patch("uuid.uuid4", autospec=True)
     def test_only_mount_sub_secret(self, mock_uuid):
         mock_uuid.return_value = "0"
         items = [k8s.V1KeyToPath(key="my-username", path="/extra/path")]
@@ -106,7 +106,7 @@ class TestSecret:
             k8s.V1VolumeMount(mount_path="/etc/foo", name="secretvol0", read_only=True),
         )
 
-    @mock.patch("uuid.uuid4")
+    @mock.patch("uuid.uuid4", autospec=True)
     def test_attach_to_pod(self, mock_uuid, data_file):
         static_uuid = uuid.UUID("cf4a56d2-8101-4217-b027-2af6216feb48")
         mock_uuid.return_value = static_uuid

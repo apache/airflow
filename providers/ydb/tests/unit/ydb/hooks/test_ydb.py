@@ -20,7 +20,7 @@ import pytest
 
 ydb = pytest.importorskip("ydb")
 
-from unittest.mock import PropertyMock, patch
+from unittest.mock import patch
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
@@ -71,11 +71,11 @@ class FakeYDBCursor:
         return 1
 
 
-@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-@patch("ydb.Driver")
-@patch("ydb.QuerySessionPool")
-@patch("ydb_dbapi.Connection._cursor_cls", new_callable=PropertyMock)
-def test_execute(cursor_class, mock_session_pool, mock_driver, mock_get_connection):
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+@patch("ydb.Driver", autospec=True)
+@patch("ydb.QuerySessionPool", autospec=True)
+@patch("ydb_dbapi.Connection._cursor_cls", FakeYDBCursor)
+def test_execute(mock_session_pool, mock_driver, mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_type="ydb",
         host="grpc://localhost",
@@ -86,7 +86,6 @@ def test_execute(cursor_class, mock_session_pool, mock_driver, mock_get_connecti
     )
     driver_instance = FakeDriver()
 
-    cursor_class.return_value = FakeYDBCursor
     mock_driver.return_value = driver_instance
     mock_session_pool.return_value = FakeSessionPool(driver_instance)
 
@@ -102,14 +101,12 @@ def test_execute(cursor_class, mock_session_pool, mock_driver, mock_get_connecti
             assert cur.fetchall() == [(1, 2), (2, 3), (3, 4)]
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-@patch("ydb.Driver")
-@patch("ydb.QuerySessionPool")
-@patch("ydb_dbapi.Connection._cursor_cls", new_callable=PropertyMock)
-def test_run_hook_lineage(
-    cursor_class, mock_session_pool, mock_driver, mock_get_connection, mock_send_lineage
-):
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+@patch("ydb.Driver", autospec=True)
+@patch("ydb.QuerySessionPool", autospec=True)
+@patch("ydb_dbapi.Connection._cursor_cls", FakeYDBCursor)
+def test_run_hook_lineage(mock_session_pool, mock_driver, mock_get_connection, mock_send_lineage):
     mock_get_connection.return_value = Connection(
         conn_type="ydb",
         host="grpc://localhost",
@@ -120,7 +117,6 @@ def test_run_hook_lineage(
     )
     driver_instance = FakeDriver()
 
-    cursor_class.return_value = FakeYDBCursor
     mock_driver.return_value = driver_instance
     mock_session_pool.return_value = FakeSessionPool(driver_instance)
 
@@ -135,14 +131,14 @@ def test_run_hook_lineage(
     assert call_kw["sql_parameters"] is None
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
-@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-@patch("ydb.Driver")
-@patch("ydb.QuerySessionPool")
-@patch("ydb_dbapi.Connection._cursor_cls", new_callable=PropertyMock)
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+@patch("ydb.Driver", autospec=True)
+@patch("ydb.QuerySessionPool", autospec=True)
+@patch("ydb_dbapi.Connection._cursor_cls", FakeYDBCursor)
 def test_get_df_hook_lineage(
-    cursor_class, mock_session_pool, mock_driver, mock_get_connection, mock_get_pandas_df, mock_send_lineage
+    mock_session_pool, mock_driver, mock_get_connection, mock_get_pandas_df, mock_send_lineage
 ):
     mock_get_connection.return_value = Connection(
         conn_type="ydb",
@@ -154,7 +150,6 @@ def test_get_df_hook_lineage(
     )
     driver_instance = FakeDriver()
 
-    cursor_class.return_value = FakeYDBCursor
     mock_driver.return_value = driver_instance
     mock_session_pool.return_value = FakeSessionPool(driver_instance)
 
@@ -169,14 +164,13 @@ def test_get_df_hook_lineage(
     assert call_kw["sql_parameters"] is None
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
-@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-@patch("ydb.Driver")
-@patch("ydb.QuerySessionPool")
-@patch("ydb_dbapi.Connection._cursor_cls", new_callable=PropertyMock)
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+@patch("ydb.Driver", autospec=True)
+@patch("ydb.QuerySessionPool", autospec=True)
+@patch("ydb_dbapi.Connection._cursor_cls", FakeYDBCursor)
 def test_get_df_by_chunks_hook_lineage(
-    cursor_class,
     mock_session_pool,
     mock_driver,
     mock_get_connection,
@@ -193,7 +187,6 @@ def test_get_df_by_chunks_hook_lineage(
     )
     driver_instance = FakeDriver()
 
-    cursor_class.return_value = FakeYDBCursor
     mock_driver.return_value = driver_instance
     mock_session_pool.return_value = FakeSessionPool(driver_instance)
 
@@ -209,9 +202,9 @@ def test_get_df_by_chunks_hook_lineage(
     assert call_kw["sql_parameters"] == parameters
 
 
-@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-@patch("ydb.Driver")
-@patch("ydb.QuerySessionPool")
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+@patch("ydb.Driver", autospec=True)
+@patch("ydb.QuerySessionPool", autospec=True)
 def test_sqlalchemy_url_raises_when_sqlalchemy_is_not_installed(
     mock_session_pool, mock_driver, mock_get_connection
 ):
@@ -235,3 +228,36 @@ def test_sqlalchemy_url_raises_when_sqlalchemy_is_not_installed(
             match=r"apache-airflow-providers-ydb\[sqlalchemy\]",
         ):
             hook.sqlalchemy_url
+
+
+@pytest.mark.parametrize(
+    ("host", "expect_tls"),
+    [
+        pytest.param("grpcs://localhost", True, id="grpcs"),
+        pytest.param("grpc://localhost", False, id="grpc"),
+    ],
+)
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+@patch("ydb.QuerySessionPool", autospec=True)
+@patch("ydb.pool.ConnectionPool.__init__", autospec=True, return_value=None)
+@patch("ydb.Driver.wait", autospec=True)
+def test_login_credentials_use_tls_for_grpcs_endpoint(
+    mock_wait, mock_pool_init, mock_session_pool, mock_get_connection, host, expect_tls
+):
+    mock_get_connection.return_value = Connection(
+        conn_type="ydb",
+        host=host,
+        login="my_user",
+        password="my_pwd",
+        extra={"database": "/my_db1"},
+    )
+
+    YDBHook()
+
+    # The autospecced ``__init__`` records ``self`` as the first positional argument.
+    driver_config = mock_pool_init.call_args.args[1]
+    # The login request uses the credentials' own config, derived by the driver from the main one.
+    login_config = driver_config.credentials.driver_config
+    assert driver_config.secure_channel is expect_tls
+    # A channel is opened with TLS for a grpcs:// endpoint or when root certificates are set.
+    assert (login_config.secure_channel or login_config.root_certificates is not None) is expect_tls

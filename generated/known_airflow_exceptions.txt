@@ -178,13 +178,12 @@ providers/databricks/src/airflow/providers/databricks/operators/databricks_sql.p
 providers/databricks/src/airflow/providers/databricks/operators/databricks_workflow.py::4
 providers/databricks/src/airflow/providers/databricks/plugins/databricks_workflow.py::7
 providers/databricks/src/airflow/providers/databricks/sensors/databricks.py::1
-providers/databricks/src/airflow/providers/databricks/sensors/databricks_partition.py::4
+providers/databricks/src/airflow/providers/databricks/sensors/databricks_partition.py::3
 providers/databricks/src/airflow/providers/databricks/sensors/databricks_sql.py::1
 providers/databricks/src/airflow/providers/databricks/utils/databricks.py::3
 providers/databricks/src/airflow/providers/databricks/utils/mixins.py::5
 providers/databricks/tests/unit/databricks/hooks/test_databricks_base.py::1
-providers/datadog/src/airflow/providers/datadog/hooks/datadog.py::2
-providers/datadog/src/airflow/providers/datadog/sensors/datadog.py::1
+providers/datadog/src/airflow/providers/datadog/hooks/datadog.py::1
 providers/dbt/cloud/src/airflow/providers/dbt/cloud/hooks/dbt.py::3
 providers/dingding/src/airflow/providers/dingding/hooks/dingding.py::2
 providers/discord/src/airflow/providers/discord/operators/discord_webhook.py::1

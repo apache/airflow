@@ -24,6 +24,7 @@ from azure.identity import AzureAuthorityHosts
 
 from airflow.models import Connection
 from airflow.providers.microsoft.azure.hooks.base_azure import AzureBaseHook
+from airflow.providers.microsoft.azure.utils import AzureIdentityCredentialAdapter
 
 pytestmark = pytest.mark.db_test
 
@@ -41,10 +42,10 @@ class TestBaseAzureHook:
         [Connection(conn_id="azure_default", extra={"key_path": "key_file.json"})],
         indirect=True,
     )
-    @patch(f"{MODULE}.get_client_from_auth_file")
+    @patch(f"{MODULE}.get_client_from_auth_file", autospec=True)
     def test_get_conn_with_key_path(self, mock_get_client_from_auth_file, mocked_connection):
         mock_get_client_from_auth_file.return_value = "foo-bar"
-        mock_sdk_client = Mock()
+        mock_sdk_client = Mock(spec=type)
 
         auth_sdk_client = AzureBaseHook(mock_sdk_client).get_conn()
 
@@ -58,9 +59,9 @@ class TestBaseAzureHook:
         [Connection(conn_id="azure_default", extra={"key_json": {"test": "test"}})],
         indirect=True,
     )
-    @patch(f"{MODULE}.get_client_from_json_dict")
+    @patch(f"{MODULE}.get_client_from_json_dict", autospec=True)
     def test_get_conn_with_key_json(self, mock_get_client_from_json_dict, mocked_connection):
-        mock_sdk_client = Mock()
+        mock_sdk_client = Mock(spec=type)
         mock_get_client_from_json_dict.return_value = "foo-bar"
         auth_sdk_client = AzureBaseHook(mock_sdk_client).get_conn()
 
@@ -69,7 +70,7 @@ class TestBaseAzureHook:
         )
         assert auth_sdk_client == "foo-bar"
 
-    @patch(f"{MODULE}.ServicePrincipalCredentials")
+    @patch(f"{MODULE}.ServicePrincipalCredentials", autospec=True)
     @pytest.mark.parametrize(
         "mocked_connection",
         [
@@ -83,7 +84,7 @@ class TestBaseAzureHook:
         indirect=True,
     )
     def test_get_conn_with_credentials(self, mock_spc, mocked_connection):
-        mock_sdk_client = Mock(return_value="spam-egg")
+        mock_sdk_client = Mock(spec=type, return_value="spam-egg")
         mock_spc.return_value = "foo-bar"
         auth_sdk_client = AzureBaseHook(mock_sdk_client).get_conn()
 
@@ -112,18 +113,18 @@ class TestBaseAzureHook:
         ],
         indirect=True,
     )
-    @patch("azure.common.credentials.ServicePrincipalCredentials")
-    @patch(f"{MODULE}.AzureIdentityCredentialAdapter")
+    @patch("azure.common.credentials.ServicePrincipalCredentials", autospec=True)
+    @patch(f"{MODULE}.AzureIdentityCredentialAdapter", autospec=True)
     def test_get_conn_fallback_to_azure_identity_credential_adapter(
         self,
         mock_credential_adapter,
         mock_service_pricipal_credential,
         mocked_connection,
     ):
-        mock_credential = Mock()
+        mock_credential = Mock(spec=AzureIdentityCredentialAdapter)
         mock_credential_adapter.return_value = mock_credential
 
-        mock_sdk_client = Mock()
+        mock_sdk_client = Mock(spec=type)
         AzureBaseHook(mock_sdk_client).get_conn()
 
         mock_credential_adapter.assert_called_with(
@@ -136,7 +137,7 @@ class TestBaseAzureHook:
             subscription_id="subscription_id",
         )
 
-    @patch(f"{MODULE}.ClientSecretCredential")
+    @patch(f"{MODULE}.ClientSecretCredential", autospec=True)
     @pytest.mark.parametrize(
         "mocked_connection",
         [
@@ -161,7 +162,7 @@ class TestBaseAzureHook:
         )
         assert cred == "foo-bar"
 
-    @patch(f"{UTILS}.DefaultAzureCredential")
+    @patch(f"{UTILS}.DefaultAzureCredential", autospec=True)
     @pytest.mark.parametrize(
         "mocked_connection",
         [
@@ -179,7 +180,7 @@ class TestBaseAzureHook:
         mock_spc.assert_called_once_with()
         assert cred == "foo-bar"
 
-    @patch(f"{UTILS}.DefaultAzureCredential")
+    @patch(f"{UTILS}.DefaultAzureCredential", autospec=True)
     @pytest.mark.parametrize(
         "mocked_connection",
         [
@@ -205,7 +206,7 @@ class TestBaseAzureHook:
         )
         assert cred == "foo-bar"
 
-    @patch(f"{UTILS}.DefaultAzureCredential")
+    @patch(f"{UTILS}.DefaultAzureCredential", autospec=True)
     @pytest.mark.parametrize(
         "mocked_connection",
         [
@@ -224,7 +225,7 @@ class TestBaseAzureHook:
         mock_spc.assert_called_once_with()
         assert token == "new-token"
 
-    @patch(f"{MODULE}.ClientSecretCredential")
+    @patch(f"{MODULE}.ClientSecretCredential", autospec=True)
     @pytest.mark.parametrize(
         ("cloud_env", "expected_authority"),
         [

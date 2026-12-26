@@ -48,13 +48,13 @@ export const TrendCountButton = ({
   const { i18n } = useTranslation();
 
   return isLoading ? (
-    <Skeleton borderRadius={4} height="45px" width="350px" />
+    <Skeleton borderRadius="sm" height="45px" width="350px" />
   ) : (
     <Link to={route}>
       <HStack
         _hover={{ bg: "bg.subtle" }}
         borderColor="border.emphasized"
-        borderRadius={4}
+        borderRadius="sm"
         borderWidth={1}
         data-testid="trend-count-button"
         p={3}
