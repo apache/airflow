@@ -29,7 +29,7 @@ import posixpath
 import stat
 import warnings
 from collections.abc import AsyncGenerator, Callable, Generator, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager, suppress
 from enum import Enum
 from fnmatch import fnmatch
 from io import BytesIO
@@ -542,8 +542,10 @@ class SFTPHook(SSHHook):
         remote_file_chunks = [remote_file_paths[i::workers] for i in range(workers)]
         local_file_chunks = [new_local_file_paths[i::workers] for i in range(workers)]
         self.log.info("Opening %s new SFTP connections", workers)
-        conns = [self._build_worker_hook().get_conn() for _ in range(workers)]
-        try:
+        with ExitStack() as stack:
+            conns = [
+                stack.enter_context(self._build_worker_hook().get_managed_conn()) for _ in range(workers)
+            ]
             self.log.info("Retrieving files concurrently with %s threads", workers)
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
                 futures = [
@@ -558,9 +560,6 @@ class SFTPHook(SSHHook):
                 ]
                 for future in concurrent.futures.as_completed(futures):
                     future.result()
-        finally:
-            for conn in conns:
-                conn.close()
 
     @handle_connection_management
     def store_directory(self, remote_full_path: str, local_full_path: str, confirm: bool = True) -> None:
@@ -635,8 +634,10 @@ class SFTPHook(SSHHook):
         remote_file_chunks = [new_remote_file_paths[i::workers] for i in range(workers)]
         local_file_chunks = [local_file_paths[i::workers] for i in range(workers)]
         self.log.info("Opening %s new SFTP connections", workers)
-        conns = [self._build_worker_hook().get_conn() for _ in range(workers)]
-        try:
+        with ExitStack() as stack:
+            conns = [
+                stack.enter_context(self._build_worker_hook().get_managed_conn()) for _ in range(workers)
+            ]
             self.log.info("Storing files concurrently with %s threads", workers)
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
                 futures = [
@@ -647,9 +648,6 @@ class SFTPHook(SSHHook):
                 ]
                 for future in concurrent.futures.as_completed(futures):
                     future.result()
-        finally:
-            for conn in conns:
-                conn.close()
 
     @handle_connection_management
     def get_mod_time(self, path: str) -> str:
