@@ -148,6 +148,19 @@ class BulkPoolService(BulkService[PoolBody]):
             else:
                 create_pool_names = to_create_pool_names
 
+            # Compared with the stored values because ``airflowctl pools import`` sends every field, so
+            # rejecting a restricted field for merely being present would break re-importing an export.
+            if Pool.DEFAULT_POOL_NAME in matched_pool_names & create_pool_names and any(
+                getattr(pool, field) != getattr(existing_pools_dict[Pool.DEFAULT_POOL_NAME], field)
+                for pool in action.entities
+                if pool.pool == Pool.DEFAULT_POOL_NAME
+                for field in pool.model_fields_set - {"pool", "slots", "include_deferred"}
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only slots and included_deferred can be modified on Default Pool",
+                )
+
             for pool in action.entities:
                 if pool.pool in create_pool_names:
                     if pool.pool in matched_pool_names:
