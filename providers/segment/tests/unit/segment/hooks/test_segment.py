@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.segment.hooks.segment import SegmentHook
 
@@ -30,7 +31,7 @@ WRITE_KEY = "foo"
 
 class TestSegmentHook:
     def setup_method(self):
-        self.conn = conn = mock.MagicMock()
+        self.conn = conn = mock.MagicMock(spec=Connection)
         conn.write_key = WRITE_KEY
         self.expected_write_key = WRITE_KEY
         self.conn.extra_dejson = {"write_key": self.expected_write_key}

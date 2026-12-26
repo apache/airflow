@@ -261,7 +261,7 @@ requires_lowered_skills = pytest.mark.skipif(
     Version(importlib.metadata.version("pydantic-ai-harness")) < Version("0.75.0"),
     reason=(
         "pydantic-ai-harness < 0.75 has no list_skills/load_skill tools for skills below operator "
-        "authority; the lowest-direct job resolves 0.66.0"
+        "authority; the lowest-direct job resolves 0.69.0"
     ),
 )
 
@@ -987,7 +987,7 @@ class TestAgentSkillsXCom:
         ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         # A stand-in with the shape of harness 0.75+'s ``load_skill(name: str) -> str``. It lets a job that
-        # resolves harness < 0.75 (the lowest-direct job gets 0.66.0, which has no ``load_skill``) still cover
+        # resolves harness < 0.75 (the lowest-direct job gets 0.69.0, which has no ``load_skill``) still cover
         # our ``load_skill`` call counting. The harness's own tool is covered by
         # ``test_counts_a_real_load_skill_for_a_lowered_skill_and_lets_its_script_run``.
         stand_in = FunctionToolset[Any]()

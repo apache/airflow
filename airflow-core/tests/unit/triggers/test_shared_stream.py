@@ -2945,6 +2945,48 @@ async def test_unsubscribe_with_unconfirmed_seq_waits_for_confirmation():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "discarded_before_leaving", [True, False], ids=["discard-then-leave", "leave-then-discard"]
+)
+async def test_discarded_event_of_a_departed_subscriber_does_not_hold_back_others(discarded_before_leaving):
+    """A paused watcher's discarded event resolves once it leaves a group another trigger still reads."""
+    cls = _make_ack_required_trigger_class([({"n": 1}, "p1")])
+    cls.advanced.clear()
+    cls.outcomes.clear()
+
+    t1, t2 = cls(), cls()
+    key = t1.shared_stream_key()
+    manager = SharedStreamManager()
+    next_task = None
+    try:
+        s1 = manager.subscribe(trigger_id=1, trigger=t1, key=key)
+        s2 = manager.subscribe(trigger_id=2, trigger=t2, key=key)
+        it1 = s1.__aiter__()
+        it2 = s2.__aiter__()
+        await _pull_raw(it2)
+        next_task = await _resume_past_yield(it2)
+
+        await _pull_raw(it1)
+        seq = manager.bind_pending_event(trigger_id=1, key=key)
+        assert seq is not None
+        if discarded_before_leaving:
+            manager.mark_discarded([seq])
+            await asyncio.sleep(0)
+            assert cls.advanced == [], "a subscriber still in the group keeps its discarded event uncommitted"
+            await manager.unsubscribe(1, key)
+        else:
+            await manager.unsubscribe(1, key)
+            manager.mark_discarded([seq])
+        await asyncio.sleep(0)
+
+        assert cls.advanced == ["p1"]
+        assert cls.outcomes == [AdvanceOutcome(acked=2, failed=0)]
+    finally:
+        await _cancel_quietly(next_task)
+        await manager.unsubscribe(2, key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     (
         "clock_value",
         "advanced_before_confirm",

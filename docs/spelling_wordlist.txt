@@ -221,6 +221,7 @@ Boto
 boto
 botocore
 bq
+Broadcom
 bteq
 bugfix
 bugfixes
@@ -426,6 +427,8 @@ Datafusion
 datafusion
 Datagram
 datagram
+Datalab
+datalab
 Datalake
 datamodel
 Datanodes
@@ -1095,6 +1098,7 @@ lowercased
 lshift
 lte
 lxml
+Lyft
 m-NCUs
 machineTypes
 macOS

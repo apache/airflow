@@ -840,7 +840,13 @@ class TestMCPHookCallTool:
             conn_id="test_conn",
             conn_type="mcp",
             extra=json.dumps(
-                {"transport": "stdio", "command": sys.executable, "args": ["-I", str(_STDIO_SERVER)]}
+                {
+                    "transport": "stdio",
+                    "command": sys.executable,
+                    "args": ["-I", str(_STDIO_SERVER)],
+                    # Starting the server can take longer than the default 10 s on a loaded CI runner.
+                    "timeout": 60,
+                }
             ),
         )
         with patch.object(hook, "get_connection", return_value=conn):

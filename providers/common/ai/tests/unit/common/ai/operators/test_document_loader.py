@@ -1370,6 +1370,25 @@ class TestEncoding:
 
         assert "café" in result[0]["text"]
 
+    @pytest.mark.parametrize(
+        ("file_name", "content", "expected"),
+        [
+            pytest.param("notes.txt", "Hello", "Hello", id="txt"),
+            pytest.param("notes.md", "# Title", "# Title", id="md"),
+            pytest.param("people.csv", "name\nAlice\n", "name: Alice", id="csv"),
+            pytest.param("person.json", '{"name": "Alice"}', "name: Alice", id="json"),
+            pytest.param("people.jsonl", '{"name": "Alice"}\n', "name: Alice", id="jsonl"),
+        ],
+    )
+    def test_leading_byte_order_mark_is_removed(self, tmp_path, file_name, content, expected):
+        f = tmp_path / file_name
+        f.write_text(content, encoding="utf-8-sig")
+
+        op = DocumentLoaderOperator(task_id="test", source_path=str(f))
+        result = op.execute(context={})
+
+        assert [doc["text"] for doc in result] == [expected]
+
 
 class TestOutputShape:
     def test_every_item_has_text_and_metadata(self, tmp_path):

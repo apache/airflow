@@ -33,6 +33,7 @@ from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.operators.llm_branch import BranchOption, DecisionPolicy, LLMBranchOperator
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
 from airflow.providers.common.compat.sdk import (
+    DAG,
     Param,
     ParamValidationError,
     TaskDeferred,
@@ -41,6 +42,7 @@ from airflow.providers.standard.exceptions import HITLRejectException
 from airflow.providers.standard.operators.empty import EmptyOperator
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
+from unit.common.ai.notifiers import RecordingNotifier
 
 if AIRFLOW_V_3_3_PLUS:
     # On Airflow 3.3+ require_approval pauses the task in AWAITING_INPUT; older Airflow versions defer to
@@ -779,6 +781,28 @@ class TestLLMBranchOperatorConfidenceGate:
         }
         # The same record rides the continuation, so the resume does not depend on the XCom.
         assert exc_info.value.kwargs["decision"] == record
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_a_notifier_that_cannot_render_finalises_the_record_before_raising(
+        self, mock_hook_cls, mock_upsert, make_mock_run_result
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = _jev_result(make_mock_run_result, "page_oncall")
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = self._op(require_approval=True, approval_notifiers=RecordingNotifier(message="{{ 1 // 0 }}"))
+        ti = _make_context()["task_instance"]
+        context = {"task_instance": ti, "dag": DAG("d")}
+
+        with pytest.raises(ZeroDivisionError):
+            op.execute(context)
+
+        record = _decision_pushes(context)[-1]
+        assert record["decided_by"] == "error"
+        assert record["proposed"] == "page_oncall"
+        assert record["action"] is None
+        mock_upsert.assert_not_called()
 
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Union
 import attrs
 
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
+from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.exceptions import UnmappableXComTypePushed, XComForMappingNotPushed
 from airflow.sdk.execution_time.executor import raise_stop_iteration_as_runtime_error
 
@@ -304,13 +305,14 @@ class ExpandInput(ABC, ResolveMixin):
     def resolve(self, context: Mapping[str, Any]) -> Any:
         raise NotImplementedError()
 
-    def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
+    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         """
-        Return the ids of the values in an item's ``kwargs`` that were resolved at run time.
+        Unwrap ``literal()`` values in one item's ``kwargs``.
 
-        Rendering skips them, so a value an upstream returned is never taken for a template: what
-        :meth:`resolve` returns next to the kwargs for ``.expand()``, and what ``.iterate()``
-        renders an indexed task with.
+        Both ``.expand()`` and ``.iterate()`` build an operator from the unwrapped kwargs, and
+        render it without the returned values, which are already resolved.
+
+        :return: The unwrapped kwargs, and the items among them whose values must not render.
         """
         raise NotImplementedError()
 
@@ -338,11 +340,12 @@ class DecoratedExpandInput(ExpandInput):
 
         return Resolved(length, aget_op_kwargs)
 
-    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         return self.delegate.resolve(context)
 
-    def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
-        return self.delegate.get_resolved_oids(kwargs["op_kwargs"])
+    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        op_kwargs, resolved_kwargs = self.delegate.unwrap_item_kwargs(kwargs["op_kwargs"])
+        return {"op_kwargs": op_kwargs}, resolved_kwargs
 
 
 @attrs.define(kw_only=True)
@@ -439,7 +442,7 @@ class DictOfListsExpandInput(ExpandInput):
 
         return Resolved(math.prod(lengths.values()), aget)
 
-    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         map_index: int | None = context["ti"].map_index
         if map_index is None or map_index < 0:
             raise RuntimeError("can't resolve task-mapping argument without expanding")
@@ -456,11 +459,29 @@ class DictOfListsExpandInput(ExpandInput):
         all_lengths = self._get_map_lengths(sized_resolved)
 
         data = {k: self._expand_mapped_field(k, v, map_index, all_lengths) for k, v in resolved.items()}
-        return data, self.get_resolved_oids(data)
+        return self.unwrap_item_kwargs(data)
 
-    def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
-        literal_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
-        return {id(v) for k, v in kwargs.items() if k not in literal_keys}
+    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        parse_time_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
+        return _unwrap_literal_values(kwargs, (k for k in kwargs if k not in parse_time_keys))
+
+
+def _unwrap_literal_values(
+    data: Mapping[str, Any], resolved_keys: Iterable[str]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """
+    Unwrap ``literal()`` values, and return them with the items of *resolved_keys*.
+
+    A resolved value is used as it is, without rendering. This is the point
+    of ``literal()``, so its value counts as resolved.
+    """
+    unwrapped = dict(data)
+    resolved = set(resolved_keys)
+    for k, v in data.items():
+        if isinstance(v, LiteralValue):
+            unwrapped[k] = v.value
+            resolved.add(k)
+    return unwrapped, {k: unwrapped[k] for k in resolved}
 
 
 def _describe_type(value: Any) -> str:
@@ -522,7 +543,7 @@ class ListOfDictsExpandInput(ExpandInput):
 
         return Resolved(await source.alen(), aget)
 
-    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         map_index = context["ti"].map_index
         if map_index is None or map_index < 0:
             raise RuntimeError("can't resolve task-mapping argument without expanding")
@@ -538,11 +559,10 @@ class ListOfDictsExpandInput(ExpandInput):
             mapping = mappings[map_index]
 
         mapping = _validate_kwargs_mapping(mapping, "expand_kwargs")
-        return mapping, self.get_resolved_oids(mapping)
+        return self.unwrap_item_kwargs(mapping)
 
-    def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
-        # filter out parse time resolved values from the resolved_oids
-        return {id(v) for v in kwargs.values() if not _is_parse_time_mappable(v)}
+    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        return _unwrap_literal_values(kwargs, ())
 
 
 EXPAND_INPUT_EMPTY = DictOfListsExpandInput({})  # Sentinel value.

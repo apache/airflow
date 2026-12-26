@@ -161,3 +161,6 @@ a Strands or Google ADK agent, or the Anthropic SDK's tool runner, through
 ``AirflowTools``; see :doc:`../frameworks/index`.
 Outside ``AgentOperator``, ``path`` and ``conn_id`` are used as given: they are not
 rendered as templates.
+
+To store notes the agent writes itself, rather than data it reads, see
+:ref:`Keep memory in object storage <howto/memory:object-storage>`.

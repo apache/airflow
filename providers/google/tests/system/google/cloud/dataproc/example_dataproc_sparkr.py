@@ -67,12 +67,13 @@ CLUSTER_CONFIG = {
         "disk_config": {"boot_disk_type": "pd-standard", "boot_disk_size_gb": 32},
     },
     "worker_config": {
-        "num_instances": 2,
-        "machine_type_uri": "n1-standard-4",
-        "disk_config": {"boot_disk_type": "pd-standard", "boot_disk_size_gb": 32},
+        "num_instances": 0,
     },
     "software_config": {
-        "image_version": "2.0.116-debian10",
+        "image_version": "2.2-debian12",
+        "properties": {
+            "dataproc:dataproc.allow.zero.workers": "true",
+        },
     },
 }
 
@@ -81,7 +82,10 @@ CLUSTER_CONFIG = {
 SPARKR_JOB = {
     "reference": {"project_id": PROJECT_ID},
     "placement": {"cluster_name": CLUSTER_NAME},
-    "spark_r_job": {"main_r_file_uri": GCS_JOB_FILE},
+    "spark_r_job": {
+        "main_r_file_uri": GCS_JOB_FILE,
+        "properties": {"spark.r.command": "/opt/conda/default/bin/Rscript"},
+    },
 }
 # [END how_to_cloud_dataproc_sparkr_config]
 

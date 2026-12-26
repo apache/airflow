@@ -26,6 +26,13 @@
 Changelog
 ---------
 
+.. note::
+  CloudWatch remote log stream names now percent-encode ``%``, ``:``, and ``*`` (for example, ``:`` becomes
+  ``%3A`` instead of ``_``) and hash paths over 460 characters so streams stay distinct and within CloudWatch's
+  512-character limit. Airflow falls back to reading pre-upgrade stream names, so existing logs remain readable
+  in the UI, but external CloudWatch Logs Insights queries and metric or subscription filters matching stream
+  names (such as ``manual__`` and ``scheduled__`` runs) will need to be updated.
+
 9.43.0
 ......
 
@@ -46,6 +53,11 @@ Changelog
   Pass ``durable=False`` to keep the old behaviour. Durable execution needs Airflow 3.3 or later and
   does not apply to ``deferrable=True``.
 
+.. note::
+  ``DynamoDBValueSensorTrigger`` can no longer be used in an ``AssetWatcher``. It stops after the first
+  match, so as a watcher it was recreated and kept emitting asset events while the attribute matched.
+  A Dag that uses it in an ``AssetWatcher`` now fails to load.
+
 Features
 ~~~~~~~~
 
@@ -59,10 +71,12 @@ Features
 * ``Allow a per-query Athena engine version and Arrow result reads (#77934, #78680)``
 * ``Show a deferred task's trigger logs from CloudWatch remote logs after the task finishes (#76631, #78949)``
 * ``Add an operator to resync Aurora integrations with S3 Tables (#78155)``
+* ``Add log_level and write_to_cloudwatch options to the Cloudwatch remote log IO (#78960)``
 
 Bug Fixes
 ~~~~~~~~~
 
+* ``Prevent 'DynamoDBValueSensorTrigger' from being used as an asset watcher (#79314)``
 * ``Fix task state lookup for mapped tasks in the EMR Serverless trigger (#77498)``
 * ``Forward log_events_on_startup to GKE and EKS deferrable triggers (#75479)``
 * ``Fix 'S3VectorsCreateVectorBucketOperator' failing when the bucket exists (#79153)``
@@ -75,6 +89,7 @@ Bug Fixes
 * ``Fix exception messages that showed unformatted '%s' placeholders instead of the values (#73827)``
 * ``Fallback to wildcard entityId in AVP batch authorization requests (#78962)``
 * ``Fix some AWS sensors passing on unhandled resource states (#77576)``
+* ``Fix GCS, HDFS, S3, WASB, and OSS delete_local_logs deleting shared attempt directory on retry (#78955)``
 
 Misc
 ~~~~
@@ -93,6 +108,7 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Create the Azure container in the azure_blob_to_s3 system test (#78939)``
    * ``Fix S3 to FTP and SFTP system tests missing their source object (#78718)``
    * ``Fix invalid resource names in the azure_blob_to_s3 system test (#77748)``

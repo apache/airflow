@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -33,21 +34,20 @@ AWS_ACCOUNT_ID = "123456789012"
 
 @pytest.fixture
 def mocked_get_status():
-    with mock.patch.object(QuickSightHook, "get_status") as m:
+    with mock.patch.object(QuickSightHook, "get_status", autospec=True) as m:
         yield m
 
 
 @pytest.fixture
 def mocked_get_error_info():
-    with mock.patch.object(QuickSightHook, "get_error_info") as m:
+    with mock.patch.object(QuickSightHook, "get_error_info", autospec=True) as m:
         yield m
 
 
 @pytest.fixture
 def mocked_account_id():
-    with mock.patch.object(QuickSightHook, "account_id", new_callable=mock.PropertyMock) as m:
-        m.return_value = AWS_ACCOUNT_ID
-        yield m
+    with mock.patch.object(QuickSightHook, "account_id", AWS_ACCOUNT_ID):
+        yield
 
 
 class TestQuickSightSensor:
@@ -90,13 +90,13 @@ class TestQuickSightSensor:
     def test_poke_completed(self, status, mocked_get_status):
         mocked_get_status.return_value = status
         assert QuickSightSensor(**self.default_op_kwargs).poke({}) is True
-        mocked_get_status.assert_called_once_with(None, DATA_SET_ID, INGESTION_ID)
+        mocked_get_status.assert_called_once_with(ANY, None, DATA_SET_ID, INGESTION_ID)
 
     @pytest.mark.parametrize("status", ["INITIALIZED"])
     def test_poke_not_completed(self, status, mocked_get_status):
         mocked_get_status.return_value = status
         assert QuickSightSensor(**self.default_op_kwargs).poke({}) is False
-        mocked_get_status.assert_called_once_with(None, DATA_SET_ID, INGESTION_ID)
+        mocked_get_status.assert_called_once_with(ANY, None, DATA_SET_ID, INGESTION_ID)
 
     @pytest.mark.parametrize("status", ["FAILED", "CANCELLED"])
     def test_poke_terminated_status(self, status, mocked_get_status, mocked_get_error_info):
@@ -104,8 +104,8 @@ class TestQuickSightSensor:
         mocked_get_error_info.return_value = "something bad happen"
         with pytest.raises(RuntimeError, match="Error info: something bad happen"):
             QuickSightSensor(**self.default_op_kwargs).poke({})
-        mocked_get_status.assert_called_once_with(None, DATA_SET_ID, INGESTION_ID)
-        mocked_get_error_info.assert_called_once_with(None, DATA_SET_ID, INGESTION_ID)
+        mocked_get_status.assert_called_once_with(ANY, None, DATA_SET_ID, INGESTION_ID)
+        mocked_get_error_info.assert_called_once_with(ANY, None, DATA_SET_ID, INGESTION_ID)
 
     def test_execute_deferrable(self, mocked_account_id):
         sensor = QuickSightSensor(
