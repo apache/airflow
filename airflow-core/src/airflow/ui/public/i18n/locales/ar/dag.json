@@ -24,6 +24,7 @@
     "noData": "لا توجد بيانات متاحة",
     "noFailedRuns": "لا توجد تشغيلات فاشلة",
     "noRuns": "لا توجد تشغيلات",
+    "plannedRunsCapped": "عدد التشغيلات المخطط لها في هذا Dag أكبر من أن يُعرض كله، لذا تظهر الأولى منها فقط.",
     "totalRuns": "إجمالي التشغيلات",
     "week": "الأسبوع {{weekNumber}}",
     "weekdays": {
@@ -72,6 +73,7 @@
     "count_zero": "لا توجد مواعيد نهائية",
     "referenceType": {
       "AverageRuntimeDeadline": "متوسط زمن التشغيل",
+      "DagRunExecutionStartedDeadline": "بدء التنفيذ",
       "DagRunLogicalDateDeadline": "التاريخ المنطقي",
       "DagRunQueuedAtDeadline": "وقت الانتظار في الطابور"
     }
@@ -101,12 +103,19 @@
     "upcomingCount_zero": "لا توجد مواعيد نهائية قادمة"
   },
   "extraLinks": "روابط إضافية",
+  "failingWatcherTriggers_few": "{{count, number}} مُحفِّزات مراقبة متعطّلة",
+  "failingWatcherTriggers_many": "{{count, number}} مُحفِّز مراقبة متعطّلاً",
+  "failingWatcherTriggers_one": "مُحفِّز مراقبة متعطّل واحد",
+  "failingWatcherTriggers_other": "{{count, number}} مُحفِّز مراقبة متعطّل",
+  "failingWatcherTriggers_two": "مُحفِّزا مراقبة متعطّلان",
+  "failingWatcherTriggers_zero": "لا يوجد أي مُحفِّز مراقبة متعطّل",
   "grid": {
     "buttons": {
       "newerRuns": "تشغيلات أحدث",
       "olderRuns": "تشغيلات أقدم",
       "resetToLatest": "إعادة تعيين إلى الأحدث",
-      "toggleGroup": "تفعيل المجموعة"
+      "toggleGroup": "تفعيل المجموعة",
+      "toggleMappedTask": "توسيع أو طي المهمة المعيّنة"
     },
     "runTypeLegend": "مفتاح أنواع التشغيل"
   },
@@ -124,15 +133,43 @@
     "allSources": "جميع المصادر",
     "critical": "حرِج",
     "debug": "تصحيح",
+    "durable": {
+      "detail": {
+        "already_succeeded": "كانت الوظيفة قد انتهت بالفعل، لذا لم تكن هناك حاجة إلى تشغيل جديد.",
+        "reconnected": "تم تجنب تشغيل نسخة ثانية من وظيفة تستغرق ~{{duration}}.",
+        "reconnectedFailed": "تم انتظار الوظيفة الموجودة بدلاً من بدء نسخة ثانية، لكنها فشلت.",
+        "reconnectedNoDuration": "تم استخدام الوظيفة الموجودة بدلاً من بدء نسخة ثانية.",
+        "reconnectedRunning": "جارٍ انتظار الوظيفة قيد التشغيل بدلاً من بدئها مرة أخرى.",
+        "resumed": "تمت إعادة تشغيل الأجزاء الفاشلة فقط من الوظيفة بدلاً من البدء من جديد.",
+        "resumedFailed": "تمت إعادة تشغيل الأجزاء الفاشلة فقط من الوظيفة، لكنها فشلت مرة أخرى.",
+        "resumedRunning": "جارٍ إعادة تشغيل الأجزاء الفاشلة فقط من الوظيفة بدلاً من البدء من جديد."
+      },
+      "job": {
+        "id": "معرف الوظيفة: {{id}}",
+        "runTime": "مدة التشغيل: {{duration}}",
+        "submittedAt": "أُرسلت في:"
+      },
+      "title": {
+        "already_succeeded": "تم استخدام نتيجة وظيفة منتهية بالفعل",
+        "reconnected": "تمت إعادة الاتصال بوظيفة موجودة",
+        "resumed": "تم استئناف وظيفة فاشلة"
+      }
+    },
     "error": "خطأ",
     "info": "معلومات",
     "noTryNumber": "لا يوجد رقم محاولة",
     "search": {
       "matchCount": "{{current, number}} من {{total, number}}",
+      "nextMatch": "المطابقة التالية",
       "noMatches": "لا توجد مطابقات",
-      "placeholder": "ابحث في السجلات..."
+      "placeholder": "ابحث في السجلات...",
+      "previousMatch": "المطابقة السابقة"
     },
     "settings": "سجل الإعدادات",
+    "trigger": {
+      "forbidden": "ليس لديك إذن لقراءة سجلات هذا المُحفِّز. تتطلب قراءتها صلاحية الوصول إلى سجلات المهمة أو الاستدعاء الرجعي أو Dag الذي يعمل من أجله.",
+      "openOwnerLog": "فتح السجل الكامل"
+    },
     "tryNotStarted": "لم تبدأ هذه المحاولة بعد.",
     "viewFailedTry": "عرض سجلات المحاولة الفاشلة {{tryNumber}}",
     "viewInExternal": "عرض السجلات في {{name}} (المحاولة {{attempt}})",

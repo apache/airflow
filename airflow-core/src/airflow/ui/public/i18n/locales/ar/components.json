@@ -9,6 +9,7 @@
     "affectedNone": "لا توجد مهام تطابق المعايير المحددة.",
     "allRuns": "جميع التشغيلات",
     "backwards": "تشغيل رجعي",
+    "completed": "مكتمل",
     "dateRange": "نطاق التاريخ",
     "errorStartDateBeforeEndDate": "يجب أن يكون تاريخ البدء قبل تاريخ الانتهاء",
     "exceptionReason": {
@@ -30,12 +31,15 @@
     "partitionsAffected_zero": "لن تتم تعبئة أي تقسيم رجعياً:",
     "partitionsNone": "لا توجد تقسيمات تطابق النطاق المحدد.",
     "permissionDenied": "فشل التشغيل التجريبي (Dry Run): ليس لدى المستخدم صلاحية لإنشاء تعبئات رجعية.",
+    "progressSummary": "{{success, number}} ناجح، {{failed, number}} فاشل، {{remaining, number}} متبقٍ",
     "reprocessBehavior": "اعادة معالجة السلوك",
     "run": "تشغيل التعبئة الرجعية",
+    "running": "قيد التشغيل",
     "scheduleNotBackfillable": "جدول Dag هذا لا يدعم التعبئة الرجعية",
     "schedulerPriorityHint": "تُرتَّب تشغيلات التعبئة الرجعية للـDag بعد تشغيلات الـDag غير الخاصة بالتعبئة الرجعية في كل دورة للمُجَدْوِل. قد تبقى تشغيلات التعبئة الرجعية في الانتظار لمدة أطول إذا وُجدت تشغيلات أخرى غير تعبئة رجعية.",
     "selectDescription": "تشغيل هذا Dag لنطاق من التواريخ",
     "selectLabel": "تعبئة رجعية",
+    "status": "الحالة",
     "title": "تشغيل التعبئة الرجعية",
     "toaster": {
       "success": {
@@ -66,13 +70,16 @@
   "dagWarnings": {
     "error_one": "خطأ",
     "errorAndWarning": "1 خطأ و{{warningText}}",
+    "failingWatcher": "المراقب {{watcherName}} على {{assetName}} متعطّل",
     "types": {
       "asset conflict": "تعارض في الأصل",
+      "asset partition pending": "تشغيلات Dag مُجزأة معلّقة",
       "duplicate dag id": "تكرار Dag ID",
       "non-existent pool": "مجموعة موارد غير موجودة",
       "runtime varying value": "قيمة متغيّرة أثناء التشغيل",
       "task group cycle": "دورة في مجموعة المهام"
     },
+    "viewTrigger": "عرض المُحفِّز",
     "warning_few": "{{count, number}} تحذيرات",
     "warning_many": "{{count, number}} تحذير",
     "warning_one": "1 تحذير",
@@ -116,15 +123,18 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "أدخل المدة بصيغة ISO 8601",
+    "objectInputFormat": "صيغة الإدخال لـ{{name}}",
     "placeholder": "اختر قيمة",
     "placeholderArray": "أدخل كل سلسلة في سطر جديد",
     "placeholderExamples": "ابدأ الكتابة لرؤية الخيارات",
     "placeholderMulti": "اختر قيمة أو أكثر",
+    "validationErrorArrayElement": "قيمة (قيم) {{type}} غير صالحة: {{values}}",
     "validationErrorArrayNotArray": "القيمة يجب أن تكون مصفوفة.",
     "validationErrorArrayNotNumbers": "جميع العناصر في المصفوفة يجب أن تكون أرقامًا.",
     "validationErrorArrayNotObject": "جميع العناصر في المصفوفة يجب أن تكون كائنات.",
     "validationErrorDuration": "صيغة مدة ISO 8601 غير صالحة",
-    "validationErrorRequired": "هذا الحقل مطلوب"
+    "validationErrorRequired": "هذا الحقل مطلوب",
+    "validationErrorYamlNumber": "يجب ألا يحتوي تكوين التشغيل على قيم لانهائية أو غير رقمية."
   },
   "graph": {
     "directionDown": "من الأعلى إلى الأسفل",
@@ -134,6 +144,12 @@
     "downloadImage": "تحميل صورة الرسم البياني",
     "downloadImageError": "فشل تحميل صورة الرسم البياني.",
     "downloadImageErrorTitle": "فشل التحميل",
+    "mappedCount_few": "{{count, number}} معيّنة",
+    "mappedCount_many": "{{count, number}} معيّنة",
+    "mappedCount_one": "{{count, number}} معيّن",
+    "mappedCount_other": "{{count, number}} معيّنة",
+    "mappedCount_two": "{{count, number}} معيّنان",
+    "mappedCount_zero": "لا يوجد أي مثيل معيّن",
     "otherDagRuns": "+تشغيلات Dag أخرى",
     "taskCount_few": "{{count, number}} مهام",
     "taskCount_many": "{{count, number}} مهمة",
@@ -259,6 +275,7 @@
     "bundleName": "اسم الحزمة",
     "bundleVersion": "إصدار الحزمة",
     "createdAt": "تاريخ الإنشاء",
+    "dagVersionIndicator": "مؤشر الإصدار {{version}}",
     "versionId": "معرف الإصدار"
   },
   "versionSelect": {

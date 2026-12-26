@@ -1,5 +1,12 @@
 {
   "alerts": {
+    "collapseAlerts": "عرض تنبيهات أقل",
+    "expandAlerts_few": "عرض {{count, number}} تنبيهات إضافية",
+    "expandAlerts_many": "عرض {{count, number}} تنبيهاً إضافياً",
+    "expandAlerts_one": "عرض {{count, number}} تنبيه إضافي",
+    "expandAlerts_other": "عرض {{count, number}} تنبيه إضافي",
+    "expandAlerts_two": "عرض تنبيهين إضافيين",
+    "expandAlerts_zero": "لا توجد تنبيهات إضافية",
     "seeLessContext": "عرض أقل",
     "seeMoreContext": "عرض المزيد",
     "showMoreAlerts_few": "+{{count, number}} تنبيهات إضافية",
@@ -66,6 +73,7 @@
   },
   "history": "التاريخ",
   "importErrors": {
+    "bundle": "الحزمة",
     "dagImportError_few": "أخطاء في استيراد Dag",
     "dagImportError_many": "أخطاء في استيراد Dag",
     "dagImportError_one": "خطأ واحد في استيراد Dag",
@@ -87,6 +95,7 @@
   "stats": {
     "activeDags": "Dags النشطة",
     "failedDags": "Dags الفاشلة",
+    "failingTriggers": "المُحفِّزات المتعطّلة",
     "queuedDags": "Dags في الانتظار",
     "requiredActions": "إجراءات مطلوبة",
     "runningDags": "Dags قيد التشغيل",
