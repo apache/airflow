@@ -89,7 +89,7 @@ class _StubGateway(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
         method = body.get("method")
         self.requests.append((self.path, self.headers.get("Authorization"), method))
-        service = self.path.rsplit("/", 1)[-1]
+        service = self.path.split("?", 1)[0].rsplit("/", 1)[-1]
         if service in self.service_reply:
             status, headers, error = self.service_reply[service]
             return self._reply_error(status, body.get("id"), error, headers)
@@ -264,7 +264,22 @@ class TestServiceName:
         assert set(DatabricksUnityMCPToolset.agent_template_fields) == {
             "_databricks_conn_id",
             "_service_name",
+            "_workspace_id",
         }
+
+    @pytest.mark.parametrize("workspace_id", ["", "abc", "123&x=1", "123#frag", "123/456", " 123 "])
+    def test_rejects_invalid_workspace_id(self, workspace_id):
+        with pytest.raises(ValueError, match="workspace_id"):
+            DatabricksUnityMCPToolset(SERVICE, workspace_id=workspace_id)
+
+    def test_templated_workspace_id_is_validated_once_rendered(self, gateway_conn):
+        toolset = DatabricksUnityMCPToolset(
+            SERVICE, databricks_conn_id=CONN_ID, workspace_id="{{ params.workspace_id }}"
+        )
+        toolset._workspace_id = "123&bad=1"
+
+        with pytest.raises(ValueError, match="workspace_id"):
+            toolset._get_server()
 
 
 class TestServiceUrl:
@@ -286,6 +301,38 @@ class TestServiceUrl:
             toolset.get_service_url(DatabricksHook(CONN_ID))
             == f"{expected}/ai-gateway/mcp-services/{SERVICE}"
         )
+
+    def test_workspace_id_appends_o_query_parameter(self, create_connection_without_db):
+        create_connection_without_db(
+            Connection(
+                conn_id=CONN_ID,
+                conn_type="databricks",
+                host="xx.cloud.databricks.com",
+                password="t",
+            )
+        )
+        toolset = DatabricksUnityMCPToolset(
+            "system.ai.genie_one_mcp",
+            databricks_conn_id=CONN_ID,
+            workspace_id="1234567890123456",
+        )
+
+        assert (
+            toolset.get_service_url(DatabricksHook(CONN_ID))
+            == "https://xx.cloud.databricks.com/ai-gateway/mcp-services/system.ai.genie_one_mcp?o=1234567890123456"
+        )
+
+    def test_requests_include_workspace_id_query_parameter(self, gateway, gateway_conn):
+        toolset = DatabricksUnityMCPToolset(
+            SERVICE, databricks_conn_id=CONN_ID, workspace_id="1234567890123456"
+        )
+
+        _, result = _run(_list_and_call(toolset))
+
+        assert result == "echo: hi"
+        assert {path for path, _, _ in _StubGateway.requests} == {
+            f"/ai-gateway/mcp-services/{SERVICE}?o=1234567890123456"
+        }
 
     def test_connection_without_host_is_rejected(self, create_connection_without_db):
         create_connection_without_db(Connection(conn_id=CONN_ID, conn_type="databricks", password="t"))

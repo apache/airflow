@@ -69,6 +69,7 @@ GATEWAY_MCP_SERVICES_PATH = "ai-gateway/mcp-services"
 # fragment to the URL, so the request can only reach the service path on the connection's host.
 _SERVICE_NAME_PART = r"[A-Za-z0-9_]+"
 _SERVICE_NAME = re.compile(rf"{_SERVICE_NAME_PART}\.{_SERVICE_NAME_PART}\.{_SERVICE_NAME_PART}")
+_WORKSPACE_ID = re.compile(r"[0-9]+")
 
 # The JSON-RPC error code Unity Gateway answers with, at HTTP 403, when the caller may not invoke
 # the service, including when no service has that name.
@@ -114,6 +115,14 @@ def validate_service_name(service_name: str) -> None:
         raise ValueError(
             f"Invalid Unity Gateway MCP Service name {service_name!r}: expected "
             "'catalog.schema.service', each part made of ASCII letters, digits or '_'."
+        )
+
+
+def validate_workspace_id(workspace_id: str) -> None:
+    """Raise ``ValueError`` unless ``workspace_id`` is a non-empty string of ASCII digits."""
+    if not isinstance(workspace_id, str) or not _WORKSPACE_ID.fullmatch(workspace_id):
+        raise ValueError(
+            f"Invalid Databricks workspace_id {workspace_id!r}: expected a non-empty string of ASCII digits."
         )
 
 
@@ -387,10 +396,13 @@ class DatabricksUnityMCPToolset(AirflowToolset):
     :param init_timeout: Seconds to wait for the MCP handshake when connecting. Unity Gateway forwards
         a response only once the MCP server has finished sending it, so a server that keeps its
         response stream open needs more than pydantic-ai's default of 5 seconds.
+    :param workspace_id: Optional Databricks numeric workspace ID appended as ``?o=<workspace_id>``
+        for deployments that require it for workspace routing. Templated when the toolset is passed
+        to ``AgentOperator`` / ``@task.agent``.
     """
 
     # Rendered, on a copy, by AgentOperator.
-    agent_template_fields: Sequence[str] = ("_databricks_conn_id", "_service_name")
+    agent_template_fields: Sequence[str] = ("_databricks_conn_id", "_service_name", "_workspace_id")
 
     def __init__(
         self,
@@ -399,6 +411,7 @@ class DatabricksUnityMCPToolset(AirflowToolset):
         databricks_conn_id: str = DatabricksHook.default_conn_name,
         tool_prefix: str | None = None,
         init_timeout: float = 30,
+        workspace_id: str | None = None,
     ) -> None:
         if not init_timeout > 0:
             raise ValueError(f"init_timeout must be a positive number of seconds, got {init_timeout!r}.")
@@ -406,6 +419,7 @@ class DatabricksUnityMCPToolset(AirflowToolset):
         self._service_name = service_name
         self._tool_prefix = tool_prefix
         self._init_timeout = init_timeout
+        self._workspace_id = workspace_id
         self._server: Any = None
         self._operations: set[_Operation] = set()
         # Whether a gateway failure was reported while connected, so closing the session, which
@@ -414,6 +428,8 @@ class DatabricksUnityMCPToolset(AirflowToolset):
         # A templated name is checked once it has been rendered, when the toolset connects.
         if "{{" not in service_name:
             validate_service_name(service_name)
+        if workspace_id is not None and (not isinstance(workspace_id, str) or "{{" not in workspace_id):
+            validate_workspace_id(workspace_id)
 
     @property
     def id(self) -> str:
@@ -422,6 +438,8 @@ class DatabricksUnityMCPToolset(AirflowToolset):
     def get_service_url(self, hook: DatabricksHook) -> str:
         """Return the gateway URL of the MCP Service on the connection's workspace."""
         validate_service_name(self._service_name)
+        if self._workspace_id is not None:
+            validate_workspace_id(self._workspace_id)
         if not hook.host:
             raise ValueError(f"Connection {self._databricks_conn_id!r} has no workspace host.")
         url = hook._endpoint_url(f"{GATEWAY_MCP_SERVICES_PATH}/{self._service_name}")
@@ -431,6 +449,8 @@ class DatabricksUnityMCPToolset(AirflowToolset):
                 f"Connection {self._databricks_conn_id!r} uses the {parts.scheme!r} scheme. Unity Gateway "
                 "requests carry a bearer token, so they are only sent over HTTPS."
             )
+        if self._workspace_id is not None:
+            url = f"{url}?o={self._workspace_id}"
         return url
 
     def _get_server(self) -> Any:
