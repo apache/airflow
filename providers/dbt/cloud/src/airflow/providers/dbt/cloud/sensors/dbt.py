@@ -47,6 +47,7 @@ class DbtCloudJobRunSensor(BaseSensorOperator):
     :param run_id: The job run identifier.
     :param account_id: The dbt Cloud account identifier.
     :param deferrable: Run sensor in the deferrable mode.
+    :param hook_params: Extra arguments passed to the DbtCloudHook constructor.
     """
 
     template_fields = ("dbt_cloud_conn_id", "run_id", "account_id")
