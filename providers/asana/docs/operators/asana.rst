@@ -21,7 +21,7 @@
 AsanaCreateTaskOperator
 =======================
 
-Use the :class:`~airflow.providers.asana.operators.AsanaCreateTaskOperator` to
+Use the :class:`~airflow.providers.asana.operators.asana_tasks.AsanaCreateTaskOperator` to
 create an Asana task.
 
 
@@ -34,13 +34,19 @@ the Asana connection to use to connect to your account (``conn_id``). There are 
 through the ``task_parameters``. You must specify at least one of ``workspace``,
 ``parent``, or ``projects`` in the ``task_parameters`` or in the connection.
 
+.. exampleinclude:: /../../asana/tests/system/asana/example_asana.py
+    :language: python
+    :dedent: 4
+    :start-after: [START run_asana_create_task_operator]
+    :end-before: [END run_asana_create_task_operator]
+
 
 .. _howto/operator:AsanaDeleteTaskOperator:
 
 AsanaDeleteTaskOperator
 =======================
 
-Use the :class:`~airflow.providers.asana.operators.AsanaDeleteTaskOperator` to
+Use the :class:`~airflow.providers.asana.operators.asana_tasks.AsanaDeleteTaskOperator` to
 delete an existing Asana task.
 
 
@@ -50,13 +56,19 @@ Using the Operator
 The AsanaDeleteTaskOperator requires the task id to delete. Use the ``conn_id``
 parameter to specify the Asana connection to use to connect to your account.
 
+.. exampleinclude:: /../../asana/tests/system/asana/example_asana.py
+    :language: python
+    :dedent: 4
+    :start-after: [START run_asana_delete_task_operator]
+    :end-before: [END run_asana_delete_task_operator]
+
 
 .. _howto/operator:AsanaFindTaskOperator:
 
 AsanaFindTaskOperator
 =====================
 
-Use the :class:`~airflow.providers.asana.operators.AsanaFindTaskOperator` to
+Use the :class:`~airflow.providers.asana.operators.asana_tasks.AsanaFindTaskOperator` to
 search for Asana tasks that fit some criteria.
 
 
@@ -69,12 +81,18 @@ Use the ``conn_id`` parameter to specify the Asana connection to use to connect
 to your account. Any parameters provided through the connection will be used in the
 search if not overridden in the ``search_parameters``.
 
+.. exampleinclude:: /../../asana/tests/system/asana/example_asana.py
+    :language: python
+    :dedent: 4
+    :start-after: [START run_asana_find_task_operator]
+    :end-before: [END run_asana_find_task_operator]
+
 .. _howto/operator:AsanaUpdateTaskOperator:
 
 AsanaUpdateTaskOperator
 =======================
 
-Use the :class:`~airflow.providers.asana.operators.AsanaUpdateTaskOperator` to
+Use the :class:`~airflow.providers.asana.operators.asana_tasks.AsanaUpdateTaskOperator` to
 update an existing Asana task.
 
 
@@ -89,5 +107,5 @@ through the ``task_parameters``.
 .. exampleinclude:: /../../asana/tests/system/asana/example_asana.py
     :language: python
     :dedent: 4
-    :start-after: [START asana_example_dag]
-    :end-before: [END asana_example_dag]
+    :start-after: [START run_asana_update_task_operator]
+    :end-before: [END run_asana_update_task_operator]
