@@ -218,7 +218,8 @@ def upgrade():
         op.execute(
             live.update()
             .where(
-                live.c.state.in_(_NOT_EXECUTING_STATES),
+                # A task cleared before it ever ran has no state and still shares try 0 with its history.
+                sa.or_(live.c.state.is_(None), live.c.state.in_(_NOT_EXECUTING_STATES)),
                 sa.exists().where(*same_coordinates, archived.c.try_number == live.c.try_number),
             )
             .values(

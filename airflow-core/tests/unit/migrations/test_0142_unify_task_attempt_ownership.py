@@ -447,6 +447,27 @@ def test_upgrade_keeps_history_archived_at_the_try_of_a_live_row_that_never_ran_
     }
 
 
+@pytest.mark.parametrize("predecessor", [PREVIOUS_RELEASE], indirect=True)
+def test_upgrade_from_the_previous_release_keeps_try_zero_of_a_cleared_task(populated_predecessor):
+    connection, config = populated_predecessor
+    live = table(connection, "task_instance", "id")
+    history = table(connection, "task_instance_history", "task_instance_id")
+    connection.execute(live.update().values(state=None, try_number=0))
+    connection.execute(history.update().values(state="skipped", try_number=0))
+    never_scheduled_id = insert_attempt(connection, task_id="never_scheduled", state=None, try_number=0)
+    connection.commit()
+
+    command.upgrade(config, REVISION)
+
+    ti = table(connection, "task_instance", "id")
+    rows = connection.execute(sa.select(ti.c.id, ti.c.state, ti.c.try_number, ti.c.working_set))
+    assert {row.id: tuple(row)[1:] for row in rows} == {
+        HISTORY_ID: ("skipped", 0, None),
+        CURRENT_ID: (None, 1, True),
+        never_scheduled_id: (None, 0, True),
+    }
+
+
 def test_upgrade_does_not_suppress_unrelated_history_identity_conflict(populated_predecessor):
     connection, config = populated_predecessor
     history = table(connection, "task_instance_history", "task_instance_id")
