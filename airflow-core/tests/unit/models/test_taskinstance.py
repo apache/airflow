@@ -37,11 +37,12 @@ import uuid6
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import create_engine, delete, event, func, inspect as sa_inspect, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, lazyload, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.state import InstanceState
+from sqlalchemy.pool import NullPool
 
 from airflow import plugins_manager, settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
@@ -408,6 +409,27 @@ def test_legacy_reconciliation_does_not_revive_removed_mapping(
     region_tis = session.scalars(select(TI).where(TI.region_id == region.id)).all()
     assert {ti.state for ti in region_tis} <= {TaskInstanceState.REMOVED}
     assert session.scalars(select(DynamicRegion).where(DynamicRegion.dag_id == dr.dag_id)).all() == [region]
+
+
+def _delete_task_instances_from_another_connection(
+    session: Session, dag_id: str, task_id: str | None = None
+) -> bool:
+    """Delete the Dag's task instances, or only a task's, on a second SQLite connection; False if it is locked."""
+    engine = create_engine(session.get_bind().engine.url, connect_args={"timeout": 0}, poolclass=NullPool)
+    table = TI.__table__
+    statement = delete(table).where(table.c.dag_id == dag_id)
+    if task_id is not None:
+        statement = statement.where(table.c.task_id == task_id)
+    try:
+        with engine.begin() as connection:
+            connection.execute(statement)
+    except OperationalError as error:
+        if "database is locked" not in str(error):
+            raise
+        return False
+    finally:
+        engine.dispose()
+    return True
 
 
 class TestTaskInstance:
@@ -2978,6 +3000,200 @@ class TestTaskInstance:
         assert ti.state == State.QUEUED
         ti.handle_failure("test queued ti", test_mode=True)
         assert ti.state == State.UP_FOR_RETRY
+
+    def test_refresh_from_db_drops_pending_changes_of_a_deleted_row(self, dag_maker, session):
+        with dag_maker():
+            task = EmptyOperator(task_id="mytask")
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task.task_id, session=session)
+        ti.state = State.RUNNING
+        session.commit()
+        with create_session(scoped=False) as other:
+            other.execute(delete(TI).where(TI.id == ti.id))
+        ti.hostname = "pending-change"
+
+        assert ti.refresh_from_db(session=session) is False
+
+        assert ti.state is None
+        # A pending change would be flushed here as an update of the deleted row.
+        session.commit()
+
+    @pytest.mark.backend("sqlite")
+    @pytest.mark.parametrize("retries", [0, 1], ids=["no_retries", "retries_left"])
+    def test_handle_failure_skips_a_task_instance_deleted_while_its_listeners_run(
+        self, dag_maker, session, mocker, retries
+    ):
+        """The listeners run without SQLite's write lock, so a delete that lands meanwhile is skipped."""
+        with dag_maker(dag_id="test_handle_failure_deleted_during_listeners"):
+            task = EmptyOperator(task_id="mytask", retries=retries)
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task.task_id, session=session)
+        ti.state = State.RUNNING
+        ti.try_number = 1
+        session.commit()
+        dag_id = ti.dag_id
+        deleted_meanwhile: list[bool] = []
+
+        def delete_while_failing(failing, error):
+            deleted_meanwhile.append(_delete_task_instances_from_another_connection(session, dag_id))
+
+        mocker.patch.object(TaskInstance, "notify_failure", autospec=True, side_effect=delete_while_failing)
+
+        assert ti.handle_failure("boom", session=session) is ti
+        session.commit()
+
+        assert deleted_meanwhile == [True]
+        remaining = session.scalars(
+            select(TI).where(TI.dag_id == dag_id).execution_options(include_all_attempts=True)
+        ).all()
+        assert remaining == []
+
+    @pytest.mark.backend("sqlite")
+    def test_handle_failure_holds_the_sqlite_write_lock_from_the_claim_until_the_commit(
+        self, dag_maker, session, mocker
+    ):
+        """SQLite has no row locks, so claiming the row must keep a delete out until the failure is saved."""
+        with dag_maker(dag_id="test_handle_failure_sqlite_write_lock"):
+            task = EmptyOperator(task_id="mytask")
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task.task_id, session=session)
+        ti.state = State.RUNNING
+        ti.try_number = 1
+        session.commit()
+        dag_id = ti.dag_id
+        deleted_meanwhile: list[bool] = []
+
+        def delete_before_saving(task_instance):
+            deleted_meanwhile.append(_delete_task_instances_from_another_connection(session, dag_id))
+
+        # The state is logged after the row is claimed and before it is saved.
+        mocker.patch(
+            "airflow.models.taskinstance._log_state", autospec=True, side_effect=delete_before_saving
+        )
+
+        ti.handle_failure("boom", session=session)
+
+        assert deleted_meanwhile == [False]
+        assert session.scalars(select(TI.state).where(TI.dag_id == dag_id)).all() == [State.FAILED]
+        assert _delete_task_instances_from_another_connection(session, dag_id) is True
+
+    def test_handle_failure_skips_a_deleted_task_instance(self, dag_maker, session):
+        with dag_maker():
+            task = EmptyOperator(task_id="mytask", retries=1)
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task.task_id, session=session)
+        ti.state = State.RUNNING
+        session.commit()
+        with create_session(scoped=False) as other:
+            other.execute(delete(TI).where(TI.id == ti.id))
+
+        assert ti.handle_failure("deleted meanwhile", session=session) is ti
+        session.commit()
+
+        remaining = session.scalars(
+            select(TI).where(TI.dag_id == ti.dag_id).execution_options(include_all_attempts=True)
+        ).all()
+        assert remaining == []
+
+    def test_handle_failure_skips_a_task_instance_deleted_while_its_siblings_are_stopped(
+        self, dag_maker, session
+    ):
+        """The commit that stops a running sibling releases the claim, so a delete after it is skipped."""
+        dag_id = "test_handle_failure_fail_fast_deleted"
+        with dag_maker(dag_id=dag_id, fail_fast=True):
+            EmptyOperator(task_id="failing")
+            EmptyOperator(task_id="sibling")
+        dr = dag_maker.create_dagrun(session=session)
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        for ti in tis.values():
+            ti.state = State.RUNNING
+        session.commit()
+        failing = tis["failing"]
+        deleted = []
+
+        def delete_failing_row(_session):
+            if deleted:
+                return
+            deleted.append(failing.id)
+            with create_session(scoped=False) as other:
+                other.execute(delete(TI).where(TI.id == failing.id))
+
+        event.listen(session, "after_commit", delete_failing_row)
+        try:
+            failing.handle_failure("boom", session=session)
+        finally:
+            event.remove(session, "after_commit", delete_failing_row)
+        session.commit()
+
+        session.expire_all()
+        remaining = session.execute(select(TI.task_id, TI.state).where(TI.dag_id == dag_id)).all()
+        assert remaining == [("sibling", State.FAILED)]
+
+    def test_handle_failure_writes_the_failure_with_the_commit_that_stops_a_sibling(self, dag_maker, session):
+        """That commit releases the failing row's lock, so it must also write the failure."""
+        dag_id = "test_handle_failure_fail_fast_written"
+        with dag_maker(dag_id=dag_id, fail_fast=True):
+            EmptyOperator(task_id="failing")
+            EmptyOperator(task_id="sibling")
+        dr = dag_maker.create_dagrun(session=session)
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        for ti in tis.values():
+            ti.state = State.RUNNING
+        session.commit()
+        failing = tis["failing"]
+        committed_states = []
+
+        def read_committed_states(_session):
+            with create_session(scoped=False) as other:
+                committed_states.append(
+                    dict(other.execute(select(TI.task_id, TI.state).where(TI.dag_id == dag_id)).all())
+                )
+
+        event.listen(session, "after_commit", read_committed_states)
+        try:
+            failing.handle_failure("boom", session=session)
+        finally:
+            event.remove(session, "after_commit", read_committed_states)
+
+        assert committed_states[0] == {"failing": State.FAILED, "sibling": State.FAILED}
+
+    @pytest.mark.backend("sqlite")
+    def test_handle_failure_leaves_the_siblings_of_a_task_instance_deleted_before_they_are_stopped(
+        self, dag_maker, session, mocker
+    ):
+        """A failing row deleted after its reload is found by the claim, before a sibling is stopped."""
+        dag_id = "test_handle_failure_fail_fast_deleted_before_stop"
+        with dag_maker(dag_id=dag_id, fail_fast=True):
+            EmptyOperator(task_id="failing")
+            EmptyOperator(task_id="sibling")
+        dr = dag_maker.create_dagrun(session=session)
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        for ti in tis.values():
+            ti.state = State.RUNNING
+        session.commit()
+        failing = tis["failing"]
+        deleted_meanwhile: list[bool] = []
+        refresh_from_db = TaskInstance.refresh_from_db
+
+        def delete_after_reloading(ti, **kwargs):
+            reloaded = refresh_from_db(ti, **kwargs)
+            if ti.id == failing.id and not deleted_meanwhile:
+                deleted_meanwhile.append(
+                    _delete_task_instances_from_another_connection(session, dag_id, task_id="failing")
+                )
+            return reloaded
+
+        mocker.patch.object(
+            TaskInstance, "refresh_from_db", autospec=True, side_effect=delete_after_reloading
+        )
+
+        assert failing.handle_failure("boom", session=session) is failing
+        session.commit()
+
+        assert deleted_meanwhile == [True]
+        session.expire_all()
+        remaining = session.execute(select(TI.task_id, TI.state).where(TI.dag_id == dag_id)).all()
+        assert remaining == [("sibling", State.RUNNING)]
 
     @mock.patch("airflow.models.taskinstance._log_state", autospec=True)
     def test_handle_failure_logs_the_attempt_that_continues(self, mock_log_state, dag_maker, session):
