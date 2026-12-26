@@ -65,6 +65,50 @@
     },
     "title": "Prazos"
   },
+  "triggers": {
+    "columns": {
+      "dagsAffected": "Dags Afetados",
+      "failures": "Falhas",
+      "kind": "Tipo",
+      "lastError": "Último Erro",
+      "lastEvent": "Último Evento",
+      "status": "Status",
+      "triggerer": "Triggerer",
+      "usedBy": "Usado Por"
+    },
+    "detail": {
+      "firstFailedAt": "Falhando Desde",
+      "lastFailedAt": "Última Falha Em",
+      "noReadableScheduledDags": "Nenhum que você possa ler",
+      "scheduledDags": "Dags Agendados"
+    },
+    "filters": {
+      "triggererHostname": "Hostname do Triggerer"
+    },
+    "forbidden": {
+      "description": "Os triggers são mostrados a quem pode ver aquilo para o qual são executados: as instâncias de tarefa ou as execuções de um Dag, ou um Asset que observam. Você não pode ver nenhum deles.",
+      "title": "Nenhum trigger para mostrar"
+    },
+    "kind": {
+      "asset_watcher": "Watcher de Asset",
+      "callback": "Callback",
+      "task": "Tarefa"
+    },
+    "notFound": {
+      "backToList": "Voltar para Triggers",
+      "description": "Os triggers são removidos quando disparam ou quando aquilo para o qual são executados termina, então este provavelmente já foi concluído.",
+      "title": "Este trigger não existe mais"
+    },
+    "status": {
+      "failing": "Falhando",
+      "finished": "Concluído",
+      "orphaned": "Órfão"
+    },
+    "statusHint": {
+      "finished": "Falhou e nada mais o utiliza. É mantido por um tempo e depois excluído.",
+      "orphaned": "O triggerer dele parou. Está aguardando que outro triggerer o assuma."
+    }
+  },
   "xcom": {
     "add": {
       "error": "Falha ao adicionar XCom",
