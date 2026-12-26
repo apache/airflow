@@ -173,7 +173,7 @@ Build the bundle from the project root:
     ./gradlew bundle
 
 Copy ``build/bundle/`` into a Dag bundle, for example a ``java-hello/`` directory in the default ``dags-folder``
-bundle, which reads the ``[core] dags_folder`` directory (see
+bundle, which reads the :ref:`[core] dags_folder <config:core__dags_folder>` directory (see
 :doc:`Dag bundles </administration-and-deployment/dag-bundles>`). Then send the ``java`` queue to the Java
 coordinator in ``airflow.cfg``:
 
@@ -1084,9 +1084,9 @@ checkpoint. See :doc:`/core-concepts/task-state-store` for the full concept.
 
 * ``get`` returns ``null`` when the key is not set, and ``set`` stores any JSON-serializable value.
 * ``set`` takes an optional retention: a positive ``Duration``, or ``TaskStateStore.NEVER_EXPIRE``. Without
-  one, ``[state_store] default_retention_days`` applies, where ``0`` means never expire.
+  one, :ref:`[state_store] default_retention_days <config:state_store__default_retention_days>` applies, where ``0`` means never expire.
 * ``delete`` removes one key, and ``clear`` removes every key of the task instance.
-* ``[workers] state_store_backend`` is not used from Java tasks, so values are always stored in the metadata
+* :ref:`[workers] state_store_backend <config:workers__state_store_backend>` is not used from Java tasks, so values are always stored in the metadata
   database. A key a Python task's custom backend offloaded reads back as that backend's reference marker. A
   value the backend kept in the database reads back as-is.
 
@@ -1333,7 +1333,7 @@ Dag definition
 
 Put the bundle in a Dag bundle, such as the default ``dags-folder`` bundle. The Dag processor runs each
 executable JAR it finds to read its Dags, as it reads any other Dag file, so it needs a JRE and the same
-``[sdk]`` configuration as the workers:
+:ref:`[sdk] <config:sdk>` configuration as the workers:
 
 .. code-block:: ini
 
@@ -1342,7 +1342,7 @@ executable JAR it finds to read its Dags, as it reads any other Dag file, so it 
     queue_to_coordinator = {"java": "java"}
 
 With more than one ``JavaCoordinator``, map each Dag bundle that holds Java Dags to one of them in
-``[sdk] dag_bundle_to_coordinator``, such as ``{"dags-folder": "java"}``, or its JARs fail to parse.
+:ref:`[sdk] dag_bundle_to_coordinator <config:sdk__dag_bundle_to_coordinator>`, such as ``{"dags-folder": "java"}``, or its JARs fail to parse.
 
 A task runs the JAR of its Dag from the same Dag bundle, at the version its Dag run was created with, on the
 ``JavaCoordinator`` its queue routes to.
@@ -1405,13 +1405,13 @@ it:
 Where the configuration is needed
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The coordinator runs where tasks run, so the ``[sdk]`` configuration and a JRE are needed on the workers. With
+The coordinator runs where tasks run, so the :ref:`[sdk] <config:sdk>` configuration and a JRE are needed on the workers. With
 ``CeleryExecutor``, set them on the Celery workers. With ``LocalExecutor``, they run in subprocesses on the
 scheduler's host, so set them there. The Dag processor needs them too: it parses the JARs, and checks the stub tasks of each
 Python Dag against the handlers the JARs register. The API server never needs them.
-Register every Dag bundle a coordinator names in ``[dag_processor] dag_bundle_config_list`` on every component.
+Register every Dag bundle a coordinator names in :ref:`[dag_processor] dag_bundle_config_list <config:dag_processor__dag_bundle_config_list>` on every component.
 
-The ``[sdk]`` configuration is read at startup, so restart these components after changing it. A rebuilt JAR is
+The :ref:`[sdk] <config:sdk>` configuration is read at startup, so restart these components after changing it. A rebuilt JAR is
 picked up on the next task, since every task instance starts a new JVM.
 
 .. _java-sdk/bundle-path-separator:
@@ -1453,7 +1453,7 @@ The ``kwargs`` of a ``coordinators`` entry are passed to
    * - ``task_handler_bundle_name``
      - *(unset)*
      - The Dag bundle to load the JARs that implement stub tasks from. When unset, a stub task loads them from
-       its own Dag bundle. It must be registered in ``[dag_processor] dag_bundle_config_list``.
+       its own Dag bundle. It must be registered in :ref:`[dag_processor] dag_bundle_config_list <config:dag_processor__dag_bundle_config_list>`.
    * - ``java_executable``
      - ``"java"``
      - Path to the ``java`` binary.

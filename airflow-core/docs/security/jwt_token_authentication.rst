@@ -72,7 +72,7 @@ Signing and Cryptography
 Airflow supports two mutually exclusive signing modes:
 
 **Symmetric (shared secret)**
-   Uses a pre-shared secret key (``[api_auth] jwt_secret``) with the **HS512** algorithm.
+   Uses a pre-shared secret key (:ref:`[api_auth] jwt_secret <config:api_auth__jwt_secret>`) with the **HS512** algorithm.
    All components that generate or validate tokens must share the same secret. If no secret
    is configured, Airflow auto-generates a random 64-character key (48 random bytes,
    base64-encoded) at startup — but this key is
@@ -80,14 +80,14 @@ Airflow supports two mutually exclusive signing modes:
    multi-component deployments. Deployment Managers must explicitly configure this value.
 
 **Asymmetric (public/private key pair)**
-   Uses a PEM-encoded private key (``[api_auth] jwt_private_key_path``) for signing and
+   Uses a PEM-encoded private key (:ref:`[api_auth] jwt_private_key_path <config:api_auth__jwt_private_key_path>`) for signing and
    the corresponding public key for validation. Supported algorithms: **RS256** (``RSA``) and
    **EdDSA** (``Ed25519``). The algorithm is auto-detected from the key type when
-   ``[api_auth] jwt_algorithm`` is set to ``GUESS`` (the default).
+   :ref:`[api_auth] jwt_algorithm <config:api_auth__jwt_algorithm>` is set to ``GUESS`` (the default).
 
    Validation can use either:
 
-   - A JWKS (JSON Web Key Set) endpoint configured via ``[api_auth] trusted_jwks_url``
+   - A JWKS (JSON Web Key Set) endpoint configured via :ref:`[api_auth] trusted_jwks_url <config:api_auth__trusted_jwks_url>`
      (local file or remote HTTP/HTTPS URL, polled periodically for updates).
    - The public key derived from the configured private key (automatic fallback when
      ``trusted_jwks_url`` is not set).
@@ -155,9 +155,9 @@ Token structure (REST API)
    * - ``jti``
      - Unique token identifier (UUID4 hex). Used for token revocation.
    * - ``iss``
-     - Issuer (from ``[api_auth] jwt_issuer``).
+     - Issuer (from :ref:`[api_auth] jwt_issuer <config:api_auth__jwt_issuer>`).
    * - ``aud``
-     - Audience (from ``[api_auth] jwt_audience``).
+     - Audience (from :ref:`[api_auth] jwt_audience <config:api_auth__jwt_audience>`).
    * - ``sub``
      - User identifier (serialized by the auth manager).
    * - ``iat``
@@ -178,7 +178,7 @@ On each API request, the token is extracted in this order of precedence:
 
 The ``JWTValidator`` verifies the signature, expiry (``exp``), not-before (``nbf``),
 issued-at (``iat``), audience, and issuer claims. A configurable leeway
-(``[api_auth] jwt_leeway``, default 10 seconds) accounts for clock skew.
+(:ref:`[api_auth] jwt_leeway <config:api_auth__jwt_leeway>`, default 10 seconds) accounts for clock skew.
 
 Token revocation (REST API only)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -214,11 +214,11 @@ Default timings (REST API)
 
    * - Setting
      - Default
-   * - ``[api_auth] jwt_expiration_time``
+   * - :ref:`[api_auth] jwt_expiration_time <config:api_auth__jwt_expiration_time>`
      - 86400 seconds (24 hours)
-   * - ``[api_auth] jwt_cli_expiration_time``
+   * - :ref:`[api_auth] jwt_cli_expiration_time <config:api_auth__jwt_cli_expiration_time>`
      - 3600 seconds (1 hour)
-   * - ``[api_auth] jwt_leeway``
+   * - :ref:`[api_auth] jwt_leeway <config:api_auth__jwt_leeway>`
      - 10 seconds
 
 
@@ -234,7 +234,7 @@ Token generation (Execution API)
 
 1. The **Scheduler** generates a JWT for each task instance before
    dispatching it (via the executor) to a worker. The executor's
-   ``jwt_generator`` property creates a ``JWTGenerator`` configured with the ``[execution_api]`` settings.
+   ``jwt_generator`` property creates a ``JWTGenerator`` configured with the :ref:`[execution_api] <config:execution_api>` settings.
 2. The token's ``sub`` (subject) claim is set to the **task instance UUID**.
 3. The token is embedded in the workload JSON payload (``BaseWorkloadSchema.token`` field)
    that is sent to the worker process.
@@ -251,9 +251,9 @@ Token structure (Execution API)
    * - ``jti``
      - Unique token identifier (UUID4 hex).
    * - ``iss``
-     - Issuer (from ``[api_auth] jwt_issuer``).
+     - Issuer (from :ref:`[api_auth] jwt_issuer <config:api_auth__jwt_issuer>`).
    * - ``aud``
-     - Audience (from ``[execution_api] jwt_audience``, default: ``urn:airflow.apache.org:task``).
+     - Audience (from :ref:`[execution_api] jwt_audience <config:execution_api__jwt_audience>`, default: ``urn:airflow.apache.org:task``).
    * - ``sub``
      - UUID identifying the task instance, callback, processor session, or parsing attempt, depending on the scope.
    * - ``scope``
@@ -277,7 +277,7 @@ The Execution API uses the following token scopes. Each endpoint accepts only it
    allows tasks to remain valid while waiting in executor queues before execution
    begins. When a worker calls the ``/run`` endpoint with a ``workload`` token, the
    server issues a fresh ``execution``-scoped token in the ``Refreshed-API-Token``
-   response header. Lifetime equals ``[scheduler] task_queued_timeout`` (default
+   response header. Lifetime equals :ref:`[scheduler] task_queued_timeout <config:scheduler__task_queued_timeout>` (default
    600 seconds) — the same timeout the scheduler uses to reap queue-starved tasks —
    so tuning ``task_queued_timeout`` also widens the window a task can wait in a
    backed-up queue before its workload token expires.
@@ -314,7 +314,7 @@ Token delivery to workers
 The token flows through the execution stack as follows:
 
 1. **Scheduler** generates a ``workload``-scoped token (lifetime equals
-   ``[scheduler] task_queued_timeout``, default 600 seconds) and embeds it in the workload
+   :ref:`[scheduler] task_queued_timeout <config:scheduler__task_queued_timeout>`, default 600 seconds) and embeds it in the workload
    JSON payload that it passes to **Executor**.
 2. The workload JSON is passed to the worker process (via the executor-specific mechanism:
    Celery message, Kubernetes Pod spec, local subprocess arguments, etc.).
@@ -445,7 +445,7 @@ Task-token revocation (Execution API)
 
 Task Execution API tokens are not subject to revocation. ``execution``-scoped tokens are short-lived
 (default 10 minutes) and automatically refreshed by the ``JWTReissueMiddleware``.
-``workload``-scoped tokens (tracking ``[scheduler] task_queued_timeout``) are not refreshed —
+``workload``-scoped tokens (tracking :ref:`[scheduler] task_queued_timeout <config:scheduler__task_queued_timeout>`) are not refreshed —
 they expire naturally after their validity period. Processor and parsing credentials additionally
 require an open, owning Job, as described under "Dag processor HTTP client credentials" below.
 
@@ -460,11 +460,11 @@ Default timings (Execution API)
 
    * - Setting
      - Default
-   * - ``[execution_api] jwt_expiration_time``
+   * - :ref:`[execution_api] jwt_expiration_time <config:execution_api__jwt_expiration_time>`
      - 600 seconds (10 minutes)
    * - Workload token lifetime (derived)
-     - ``[scheduler] task_queued_timeout`` (default 600 seconds)
-   * - ``[execution_api] jwt_audience``
+     - :ref:`[scheduler] task_queued_timeout <config:scheduler__task_queued_timeout>` (default 600 seconds)
+   * - :ref:`[execution_api] jwt_audience <config:execution_api__jwt_audience>`
      - ``urn:airflow.apache.org:task``
    * - Token refresh threshold
      - 20% of validity remaining (minimum 30 seconds)
@@ -525,7 +525,7 @@ Set ``[dag_processor] use_execution_api = True`` to run ``airflow dag-processor`
 database access. Job registration, heartbeats, completion, bundle secrets and metadata, result
 publication, and delivery of callback and priority requests then use the Execution API. The
 setting defaults to ``False``. Configure the credential with
-``[dag_processor] execution_api_token_file``; setting a token file alone does not enable API mode.
+:ref:`[dag_processor] execution_api_token_file <config:dag_processor__execution_api_token_file>`; setting a token file alone does not enable API mode.
 
 Provisioning
 ^^^^^^^^^^^^
@@ -547,7 +547,7 @@ writes the token atomically and keeps an existing file's mode and group, so gran
 read access once. Keep the provisioner running and mount its directory rather than a single file,
 so token replacement stays visible. Each processor process needs its own session.
 
-Point the processor at the API server with ``[core] execution_api_server_url`` and start it::
+Point the processor at the API server with :ref:`[core] execution_api_server_url <config:core__execution_api_server_url>` and start it::
 
     AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API=True \
     AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE=/run/airflow/processor.jwt \
@@ -578,33 +578,33 @@ The three credentials have different issuers and permissions:
 
 Ending or replacing the Job invalidates its runtime credentials. A request header cannot override
 the parsing token's signed bundle. Connection and Variable access uses the bundle's current team,
-so the API server needs the same ``[dag_processor] dag_bundle_config_list`` as the processor. A
+so the API server needs the same :ref:`[dag_processor] dag_bundle_config_list <config:dag_processor__dag_bundle_config_list>` as the processor. A
 ``dag_parse`` token can also write and delete Variables, as a parsing subprocess can without this
 client. ``Variable.set`` upserts on the key alone, so in multi-team mode a write can overwrite
 another team's Variable with the same key, as it can with task tokens.
 
 The processor does not use the shared SDK secret cache in this mode, even when
-``[secrets] use_cache`` is enabled, because SDK cache lookups do not include the bundle identity
+:ref:`[secrets] use_cache <config:secrets__use_cache>` is enabled, because SDK cache lookups do not include the bundle identity
 that the API uses for authorization.
 
 Operating the processor
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-- Set ``[dag_processor] job_heartbeat_timeout`` above ``[scheduler] job_heartbeat_sec`` plus the
+- Set :ref:`[dag_processor] job_heartbeat_timeout <config:dag_processor__job_heartbeat_timeout>` above :ref:`[scheduler] job_heartbeat_sec <config:scheduler__job_heartbeat_sec>` plus the
   longest single bundle operation: constructing all configured bundles at startup; initializing,
   refreshing, listing or warming the importers of one bundle; or preparing one callback's bundle
   version. Set it for the scheduler as well as the processor: once a Job goes that long without a
   heartbeat, the scheduler's next cleanup ends it and releases its claimed work, and a processor
   that could not reach the API for that long stops.
-- Keep ``[dag_processor] health_check_threshold`` the same for the API server and the processor.
+- Keep :ref:`[dag_processor] health_check_threshold <config:dag_processor__health_check_threshold>` the same for the API server and the processor.
   The processor does not update its health file during a bundle operation, so the threshold and
   the probe's failure budget must cover the longest one above. Keep it above five times
-  ``[workers] execution_api_timeout`` plus three seconds, with scheduling margin, and no higher
+  :ref:`[workers] execution_api_timeout <config:workers__execution_api_timeout>` plus three seconds, with scheduling margin, and no higher
   than ``job_heartbeat_timeout``: a higher value stops the processor from starting and makes the
   API server refuse its registration.
 - ``airflow dag-processor --check-health`` checks local liveness and ``--check-ready`` also
   requires a recent API heartbeat. Both work only with ``use_execution_api`` enabled and read
-  ``[dag_processor] health_check_file`` without querying the database. Processors that share an
+  :ref:`[dag_processor] health_check_file <config:dag_processor__health_check_file>` without querying the database. Processors that share an
   ``AIRFLOW_HOME`` need distinct health files.
 - A restart request, a replaced Job or a retired registration stops parsing. The deployment's
   process supervisor must restart the command.
@@ -666,49 +666,49 @@ All JWT-related configuration parameters:
    * - Parameter
      - Default
      - Description
-   * - ``[api_auth] jwt_secret``
+   * - :ref:`[api_auth] jwt_secret <config:api_auth__jwt_secret>`
      - Auto-generated if missing
      - Symmetric secret key for signing tokens. Must be the same across all components. Mutually exclusive with ``jwt_private_key_path``.
-   * - ``[api_auth] jwt_private_key_path``
+   * - :ref:`[api_auth] jwt_private_key_path <config:api_auth__jwt_private_key_path>`
      - None
      - Path to PEM-encoded private key (``RSA`` or ``Ed25519``). Mutually exclusive with ``jwt_secret``.
-   * - ``[api_auth] jwt_algorithm``
+   * - :ref:`[api_auth] jwt_algorithm <config:api_auth__jwt_algorithm>`
      - ``GUESS``
      - Signing algorithm. Auto-detected from key type: ``HS512`` for symmetric, ``RS256`` for ``RSA``, ``EdDSA`` for ``Ed25519``.
-   * - ``[api_auth] jwt_kid``
+   * - :ref:`[api_auth] jwt_kid <config:api_auth__jwt_kid>`
      - Auto (``RFC 7638`` thumbprint)
      - Key ID placed in token header. Ignored for symmetric keys.
-   * - ``[api_auth] jwt_issuer``
+   * - :ref:`[api_auth] jwt_issuer <config:api_auth__jwt_issuer>`
      - None
      - Issuer claim (``iss``). Recommended to be unique per deployment.
-   * - ``[api_auth] jwt_audience``
+   * - :ref:`[api_auth] jwt_audience <config:api_auth__jwt_audience>`
      - None
      - Audience claim (``aud``) for REST API tokens.
-   * - ``[api_auth] jwt_expiration_time``
+   * - :ref:`[api_auth] jwt_expiration_time <config:api_auth__jwt_expiration_time>`
      - 86400 (24h)
      - REST API token lifetime in seconds.
-   * - ``[api_auth] jwt_cli_expiration_time``
+   * - :ref:`[api_auth] jwt_cli_expiration_time <config:api_auth__jwt_cli_expiration_time>`
      - 3600 (1h)
      - CLI token lifetime in seconds.
-   * - ``[api_auth] jwt_leeway``
+   * - :ref:`[api_auth] jwt_leeway <config:api_auth__jwt_leeway>`
      - 10
      - Clock skew tolerance in seconds for token validation.
-   * - ``[api_auth] trusted_jwks_url``
+   * - :ref:`[api_auth] trusted_jwks_url <config:api_auth__trusted_jwks_url>`
      - None
      - JWKS endpoint URL or local file path for token validation. Mutually exclusive with ``jwt_secret``.
-   * - ``[execution_api] jwt_expiration_time``
+   * - :ref:`[execution_api] jwt_expiration_time <config:execution_api__jwt_expiration_time>`
      - 600 (10 min)
      - Execution API ``execution``-scoped token lifetime in seconds. Also the default lifetime of the Dag processor session credential from ``airflow dag-processor-token``, and the longest lifetime of the Job and parsing credentials, which cannot outlive the credential they were obtained with.
-   * - ``[scheduler] task_queued_timeout``
+   * - :ref:`[scheduler] task_queued_timeout <config:scheduler__task_queued_timeout>`
      - 600.0 (10 min)
      - Queue-starvation timeout. Also sets the ``workload``-scoped token lifetime to the same value.
-   * - ``[execution_api] jwt_audience``
+   * - :ref:`[execution_api] jwt_audience <config:execution_api__jwt_audience>`
      - ``urn:airflow.apache.org:task``
      - Audience claim for Execution API tokens.
-   * - ``[dag_processor] use_execution_api``
+   * - :ref:`[dag_processor] use_execution_api <config:dag_processor__use_execution_api>`
      - ``False``
      - Run the Dag processor through the Execution API instead of the metadata database.
-   * - ``[dag_processor] execution_api_token_file``
+   * - :ref:`[dag_processor] execution_api_token_file <config:dag_processor__execution_api_token_file>`
      - None
      - Path to the Dag processor's session credential from ``airflow dag-processor-token``. Required when ``use_execution_api`` is enabled.
 
