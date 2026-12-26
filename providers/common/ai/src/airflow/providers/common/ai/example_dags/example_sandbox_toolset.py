@@ -18,7 +18,7 @@
 """
 Example Dags for ``SandboxToolset``.
 
-Eleven shapes, each a job a data team actually runs:
+Twelve shapes, each a job a data team actually runs:
 
 1. An agent investigates a revenue anomaly. It queries the warehouse through a
    ``SQLToolset`` (the credential stays in the task, the model only sees rows) and
@@ -49,6 +49,8 @@ Eleven shapes, each a job a data team actually runs:
 11. A sandbox seeded with private files and no credential, an agent that edits them,
     and a check task that computes what changed with its own command instead of
     reading a file the agent was asked to write.
+12. An agent writes and runs a script in a pydantic-ai-harness ``DockerContainer``, a
+    sandbox that is a capability instead of a ``SandboxToolset``.
 """
 
 from __future__ import annotations
@@ -79,6 +81,14 @@ try:
 except Exception:
     modal = None  # type: ignore[assignment]
     ModalSandboxBackend = None
+
+# [START howto_sandbox_harness_import]
+try:
+    from pydantic_ai_harness.docker_container import DockerContainer
+    from pydantic_ai_harness.shell import Shell
+except ImportError:
+    DockerContainer = None  # type: ignore[assignment,misc]
+# [END howto_sandbox_harness_import]
 
 
 # Pydantic output classes live at module scope so downstream tasks can re-import
@@ -794,3 +804,32 @@ if modal is not None:
         # [END howto_sandbox_seed_collect]
 
     example_sandbox_seed_and_collect()
+
+
+# ---------------------------------------------------------------------------
+# 12. A pydantic-ai-harness sandbox, passed as a capability.
+# ---------------------------------------------------------------------------
+
+if DockerContainer is not None:
+    # [START howto_sandbox_harness_docker]
+    @dag(
+        schedule=None,
+        start_date=datetime(2024, 1, 1, tzinfo=UTC),
+        catchup=False,
+        tags=["example", "sandbox"],
+    )
+    def example_sandbox_harness_docker():
+        """Write and run a script in a container on the worker host."""
+        AgentOperator(
+            task_id="run_script",
+            prompt="Write and run a script that prints the first 20 prime numbers.",
+            llm_conn_id="pydanticai_default",
+            capabilities=[
+                DockerContainer(image="python:3.12-slim", allow_internet_access=False),
+                Shell(),
+            ],
+        )
+
+    # [END howto_sandbox_harness_docker]
+
+    example_sandbox_harness_docker()

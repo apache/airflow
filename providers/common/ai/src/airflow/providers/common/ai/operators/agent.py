@@ -35,6 +35,7 @@ from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CapabilityOrdering,
+    CombinedCapability,
     ModelFallback,
     Toolset,
     WrapperCapability,
@@ -88,6 +89,7 @@ from airflow.providers.common.ai.observability import (
     stamp_identity_on_agent_spans,
 )
 from airflow.providers.common.ai.skills import AgentSkills
+from airflow.providers.common.ai.tools._from_toolset import _build_inert_context
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, refuse_none_output
 from airflow.providers.common.ai.utils.logging import (
@@ -117,6 +119,7 @@ from airflow.providers.common.ai.utils.usage_budget import (
     subtract_run_usage,
 )
 from airflow.providers.common.compat.sdk import (
+    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
     BaseOperatorLink,
@@ -146,12 +149,13 @@ except ImportError:  # pragma: no cover - missing ``apache-airflow-task-sdk`` wa
     _CORE_WALKER = False
 
 if TYPE_CHECKING:
+    from logging import Logger
     from types import UnionType
 
     import jinja2
     from pydantic_ai import Agent
     from pydantic_ai.capabilities import AgentCapability
-    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.messages import ModelMessage, WorkspaceRef
     from pydantic_ai.output import OutputSpec
     from pydantic_ai.toolsets import ToolsetFunc
     from pydantic_ai.usage import UsageLimits
@@ -292,6 +296,79 @@ def _contains_code_mode(capabilities: Iterable[AgentCapability[Any]]) -> bool:
     # ``code-mode`` extra.
     code_mode_cls = getattr(sys.modules.get("pydantic_ai_harness.code_mode"), "CodeMode", None)
     return code_mode_cls is not None and _contains_capability(capabilities, code_mode_cls)
+
+
+def _get_history_workspace_ref(history: list[ModelMessage] | None) -> WorkspaceRef | None:
+    """Return the workspace ref of the last response in ``history``, the one pydantic-ai continues in."""
+    for message in reversed(history or []):
+        if isinstance(message, ModelResponse):
+            return message.workspace_ref
+    return None
+
+
+def _find_workspace_provider(
+    capability: AbstractCapability[Any], ctx: RunContext[Any], ref: WorkspaceRef | None
+) -> AbstractCapability[Any]:
+    """Return the capability nested in ``capability`` that supplies its workspace, to name it in a message."""
+    if isinstance(capability, WrapperCapability):
+        children: Sequence[AbstractCapability[Any]] = [capability.wrapped]
+    elif isinstance(capability, CombinedCapability):
+        children = capability.capabilities
+    else:
+        return capability
+    for child in children:
+        try:
+            workspace = child.get_workspace(ctx, ref=ref)
+        except Exception:
+            break
+        if workspace is not None:
+            return _find_workspace_provider(child, ctx, ref)
+    return capability
+
+
+def _find_raising_capability(
+    capability: AbstractCapability[Any], ctx: RunContext[Any], ref: WorkspaceRef | None
+) -> AbstractCapability[Any]:
+    """Return the capability nested in ``capability`` whose ``get_workspace()`` raises, to name it in a log."""
+    raising = capability
+    for nested, _ in _iter_capabilities([capability]):
+        try:
+            nested.get_workspace(ctx, ref=ref)
+        except Exception:
+            raising = nested
+    return raising
+
+
+def _find_fresh_sandbox_capability(
+    capabilities: Iterable[AgentCapability[Any]], *, log: Logger, ref: WorkspaceRef | None = None
+) -> AbstractCapability[Any] | None:
+    """
+    Return the capability that would create a new sandbox for the run, such as a harness ``DockerContainer``.
+
+    pydantic-ai asks each capability's ``get_workspace()`` in order and uses the first backend returned.
+    By that contract the call does no I/O, and the backend's ``ref`` is ``None`` only when its first use
+    creates a new environment: a fixed directory, or a sandbox attached to by id, has its ``ref`` already.
+    ``ref`` is the workspace ref the message history carries, which pydantic-ai hands to the capability.
+    """
+    ctx = _build_inert_context()
+    for capability in capabilities:
+        if not isinstance(capability, AbstractCapability):
+            continue
+        try:
+            workspace = capability.get_workspace(ctx, ref=ref)
+        except Exception as err:
+            # The run makes this call with its real context, so it cannot be judged here.
+            # Only the type is logged, since the message may carry a credential.
+            log.warning(
+                "get_workspace() of the %s capability raised %s, so whether it creates a new sandbox "
+                "for each run was not checked.",
+                type(_find_raising_capability(capability, ctx, ref)).__name__,
+                type(err).__name__,
+            )
+            continue
+        if workspace is not None:
+            return _find_workspace_provider(capability, ctx, ref) if workspace.ref is None else None
+    return None
 
 
 def _capability_toolset_without_id(capabilities: Iterable[AgentCapability[Any]]) -> str | None:
@@ -679,18 +756,24 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         running it again. ``None`` (default) turns it on on Airflow 3.3+ for a task that
         can retry (``retries`` above 0, or from Airflow 3.4 a ``retry_policy``), and off for
         any other task. It also turns it off, with the reason in the task log, where it cannot
-        apply: a ``SandboxToolset``, an ``MCPToolset`` without an ``id``, a toolset without an
-        ``id`` inside a combined or wrapper capability or built by a ``Toolset`` capability, a
+        apply: a ``SandboxToolset``, a capability that creates a sandbox for each run (such as
+        pydantic-ai-harness's ``DockerContainer``), an ``MCPToolset`` without an ``id``, a toolset
+        without an ``id`` inside a combined or wrapper capability or built by a ``Toolset`` capability, a
         capability pydantic-ai refuses to run durably (``Capability(toolsets=...)`` with a
         toolset without an ``id`` among them), a ``ModelFallback`` or a capability that selects
         the model for each request (``SelectModel``), or a context with no task state store; and
         it leaves the journal to an ``AirflowDurability`` capability passed in ``capabilities``.
+        That capability journals whatever ``durable`` is, so the operator refuses it together
+        with a ``SandboxToolset`` or a capability that creates a sandbox for each run on a task
+        that can retry.
         If the Dag changed between attempts so that the default now turns it off, and an
         earlier attempt started an agent run, the task fails instead of running the agent live,
         since its journal may hold steps, such as tool calls, that a live run would repeat; pass
         ``durable=False``, or delete the task instance's task state.
-        ``True`` turns it on wherever the task runs. It refuses the first three when the Dag
-        loads; a capability pydantic-ai refuses fails the task when it runs;
+        ``True`` turns it on wherever the task runs. It refuses the first four when the Dag
+        loads; a capability pydantic-ai refuses fails the task when it runs. A capability does
+        not create a new sandbox when the last response in ``message_history`` names an existing
+        one, so with ``message_history`` set that one check waits until the task runs;
         ``False`` turns it off (:ref:`durable-opt-out`). When on, the operator attaches
         :class:`~airflow.providers.common.ai.durable.AirflowDurability`, which
         records each step the agent completes -- model responses, tool calls from
@@ -723,7 +806,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``durable=True`` cannot be combined with a ``SandboxToolset`` (raises), attached or
         not: a replayed tool result describes a workspace state the replay did
         not reproduce, and the first call that misses the cache runs against
-        whatever the sandbox holds now. With a pydantic-ai-harness ``CodeMode``
+        whatever the sandbox holds now. A capability that creates a sandbox for each run is refused
+        too, since the retry gets another, empty one. With a pydantic-ai-harness ``CodeMode``
         capability, a retry runs each ``run_code`` snippet again and replays the
         tool calls it makes; ``CodeMode``'s ``eager`` and ``speculate`` options are
         off while the run is durable. With ``enable_hitl_review``, every review round
@@ -994,8 +1078,13 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                     "durable=True attaches AirflowDurability itself; "
                     "pass durable=True or the capability, not both."
                 )
-            if (problem := self._durable_problem()) is not None:
+            # A message history may be a template or an XComArg here, so which sandbox it names is
+            # only known when the task runs.
+            problem = self._durable_problem(check_workspace=self.message_history is None)
+            if problem is not None:
                 raise ValueError(f"{problem} Or drop durable=True.")
+        # After the durable=True check, which has its own message for the capability being passed too.
+        self._reject_own_durability_over_sandbox(check_workspace=self.message_history is None)
 
         if enable_hitl_review:
             self._reject_sandbox_without_review_continuity()
@@ -1023,7 +1112,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             tool_approval_notifiers, param="tool_approval_notifiers"
         )
 
-    def _durable_problem(self) -> str | None:
+    def _durable_problem(
+        self, *, history: list[ModelMessage] | None = None, check_workspace: bool = True
+    ) -> str | None:
         """
         Say why this task's agent cannot run durably, or return ``None``.
 
@@ -1032,7 +1123,11 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         replayed tool result is not executed again, so a replayed ``write_file`` leaves no file
         behind and the first call that is not replayed runs against whatever the sandbox holds.
         The toolset is looked for inside wrappers, combinations and every capability's toolset;
-        one resolved per run from a callable cannot be inspected here.
+        one resolved per run from a callable cannot be inspected here. A capability that creates a
+        sandbox for each run, such as the pydantic-ai-harness ones, is refused for the same reason:
+        the retry replays the recorded tool calls and then carries on in another, empty sandbox.
+        It is not refused when the last response in ``history`` names an existing sandbox, which
+        the run continues in; ``check_workspace=False`` leaves that check out while the history is not yet known.
         """
         if self._durable_sandbox_toolsets():
             return (
@@ -1040,8 +1135,57 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "replayed without touching the sandbox, so the workspace would not match the "
                 "transcript. Move the sandbox work into its own task."
             )
+        if (
+            check_workspace
+            and (
+                sandbox := _find_fresh_sandbox_capability(
+                    self._declared_capabilities, log=self.log, ref=_get_history_workspace_ref(history)
+                )
+            )
+            is not None
+        ):
+            return (
+                f"durable execution cannot be used with the {type(sandbox).__name__} capability, which creates "
+                "a new sandbox for each run: a retry would replay the recorded tool calls without running "
+                "them, then continue in an empty sandbox. Move the sandbox work into its own task."
+            )
         return self._durable_toolset_id_problem() or _capability_toolset_without_id(
             self._declared_capabilities
+        )
+
+    def _reject_own_durability_over_sandbox(self, *, check_workspace: bool = True) -> None:
+        """
+        Refuse an ``AirflowDurability`` capability over a sandbox on a task that can retry.
+
+        The capability journals whatever ``durable`` is, so a retry replays the sandbox tool calls
+        without running them. The sandboxes counted are the ones ``_durable_problem`` refuses:
+        every ``SandboxToolset``, and a capability that creates a sandbox for each run.
+        """
+        if not _contains_capability(self._declared_capabilities, AirflowDurability) or not self._can_retry():
+            return
+        fix = ""
+        if self._durable_sandbox_toolsets():
+            subject = "a SandboxToolset"
+        elif (
+            check_workspace
+            and (
+                sandbox := _find_fresh_sandbox_capability(
+                    self._declared_capabilities,
+                    log=self.log,
+                    ref=_get_history_workspace_ref(self._resolve_message_history()),
+                )
+            )
+            is not None
+        ):
+            subject = f"the {type(sandbox).__name__} capability, which creates a new sandbox for each run,"
+            fix = " attach that capability to an existing sandbox,"
+        else:
+            return
+        raise ValueError(
+            f"an AirflowDurability capability passed in capabilities cannot be used with {subject} on a "
+            "task that can retry: a retry would replay the recorded tool calls without running them, so "
+            "the sandbox would not match the transcript. Remove the AirflowDurability capability,"
+            f"{fix} or set retries=0 with no retry_policy."
         )
 
     def _durable_toolset_id_problem(self) -> str | None:
@@ -1670,10 +1814,17 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         where a retry can replay the journal and every step can be recorded, and off, with the
         reason in the task log, everywhere else.
         """
+        # A templated agent_params and a message_history were not known when the Dag loaded.
+        try:
+            self._reject_own_durability_over_sandbox()
+        except ValueError as e:
+            # Another attempt would be refused the same way, so do not spend the retries on it.
+            raise AirflowFailException(str(e)) from e
         if self.durable is not None:
             # A templated ``agent_params`` hid its toolsets and capabilities from the check made
-            # when the Dag loaded; it is rendered by now.
-            if self.durable and (problem := self._durable_problem()) is not None:
+            # when the Dag loaded; it is rendered by now. With message_history set, the sandbox
+            # capability check was also left for here, where the history is known.
+            if self.durable and (problem := self._durable_problem(history=self._resolve_message_history())):
                 raise ValueError(f"{problem} Or drop durable=True.")
             self._is_durable_run = self.durable
             return
@@ -1716,11 +1867,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "(clearing it does so on Airflow 3.4+, unless the clear keeps task state)."
             )
 
-    def _why_not_durable_by_default(self, context: Context) -> str | None:
-        """Say why durable execution cannot be on by default for this task, or return ``None``."""
+    def _can_retry(self) -> bool:
+        """Whether another attempt of this task instance can run."""
         # From 3.4 a retry policy can run a task with no retries again (RetryAction.RESCHEDULE);
         # before that it cannot, and before 3.3 BaseOperator has no retry_policy.
-        if not self.retries and (not AIRFLOW_V_3_4_PLUS or self.retry_policy is None):
+        return bool(self.retries) or (AIRFLOW_V_3_4_PLUS and self.retry_policy is not None)
+
+    def _why_not_durable_by_default(self, context: Context) -> str | None:
+        """Say why durable execution cannot be on by default for this task, or return ``None``."""
+        if not self._can_retry():
             return "the task has no retries, so no attempt would replay this one."
         if not AIRFLOW_V_3_3_PLUS:
             return (
@@ -1731,7 +1886,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             return "the task's context has no task state store to keep the journal in."
         # Decided before the run: once steps ran, a run pydantic-ai refuses can only fail, and a
         # switch to a fallback model is likeliest after the steps of a provider outage.
-        return self._durable_problem() or _get_model_switch_problem(self._declared_capabilities)
+        return self._durable_problem(history=self._resolve_message_history()) or _get_model_switch_problem(
+            self._declared_capabilities
+        )
 
     @property
     def _durable_mode(self) -> str:

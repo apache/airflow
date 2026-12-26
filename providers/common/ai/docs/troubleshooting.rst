@@ -131,11 +131,18 @@ as a task failure.
     Durable replay records each call of a pydantic-ai ``MCPToolset`` under the toolset's
     id, and none is derived from the server's URL or command. Set ``id=`` on the toolset
     itself; an id on a ``Toolset`` capability around it does not reach it. See
-    :ref:`durable-toolset-ids`. Only ``durable=True`` raises this error and the three below;
+    :ref:`durable-toolset-ids`. Only ``durable=True`` raises this error and the four below;
     under the default, the operator turns durable execution off for that task and logs why
     (``Durable execution is off for this task: ...``). With an ``AirflowDurability``
     capability you attach yourself, the default leaves the journal to it and makes none of
-    these checks, so give your toolsets ids yourself.
+    these checks, so give your toolsets ids yourself. The operator still refuses that
+    capability over a sandbox on a task that can retry (see below).
+
+``durable execution cannot be used with the DockerContainer capability, which creates a new sandbox for each run``
+    The capability named here gives every attempt a new sandbox, so a retry would replay the
+    recorded commands of the failed attempt without running them, then carry on without the
+    files they wrote. Drop ``durable=True``, or move the sandbox work into its own task. See
+    :ref:`sandbox-harness`.
 
 ``durable execution names the steps of a toolset built per run after the function that builds it, but ... has no __qualname__``
     A function that builds a toolset is named by its module and qualified name, and a
@@ -151,6 +158,16 @@ as a task failure.
 ``durable=True attaches AirflowDurability itself; pass durable=True or the capability, not both.``
     ``AgentOperator(durable=True)`` adds the capability to the agent, so a second one in
     ``capabilities`` would record every step twice. Drop one of them.
+
+``an AirflowDurability capability passed in capabilities cannot be used with ... on a task that can retry``
+    The message names the sandbox: a ``SandboxToolset``, or a capability that creates a new
+    sandbox for each run. The ``AirflowDurability`` capability journals whatever ``durable``
+    is, so a retry would replay the recorded sandbox commands without running them. Remove
+    the ``AirflowDurability`` capability, or set ``retries=0`` with no ``retry_policy``. For a
+    capability that creates a sandbox, a ``message_history`` whose last response names an
+    existing sandbox also works; a ``SandboxToolset`` is refused even when attached. A
+    templated ``agent_params`` or a ``message_history`` is only known when the task runs, so
+    the error can also surface there. See :ref:`sandbox-harness`.
 
 ``... does not support decision_policy yet``
     Only ``LLMOperator`` and ``LLMBranchOperator`` honor a ``DecisionPolicy`` with a

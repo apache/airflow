@@ -248,6 +248,98 @@ needs one of the other five. How isolation, egress enforcement, command timeouts
 attaching differ between them is on :doc:`backends/index`, and
 :ref:`sandbox-byo` covers plugging in a vendor that is not listed.
 
+.. _sandbox-harness:
+
+Use a pydantic-ai harness sandbox
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``pydantic-ai-harness`` has sandboxes of its own. They are pydantic-ai capabilities, so
+they go in ``capabilities=`` without a ``SandboxToolset``, next to the capability that
+gives the model its tools. ``DockerContainer``, for example, runs the agent's commands in
+a container on the worker host, which needs only the ``docker`` CLI and a daemon, not the
+KVM support that ``sbx`` needs on Linux. ``pydantic-ai-harness`` is not a required
+dependency of this provider, so install it where Dags are parsed and run. Without it, the
+example file skips the Dag below, and a Dag of your own that imports ``DockerContainer``
+fails with ``ModuleNotFoundError``. Install it with:
+
+.. code-block:: bash
+
+    pip install "pydantic-ai-harness>=0.69.0"
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_harness_import]
+    :end-before: [END howto_sandbox_harness_import]
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_sandbox_harness_docker]
+    :end-before: [END howto_sandbox_harness_docker]
+
+A container shares the host's kernel, so it isolates less than an ``sbx`` microVM does.
+
+Without ``SandboxToolset``, you give up what it adds for Airflow:
+
+- **Cleanup.** Ending the run does not delete a harness sandbox. It stays until you call
+  the capability's ``destroy()`` or a timeout of the provider's removes it, and every
+  attempt that creates one, successful ones included, leaves its own behind.
+  ``DockerContainer`` has no such timeout, and a failed attempt leaves you no ref to pass
+  to ``destroy()``. Its containers carry the label ``ai.pydantic.workspace=true``, so on
+  the worker host you can list them and remove one by name:
+
+  .. code-block:: bash
+
+      docker ps --all --filter label=ai.pydantic.workspace=true
+      docker rm --force --volumes <container-name>
+
+  ``--volumes`` also removes the container's anonymous volumes; named volumes and bind
+  mounts stay. The list holds every such container of that Docker daemon, and it does not
+  show which are in use: a leftover keeps running just like one that is needed. A
+  container can belong to a running task, to a run waiting for tool approval or HITL
+  review, or to a conversation a later run continues from ``message_history``. Check when
+  it was created, and remove it only when none of these can still need it. A run that
+  comes back for a removed container fails with ``WorkspaceUnavailableError`` when it next
+  uses the sandbox.
+- **Network refusals.** A ``SandboxSpec`` blocks egress by default, and a backend that cannot
+  enforce that refuses to run. ``DockerContainer`` and ``E2BSandbox``, among others, leave the
+  network open unless you pass ``allow_internet_access=False``, and an open
+  ``DockerContainer`` reaches the worker's local network too.
+- **Airflow connections.** Harness sandboxes take their credentials from a client object
+  or the worker's environment, not from a connection ID.
+- **Exports and attaching.** There is no ``exports``, and no ``attach_to``: nothing renders
+  the sandbox ID an upstream task returned, or checks which task the sandbox belongs to.
+
+``AgentOperator`` treats the two alike for durable execution: ``durable=True`` is refused with
+a capability that creates a sandbox for each run, and the default leaves durable execution off
+(:ref:`durable-not-journaled`). A capability is not refused when the last response in
+``message_history`` names an existing sandbox, which the run continues in; a ``SandboxToolset``
+is refused whatever the history holds. With ``message_history`` set, ``durable=True`` refuses
+such a capability when the task runs rather than when the Dag loads. Tool metadata does not
+change this: it holds even when every tool that uses the sandbox has ``{"airflow": False}``.
+The operator does not see a sandbox declared in an agent spec file, so durable execution stays
+on for it (:ref:`durable-not-journaled`).
+
+A capability that attaches to an existing sandbox by id, such as ``ModalSandbox`` with its
+deprecated ``sandbox_id=``, keeps durable execution on: a retry reaches the same sandbox, so
+the files the failed attempt wrote are still there. A ``SandboxToolset`` is refused even when
+it is attached: its ``run_command`` description can say how much of the sandbox's lifetime is
+left, so a retry can send a request that differs from the recorded one, and the steps then
+run again in the sandbox they already changed.
+
+``enable_hitl_review=True`` is allowed, because the saved conversation names the sandbox and
+a regeneration continues in it. Tool approval resumes in that sandbox the same way
+(:doc:`/tool_approval`). For both, the sandbox has to outlast the wait and be reachable from
+the worker that resumes the task, which can be another host than the one a
+``DockerContainer`` runs on. If it is not, the task fails with ``WorkspaceUnavailableError``
+when the resumed run next uses the sandbox.
+
+The harness also has an ``OpenSandbox`` capability for the same server as
+:doc:`OpenSandboxBackend <backends/opensandbox>`. Its ``allow_internet_access=False`` asks the
+server for deny-all egress but does not read the policy back, so a server that does not enforce
+it goes unnoticed; ``OpenSandboxBackend`` checks the enforced policy and destroys the sandbox
+if it is not the one requested. Choose the backend when the network rule matters.
+
 .. _sandbox-limitations:
 
 When to choose it
@@ -287,7 +379,8 @@ you picked in advance; the opening of this page lists what to use instead.
 
 **A real example.** ``example_sandbox_toolset.py`` in this provider's example Dags
 has the two agents in the quick start, a ``@task`` producing a file through a
-sandbox, an agent attaching to a task-owned sandbox, and an agent exporting a file.
+sandbox, an agent attaching to a task-owned sandbox, an agent exporting a file, and the
+harness ``DockerContainer`` agent above.
 Each backend also has a system test, ``example_sandbox_toolset_<backend>.py``, that runs
 against the real service and is reachable from the System Tests entry in the sidebar.
 
