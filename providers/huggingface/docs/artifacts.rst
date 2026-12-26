@@ -58,6 +58,35 @@ between supported Airflow versions. Publication checks the manifest fingerprint
 before upload.
 
 The canonical Airflow asset URI for a dataset repository is
-``hf://datasets/<repo_id>``. Hugging Face Hub supplies ``HfFileSystem`` for
-``hf://`` file access; Airflow asset URI registration is a separate feature
-and does not enable or configure that filesystem.
+``hf://datasets/<repo_id>``. This identifies the dataset independently of
+where a task stores its files.
+
+.. _huggingface-bucket-reads:
+
+Reading files from Hugging Face Buckets
+---------------------------------------
+
+A task can read a file that a training job wrote to a bucket, even when the
+two run on different workers. Install ``huggingface-hub>=1.6.0`` on the worker
+and use ``hf://buckets/<namespace>/<bucket>/<path>`` with ``ObjectStoragePath``.
+
+.. code-block:: python
+
+    from airflow.sdk import ObjectStoragePath
+
+    checkpoint = ObjectStoragePath(
+        "hf://buckets/my-org/checkpoints/metrics.json",
+        conn_id="huggingface_default",
+    )
+
+    with checkpoint.open("rb") as f:
+        metrics = f.read()
+
+For private files, store a token with read access in the Hugging Face
+connection's password field. Omitting ``conn_id`` lets the Hub SDK use worker
+credentials. The same fallback applies if ``huggingface_default`` is missing.
+An existing connection with an empty password disables this fallback.
+A missing custom connection raises an error.
+
+Use this pattern for direct file reads. The dataset operators' artifact
+writer requires directory operations that Hub paths do not support.
