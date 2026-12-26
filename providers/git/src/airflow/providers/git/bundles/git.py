@@ -241,10 +241,7 @@ class GitDagBundle(BaseDagBundle):
             except InvalidGitRepositoryError as e:
                 raise RuntimeError(f"Invalid git repository at {self.repo_path}") from e
             # A fresh clone is already on tracking_ref, so this only moves a reused repo_path.
-            # If tracking_ref was just repointed to a SHA that predates this working clone's
-            # last fetch, this checkout fails until the clone is fetched or storage is cleared;
-            # tracked at https://github.com/apache/airflow/issues/71388
-            self.repo.git.checkout(self.tracking_ref)
+            self._checkout_tracking_ref()
             self._log.debug("bundle initialize", version=self.version)
             if self.version:
                 if not self._has_version(self.repo, self.version):
@@ -304,6 +301,39 @@ class GitDagBundle(BaseDagBundle):
                 shutil.rmtree(self.repo_path)
             raise
 
+    def _checkout_tracking_ref(self) -> None:
+        """
+        Check out the tracking ref, repairing a reused working clone that cannot do so.
+
+        A clone that is merely behind the bare repo is fetched in place, so tasks running from it keep
+        their files. If that is not enough, the clone was broken by an interrupted ``git clone`` and is
+        replaced, but only once a new clone has the ref checked out: a tracking ref that does not exist
+        raises and leaves the current clone alone.
+        """
+        try:
+            self.repo.git.checkout(self.tracking_ref)
+            return
+        except GitCommandError as e:
+            self._log.info(
+                "Tracking ref checkout failed, fetching and retrying",
+                repo_path=self.repo_path,
+                tracking_ref=self.tracking_ref,
+                exc=e,
+            )
+        try:
+            self.repo.git.fetch("origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*")
+            self.repo.git.checkout(self.tracking_ref)
+        except GitCommandError as e:
+            self._log.warning(
+                "Tracking ref checkout failed after fetching, cloning again",
+                repo_path=self.repo_path,
+                tracking_ref=self.tracking_ref,
+                exc=e,
+            )
+            self.repo.close()
+            self._clone_working_repo()
+            self.repo = Repo(self.repo_path)
+
     def _uses_github_app_auth(self) -> bool:
         return self.hook is not None and self.hook.uses_github_app_auth
 
@@ -354,6 +384,9 @@ class GitDagBundle(BaseDagBundle):
                 repo.close()
             # git clone used to create this for us when it wrote straight into repo_path.
             self.repo_path.parent.mkdir(parents=True, exist_ok=True)
+            # Only present when _checkout_tracking_ref is replacing a broken clone.
+            if os.path.exists(self.repo_path):
+                shutil.rmtree(self.repo_path)
             os.replace(staging_path, self.repo_path)
         finally:
             if os.path.exists(staging_path):

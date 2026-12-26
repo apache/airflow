@@ -804,14 +804,8 @@ class TestGitDagBundle:
         assert {"test_dag.py"} == files_in_repo
 
     @mock.patch("airflow.providers.git.bundles.git.GitHook")
-    def test_tracking_ref_commit_sha_promote_fails_without_clearing_storage(self, mock_githook, git_repo):
-        """A SHA created after the bundle's local storage was first populated can't be
-        promoted to in-place: the working clone never fetches it before checkout.
-
-        This documents a known limitation rather than desired behavior -- it should start
-        passing once the fix tracked at https://github.com/apache/airflow/issues/71388 lands,
-        at which point this test should be updated to assert success instead.
-        """
+    def test_tracking_ref_commit_sha_promote_without_clearing_storage(self, mock_githook, git_repo):
+        """A SHA created after local storage was first populated is fetched into the existing clone."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
         first_commit = repo.head.commit
@@ -820,6 +814,10 @@ class TestGitDagBundle:
         bundle.initialize()
         assert _version_str(bundle.get_current_version()) == first_commit.hexsha
         assert_repo_is_closed(bundle)
+
+        # Survives only if the working clone is updated in place rather than replaced.
+        marker = bundle.repo_path / "untracked"
+        marker.touch()
 
         # Created after the bundle's local storage already exists.
         file_path = repo_path / "new_test.py"
@@ -831,8 +829,86 @@ class TestGitDagBundle:
         # Promote in-place: config change re-creates the bundle against the same local
         # storage. The new commit's objects were never fetched into the working clone.
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=second_commit.hexsha)
-        with pytest.raises(GitCommandError, match="reference is not a tree|unable to read tree"):
-            bundle.initialize()
+        bundle.initialize()
+        assert _version_str(bundle.get_current_version()) == second_commit.hexsha
+        assert {f.name for f in bundle.path.iterdir() if f.is_file()} == {
+            "test_dag.py",
+            "new_test.py",
+            "untracked",
+        }
+        assert_repo_is_closed(bundle)
+
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    def test_tracking_ref_moved_to_new_remote_branch_keeps_clone(self, mock_githook, git_repo):
+        """A branch created after the working clone was made is fetched into the existing clone."""
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
+        bundle.initialize()
+        marker = bundle.repo_path / "untracked"
+        marker.touch()
+        repo.create_head("release")
+
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="release")
+        bundle.initialize()
+
+        assert Repo(bundle.repo_path).active_branch.name == "release"
+        assert marker.exists()
+
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    def test_unknown_tracking_ref_keeps_clone(self, mock_githook, git_repo):
+        """A typo in tracking_ref must not remove a healthy clone that tasks may be running from."""
+        repo_path, _ = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
+        bundle.initialize()
+        marker = bundle.repo_path / "untracked"
+        marker.touch()
+
+        broken = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="no-such-ref")
+        with pytest.raises(GitCommandError, match="no-such-ref"):
+            broken.initialize()
+
+        assert marker.exists()
+        assert (bundle.repo_path / "test_dag.py").read_text() == "hello world"
+        assert not broken._staging_repo_path.exists()
+
+    @pytest.mark.parametrize("versioned", [True, False])
+    @pytest.mark.parametrize("state", ["missing_refs", "missing_origin", "untracked_files"])
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    def test_clone_broken_by_killed_process_is_recovered(self, mock_githook, git_repo, state, versioned):
+        """A clone left half-written by an older provider version is repaired by the next initialize()."""
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
+        version = repo.head.commit.hexsha
+        bundle = GitDagBundle(
+            name="test",
+            git_conn_id=CONN_HTTPS,
+            tracking_ref=GIT_DEFAULT_BRANCH,
+            version=version if versioned else None,
+        )
+        Repo.clone_from(repo_path, bundle.bare_repo_path, bare=True).close()
+        clone = Repo.clone_from(bundle.bare_repo_path, bundle.repo_path, multi_options=["--no-checkout"])
+        if state == "untracked_files":
+            (bundle.repo_path / "test_dag.py").write_text("partial")
+        else:
+            if state == "missing_origin":
+                clone.git.remote("remove", "origin")
+            shutil.rmtree(bundle.repo_path / ".git" / "refs")
+            (bundle.repo_path / ".git" / "refs" / "heads").mkdir(parents=True)
+            (bundle.repo_path / ".git" / "packed-refs").unlink(missing_ok=True)
+        with pytest.raises(GitCommandError):
+            clone.git.checkout(GIT_DEFAULT_BRANCH)
+        clone.close()
+
+        bundle.initialize()
+
+        assert _version_str(bundle.get_current_version()) == version
+        assert (bundle.path / "test_dag.py").read_text() == "hello world"
+        assert_repo_is_closed(bundle)
 
     @mock.patch("airflow.providers.git.bundles.git.GitHook")
     def test_tracking_ref_commit_sha_promote_succeeds_with_fresh_storage(self, mock_githook, git_repo):
