@@ -8,6 +8,7 @@
     "Variables": "変数"
   },
   "allOperators": "全オペレータ",
+  "allTeams": "すべてのチーム",
   "appearance": {
     "appearance": "外観モード",
     "darkMode": "ダークモード",
@@ -18,20 +19,33 @@
   "asset_other": "アセット",
   "assetEvent_one": "アセットのイベント",
   "assetEvent_other": "アセットのイベント",
+  "assetInactive": {
+    "tooltip": "上流の Asset が無効化されています。スケジューラは、再有効化されるまでパーティションの評価を保留しています。"
+  },
   "backfill_one": "過去分の再実行",
   "backfill_other": "過去分の再実行",
+  "breadcrumb": "パンくずリスト",
   "browse": {
     "auditLog": "監査ログ",
+    "dagBundles": "Dag バンドル",
+    "deadlines": "期限",
+    "jobs": "ジョブ",
     "requiredActions": "要対応項目",
+    "triggers": "トリガー",
     "xcoms": "XComs"
   },
   "collapseAllExtra": "追加情報の JSON を閉じる",
   "collapseDetailsPanel": "詳細パネルを閉じる",
+  "consumingAsset": "消費する Asset",
   "createdAssetEvent_one": "作成したアセットイベント",
   "createdAssetEvent_other": "作成したアセットイベント",
   "dag_one": "Dag",
   "dag_other": "Dags",
+  "dagBundle_one": "Dag バンドル",
+  "dagBundle_other": "Dag バンドル",
   "dagDetails": {
+    "activeRuns": "アクティブな実行",
+    "bundleVersion": "バンドルのバージョン",
     "catchup": "遅延分の追跡実行",
     "dagRunTimeout": "Dag 実行タイムアウト",
     "defaultArgs": "デフォルトパラメータ",
@@ -51,7 +65,8 @@
     "owner": "オーナー",
     "params": "パラメータ",
     "schedule": "スケジュール",
-    "tags": "タグ"
+    "tags": "タグ",
+    "team": "チーム"
   },
   "dagId": "Dag ID",
   "dagRun": {
@@ -65,6 +80,8 @@
     },
     "expectedDuration": "予想所要時間",
     "lastSchedulingDecision": "最終スケジューリング決定時刻",
+    "mappedPartitionKey": "マッピングされたパーティションキー",
+    "partitionDate": "パーティション日",
     "partitionKey": "パーティションキー",
     "queuedAt": "キュー登録時刻",
     "runAfter": "最早実行可能時間",
@@ -76,11 +93,12 @@
   "dagRun_one": "Dag 実行",
   "dagRun_other": "Dag 実行",
   "dagRunId": "Dag 実行 ID",
-  "defaultToGraphView": "グラフ表示を既定にします",
-  "defaultToGridView": "グリッド表示を既定にします",
+  "dagRunState": "Dag 実行の状態",
+  "delete": "削除",
   "diff": "差分",
   "diffCompareWith": "比較する",
   "diffExit": "差分表示終了",
+  "diffSelectVersionToCompare": "比較するバージョンを選択",
   "direction": "方向",
   "docs": {
     "documentation": "ドキュメント",
@@ -93,6 +111,7 @@
     "tooltip": "ログをダウンロードするには {{hotkey}} キーを押してください"
   },
   "duration": "実行時間",
+  "edit": "編集",
   "endDate": "終了日",
   "error": {
     "back": "戻る",
@@ -100,8 +119,17 @@
     "home": "ホーム",
     "invalidUrl": "ページが見つかりません。URLを確認して再度お試しください",
     "notFound": "ページが見つかりません",
+    "reload": "ページを再読み込み",
     "title": "エラー"
   },
+  "errors": {
+    "forbidden": {
+      "description": "このアクションを実行する権限がありません。",
+      "title": "アクセスが拒否されました"
+    }
+  },
+  "event_one": "イベント",
+  "event_other": "イベント",
   "expand": {
     "collapse": "閉じる",
     "expand": "展開する",
@@ -113,66 +141,128 @@
     "all": "すべて",
     "and": "かつ",
     "any": "いずれか",
+    "hiddenAsset": "非表示の Asset",
     "or": "または"
   },
   "filter": "フィルタ",
   "filters": {
+    "addFilter": "フィルターを追加",
+    "allIterations": "すべて",
+    "completedAt": "完了日時",
+    "date": "日付",
     "durationFrom": "開始時刻",
     "durationTo": "終了時刻",
     "endTime": "終了時刻",
+    "iteration": "イテレーション",
     "logicalDateFrom": "論理開始日",
     "logicalDateTo": "論理終了日",
+    "loop": "ループ",
+    "loopAllIterations": "{{loop}} すべて",
+    "loopIteration": "{{loop}} {{index}}",
+    "loopPlaceholder": "ループを選択",
+    "maxActiveRunsFrom": "最大アクティブ実行数 (開始)",
+    "maxActiveRunsTo": "最大アクティブ実行数 (終了)",
+    "removeFilter": "フィルターを削除",
     "runAfterFrom": "実行開始日時の指定",
     "runAfterTo": "実行終了日時の指定",
+    "searchAsset": "Asset を検索",
     "selectDateRange": "日付範囲を選択",
-    "startTime": "開始時刻"
+    "selectDateTime": "日付と時刻を選択",
+    "startTime": "開始時刻",
+    "switchIteration": "イテレーションを切り替え",
+    "time": "時刻"
+  },
+  "fullscreen": {
+    "tooltip": "全画面表示は {{hotkey}} を押してください"
+  },
+  "generateToken": "トークンを生成",
+  "includedIn": "含まれる対象",
+  "key": "キー",
+  "loading": "読み込み中…",
+  "logLevel": {
+    "hide": "ログレベルを隠す",
+    "hotkey": "l",
+    "show": "ログレベルを表示"
   },
   "logicalDate": "論理日付",
   "logout": "ログアウト",
   "logoutConfirmation": "ログアウトしてもよろしいですか",
   "mapIndex": "Map Index",
   "modal": {
+    "add": "追加",
     "cancel": "キャンセル",
     "confirm": "確認",
     "delete": {
       "button": "削除",
       "confirmation": "{{resourceName}} を削除してもよろしいですか。この操作は元に戻せません"
-    }
+    },
+    "save": "保存"
   },
+  "moreTabs": "その他",
   "nav": {
     "admin": "管理",
     "assets": "アセット",
     "browse": "閲覧",
     "dags": "Dags",
+    "dashboard": "ダッシュボード",
     "docs": "ヘルプ",
     "home": "ホーム",
     "legacyFabViews": "旧式ビュー",
     "plugins": "プラグイン",
     "security": "セキュリティ"
   },
+  "no": "いいえ",
   "noItemsFound": "{{modelName}} が見つかりません",
   "note": {
     "add": "ノートの追加",
     "dagRun": "Dag 実行ノート",
+    "edit": "メモを編集",
     "label": "ノート",
     "placeholder": "ノートの追加...",
-    "taskInstance": "タスクインスタンスノート"
+    "preview": "プレビュー",
+    "taskInstance": "タスクインスタンスノート",
+    "write": "記述"
   },
-  "pools": {
-    "deferred": "延期済",
-    "open": "開く",
-    "pools_one": "プール",
-    "pools_other": "プール",
-    "queued": "待機中",
-    "running": "実行中",
-    "scheduled": "スケジュール済"
+  "overallStatus": "全体の状態",
+  "pagination": {
+    "nextPage": "次のページ",
+    "previousPage": "前のページ"
+  },
+  "partition_one": "パーティション",
+  "partition_other": "パーティション",
+  "partitionedDagRun_one": "パーティション済み Dag 実行",
+  "partitionedDagRun_other": "パーティション済み Dag 実行",
+  "partitionedDagRunDetail": {
+    "receivedAssetEvents": "受信した Asset イベント"
+  },
+  "pause": "一時停止",
+  "pendingDagRun_one": "{{count, number}} 件の保留中の Dag 実行",
+  "pendingDagRun_other": "{{count, number}} 件の保留中の Dag 実行",
+  "presetFilters": {
+    "deleteTitle": "プリセットフィルターを削除",
+    "deleteWarning": "プリセットフィルターはこのブラウザにのみ保存されます。",
+    "duplicate": "プリセットフィルター「{{name}}」はすでにこの設定を保存しています。",
+    "empty": "プリセットフィルターはまだありません",
+    "info": {
+      "default": "プリセットフィルターをデフォルトとしてピン留めすると、フィルター未適用でこのページを開いたときに自動的に適用されます。",
+      "save": "現在のフィルターと並べ替えに名前を付けてプリセットフィルターとして保存すると、いつでも切り替えて戻せます。",
+      "storage": "プリセットフィルターはこのブラウザに保存されます。"
+    },
+    "namePlaceholder": "プリセットフィルター名",
+    "nothingToSave": "保存するものがありません。プリセットフィルターを保存するには、フィルターまたは並べ替えを適用してください。",
+    "save": "保存",
+    "setDefault": "デフォルトに設定",
+    "title": "プリセットフィルター",
+    "unsetDefault": "デフォルトを解除"
   },
   "reset": "リセット",
   "runId": "実行 ID",
   "runTypes": {
+    "asset_materialization": "Asset の実体化",
     "asset_triggered": "トリガー済アセット",
     "backfill": "過去分の再実行",
     "manual": "手動",
+    "operator_triggered": "オペレーターによるトリガー",
     "scheduled": "スケジュール済"
   },
   "scroll": {
@@ -182,6 +272,14 @@
     },
     "tooltip": "{{direction}} に動かすには {{hotkey}} を押してください"
   },
+  "search": {
+    "advanced": {
+      "description": "値の任意の位置に一致します (部分一致検索)。デフォルトの B-tree インデックスを使えないため、大規模なデプロイメントでは遅くなります。詳細はカスタムメタデータインデックスに関するドキュメントのセクションを参照してください。",
+      "noResultsHint": "検索はデフォルトで値の先頭にのみ一致します。結果が期待と異なる場合は、検索で「任意の位置に一致」をオンにしてください。デフォルトのデータベースインデックスを使えないため、大規模なデプロイメントでは遅くなることがあります。",
+      "title": "任意の位置に一致",
+      "toggleLabel": "任意の位置に一致する検索を切り替え"
+    }
+  },
   "security": {
     "actions": "アクション",
     "permissions": "権限",
@@ -190,8 +288,129 @@
     "users": "ユーザ"
   },
   "selectLanguage": "言語を選択",
+  "selected": "選択済み",
+  "settings": {
+    "clearing": {
+      "keepTaskState": {
+        "helper": "タスクインスタンスをクリアするとき、タスクの状態ストアのエントリを破棄せず、デフォルトで保持します。",
+        "label": "クリア時にタスクの状態を保持"
+      },
+      "preventRunningTask": {
+        "helper": "タスクインスタンスをクリアするとき、現在実行中のタスクをスキップします。",
+        "label": "実行中のタスクのクリアを防ぐ"
+      },
+      "runSelection": {
+        "helper": "Dag 実行をクリアするときにデフォルトで選択されるオプションです。",
+        "label": "実行クリアのデフォルト選択"
+      },
+      "taskSelection": {
+        "helper": "タスクインスタンスをクリアするときにデフォルトで選択されるオプションです。",
+        "label": "タスククリアのデフォルト選択"
+      },
+      "title": "クリア"
+    },
+    "dagsList": {
+      "recentTasks": {
+        "helper": "Dags リストで各 Dag の最近のタスクの状態を表示します。オフにすると読み込みをスキップでき、Dag が多いデプロイメントで役立ちます。",
+        "label": "最近のタスクを表示"
+      },
+      "title": "Dags リスト"
+    },
+    "description": "これらの設定はこのブラウザにのみ保存され、アプリ全体に適用されます。",
+    "general": {
+      "landingPage": {
+        "helper": "Airflow を開いたときに表示されるページです。",
+        "label": "ランディングページ",
+        "options": {
+          "dags": "Dags",
+          "dashboard": "ダッシュボード"
+        }
+      },
+      "title": "一般"
+    },
+    "graph": {
+      "defaultDirection": {
+        "helper": "個別に設定していない Dag グラフと Asset グラフのレイアウト方向です。",
+        "label": "グラフのデフォルト方向"
+      },
+      "taskGroupsExpanded": {
+        "helper": "グループの選択を保存していない Dag でタスクグループを展開します。既存の選択は保持されます。",
+        "label": "タスクグループをデフォルトで展開"
+      },
+      "title": "グラフ"
+    },
+    "marking": {
+      "taskSelection": {
+        "helper": "タスクインスタンスの状態をマークするときにデフォルトで選択されるオプションです。",
+        "label": "マークのデフォルト選択"
+      },
+      "title": "マーキング"
+    },
+    "search": {
+      "matchAnywhere": {
+        "helper": "検索バーの個別の選択と共有リンクは引き続き優先されます。",
+        "label": "デフォルトで任意の位置に一致"
+      },
+      "title": "検索"
+    },
+    "taskInstance": {
+      "defaultTab": {
+        "helper": "タスクインスタンスを開いたときに最初に表示されるタブです。特定のタブへのリンクはそのタブを開きます。",
+        "label": "タスクインスタンスのデフォルトタブ"
+      },
+      "title": "タスクインスタンス"
+    },
+    "title": "設定"
+  },
+  "shortcuts": {
+    "categories": {
+      "code": "コード",
+      "dagView": "Dag ビュー",
+      "filters": "フィルター",
+      "global": "グローバル",
+      "logs": "ログ",
+      "navigation": "ナビゲーション",
+      "runActions": "実行とタスクのアクション",
+      "search": "検索"
+    },
+    "descriptions": {
+      "clearRun": "Dag 実行をクリア",
+      "clearTaskInstance": "タスクインスタンスをクリア",
+      "downloadLogs": "ログをダウンロード",
+      "focusFilterSearch": "フィルター検索にフォーカス",
+      "focusLogSearch": "ログを検索",
+      "focusSearch": "検索にフォーカス",
+      "markRunFailed": "Dag 実行を失敗としてマーク",
+      "markRunSuccess": "Dag 実行を成功としてマーク",
+      "markTaskFailed": "タスクを失敗としてマーク",
+      "markTaskGroupFailed": "タスクグループを失敗としてマーク",
+      "markTaskGroupSuccess": "タスクグループを成功としてマーク",
+      "markTaskSuccess": "タスクを成功としてマーク",
+      "navigateTasks": "タスクを移動",
+      "openGraphFilters": "グラフフィルターを開く",
+      "scrollBottom": "一番下までスクロール",
+      "scrollTop": "一番上までスクロール",
+      "searchDags": "Dags を検索",
+      "selectGridCellRange": "タスクインスタンスまたはタスクグループの範囲を選択",
+      "showHelp": "キーボードショートカットを表示",
+      "toggleExpand": "すべてのグループを展開または折りたたむ",
+      "toggleFullscreen": "全画面表示を切り替え",
+      "toggleGraphGrid": "グラフ / グリッド表示を切り替え",
+      "toggleGridCellSelection": "タスクインスタンスまたはタスクグループを選択に追加または削除",
+      "toggleLogLevel": "ログレベルを切り替え",
+      "toggleSource": "ソース表示を切り替え",
+      "toggleTaskGroup": "タスクグループを展開または折りたたむ",
+      "toggleTimestamp": "タイムスタンプを切り替え",
+      "toggleWrap": "改行を切り替え"
+    },
+    "empty": "このページで利用できるキーボードショートカットはありません。",
+    "title": "キーボードショートカット"
+  },
   "showDetailsPanel": "詳細パネル表示",
   "signedInAs": "サインインしているユーザ",
+  "slot": "スロット",
+  "slot_one": "スロット",
+  "slot_other": "スロット",
   "source": {
     "hide": "ソースを隠す",
     "hotkey": "s",
@@ -202,10 +421,13 @@
   "startDate": "開始日",
   "state": "状態",
   "states": {
+    "awaiting_input": "入力待ち",
     "deferred": "延期済",
     "failed": "失敗した",
     "no_status": "ステータスなし",
     "none": "ステータスなし",
+    "open": "オープン",
+    "pending": "保留中",
     "planned": "計画済",
     "queued": "待機中",
     "removed": "削除済",
@@ -218,6 +440,10 @@
     "up_for_retry": "再試行待ち",
     "upstream_failed": "上流が失敗しました"
   },
+  "switchDag": "Dag を切り替え",
+  "switchDagRun": "Dag 実行を切り替え",
+  "switchMapIndex": "Map Index を切り替え",
+  "switchTask": "タスクを切り替え",
   "table": {
     "completedAt": "完了時刻",
     "createdAt": "作成時刻",
@@ -227,28 +453,45 @@
     "filterReset_other": "フィルタのリセット",
     "from": "開始時間",
     "maxActiveRuns": "最大アクティブ実行",
+    "noResultsFound": "結果が見つかりません",
     "noTagsFound": "タグが見つかりません",
+    "noTeamsFound": "チームが見つかりません",
+    "ownerPlaceholder": "オーナーで絞り込み",
     "tagMode": {
       "all": "すべて",
       "any": "いずれか"
     },
     "tagPlaceholder": "タグでフィルタします",
-    "to": "終了時間"
+    "to": "終了時間",
+    "updatedAt": "更新日時"
   },
   "task": {
+    "dependsOnPast": "過去に依存",
     "documentation": "タスクドキュメント",
     "lastInstance": "最終インスタンス",
     "operator": "オペレータ",
-    "triggerRule": "トリガールール"
+    "retries": "リトライ",
+    "triggerRule": "トリガールール",
+    "waitForDownstream": "下流を待つ"
   },
   "task_one": "タスク",
   "task_other": "タスク",
+  "taskGroup": {
+    "documentation": "タスクグループのドキュメント"
+  },
+  "taskGroup_one": "タスクグループ",
+  "taskGroup_other": "タスクグループ",
   "taskId": "タスク ID",
   "taskInstance": {
+    "additionalAttributes": "タスクインスタンスの追加属性",
     "dagVersion": "Dag バージョン",
     "executor": "エクゼキュータ",
     "executorConfig": "エクゼキュータ設定",
     "hostname": "ホスト名",
+    "id": "ID",
+    "iteration": "イテレーション",
+    "loopDecision": "決定",
+    "loopIterations": "実行されたイテレーション",
     "maxTries": "最大試行回数",
     "pid": "PID",
     "pool": "プール",
@@ -256,12 +499,21 @@
     "priorityWeight": "優先度",
     "queue": "キュー",
     "queuedWhen": "キューイング時刻",
+    "renderedMapIndex": "レンダリングされた Map Index",
+    "retryAt": "リトライ日時",
     "scheduledWhen": "スケジュールされた時刻",
+    "stateReason": "状態の理由",
+    "stateReasonSummary": {
+      "failed": "{{totalTries}} 回中 {{tryNumber}} 回目の試行で停止しました",
+      "upForRetry": "{{totalTries}} 回中 {{tryNumber}} 回目の試行の後に再試行しています"
+    },
+    "trigger": "トリガー",
     "triggerer": {
       "assigned": "割り当てられた Triggerer",
       "class": "トリガーカテゴリ",
       "createdAt": "トリガー作成時刻",
       "id": "トリガー ID",
+      "job": "Triggerer ジョブ",
       "latestHeartbeat": "最新の Triggerer ハートビート",
       "title": "Triggerer 情報"
     },
@@ -269,10 +521,21 @@
   },
   "taskInstance_one": "タスクインスタンス",
   "taskInstance_other": "タスクインスタンス",
+  "teams": {
+    "more_one": "他 {{count, number}} 件",
+    "more_other": "他 {{count, number}} 件",
+    "none": "チームなし",
+    "title": "チーム"
+  },
   "timeRange": {
+    "anyTime": "いつでも",
+    "in": "内",
+    "last7Days": "過去 7 日",
     "last12Hours": "直近12時間",
     "last24Hours": "直近24時間",
+    "last30Days": "過去 30 日",
     "lastHour": "直近の1時間",
+    "latestRun": "最新の実行",
     "pastWeek": "先週"
   },
   "timestamp": {
@@ -288,11 +551,25 @@
     "utc": "UTC"
   },
   "toaster": {
+    "bulkClear": {
+      "error": "一括クリア {{resourceName}} リクエストが失敗しました",
+      "success": {
+        "description": "{{count, number}} 件の {{resourceName}} が正常にクリアされました。キー: {{keys}}",
+        "title": "一括クリア {{resourceName}} リクエストが送信されました"
+      }
+    },
     "bulkDelete": {
       "error": "{{resourceName}} の一括削除が失敗しました",
       "success": {
         "description": "{{count, number}} {{resourceName}} が削除済。 キー: {{keys}}",
         "title": "{{resourceName}} 一括削除リクエストが送信済"
+      }
+    },
+    "bulkUpdate": {
+      "error": "一括更新 {{resourceName}} リクエストが失敗しました",
+      "success": {
+        "description": "{{count, number}} 件の {{resourceName}} が正常に更新されました。キー: {{keys}}",
+        "title": "一括更新 {{resourceName}} リクエストが送信されました"
       }
     },
     "create": {
@@ -324,14 +601,46 @@
       }
     }
   },
+  "tokenGeneration": {
+    "apiToken": "API トークン",
+    "cliToken": "CLI トークン",
+    "errorDescription": "トークンの生成中にエラーが発生しました。もう一度試してください。",
+    "errorTitle": "トークンの生成に失敗しました",
+    "generate": "生成",
+    "selectType": "生成するトークンの種類を選択してください。",
+    "title": "トークンを生成",
+    "tokenExpiresIn": "このトークンは {{duration}} で期限切れになります。",
+    "tokenGenerated": "トークンが生成されました。",
+    "tokenShownOnce": "このトークンは一度だけ表示されます。今すぐコピーしてください。"
+  },
   "total": "合計 {{state}}",
+  "trigger_one": "トリガー",
+  "trigger_other": "トリガー",
   "triggered": "トリガー済",
   "tryNumber": "試行回数",
+  "unpause": "一時停止を解除",
   "user": "ユーザ",
+  "validation": {
+    "mustBeAtLeast": "{{min}} 以上である必要があります。",
+    "mustBeValidNumber": "有効な数値である必要があります。"
+  },
+  "value": "値",
   "wrap": {
     "hotkey": "w",
     "tooltip": "折り返し表示を切替えるには {{hotkey}} を押してください",
     "unwrap": "改行なし",
     "wrap": "改行"
+  },
+  "yes": "はい",
+  "defaultToGraphView": "グラフ表示を既定にします",
+  "defaultToGridView": "グリッド表示を既定にします",
+  "pools": {
+    "deferred": "延期済",
+    "open": "開く",
+    "pools_one": "プール",
+    "pools_other": "プール",
+    "queued": "待機中",
+    "running": "実行中",
+    "scheduled": "スケジュール済"
   }
 }
