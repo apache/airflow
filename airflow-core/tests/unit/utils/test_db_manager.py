@@ -22,7 +22,8 @@ from contextlib import nullcontext
 from unittest import mock
 
 import pytest
-from sqlalchemy import Column, Integer, MetaData, Table
+from alembic.migration import MigrationContext
+from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine
 
 from airflow.models import Base
 from airflow.utils.db_manager import BaseDBManager, RunDBManager
@@ -212,10 +213,47 @@ class TestBaseDBManager:
         mock_upgrade.assert_called_once_with(config, revision="heads", sql=False)
 
     @mock.patch.object(BaseDBManager, "get_script_object")
-    @mock.patch.object(BaseDBManager, "get_current_revision")
-    def test_check_migration(self, mock_script_obj, mock_current_revision, session):
+    @mock.patch.object(BaseDBManager, "_get_migration_ctx")
+    def test_check_migration(self, mock_migration_ctx, mock_script_obj, session):
+        mock_migration_ctx.return_value.get_current_heads.return_value = []
         manager = MockDBManager(session)
         manager.check_migration()  # just ensure this can be called
+
+    @pytest.mark.parametrize(
+        ("database_heads", "script_heads", "expected"),
+        [
+            (["head_a", "head_b"], ["head_a", "head_b"], True),
+            (["head_a"], ["head_a", "head_b"], False),
+            (["head_a", "head_b", "head_c"], ["head_a", "head_b"], False),
+        ],
+    )
+    def test_check_migration_with_multiple_heads(self, database_heads, script_heads, expected, session):
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection:
+                version_table = Table(
+                    MockDBManager.version_table_name,
+                    MetaData(),
+                    Column("version_num", String(32), nullable=False),
+                )
+                version_table.create(connection)
+                connection.execute(
+                    version_table.insert(),
+                    [{"version_num": head} for head in database_heads],
+                )
+                migration_context = MigrationContext.configure(
+                    connection, opts={"version_table": MockDBManager.version_table_name}
+                )
+
+                manager = MockDBManager(session)
+                with (
+                    mock.patch.object(manager, "_get_migration_ctx", return_value=migration_context),
+                    mock.patch.object(manager, "get_script_object") as mock_script_object,
+                ):
+                    mock_script_object.return_value.get_heads.return_value = script_heads
+                    assert manager.check_migration() is expected
+        finally:
+            engine.dispose()
 
     def test_custom_db_manager_downgrade_uses_revision_kwarg(self, session):
         manager = CustomDBManager(session)

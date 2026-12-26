@@ -123,14 +123,8 @@ class BaseDBManager(LoggingMixin):
     def check_migration(self):
         """Check migration done."""
         script_heads = self.get_script_object().get_heads()
-        db_heads = self.get_current_revision()
-        if db_heads:
-            db_heads = {db_heads}
-        if not db_heads and not script_heads:
-            return True
-        if set(script_heads) == db_heads:
-            return True
-        return False
+        db_heads = self._get_migration_ctx().get_current_heads()
+        return set(script_heads) == set(db_heads)
 
     def create_db_from_orm(self):
         """Create database from ORM."""
