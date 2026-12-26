@@ -30,8 +30,10 @@ from airflow.providers.teradata.utils.bteq_util import (
     is_valid_encoding,
     is_valid_file,
     is_valid_remote_bteq_script_file,
+    prepare_bteq_command_for_local_execution,
     prepare_bteq_script_for_local_execution,
     prepare_bteq_script_for_remote_execution,
+    prepend_logon_to_bteq_script,
     read_file,
     transfer_file_sftp,
     verify_bteq_installed,
@@ -138,6 +140,36 @@ class TestBteqUtils:
         script = prepare_bteq_script_for_local_execution(sql)
         assert "SELECT 1;" in script
         assert ".EXIT" in script
+
+    @pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+    @pytest.mark.parametrize("bom", ["", "\ufeff"])
+    def test_prepend_logon_to_bteq_script(self, bom, encoding):
+        conn = {"host": "myhost", "login": "user", "password": "p a$-"}
+        # The utf-16 codec writes the byte order mark itself
+        expected_bom = bom if encoding == "utf-8" else ""
+        assert prepend_logon_to_bteq_script(conn, f"{bom}SELECT 1;", encoding) == (
+            f"{expected_bom} .LOGON myhost/user,p a$-;\nSELECT 1;".encode(encoding)
+        )
+
+    @pytest.mark.parametrize(
+        ("script_encoding", "session_encoding", "options"),
+        [
+            pytest.param("", "", [], id="no-encoding"),
+            pytest.param("UTF8", "UTF16", ["-e", "UTF8", "-c", "UTF16"], id="encodings"),
+        ],
+    )
+    def test_prepare_bteq_command_for_local_execution(self, script_encoding, session_encoding, options):
+        command = prepare_bteq_command_for_local_execution(
+            timeout=600,
+            bteq_script_encoding=script_encoding,
+            bteq_session_encoding=session_encoding,
+            timeout_rc=8,
+        )
+        assert command == [
+            "bteq",
+            *options,
+            ".SET EXITONDELAY ON MAXREQTIME 600 RC 8 ; .SET WIDTH 500;",
+        ]
 
     @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="linux", autospec=True)
     def test_verify_bteq_installed_remote_linux(self, mock_os):

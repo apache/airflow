@@ -25,6 +25,11 @@
 Changelog
 ---------
 
+.. note::
+   ``prepare_bteq_command_for_local_execution`` no longer takes ``conn``, and the command that it returns
+   no longer contains the logon. If you call it yourself, remove ``conn`` and write the result of
+   ``prepend_logon_to_bteq_script`` to the standard input of ``bteq``.
+
 3.7.3
 .....
 

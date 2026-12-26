@@ -33,6 +33,7 @@ from airflow.providers.teradata.utils.bteq_util import (
     identify_os,
     prepare_bteq_command_for_local_execution,
     prepare_bteq_command_for_remote_execution,
+    prepend_logon_to_bteq_script,
     transfer_file_sftp,
     verify_bteq_installed,
     verify_bteq_installed_remote,
@@ -250,8 +251,10 @@ class BteqHook(TtuHook):
         temp_file_read_encoding: str | None,
     ) -> int | None:
         verify_bteq_installed()
+        bteq_input = prepend_logon_to_bteq_script(
+            self.get_conn(), bteq_script, encoding=str(temp_file_read_encoding or "UTF-8")
+        )
         bteq_command_list = prepare_bteq_command_for_local_execution(
-            self.get_conn(),
             timeout=timeout,
             bteq_script_encoding=bteq_script_encoding or "",
             bteq_session_encoding=bteq_session_encoding or "",
@@ -265,8 +268,7 @@ class BteqHook(TtuHook):
             shell=False,
             start_new_session=True,
         )
-        encode_bteq_script = bteq_script.encode(str(temp_file_read_encoding or "UTF-8"))
-        stdout_data, _ = process.communicate(input=encode_bteq_script)
+        stdout_data, _ = process.communicate(input=bteq_input)
         try:
             # https://docs.python.org/3.10/library/subprocess.html#subprocess.Popen.wait  timeout is in seconds
             process.wait(timeout=timeout + 60)  # Adding 1 minute extra for BTEQ script timeout
