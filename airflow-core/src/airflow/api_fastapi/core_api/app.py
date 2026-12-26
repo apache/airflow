@@ -33,6 +33,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from airflow.api_fastapi.auth.tokens import get_signing_key
+from airflow.api_fastapi.common.ui_page import render_ui_page
 from airflow.exceptions import AirflowConfigException, AirflowException
 
 log = logging.getLogger(__name__)
@@ -239,14 +240,13 @@ def init_views(app: FastAPI) -> None:
                 status_code=302,
                 headers={"Cache-Control": "no-store"},
             )
-        return templates.TemplateResponse(
+        return render_ui_page(
+            templates,
             request,
-            "/index.html",
             {
                 "backend_server_base_url": request.base_url.path,
                 "preload_bundle_urls": preload_bundle_urls,
             },
-            media_type="text/html",
         )
 
 

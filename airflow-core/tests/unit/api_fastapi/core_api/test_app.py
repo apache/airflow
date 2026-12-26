@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import json
+import re
 import typing
 from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -35,6 +36,7 @@ from starlette.testclient import TestClient
 
 from airflow.api_fastapi.app import create_app
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN, BaseAuthManager
+from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
 from airflow.api_fastapi.core_api.app import (
     base_react_app_bundle_urls,
     init_config,
@@ -484,6 +486,23 @@ class TestWebappAuthentication:
         )
 
         assert urlsplit(response.headers["location"]).path == "/api/v2/auth/login"
+
+
+class TestContentSecurityPolicy:
+    def test_ui_page_only_runs_its_own_scripts(self, monkeypatch):
+        # The page for the Vite dev server is the only one that exists without a build of the UI.
+        monkeypatch.setenv("DEV_MODE", "true")
+        app = FastAPI()
+        app.dependency_overrides[get_optional_user] = lambda: Mock(spec=BaseUser)
+        init_views(app)
+
+        response = TestClient(app).get("/dags/example", headers={"Accept": "text/html"})
+
+        policy = response.headers["content-security-policy"]
+        nonce = policy.partition("'nonce-")[2].partition("'")[0]
+        scripts = re.findall(r"<script[^>]*>", response.text)
+        assert scripts
+        assert all(f'nonce="{nonce}"' in script for script in scripts)
 
 
 class TestMiddlewareInitialisation:

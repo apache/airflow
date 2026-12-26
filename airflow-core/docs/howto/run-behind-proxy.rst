@@ -56,6 +56,11 @@ To do so, you need to set the following setting in your ``airflow.cfg``::
 
       add_header Content-Security-Policy "frame-ancestors 'self';";
 
+  Airflow sends its own ``Content-Security-Policy`` header for scripts, see
+  :ref:`content_security_policy <config:api__content_security_policy>`. The browser applies both headers, so the one of
+  the proxy can't allow scripts that Airflow blocks. Don't add ``script-src`` or ``default-src`` in the proxy: it doesn't
+  know the nonce of the page and would block the UI.
+
 - The API server runs on one of two application servers, selected with the ``[api] server_type``
   option: `Uvicorn <https://uvicorn.dev>`_, the default, or `Gunicorn <https://gunicorn.org>`_
   with Uvicorn workers. Both read the settings below.

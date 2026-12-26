@@ -8,8 +8,8 @@
     <link rel="modulepreload" href="{{ bundle_url }}" />
     {% endfor %}
     <link rel="icon" type="image/png" href="http://localhost:5173/pin_32.png" />
-    <script type="module" src="http://localhost:5173/@vite/client"></script>
-    <script type="module">
+    <script type="module" nonce="{{ csp_nonce }}" src="http://localhost:5173/@vite/client"></script>
+    <script type="module" nonce="{{ csp_nonce }}">
       import RefreshRuntime from "http://localhost:5173/@react-refresh";
 
       RefreshRuntime.injectIntoGlobalHook(window);
@@ -26,6 +26,6 @@
   </head>
   <body style="height: 100%">
     <div id="root" style="height: 100%"></div>
-    <script type="module" src="http://localhost:5173/src/main.tsx"></script>
+    <script type="module" nonce="{{ csp_nonce }}" src="http://localhost:5173/src/main.tsx"></script>
   </body>
 </html>
