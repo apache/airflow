@@ -785,13 +785,14 @@ class WeaviateHook(BaseHook):
                     row[uuid_column] = str(obj.uuid)
                     data_object_properties.append(row)
 
-            documents_to_uuid.update(
-                self._prepare_document_to_uuid_map(
-                    data=data_object_properties,
-                    group_key=document_column,
-                    get_value=lambda x: x[uuid_column],
-                )
+            page_documents_to_uuid = self._prepare_document_to_uuid_map(
+                data=data_object_properties,
+                group_key=document_column,
+                get_value=lambda x: x[uuid_column],
             )
+            # The objects of one document can be spread over several pages.
+            for document, uuids in page_documents_to_uuid.items():
+                documents_to_uuid.setdefault(document, set()).update(uuids)
         return documents_to_uuid
 
     @staticmethod
