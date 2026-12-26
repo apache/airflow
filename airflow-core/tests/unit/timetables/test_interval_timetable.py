@@ -393,6 +393,16 @@ def test_validate_success(timetable: Timetable) -> None:
             "schedule interval must be positive, not relativedelta(days=-1)",
             id="negative-relativedelta",
         ),
+        pytest.param(
+            DeltaDataIntervalTimetable(dateutil.relativedelta.relativedelta(years=10000)),
+            "schedule interval is out of range: relativedelta(years=+10000)",
+            id="out-of-range-relativedelta",
+        ),
+        pytest.param(
+            DeltaDataIntervalTimetable(datetime.timedelta.max),
+            f"schedule interval is out of range: {datetime.timedelta.max!r}",
+            id="out-of-range-timedelta",
+        ),
     ],
 )
 def test_validate_failure(timetable: Timetable, error_message: str) -> None:
