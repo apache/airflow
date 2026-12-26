@@ -252,7 +252,7 @@ Extra                 Dependencies
 ``langchain``         ``langchain>=1.0.0``
 ``llamaindex``        ``dataclasses-json>=0.6.7``, ``llama-index-core>=0.14.5``, ``llama-index-embeddings-openai>=0.7.0``, ``llama-index-llms-openai>=0.8.4``
 ``pdf``               ``pypdf>=4.0.0``
-``docx``              ``python-docx>=1.1.2``
+``docx``              ``python-docx>=1.1.2``, ``lxml>=6.0.1``
 ``git``               ``apache-airflow-providers-git``
 ``http``              ``apache-airflow-providers-http>=5.2.0``
 ``claude-agent-sdk``  ``claude-agent-sdk>=0.2.160``
