@@ -145,7 +145,7 @@ describe("useTogglePause", () => {
   it("rolls back the optimistic update when the server rejects the change", async () => {
     server.use(http.patch("*/api/v2/dags/:dagId", () => new HttpResponse(null, { status: 500 })));
 
-    const { dagDetailsKey, dagKey, dagsListKey, queryClient } = seedClient(false);
+    const { dagDetailsKey, dagKey, dagsListKey, filteredListKey, queryClient } = seedClient(false);
     const { result } = renderHook(() => useTogglePause({ dagId: DAG_ID }), {
       wrapper: createWrapper(queryClient),
     });
@@ -154,16 +154,12 @@ describe("useTogglePause", () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
 
-    const cached = queryClient.getQueryData(dagsListKey);
+    const active = { is_paused: false, scheduling_state: "active" };
 
-    expect(queryClient.getQueryData(dagKey)).toMatchObject({ is_paused: false, scheduling_state: "active" });
-    expect(queryClient.getQueryData(dagDetailsKey)).toMatchObject({
-      doc_md: "Details",
-      is_paused: false,
-      scheduling_state: "active",
-    });
-    expect(cached?.dags[0]?.is_paused).toBe(false);
-    expect(cached?.dags[0]?.scheduling_state).toBe("active");
+    expect(queryClient.getQueryData(dagKey)).toMatchObject(active);
+    expect(queryClient.getQueryData(dagDetailsKey)).toMatchObject({ ...active, doc_md: "Details" });
+    expect(queryClient.getQueryData(dagsListKey)?.dags[0]).toMatchObject(active);
+    expect(queryClient.getQueryData(filteredListKey)?.dags[0]).toMatchObject(active);
   });
 
   it("optimistically marks a Dag as draining without hard-pausing it", async () => {

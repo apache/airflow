@@ -38,6 +38,12 @@ describe("API client base path", () => {
     vi.restoreAllMocks();
   });
 
+  it("provides the deployment prefix without a trailing slash for manual requests", async () => {
+    const { getApiBaseUrl } = await import("src/basePath");
+
+    expect(getApiBaseUrl()).toBe("/workflows");
+  });
+
   it("prefixes requests issued while the app is initializing", async () => {
     const getVersion = vi.fn(() => HttpResponse.json({ git_version: null, version: "3.3.1" }));
 
