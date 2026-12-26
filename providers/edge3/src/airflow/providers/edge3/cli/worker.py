@@ -535,7 +535,7 @@ class EdgeWorker:
             exit_code = 1
             sys.exit(exit_code)
         else:
-            display_name = workload.ti.id
+            display_name = str(workload.ti.id)
 
         logger.info(
             "Launched task subprocess pid=%d for %s",
@@ -561,7 +561,7 @@ class EdgeWorker:
         if AIRFLOW_V_3_3_PLUS:
             display_name = workload.display_name
         elif hasattr(workload, "ti") and hasattr(workload.ti, "id"):
-            display_name = workload.ti.id
+            display_name = str(workload.ti.id)
         else:
             logger.error("Unable to handle workload of type %s", type(workload))
             exit_code = 1
