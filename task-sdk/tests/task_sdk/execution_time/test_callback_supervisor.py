@@ -59,10 +59,12 @@ from airflow.sdk.execution_time.comms import (
     ErrorResponse,
     GetConnection,
     GetDagRun,
+    GetPreviousTI,
     GetVariable,
     GetVariableKeys,
     GetXCom,
     MaskSecret,
+    PreviousTIResult,
     VariableKeysResult,
     VariableResult,
     XComResult,
@@ -412,6 +414,22 @@ class TestCallbackHandleRequest:
             mask_secret_args=("super_secret", "api_key"),
         ),
         RequestCase(
+            message=GetPreviousTI(dag_id="ctx_dag", task_id="load", run_id="ctx_run"),
+            test_id="get_previous_ti",
+            client_mock=ClientMock(
+                method_path="task_instances.get_previous",
+                kwargs={
+                    "dag_id": "ctx_dag",
+                    "task_id": "load",
+                    "logical_date": None,
+                    "map_index": -1,
+                    "state": None,
+                    "run_id": "ctx_run",
+                },
+                response=PreviousTIResult(task_instance=None),
+            ),
+        ),
+        RequestCase(
             message=GetDagRun(dag_id="ctx_dag", run_id="ctx_run"),
             test_id="get_dag_run",
             client_mock=ClientMock(
@@ -709,6 +727,38 @@ class TestCallbackSubprocessStart:
         assert context["callback"] == CallbackMeta(source=CallbackSource.DEADLINE)
         assert context["deadline"] == {"id": "abc", "deadline_time": timezone.datetime(2024, 6, 15, 13)}
         assert callable(context["xcom_pull"])
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._parse_callback_dag", autospec=True)
+    def test_task_deadline_context_has_the_task(self, mock_parse, base_start_kwargs):
+        mock_parse.return_value = None
+        comms = self.mock_comms_decoder.__getitem__.return_value.return_value
+        task_instance = PreviousTIResult(
+            task_instance={"task_id": "load", "dag_id": "ctx_dag", "run_id": "ctx_run", "try_number": 1}
+        )
+        comms.send.side_effect = lambda msg: DAG_RUN if isinstance(msg, GetDagRun) else task_instance
+
+        CallbackSubprocess.start(
+            **base_start_kwargs,
+            dag_id="ctx_dag",
+            run_id="ctx_run",
+            deadline_id="abc",
+            deadline_time="2024-06-15T13:00:00+00:00",
+            deadline_task_id="load",
+            deadline_map_index=3,
+        )
+        self.mock_super_start.call_args.kwargs["target"]()
+
+        context = self.mock_execute_callback.call_args.kwargs["callback_kwargs"]["context"]
+        assert (context["deadline"].task_id, context["deadline"].map_index) == ("load", 3)
+        comms.send.assert_called_with(
+            GetPreviousTI(dag_id="ctx_dag", task_id="load", run_id="ctx_run", map_index=3)
+        )
+        assert (context["deadline"].task_instance.task_id, context["deadline"].task_instance.try_number) == (
+            "load",
+            1,
+        )
+        assert "task_instance" not in context
+        assert "ti" not in context
 
     @pytest.mark.parametrize(
         "send",

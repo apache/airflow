@@ -45,6 +45,7 @@ from airflow.sdk.bases.operator import (
 )
 from airflow.sdk.definitions.param import ParamsDict
 from airflow.sdk.definitions.template import literal
+from airflow.sdk.exceptions import RemovedInAirflow4Warning
 from airflow.triggers.base import StartTriggerArgs
 
 DEFAULT_DATE = datetime(2016, 1, 1, tzinfo=UTC)
@@ -781,6 +782,10 @@ class TestBaseOperator:
                 ),
                 {},
             )
+
+    def test_sla_warning_points_at_deadline(self):
+        with pytest.warns(RemovedInAirflow4Warning, match=r"The sla parameter is ignored.*Use deadline="):
+            BaseOperator(task_id="op1", sla=timedelta(hours=1))
 
     def test_string_template_field_attr_is_converted_to_list(self):
         """Verify template_fields attribute is converted to a list if declared as a string."""

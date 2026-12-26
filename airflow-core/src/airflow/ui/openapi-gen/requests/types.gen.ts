@@ -3461,6 +3461,10 @@ export type DeadlineAlertResponse = {
      */
     interval?: number | null;
     created_at: string;
+    /**
+     * Whether the alert is for tasks rather than for the Dag run.
+     */
+    is_task_alert: boolean;
 };
 
 /**
@@ -3481,6 +3485,22 @@ export type DeadlineResponse = {
     created_at: string;
     dag_id: string;
     dag_run_id: string;
+    /**
+     * The task of a task deadline; null for a Dag run deadline.
+     */
+    task_id?: string | null;
+    /**
+     * The mapped task instance of a task deadline; null when it covers every instance of the task.
+     */
+    map_index?: number | null;
+    /**
+     * Whether the task of a task deadline was expanded into mapped instances in this Dag run.
+     */
+    task_is_mapped?: boolean | null;
+    /**
+     * When the task of a task deadline finished: the end date of the last instance it covers to finish, once all of them have finished. Null while any of them is still running.
+     */
+    task_end_date?: string | null;
     alert_id?: string | null;
     alert_name?: string | null;
     team_name?: string | null;

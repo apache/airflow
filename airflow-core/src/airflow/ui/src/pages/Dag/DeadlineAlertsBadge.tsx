@@ -50,9 +50,10 @@ const AlertRow = ({ alert }: { readonly alert: DeadlineAlertResponse }) => {
 export const DeadlineAlertsBadge = ({ dagId }: { readonly dagId: string }) => {
   const { t: translate } = useTranslation("dag");
 
-  const { data } = useDeadlinesServiceGetDagDeadlineAlerts({ dagId });
+  const { data } = useDeadlinesServiceGetDagDeadlineAlerts({ dagId, limit: 100 });
 
-  const alerts = data?.deadline_alerts ?? [];
+  // Task alerts are shown with the deadlines of their tasks, so the badge covers the Dag's own alerts.
+  const alerts = (data?.deadline_alerts ?? []).filter((alert) => !alert.is_task_alert);
 
   if (alerts.length === 0) {
     return undefined;
@@ -63,7 +64,7 @@ export const DeadlineAlertsBadge = ({ dagId }: { readonly dagId: string }) => {
       <Popover.Trigger asChild>
         <Button color="fg.info" size="xs" variant="outline">
           <FiClock />
-          {translate("deadlineAlerts.count", { count: data?.total_entries ?? alerts.length })}
+          {translate("deadlineAlerts.count", { count: alerts.length })}
         </Button>
       </Popover.Trigger>
       <Popover.Content css={{ "--popover-bg": "colors.bg.emphasized" }} maxWidth="360px" width="fit-content">

@@ -1686,6 +1686,8 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             return None
         elif field_name == "resources":
             return Resources.from_dict(value) if value is not None else None
+        elif field_name == "deadline":
+            return cls.deserialize(value) if value is not None else None
         elif field_name.endswith("_date"):
             return cls._deserialize_datetime(value) if value is not None else None
         else:
@@ -2249,12 +2251,24 @@ class DagSerialization(BaseSerialization):
             )
         # The schema also accepts a single alert and the UUIDs a stored Dag keeps. Writing a stored Dag
         # again resolves those UUIDs, but a published Dag comes from its source, so it must carry each
-        # alert's definition.
+        # alert's definition, for the Dag and for each of its tasks.
         deadline = serialized_obj["dag"].get("deadline")
         if deadline is not None and not (
             isinstance(deadline, list) and all(isinstance(alert, dict) for alert in deadline)
         ):
             raise DeserializationError(dag_id, f"Dag {dag_id!r} must list its deadline alert definitions")
+        for task in serialized_obj["dag"]["tasks"]:
+            task_data = task[Encoding.VAR]
+            for task_deadline in (
+                task_data.get("deadline"),
+                task_data.get("partial_kwargs", {}).get("deadline"),
+            ):
+                if task_deadline is not None and not all(isinstance(alert, dict) for alert in task_deadline):
+                    raise DeserializationError(
+                        dag_id,
+                        f"Task {task_data['task_id']!r} of Dag {dag_id!r} must list its deadline alert "
+                        "definitions",
+                    )
         try:
             deserialized = cls.from_dict(copy.deepcopy(serialized_obj))
             timetable = deserialized.timetable

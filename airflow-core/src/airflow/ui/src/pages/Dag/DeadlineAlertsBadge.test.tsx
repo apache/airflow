@@ -60,6 +60,7 @@ const baseAlert: DeadlineAlertResponse = {
   created_at: "2025-01-01T00:00:00Z",
   id: "alert-1",
   interval: null,
+  is_task_alert: false,
   name: null,
   reference_type: "DagRunLogicalDateDeadline",
 };
@@ -87,4 +88,30 @@ describe("DeadlineAlertsBadge", () => {
       expect(screen.queryByText(absent)).not.toBeInTheDocument();
     },
   );
+
+  it("counts and lists only the Dag's own alerts", async () => {
+    vi.mocked(useDeadlinesServiceGetDagDeadlineAlerts).mockReturnValue({
+      data: {
+        deadline_alerts: [baseAlert, { ...baseAlert, id: "alert-2", interval: 3600, is_task_alert: true }],
+        total_entries: 2,
+      },
+    } as ReturnType<typeof useDeadlinesServiceGetDagDeadlineAlerts>);
+
+    render(<DeadlineAlertsBadge dagId="test_dag" />, { wrapper: Wrapper });
+
+    fireEvent.click(screen.getByRole("button"));
+
+    expect(await screen.findByText(DYNAMIC_RULE)).toBeInTheDocument();
+    expect(screen.queryByText(FIXED_RULE)).not.toBeInTheDocument();
+  });
+
+  it("is not shown for a Dag whose only alerts are on tasks", () => {
+    vi.mocked(useDeadlinesServiceGetDagDeadlineAlerts).mockReturnValue({
+      data: { deadline_alerts: [{ ...baseAlert, is_task_alert: true }], total_entries: 1 },
+    } as ReturnType<typeof useDeadlinesServiceGetDagDeadlineAlerts>);
+
+    render(<DeadlineAlertsBadge dagId="test_dag" />, { wrapper: Wrapper });
+
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
 });

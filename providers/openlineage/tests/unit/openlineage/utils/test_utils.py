@@ -3268,6 +3268,45 @@ class TestDagRunInfoDeadlines:
             ],
         }
 
+    @pytest.mark.parametrize(
+        ("map_index", "task_fields"),
+        [
+            pytest.param(None, {"task_id": "load"}, id="whole-task"),
+            pytest.param(2, {"task_id": "load", "map_index": 2}, id="mapped-instance"),
+        ],
+    )
+    def test_dagrun_with_task_deadline(self, map_index, task_fields):
+        alert = MagicMock(spec=["name", "description", "reference", "interval", "callback_def"])
+        alert.name = "Load SLA"
+        alert.description = None
+        alert.reference = {"reference_type": "DagRunQueuedAtDeadline"}
+        alert.interval = 600.0
+        alert.callback_def = {"path": "my_module.on_deadline_missed", "kwargs": {}}
+
+        deadline = MagicMock(spec=["deadline_time", "missed", "deadline_alert", "task_id", "map_index"])
+        deadline.deadline_time = datetime.datetime(2025, 6, 1, 12, 0, 0, tzinfo=datetime.UTC)
+        deadline.missed = True
+        deadline.deadline_alert = alert
+        deadline.task_id = "load"
+        deadline.map_index = map_index
+
+        dagrun = MagicMock(spec=["deadlines"])
+        dagrun.deadlines = [deadline]
+
+        assert DagRunInfo.deadlines(dagrun) == {
+            "alerts": [
+                {
+                    "deadline_time": "2025-06-01T12:00:00+00:00",
+                    "missed": True,
+                    **task_fields,
+                    "name": "Load SLA",
+                    "reference": {"reference_type": "DagRunQueuedAtDeadline"},
+                    "interval": 600.0,
+                    "callback_def": {"path": "my_module.on_deadline_missed", "kwargs": {}},
+                },
+            ],
+        }
+
     def test_dagrun_with_multiple_deadlines(self):
         alert1 = MagicMock(spec=["name", "description", "reference", "interval", "callback_def"])
         alert1.name = None
