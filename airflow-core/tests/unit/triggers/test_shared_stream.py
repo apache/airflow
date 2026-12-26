@@ -3587,3 +3587,43 @@ async def test_ack_mode_backpressure_fails_stalled_queue_before_ack_timeout():
             assert cls.advanced == [payload for _, payload in events_with_payloads]
         finally:
             await manager.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_ack_mode_backpressure_uses_each_subscribers_last_get():
+    """A slow subscriber must not keep a stalled sibling's capacity timer alive."""
+    events_with_payloads = [({"n": i}, f"p{i}") for i in range(20)]
+    cls = _make_ack_required_trigger_class(events_with_payloads)
+
+    class _SlowTrigger(cls):
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                yield TriggerEvent(raw)
+                await asyncio.sleep(0.02)
+
+    stalled = cls()
+    slow = _SlowTrigger()
+    key = stalled.shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=2, ack_timeout=60.0)
+
+    with mock.patch("airflow.triggers.shared_stream.DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT", 0.05):
+        try:
+            manager.subscribe(trigger_id=1, trigger=stalled, key=key)
+            slow_stream = manager.subscribe(trigger_id=2, trigger=slow, key=key)
+            group = manager._groups[key]
+
+            async with _consume_in_background(slow.filter_shared_stream(slow_stream)) as collector:
+                deadline = asyncio.get_event_loop().time() + 2.0
+                while group._failed_subscribers != {1}:
+                    assert asyncio.get_event_loop().time() < deadline, (
+                        "stalled subscriber was not failed on its own capacity deadline"
+                    )
+                    await asyncio.sleep(0.005)
+
+                await collector.wait_for(len(events_with_payloads), timeout=5.0)
+
+            assert group._failed_subscribers == {1}
+            assert collector.error is None
+            assert cls.advanced == [payload for _, payload in events_with_payloads]
+        finally:
+            await manager.stop_all()

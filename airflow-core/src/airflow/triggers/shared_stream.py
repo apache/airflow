@@ -542,6 +542,8 @@ class _SharedStreamGroup:
         # Subscribers already force-failed (queue overflow or ack timeout);
         # excluded from subsequent broadcasts until they unsubscribe.
         self._failed_subscribers: set[int] = set()
+        # Time of the last queue read by each subscriber.
+        self._subscriber_last_get: dict[int, float] = {}
         # Wake the ack-mode poll when a subscriber drains its queue, leaves,
         # or is force-failed, so a full queue applies bounded back-pressure.
         self._subscriber_capacity_changed = asyncio.Event()
@@ -1007,18 +1009,52 @@ class _SharedStreamGroup:
             if not full_subscribers:
                 continue
 
+            now = self._now()
+            remaining = min(
+                DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT - (now - self._subscriber_last_get[trigger_id])
+                for trigger_id, _ in full_subscribers
+            )
+            if remaining <= 0:
+                timed_out = [
+                    (trigger_id, queue)
+                    for trigger_id, queue in full_subscribers
+                    if (
+                        self._subscribers.get(trigger_id) is queue
+                        and queue.full()
+                        and trigger_id not in self._failed_subscribers
+                        and now - self._subscriber_last_get[trigger_id] >= DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT
+                    )
+                ]
+                for trigger_id, queue in timed_out:
+                    self.log.warning(
+                        "Subscriber queue remained full; force-failing subscriber",
+                        key=self.key,
+                        trigger_id=trigger_id,
+                        queue_maxsize=queue.maxsize,
+                        capacity_timeout=DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT,
+                    )
+                    self._fail_overflowed_subscriber(trigger_id, queue)
+                    self._fail_subscriber_in_outstanding(trigger_id)
+                continue
+
             try:
                 await asyncio.wait_for(
                     self._subscriber_capacity_changed.wait(),
-                    timeout=DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT,
+                    timeout=remaining,
                 )
             except TimeoutError:
-                # Do not let a permanently full subscriber stop broker polling
-                # until the much longer per-event ack timeout. This matters for
-                # brokers such as Kafka, whose consumer poll interval can expire
-                # while the shared poller is waiting here.
+                # Each subscriber has its own deadline. Activity from another
+                # subscriber must not extend the time allowed for this queue
+                # to remain full, or a stalled queue can block broker polling.
+                now = self._now()
                 for trigger_id, queue in full_subscribers:
-                    if queue.full() and trigger_id not in self._failed_subscribers:
+                    last_get = self._subscriber_last_get.get(trigger_id, now)
+                    if (
+                        self._subscribers.get(trigger_id) is queue
+                        and queue.full()
+                        and trigger_id not in self._failed_subscribers
+                        and now - last_get >= DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT
+                    ):
                         self.log.warning(
                             "Subscriber queue remained full; force-failing subscriber",
                             key=self.key,
@@ -1088,6 +1124,7 @@ class _SharedStreamGroup:
         """
         while True:
             item = await queue.get()
+            self._subscriber_last_get[trigger_id] = self._now()
             self._subscriber_capacity_changed.set()
             if isinstance(item, _PollFailure):
                 raise item.exc
@@ -1116,6 +1153,7 @@ class _SharedStreamGroup:
             raise RuntimeError(f"Trigger {trigger_id} already subscribed to shared stream {self.key!r}")
         queue: asyncio.Queue = asyncio.Queue(maxsize=self._max_subscriber_queue)
         self._subscribers[trigger_id] = queue
+        self._subscriber_last_get[trigger_id] = self._now()
         if self._ack_required:
             return self._ack_drain(trigger_id, queue)
         return _drain(queue)
@@ -1124,6 +1162,7 @@ class _SharedStreamGroup:
         # Active subscribers exit through their consuming task being cancelled
         # (Airflow's standard idiom); dropping the queue is enough here.
         self._subscribers.pop(trigger_id, None)
+        self._subscriber_last_get.pop(trigger_id, None)
         self._failed_subscribers.discard(trigger_id)
         self._subscriber_capacity_changed.set()
         # Capture the event the subscriber is currently sitting on (if any)
