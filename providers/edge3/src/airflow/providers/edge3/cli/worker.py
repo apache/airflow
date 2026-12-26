@@ -541,10 +541,14 @@ class EdgeWorker:
 
         # Manual type checking for attributes if older Airlow Version (<3.3)
         # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
-        if not hasattr(workload, "ti") or not hasattr(workload.ti, "id"):
+        if AIRFLOW_V_3_3_PLUS:
+            display_name = workload.display_name
+        elif not hasattr(workload, "ti") or not hasattr(workload.ti, "id"):
             logger.error("Unable to handle workload of type %s", type(workload))
             exit_code = 1
             sys.exit(exit_code)
+        else:
+            display_name = workload.ti.id
 
         if isinstance(workload, ExecuteTask):
             logger.info(
@@ -568,7 +572,11 @@ class EdgeWorker:
 
         # Manual type checking for attributes if older Airlow Version (<3.3)
         # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
-        if not hasattr(workload, "ti") or not hasattr(workload.ti, "id"):
+        if AIRFLOW_V_3_3_PLUS:
+            display_name = workload.display_name
+        elif hasattr(workload, "ti") and hasattr(workload.ti, "id"):
+            display_name = workload.ti.id
+        else:
             logger.error("Unable to handle workload of type %s", type(workload))
             exit_code = 1
             sys.exit(exit_code)
@@ -576,7 +584,7 @@ class EdgeWorker:
         logger.info(
             "Launched task fork pid=%d for %s",
             process.pid,
-            workload.display_name if AIRFLOW_V_3_3_PLUS else workload.ti.id,
+            display_name,
         )
         return process, error_file_path
 
