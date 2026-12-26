@@ -78,6 +78,20 @@ This example shows how to use the ``AzureServiceBusSubscriptionTrigger``.
 
       # The trigger will fire when a message is available in the topic subscription.
 
+Receiving Multiple Messages
+---------------------------
+
+Both triggers accept a positive integer ``max_message_count`` and default to one
+message per poll. Each received message produces its own trigger event.
+Use values greater than one only with consumers that keep listening after
+the first event, such as an ``AssetWatcher``. Keep the default for deferrable
+operators that resume on the first event.
+
+The hook completes all messages in a batch in Azure Service Bus before the
+trigger emits its events. If the trigger stops after the first event or the
+triggerer restarts while emitting the batch, Azure Service Bus does not
+redeliver the completed messages whose events were never delivered.
+
 Azure Service Bus Message Queue
 ===============================
 
