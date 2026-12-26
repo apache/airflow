@@ -150,7 +150,11 @@ class SFTPClientPool(LoggingMixin):
         self,
     ) -> tuple[asyncssh.SSHClientConnection, asyncssh.SFTPClient]:
         ssh_conn = await SFTPHookAsync(sftp_conn_id=self.sftp_conn_id)._get_conn()
-        sftp = await ssh_conn.start_sftp_client()
+        try:
+            sftp = await ssh_conn.start_sftp_client()
+        except BaseException:
+            ssh_conn.close()
+            raise
         self.log.info("Created new SFTP connection for sftp_conn_id '%s'", self.sftp_conn_id)
         return ssh_conn, sftp
 
@@ -210,7 +214,7 @@ class SFTPClientPool(LoggingMixin):
 
             state.in_use.add(pair)
             return pair
-        except Exception:
+        except BaseException:
             state.semaphore.release()
             raise
 
