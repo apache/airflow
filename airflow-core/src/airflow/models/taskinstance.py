@@ -863,20 +863,30 @@ def select_loop_clear_scope(
                 (other.id, other)
                 for other in resolver.resolve(dag_id=dag_id, run_id=run_id, task_id=ti.task_id, caller=ti)
             )
-    mapped_counts: dict[tuple[UUID | None, str, frozenset], int | None] = {}
+    mapped_counts: dict[tuple[UUID | None, str, frozenset], int] = {}
     matched_relatives: dict[tuple, tuple[TaskInstance, ...]] = {}
 
     def add_relatives(ti: TaskInstance, relatives: Iterable[Operator]) -> None:
         task = resolver.get_task(dag_id, run_id, ti.task_id, dag_version_id=ti.dag_version_id)
         contexts = resolver.producer_contexts(ti)
+
+        def count_mapped_tis(
+            node: Operator | SerializedTaskGroup,
+            run_id: str,
+            *,
+            session: Session,
+            producer_contexts: Mapping[str, ProducerContext] | None = None,
+        ) -> int:
+            key = (ti.dag_version_id, node.node_id, frozenset((producer_contexts or {}).items()))
+            if key not in mapped_counts:
+                mapped_counts[key] = get_mapped_ti_count(
+                    node, run_id, session=session, producer_contexts=producer_contexts
+                )
+            return mapped_counts[key]
+
         count = None
         if task.get_needs_expansion() and ti.region_index >= 0:
-            count_key = (ti.dag_version_id, ti.task_id, frozenset(contexts.items()))
-            if count_key not in mapped_counts:
-                mapped_counts[count_key] = get_mapped_ti_count(
-                    task, run_id, session=session, producer_contexts=contexts
-                )
-            count = mapped_counts[count_key]
+            count = count_mapped_tis(task, run_id, session=session, producer_contexts=contexts)
         task_loop = enclosing_loop(task)
         map_index = resolver.public_map_index(ti)
         for relative in relatives:
@@ -888,6 +898,7 @@ def select_loop_clear_scope(
                 ti_count=count,
                 session=session,
                 producer_contexts=contexts,
+                count_mapped_tis=count_mapped_tis,
             )
             relative_loop = enclosing_loop(relative)
             in_other_loop = relative_loop is not None and (
