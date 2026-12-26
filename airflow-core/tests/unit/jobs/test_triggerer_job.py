@@ -2557,6 +2557,39 @@ def test_drain_after_kill_ends_while_a_trigger_child_keeps_writing(jobless_super
         selector.close()
 
 
+@pytest.mark.skipif(not SHUT_RD_KEEPS_QUEUED_DATA, reason="queued requests are dropped by SHUT_RD")
+@pytest.mark.parametrize("runner_exited", [True, False], ids=["exited", "still-running"])
+def test_cleanup_after_kill_handles_the_requests_an_exited_runner_left(jobless_supervisor, runner_exited):
+    """A runner that exited before its last state changes were read still has them handled, unanswered."""
+    requests, runner_end = socketpair()
+    selector = selectors.DefaultSelector()
+    jobless_supervisor.selector = selector
+    jobless_supervisor._open_sockets[requests] = "requests"
+    selector.register(
+        requests,
+        selectors.EVENT_READ,
+        supervisor.length_prefixed_frame_reader(
+            jobless_supervisor.handle_requests(MagicMock(spec=FilteringBoundLogger)),
+            on_close=jobless_supervisor._on_socket_closed,
+        ),
+    )
+    entry = TriggerEventEntry(1, TriggerEvent(True), None)
+    changes = messages.TriggerStateChanges(events=[entry], running_ids=set())
+    runner_end.sendall(_RequestFrame(id=0, body=changes.model_dump()).as_bytes())
+    if runner_exited:
+        jobless_supervisor._exit_code = 0
+    try:
+        jobless_supervisor._shutdown_socket_reads()
+        jobless_supervisor.cleanup_sockets_after_kill()
+    finally:
+        runner_end.close()
+        selector.close()
+
+    assert list(jobless_supervisor.events) == ([entry] if runner_exited else [])
+    assert not jobless_supervisor._open_sockets
+    jobless_supervisor.stdin.send.assert_not_called()
+
+
 class TestWatcherLogFile(WatcherLogFileHelpers):
     @staticmethod
     def _watcher_trigger(mocker, trigger_id):
@@ -3282,9 +3315,54 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
             "kill",
             "_shutdown_socket_reads",
             "cleanup_sockets_after_kill",
+            "drain_events_and_failures",
             "close_trigger_log_files",
             "drain_log_uploads",
         ]
+
+    @pytest.mark.parametrize("drain_fails", [False, True], ids=["drained", "drain-fails"])
+    def test_execute_handles_what_the_runner_sends_while_it_stops(
+        self, mocker, session, supervisor_builder, triggerer_clock, drain_fails
+    ):
+        """
+        kill() reads the runner's last state changes; they are handled before the triggerer exits.
+
+        Even when the triggers' cleanups, which kill() waits for, outlast the stop request's deadline.
+        """
+        job = Job()
+        session.add(job)
+        session.flush()
+        trigger_runner = supervisor_builder(job)
+        trigger_runner.clock = triggerer_clock
+        entry = TriggerEventEntry(1, TriggerEvent(True), None)
+
+        def stop_after_slow_cleanups(self, **_):
+            triggerer_clock.return_value = self._shutdown_drain_timeout + 1
+            self.events.append(entry)
+
+        mocker.patch.object(TriggerRunnerSupervisor, "start", autospec=True, return_value=trigger_runner)
+        mocker.patch.object(
+            TriggerRunnerSupervisor, "run", autospec=True, side_effect=TriggerRunnerSupervisor.request_stop
+        )
+        mocker.patch.object(
+            TriggerRunnerSupervisor, "kill", autospec=True, side_effect=stop_after_slow_cleanups
+        )
+        mocker.patch.object(TriggerRunnerSupervisor, "heartbeat", autospec=True)
+        on_event = mocker.patch.object(
+            TriggerRunnerSupervisor,
+            "on_trigger_event",
+            autospec=True,
+            side_effect=RuntimeError("db down") if drain_fails else None,
+        )
+        close_files = mocker.patch.object(TriggerRunnerSupervisor, "close_trigger_log_files", autospec=True)
+        mocker.patch("airflow.jobs.triggerer_job_runner.stats.initialize", autospec=True)
+        job_runner = TriggererJobRunner(job)
+        mocker.patch.object(job_runner, "register_signals", autospec=True)
+
+        job_runner._execute()
+
+        on_event.assert_called_once_with(trigger_runner, trigger_id=1, event=entry.event)
+        close_files.assert_called_once_with(trigger_runner)
 
     def test_orphaned_files_of_triggerers_that_are_not_alive_are_uploaded(
         self, supervisor_builder, session, mocker, tmp_path
@@ -4866,6 +4944,31 @@ class TestTriggerRunner:
             await trigger_runner.sync_state_to_supervisor([])
 
         mark.assert_called_once_with([4, 8])
+
+    @pytest.mark.asyncio
+    @pytest.mark.execution_timeout(10)
+    async def test_arun_sends_what_fired_since_the_last_sync_before_it_stops(self, mocker) -> None:
+        trigger_runner = TriggerRunner()
+        mocker.patch.object(trigger_runner, "init_comms", autospec=True)
+        trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+        reader = asyncio.ensure_future(asyncio.Event().wait())
+        trigger_runner.comms_decoder._reader_task = reader
+        entry = TriggerEventEntry(1, TriggerEvent(True), None)
+
+        def fire_then_stop(msg):
+            # A trigger fires right after this sync, and the stop signal arrives before the next one.
+            if not trigger_runner.stop:
+                trigger_runner.events.append(entry)
+                trigger_runner._handle_signal(signal.SIGTERM, None)
+            return messages.TriggerStateSync(to_create=[], to_cancel=set(), to_release=set())
+
+        trigger_runner.comms_decoder.asend.side_effect = fire_then_stop
+
+        await trigger_runner.arun()
+
+        sent = [call.args[0] for call in trigger_runner.comms_decoder.asend.call_args_list]
+        assert [msg.events for msg in sent] == [None, [entry]]
+        assert reader.cancelled()
 
     def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(
         self, session, cap_structlog, mocker
