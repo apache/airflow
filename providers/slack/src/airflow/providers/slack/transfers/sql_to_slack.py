@@ -47,6 +47,7 @@ class SqlToSlackApiFileOperator(BaseSqlToSlackOperator):
         Should contain supported extension which referenced to ``SUPPORTED_FILE_FORMATS``.
         It is also possible to set compression in extension:
         ``filename.csv.gzip``, ``filename.json.zip``, etc.
+        This does not apply to HTML files, because pandas cannot compress them.
     :param sql_hook_params: Extra config params to be passed to the underlying hook.
         Should match the desired hook constructor params.
     :param parameters: The parameters to pass to the SQL query.
@@ -131,12 +132,16 @@ class SqlToSlackApiFileOperator(BaseSqlToSlackOperator):
 
     def execute(self, context: Context) -> None:
         # Parse file format from filename
-        output_file_format, _ = parse_filename(
+        output_file_format, compression = parse_filename(
             filename=self.slack_filename,
             supported_file_formats=self.SUPPORTED_FILE_FORMATS,
         )
+        temp_file_suffix = f"_{self.slack_filename}"
+        if compression == "gzip":
+            # pandas infers the compression from the extension and only knows gzip as ``.gz``.
+            temp_file_suffix = f"{temp_file_suffix.removesuffix('gzip')}gz"
 
-        with NamedTemporaryFile(mode="w+", suffix=f"_{self.slack_filename}") as fp:
+        with NamedTemporaryFile(mode="w+", suffix=temp_file_suffix) as fp:
             # tempfile.NamedTemporaryFile used only for create and remove temporary file,
             # pandas will open file in correct mode itself depend on file type.
             # So we close file descriptor here for avoid incidentally write anything.
