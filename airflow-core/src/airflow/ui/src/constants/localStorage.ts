@@ -28,6 +28,7 @@ export const LOG_SHOW_SOURCE_KEY = "log_show_source";
 export const LOG_SHOW_LOG_LEVEL_KEY = "log_show_log_level";
 export const VERSION_INDICATOR_DISPLAY_MODE_KEY = "version_indicator_display_mode";
 export const COLLAPSED_UI_ALERTS_KEY = "collapsed_ui_alerts";
+// The default for Dags without a choice of their own. Before per-Dag choices it was the only value.
 export const SHOW_ALL_DEPENDENCIES_KEY = "show_all_dependencies";
 export const DEFAULT_GRAPH_DIRECTION_KEY = "default_graph_direction";
 export const DEFAULT_TASK_GROUPS_EXPANDED_KEY = "default_task_groups_expanded";
@@ -46,6 +47,7 @@ export const triggerObjectFormatKey = (dagId: string, name: string) =>
   `trigger-object-format:${JSON.stringify([dagId, name])}`;
 export const dagRunsLimitKey = (dagId: string) => `dag_runs_limit-${dagId}`;
 export const directionKey = (dagId: string) => `direction-${dagId}`;
+export const showAllDependenciesKey = (dagId: string) => `show_all_dependencies-${dagId}`;
 export const openGroupsKey = (dagId: string) => `${dagId}/open-groups`;
 export const allGroupsKey = (dagId: string) => `${dagId}/all-groups`;
 
@@ -59,9 +61,8 @@ export const presetFiltersDefaultKey = (pageName: string) =>
 // SearchBar advanced (substring) toggle, scoped per searchbar via a caller-provided id.
 export const advancedSearchKey = (id: string) => `advanced_search-${id}`;
 
-// One-time cleanup of the pre-consolidation per-Dag dependency toggle keys
-// (`dependencies-<dag_id>`), now superseded by the global SHOW_ALL_DEPENDENCIES_KEY. Without this
-// they linger in every user's localStorage forever. Safe because no current key shares the prefix.
+// One-time cleanup of the pre-consolidation per-Dag dependency toggle keys (`dependencies-<dag_id>`),
+// which nothing reads anymore. Without this they linger in every user's localStorage forever.
 export const pruneLegacyDependencyKeys = (storage: Storage = globalThis.localStorage): void => {
   const staleKeys: Array<string> = [];
 

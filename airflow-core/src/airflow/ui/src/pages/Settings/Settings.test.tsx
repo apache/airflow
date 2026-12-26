@@ -31,6 +31,7 @@ import {
   DEFAULT_TASK_GROUPS_EXPANDED_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
+  SHOW_ALL_DEPENDENCIES_KEY,
 } from "src/constants/localStorage";
 import { BaseWrapper } from "src/utils/Wrapper";
 
@@ -69,6 +70,7 @@ beforeAll(async () => {
             },
             graph: {
               defaultDirection: { helper: "helper", label: "Default graph direction" },
+              showAllDependencies: { helper: "helper", label: "Show all Dag dependencies by default" },
               taskGroupsExpanded: { helper: "helper", label: "Expand task groups by default" },
               title: "Graph",
             },
@@ -186,6 +188,19 @@ describe("task group setting", () => {
     unmount();
     render(<Settings />, { wrapper: BaseWrapper });
     expect(screen.getByTestId("default-task-groups-expanded")).toHaveAttribute("data-state", "checked");
+  });
+});
+
+describe("all Dag dependencies setting", () => {
+  it("defaults to off and persists the preference", async () => {
+    const { unmount } = render(<Settings />, { wrapper: BaseWrapper });
+
+    expect(screen.getByTestId("default-show-all-dependencies")).toHaveAttribute("data-state", "unchecked");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show all Dag dependencies by default" }));
+    await waitFor(() => expect(localStorage.getItem(SHOW_ALL_DEPENDENCIES_KEY)).toBe("true"));
+    unmount();
+    render(<Settings />, { wrapper: BaseWrapper });
+    expect(screen.getByTestId("default-show-all-dependencies")).toHaveAttribute("data-state", "checked");
   });
 });
 
