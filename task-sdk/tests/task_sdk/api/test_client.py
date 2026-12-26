@@ -903,7 +903,8 @@ class TestTaskInstanceOperations:
         result = client.task_instances.get_count(dag_id="test_dag")
         assert result.count == 5
 
-    def test_get_count_with_all_params(self):
+    @pytest.mark.parametrize("map_index", [-1, 0])
+    def test_get_count_with_all_params(self, map_index: int):
         """Test get_count with all optional parameters."""
 
         logical_dates_str = ["2024-01-01T00:00:00+00:00", "2024-01-02T00:00:00+00:00"]
@@ -921,13 +922,13 @@ class TestTaskInstanceOperations:
             assert params.get_list("logical_dates") == logical_dates_str
             assert params.get_list("run_ids") == []
             assert params.get_list("states") == states
-            assert params["map_index"] == "0"
+            assert params["map_index"] == str(map_index)
             return httpx2.Response(200, json=10)
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
         result = client.task_instances.get_count(
             dag_id="test_dag",
-            map_index=0,
+            map_index=map_index,
             task_ids=task_ids,
             task_group_id="group1",
             logical_dates=logical_dates,
@@ -950,7 +951,8 @@ class TestTaskInstanceOperations:
         result = client.task_instances.get_task_states(dag_id="test_dag", task_group_id="group1")
         assert result.task_states == {"run_id": {"group1.task1": "success", "group1.task2": "failed"}}
 
-    def test_get_task_states_with_all_params(self):
+    @pytest.mark.parametrize("map_index", [-1, 0])
+    def test_get_task_states_with_all_params(self, map_index: int):
         """Test get_task_states with all optional parameters."""
 
         logical_dates_str = ["2024-01-01T00:00:00+00:00", "2024-01-02T00:00:00+00:00"]
@@ -965,7 +967,7 @@ class TestTaskInstanceOperations:
             assert params.get_list("logical_dates") == logical_dates_str
             assert params.get_list("task_ids") == []
             assert params.get_list("run_ids") == []
-            assert params.get("map_index") == "0"
+            assert params["map_index"] == str(map_index)
             return httpx2.Response(
                 200, json={"task_states": {"run_id": {"group1.task1": "success", "group1.task2": "failed"}}}
             )
@@ -973,7 +975,7 @@ class TestTaskInstanceOperations:
         client = make_client(transport=httpx2.MockTransport(handle_request))
         result = client.task_instances.get_task_states(
             dag_id="test_dag",
-            map_index=0,
+            map_index=map_index,
             task_group_id="group1",
             logical_dates=logical_dates,
         )
