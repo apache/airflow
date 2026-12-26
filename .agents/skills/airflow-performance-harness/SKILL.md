@@ -1,6 +1,6 @@
 ---
 name: airflow-performance-harness
-description: Measure a scheduler, executor-path or task heartbeat change under load with the performance harness in airflow-core/tests/integration/performance. Use when asked to benchmark, load test or compare the performance of a change to the scheduler, the executors, task scheduling, or task heartbeats and the writes they make to task_instance. Covers creating the base checkout, shaping the load, running the harness in breeze, reading its dashboard, and removing the base checkout afterwards.
+description: Measure a scheduler, executor-path, task heartbeat or triggerer change under load with the performance harness in airflow-core/tests/integration/performance. Use when asked to benchmark, load test or compare the performance of a change to the scheduler, the executors, task scheduling, task heartbeats and the writes they make to task_instance, or the triggerer. Covers creating the base checkout, shaping the load, running the harness in breeze, reading its dashboard, and removing the base checkout afterwards.
 ---
 
 <!-- SPDX-License-Identifier: Apache-2.0
@@ -47,18 +47,19 @@ how long each took plus what the dashboard shows. Read its README first.
    ```bash
    breeze shell --backend postgres --integration otel --integration redis
    # inside the shell
-   pytest airflow-core/tests/integration/performance/test_perf.py -s  # or test_running_tasks_perf.py, test_in_flight_runs_perf.py
+   pytest airflow-core/tests/integration/performance/test_perf.py -s  # or test_running_tasks_perf.py, test_in_flight_runs_perf.py, test_triggerer.py
    ```
 
    Without a terminal, for example when an agent runs it, add `-s` so that output is not held
-   back by pytest's capture. Run a single test case with `-k original_code` or `-k new_code`, and a scenario by its file: `test_perf.py` (scheduler load), `test_running_tasks_perf.py` (many running tasks that heartbeat), or `test_in_flight_runs_perf.py` (Dag runs that cannot progress, next to the scheduler load). The
+   back by pytest's capture. Run a single test case with `-k original_code` or `-k new_code`, and a scenario by its file: `test_perf.py` (scheduler load), `test_running_tasks_perf.py` (many running tasks that heartbeat), `test_in_flight_runs_perf.py` (Dag runs that cannot progress, next to the scheduler load), or `test_triggerer.py` (triggerer load). The
    first run on a machine raises the Postgres connection limit the profile needs, persists it in
    the breeze volume and restarts the container from inside breeze. If the restart is not
    possible, the test fails with the command to run on the host; ask for it and run again.
 
 4. **Read the results.** Progress lines are printed in the terminal every 15 seconds, and the
-   elapsed time at the end of each test case; that elapsed time is the headline. The "Scheduler
-   performance" dashboard at `http://localhost:23000` says whether the scheduler or the workers
+   elapsed time at the end of each test case; that elapsed time is the headline. `test_triggerer.py`
+   also prints the triggerer's numbers at the end of each test case, and those are its headline. The
+   "Scheduler performance" dashboard at `http://localhost:23000` says whether the scheduler or the workers
    were the constraint and where a task's time went; a scheduler change should move the
    scheduler's share and leave the workers' alone. Prometheus scrapes every 30 seconds, so a run
    needs several minutes before the rate panels say anything. Report both test cases side by side
