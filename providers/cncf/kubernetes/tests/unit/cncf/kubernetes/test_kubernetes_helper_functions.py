@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import re
-from unittest import mock
+from types import SimpleNamespace
 
 import pytest
 from kubernetes.client.rest import ApiException as SyncApiException
@@ -37,9 +37,7 @@ pod_name_regex = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])
 
 class DummyRetryState:
     def __init__(self, exception=None):
-        self.outcome = mock.Mock() if exception is not None else None
-        if self.outcome:
-            self.outcome.exception = mock.Mock(return_value=exception)
+        self.outcome = SimpleNamespace(exception=lambda: exception) if exception is not None else None
 
 
 def test_should_retry_api():

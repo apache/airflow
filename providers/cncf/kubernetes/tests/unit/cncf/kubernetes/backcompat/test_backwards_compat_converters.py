@@ -20,7 +20,7 @@ import pickle
 from unittest.mock import Mock, patch
 
 import pytest
-from kubernetes.client import Configuration, models as k8s
+from kubernetes.client import ApiClient, Configuration, models as k8s
 
 from airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters import (
     _convert_from_dict,
@@ -70,15 +70,18 @@ def test__convert_kube_model_object_invalid_type():
 @pytest.fixture
 def mock_api_client():
     with patch(
-        "airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters.ApiClient"
+        "airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters.ApiClient",
+        autospec=True,
     ) as mock_class:
         instance = mock_class.return_value
-        instance._ApiClient__deserialize_model = Mock(return_value="mocked_instance")
+        instance._ApiClient__deserialize_model = Mock(
+            spec=ApiClient._ApiClient__deserialize_model, return_value="mocked_instance"
+        )
         yield instance
 
 
 def test_convert_from_dict_with_new_class_instance(mock_api_client):
-    obj = Mock()
+    obj = Mock(spec=MockKubeModelObject)
     result = _convert_from_dict(obj, type(obj))
 
     assert result == obj
@@ -86,16 +89,19 @@ def test_convert_from_dict_with_new_class_instance(mock_api_client):
 
 def test_convert_from_dict_with_dict(mock_api_client):
     obj = {"key": "value"}
-    new_class = Mock()
+    new_class = Mock(spec=MockKubeModelObject)
     result = _convert_from_dict(obj, type(new_class))
 
-    mock_api_client._ApiClient__deserialize_model.assert_called_once_with(obj, type(new_class))
+    deserialize_model = mock_api_client._ApiClient__deserialize_model
+    assert deserialize_model.call_count == 1
+    assert deserialize_model.call_args.args == (obj, type(new_class))
+    assert deserialize_model.call_args.kwargs == {}
     assert result == "mocked_instance"
 
 
 def test_convert_from_dict_with_invalid_type():
     obj = "not a dict"
-    new_class = Mock()
+    new_class = Mock(spec=MockKubeModelObject)
 
     with pytest.raises(AirflowException) as exc_info:
         _convert_from_dict(obj, type(new_class))
@@ -127,10 +133,13 @@ def test_convert_from_dict_is_picklable_in_cluster(monkeypatch):
 
 
 # testcase of convert_volume() function
-@patch("airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_kube_model_object")
+@patch(
+    "airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_kube_model_object",
+    autospec=True,
+)
 def test_convert_volume_normal_value(mock_convert_kube_model_object):
     mock_convert_kube_model_object.return_value = k8s.V1Volume(name="test_convert_volume")
-    volume = Mock()
+    volume = Mock(spec=MockKubeModelObject)
     result = convert_volume(volume)
 
     mock_convert_kube_model_object.assert_called_once_with(volume, k8s.V1Volume)
@@ -138,12 +147,15 @@ def test_convert_volume_normal_value(mock_convert_kube_model_object):
 
 
 # testcase of convert_volume_mount() function
-@patch("airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_kube_model_object")
+@patch(
+    "airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_kube_model_object",
+    autospec=True,
+)
 def test_convert_volume_mount_normal_value(mock_convert_kube_model_object):
     mock_convert_kube_model_object.return_value = k8s.V1VolumeMount(
         name="test_volume_mount", mount_path="/mnt/test"
     )
-    volume = Mock()
+    volume = Mock(spec=MockKubeModelObject)
     result = convert_volume_mount(volume)
 
     mock_convert_kube_model_object.assert_called_once_with(volume, k8s.V1VolumeMount)
@@ -152,10 +164,13 @@ def test_convert_volume_mount_normal_value(mock_convert_kube_model_object):
 
 
 # testcase of convert_port() function
-@patch("airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_kube_model_object")
+@patch(
+    "airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_kube_model_object",
+    autospec=True,
+)
 def test_convert_port_normal_value(mock_convert_kube_model_object):
     mock_convert_kube_model_object.return_value = k8s.V1ContainerPort(container_port=80)
-    volume = Mock()
+    volume = Mock(spec=MockKubeModelObject)
     result = convert_port(volume)
 
     mock_convert_kube_model_object.assert_called_once_with(volume, k8s.V1ContainerPort)
@@ -217,10 +232,13 @@ def test_convert_env_vars_or_raise_error_invalid_type():
 
 
 # testcase of convert_pod_runtime_info_env() function
-@patch("airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_kube_model_object")
+@patch(
+    "airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_kube_model_object",
+    autospec=True,
+)
 def test_convert_pod_runtime_info_env_normal_value(mock_convert_kube_model_object):
     mock_convert_kube_model_object.return_value = k8s.V1EnvVar(name="FOO", value="bar")
-    volume = Mock()
+    volume = Mock(spec=MockKubeModelObject)
     result = convert_pod_runtime_info_env(volume)
 
     mock_convert_kube_model_object.assert_called_once_with(volume, k8s.V1EnvVar)
@@ -262,10 +280,13 @@ def test_convert_configmap_normal_value():
 
 
 # testcase of convert_affinity() function
-@patch("airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_from_dict")
+@patch(
+    "airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_from_dict",
+    autospec=True,
+)
 def test_convert_affinity_normal_value(mock_convert_from_dict):
     affinity = {"some_key": "some_value"}
-    expected_result = Mock(k8s.V1Affinity)
+    expected_result = Mock(spec=k8s.V1Affinity)
     mock_convert_from_dict.return_value = expected_result
 
     result = convert_affinity(affinity)
@@ -275,7 +296,10 @@ def test_convert_affinity_normal_value(mock_convert_from_dict):
 
 
 # testcase of convert_toleration() function
-@patch("airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_from_dict")
+@patch(
+    "airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters._convert_from_dict",
+    autospec=True,
+)
 def test_convert_toleration_normal_value(mock_convert_from_dict):
     toleration = {
         "key": "key",

@@ -23,6 +23,7 @@ import pytest
 
 from airflow.callbacks.callback_requests import CallbackRequest
 from airflow.executors.local_executor import LocalExecutor
+from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor
 from airflow.providers.cncf.kubernetes.executors.local_kubernetes_executor import (
     LocalKubernetesExecutor,
 )
@@ -52,8 +53,8 @@ class TestLocalKubernetesExecutor:
         assert LocalKubernetesExecutor.get_cli_commands()
 
     def test_slots_occupied_sums_children_without_deprecation(self):
-        local_executor_mock = mock.MagicMock()
-        k8s_executor_mock = mock.MagicMock()
+        local_executor_mock = mock.MagicMock(spec=LocalExecutor)
+        k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         local_executor_mock.slots_occupied = 3
         k8s_executor_mock.slots_occupied = 2
         local_executor_mock.running = {("dag_id", "task_id", "2020-08-30", 1)}
@@ -65,8 +66,8 @@ class TestLocalKubernetesExecutor:
         assert "queued_tasks" not in {c[0] for c in local_executor_mock.method_calls}
 
     def test_running(self):
-        local_executor_mock = mock.MagicMock()
-        k8s_executor_mock = mock.MagicMock()
+        local_executor_mock = mock.MagicMock(spec=LocalExecutor)
+        k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         local_kubernetes_executor = LocalKubernetesExecutor(local_executor_mock, k8s_executor_mock)
 
         local_running_tasks = {("dag_id", "task_id", "2020-08-30", 1)}
@@ -80,25 +81,25 @@ class TestLocalKubernetesExecutor:
 
     def test_slots_available(self):
         local_executor = LocalExecutor()
-        k8s_executor_mock = mock.MagicMock()
+        k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         local_kubernetes_executor = LocalKubernetesExecutor(local_executor, k8s_executor_mock)
 
         # Should be equal to Local Executor default parallelism.
         assert local_kubernetes_executor.slots_available == conf.getint("core", "PARALLELISM")
 
     def test_kubernetes_executor_knows_its_queue(self):
-        local_executor_mock = mock.MagicMock()
-        k8s_executor_mock = mock.MagicMock()
+        local_executor_mock = mock.MagicMock(spec=LocalExecutor)
+        k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         LocalKubernetesExecutor(local_executor_mock, k8s_executor_mock)
 
         assert k8s_executor_mock.kubernetes_queue == conf.get("local_kubernetes_executor", "kubernetes_queue")
 
     def test_log_is_fetched_from_k8s_executor_only_for_k8s_queue(self):
-        local_executor_mock = mock.MagicMock()
-        k8s_executor_mock = mock.MagicMock()
+        local_executor_mock = mock.MagicMock(spec=LocalExecutor)
+        k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         LocalKubernetesExecutor(local_executor_mock, k8s_executor_mock)
         local_k8s_exec = LocalKubernetesExecutor(local_executor_mock, k8s_executor_mock)
-        simple_task_instance = mock.MagicMock()
+        simple_task_instance = mock.MagicMock(spec=["queue"])
         simple_task_instance.queue = conf.get("local_kubernetes_executor", "kubernetes_queue")
         local_k8s_exec.get_task_log(ti=simple_task_instance, try_number=3)
         k8s_executor_mock.get_task_log.assert_called_once_with(ti=simple_task_instance, try_number=3)
@@ -110,10 +111,10 @@ class TestLocalKubernetesExecutor:
         assert messages == []
 
     def test_streaming_log_is_fetched_from_k8s_executor_only_for_k8s_queue(self):
-        local_executor_mock = mock.MagicMock()
-        k8s_executor_mock = mock.MagicMock()
+        local_executor_mock = mock.MagicMock(spec=LocalExecutor)
+        k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         local_k8s_exec = LocalKubernetesExecutor(local_executor_mock, k8s_executor_mock)
-        simple_task_instance = mock.MagicMock()
+        simple_task_instance = mock.MagicMock(spec=["queue"])
         simple_task_instance.queue = conf.get("local_kubernetes_executor", "kubernetes_queue")
 
         local_k8s_exec.get_streaming_task_log(ti=simple_task_instance, try_number=3)
@@ -131,10 +132,10 @@ class TestLocalKubernetesExecutor:
         assert messages == []
 
     def test_send_callback(self):
-        local_executor_mock = mock.MagicMock()
-        k8s_executor_mock = mock.MagicMock()
+        local_executor_mock = mock.MagicMock(spec=LocalExecutor)
+        k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         local_k8s_exec = LocalKubernetesExecutor(local_executor_mock, k8s_executor_mock)
-        local_k8s_exec.callback_sink = mock.MagicMock()
+        local_k8s_exec.callback_sink = mock.MagicMock(spec=["send"])
 
         callback = CallbackRequest(full_filepath="fake")
         local_k8s_exec.send_callback(callback)
