@@ -131,10 +131,10 @@ class SageMakerNotebookHook(BaseHook):
             status = response["status"]
 
             if "files" in response:
-                self._set_xcom_files(response["files"], context)
+                self.push_xcom_files(response["files"], context)
 
             if "s3_path" in response:
-                self._set_xcom_s3_path(response["s3_path"], context)
+                self.push_xcom_s3_path(response["s3_path"], context)
 
             ret = self._handle_state(execution_id, status, error_message)
             if ret:
@@ -142,7 +142,9 @@ class SageMakerNotebookHook(BaseHook):
 
         return self._handle_state(execution_id, "FAILED", "Execution timed out")
 
-    def _set_xcom_files(self, files, context):
+    @staticmethod
+    def push_xcom_files(files, context):
+        """Push each notebook output path to XCom under its file name."""
         if not context:
             return
 
@@ -152,7 +154,9 @@ class SageMakerNotebookHook(BaseHook):
                 value=file["file_path"],
             )
 
-    def _set_xcom_s3_path(self, s3_path, context):
+    @staticmethod
+    def push_xcom_s3_path(s3_path, context):
+        """Push the notebook output S3 path to XCom."""
         if not context:
             return
 
