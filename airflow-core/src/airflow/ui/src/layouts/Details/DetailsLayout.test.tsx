@@ -18,13 +18,13 @@
  */
 import { useState, type PropsWithChildren } from "react";
 
-import { act, render } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import type * as OpenApiQueries from "openapi/queries";
 
-import { DEFAULT_DAG_VIEW_KEY } from "src/constants/localStorage";
+import { DEFAULT_DAG_VIEW_KEY, GRAPH_AS_TAB_KEY } from "src/constants/localStorage";
 import type * as Utils from "src/utils";
 import { BaseWrapper } from "src/utils/Wrapper";
 
@@ -99,6 +99,7 @@ vi.mock("src/utils", async (importOriginal) => ({
 vi.mock("./DagBreadcrumb", () => ({ DagBreadcrumb: () => null }));
 vi.mock("./Gantt/Gantt", () => ({ Gantt: () => null }));
 vi.mock("./Graph", () => ({ Graph: () => null }));
+vi.mock("./GraphTab", () => ({ GraphTab: () => <div data-testid="graph-tab" /> }));
 vi.mock("./Grid", () => ({ Grid: () => null }));
 vi.mock("./Grid/useGridCrosshairHover", () => ({ useGridCrosshairHover: vi.fn() }));
 vi.mock("./NavTabs", () => ({ NavTabs: () => null }));
@@ -168,6 +169,41 @@ it("falls back to grid when stored dagView is gantt and no runId is present with
   );
 
   expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "gantt" }));
+});
+
+it("moves a stored Graph view to a tab once it is shown as one, and keeps it mounted between levels", () => {
+  const layout = (
+    <BaseWrapper>
+      <MemoryRouter initialEntries={["/dags/test_dag/graph"]}>
+        <Link to="/dags/test_dag/runs/run_1/graph">run</Link>
+        <Link to="/dags/test_dag/runs/run_1">first tab</Link>
+        <Routes>
+          <Route element={<DetailsLayout />} path="/dags/:dagId/*" />
+        </Routes>
+      </MemoryRouter>
+    </BaseWrapper>
+  );
+
+  mockLocalStorageStore.set(DEFAULT_DAG_VIEW_KEY, "graph");
+
+  const { unmount } = render(layout);
+
+  expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "graph" }));
+  expect(screen.queryByTestId("graph-tab")).toBeNull();
+
+  unmount();
+  mockLocalStorageStore.set(GRAPH_AS_TAB_KEY, true);
+  render(layout);
+
+  expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "grid" }));
+  expect(mockSetLocalStorage).not.toHaveBeenCalled();
+
+  const graphTab = screen.getByTestId("graph-tab");
+
+  fireEvent.click(screen.getByText("run"));
+  expect(screen.getByTestId("graph-tab")).toBe(graphTab);
+  fireEvent.click(screen.getByText("first tab"));
+  expect(screen.queryByTestId("graph-tab")).toBeNull();
 });
 
 it("retains gantt view selection when navigating back to a run after visiting a runless subroute", () => {

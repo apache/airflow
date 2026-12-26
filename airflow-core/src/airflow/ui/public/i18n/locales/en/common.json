@@ -332,6 +332,10 @@
       "title": "General"
     },
     "graph": {
+      "asTab": {
+        "helper": "Show the Graph as a tab in the details panel instead of in the left panel.",
+        "label": "Show Graph as a tab"
+      },
       "defaultDirection": {
         "helper": "Layout direction for Dag and asset graphs you haven't set individually.",
         "label": "Default graph direction"

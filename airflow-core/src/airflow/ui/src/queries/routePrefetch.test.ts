@@ -52,6 +52,7 @@ import {
   DEFAULT_DAG_VIEW_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
+  GRAPH_AS_TAB_KEY,
 } from "src/constants/localStorage";
 
 import { getDashboardRange } from "./dashboardQueryParams";
@@ -300,6 +301,15 @@ describe("route prefetch loaders", () => {
 
   it("prefetches the Grid's first page on Dag pages for a stored Gantt view, which shows the Grid there", async () => {
     globalThis.localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify("gantt"));
+
+    createDagLoader(queryClient)(args({ dagId: "my_dag" }, "http://localhost/dags/my_dag"));
+
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(11))).toBeDefined());
+  });
+
+  it("prefetches the Grid's first page on Dag pages for a stored Graph view when the Graph is a tab", async () => {
+    globalThis.localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify("graph"));
+    globalThis.localStorage.setItem(GRAPH_AS_TAB_KEY, JSON.stringify(true));
 
     createDagLoader(queryClient)(args({ dagId: "my_dag" }, "http://localhost/dags/my_dag"));
 

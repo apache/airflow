@@ -223,6 +223,7 @@
       "options": "Options",
       "showGantt": "Show Gantt",
       "showGraphShortcut": "Show Graph (Press g)",
+      "showGrid": "Show Grid",
       "showGridShortcut": "Show Grid (Press g)"
     },
     "dagRuns": {

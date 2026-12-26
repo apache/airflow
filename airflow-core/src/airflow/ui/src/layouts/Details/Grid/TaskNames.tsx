@@ -32,6 +32,7 @@ import { TaskName } from "src/components/TaskName";
 import { useGroups } from "src/context/groups";
 import { useMappedExpansion } from "src/hooks/useMappedExpansion";
 import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
+import { useGraphTabPath } from "src/utils/tab";
 
 import { ROW_HEIGHT } from "./constants";
 import { isTaskRowSelected, type GridTask } from "./utils";
@@ -62,6 +63,7 @@ export const TaskNames = ({
   const { setPage, toggle: toggleMappedTask } = useMappedExpansion();
   const { dagId = "", groupId, mapIndex, runId: selectedRunId, taskId } = useParams();
   const [searchParams] = useSearchParams();
+  const graphTabPath = useGraphTabPath();
 
   const handleToggleGroup = (event: MouseEvent<HTMLSpanElement>) => {
     event.preventDefault();
@@ -153,7 +155,7 @@ export const TaskNames = ({
                     replace
                     style={{ outline: "none" }}
                     to={{
-                      pathname: `/dags/${dagId}/tasks/group/${node.id}`,
+                      pathname: `/dags/${dagId}/tasks/group/${node.id}${graphTabPath}`,
                       search: searchFor(node.id),
                     }}
                   >
@@ -197,7 +199,7 @@ export const TaskNames = ({
                       onClick={onRowClick}
                       replace
                       to={{
-                        pathname: `/dags/${dagId}/tasks/${node.id}`,
+                        pathname: `/dags/${dagId}/tasks/${node.id}${graphTabPath}`,
                         search: searchFor(node.id),
                       }}
                     >
@@ -248,7 +250,7 @@ export const TaskNames = ({
                   onClick={onRowClick}
                   replace
                   to={{
-                    pathname: `/dags/${dagId}/runs/${selectedRunId ?? defaultRunId ?? ""}/tasks/${node.mapParent}/mapped/${node.mapIndex}`,
+                    pathname: `/dags/${dagId}/runs/${selectedRunId ?? defaultRunId ?? ""}/tasks/${node.mapParent}/mapped/${node.mapIndex}${graphTabPath}`,
                     search: baseSearchParams.toString(),
                   }}
                 >

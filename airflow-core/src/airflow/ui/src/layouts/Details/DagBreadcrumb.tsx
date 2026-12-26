@@ -35,6 +35,7 @@ import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { selectActivePass, useLoopFilterOptions, type LoopOption } from "src/queries/useLoopFilterOptions";
 import { isStatePending, useAutoRefresh } from "src/utils";
+import { getGraphTabPath } from "src/utils/tab";
 
 import { DagRunSwitcherButton } from "./DagRunSwitcherButton";
 import { DagSwitcherButton } from "./DagSwitcherButton";
@@ -192,7 +193,8 @@ export const DagBreadcrumb = () => {
   // A task inside a mapped task group has expanded instances even though the task itself reports
   // `is_mapped: false`, so the route is the reliable signal: both `/mapped` and `/mapped/:mapIndex`
   // mean a list of instances exists behind this task.
-  const hasExpandedInstances = Boolean(task?.is_mapped) || mapIndex !== "-1" || pathname.endsWith("/mapped");
+  const hasExpandedInstances =
+    Boolean(task?.is_mapped) || mapIndex !== "-1" || pathname.endsWith(`/mapped${getGraphTabPath(pathname)}`);
 
   // Expanded instances are a list rather than one instance, so there is no single state to show —
   // and asking for one without a map index is a guaranteed 404.

@@ -47,6 +47,7 @@ import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { isStatePending, useAutoRefresh, useDocumentTitle, useStickyError } from "src/utils";
 import { getDefaultTaskInstanceTabPath, getTaskInstanceLink } from "src/utils/links";
 import { isLoopTaskInstance } from "src/utils/loopTaskInstance";
+import { getGraphTabPath } from "src/utils/tab";
 
 import { Header, HeaderError, HistoryHeader } from "./Header";
 import { TASK_INSTANCE_STAT_SKELETON } from "./headerSkeleton";
@@ -174,6 +175,7 @@ export const TaskInstance = () => {
 
   if (
     historical &&
+    getGraphTabPath(location.pathname) === "" &&
     ![`${taskPath}/details`, `${taskPath}/logs`, `${taskPath}/required_actions`, taskPath].includes(
       location.pathname,
     )

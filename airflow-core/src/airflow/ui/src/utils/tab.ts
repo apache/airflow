@@ -16,6 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useLocation } from "react-router-dom";
+
 import { TabEntity, TabName } from "src/constants/tab";
 
 type RouteMatch = {
@@ -52,3 +54,15 @@ export const getTabPath = (matches: Array<RouteMatch>, entities: Array<TabEntity
 
   return tabMatch.handle.tab === TabName.Overview ? "" : `/${tabMatch.handle.tab}`;
 };
+
+// The start of a path that names a level of the Dag detail screen: the Dag, a run, a task, a map index, ...
+const LEVEL_PATH = /^\/dags\/[^/]+(?:\/runs\/[^/]+)?(?:\/tasks\/(?:group\/)?[^/]+(?:\/mapped(?:\/\d+)?)?)?/u;
+
+/**
+ * "/graph" if `pathname` is the Graph tab of its level, else "". Links to other levels append it, to keep the
+ * tab open. The level is taken off first because a Dag, run, task or task group can itself be named "graph".
+ */
+export const getGraphTabPath = (pathname: string): string =>
+  pathname.replace(LEVEL_PATH, "").split("/")[1] === TabName.Graph ? `/${TabName.Graph}` : "";
+
+export const useGraphTabPath = (): string => getGraphTabPath(useLocation().pathname);

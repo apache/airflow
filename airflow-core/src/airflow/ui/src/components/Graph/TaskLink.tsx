@@ -24,6 +24,7 @@ import { TaskName, type TaskNameProps } from "src/components/TaskName";
 
 import { taskNodeSeparator } from "src/utils/assetGraph";
 import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
+import { useGraphTabPath } from "src/utils/tab";
 
 type Props = {
   readonly dagId?: string;
@@ -45,6 +46,7 @@ export const TaskLink = forwardRef<HTMLAnchorElement, Props>(
   ({ hasTaskInstance = true, id, isGroup, isMapped, latestRegionId, latestRegionIndex, ...rest }, ref) => {
     const { dagId: urlDagId = "", groupId, runId, taskId: urlTaskId } = useParams();
     const [searchParams] = useSearchParams();
+    const graphTabPath = useGraphTabPath();
 
     const { dagId: extractedDagId, taskId: extractedTaskId } = parseCompositeId(id);
     const dagId = extractedDagId ?? urlDagId;
@@ -64,7 +66,7 @@ export const TaskLink = forwardRef<HTMLAnchorElement, Props>(
       <RouterLink
         ref={ref}
         to={{
-          pathname: basePath + taskPath,
+          pathname: basePath + taskPath + graphTabPath,
           search: setExecutionCoordinates(
             stripExecutionParams(searchParams),
             latestRegionId,

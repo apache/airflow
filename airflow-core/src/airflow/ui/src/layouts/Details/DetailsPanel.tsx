@@ -19,9 +19,13 @@
 import type { PropsWithChildren } from "react";
 
 import { Box } from "@chakra-ui/react";
-import { Outlet } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+import { MdOutlineAccountTree } from "react-icons/md";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
 
 import { usePersistentSearchParamKeys } from "src/constants/persistentSearchParams";
+import { useGraphAsTab } from "src/hooks/useUserSettings";
+import { useGraphTabPath } from "src/utils/tab";
 
 import { NavTabs, type NavTab } from "./NavTabs";
 
@@ -40,15 +44,33 @@ type Props = {
  * resolve against the path of the route that rendered them.
  */
 export const DetailsPanel = ({ children, outletContext, tabs }: Props) => {
+  const { t: translate } = useTranslation();
   const persistentKeys = usePersistentSearchParamKeys();
+  const { search } = useLocation();
+  const [graphAsTab] = useGraphAsTab();
+  const isGraphTab = useGraphTabPath() !== "";
+  const graphTab = {
+    icon: <MdOutlineAccountTree />,
+    label: translate("settings.graph.title"),
+    search: tabs[0]?.search,
+    value: "graph",
+  };
 
   return (
     <>
       {children}
-      <NavTabs persistentKeys={persistentKeys} tabs={tabs} />
-      <Box flexGrow={1} overflow="auto" pb={3} px={2}>
-        <Outlet context={outletContext} />
-      </Box>
+      <NavTabs
+        persistentKeys={persistentKeys}
+        tabs={graphAsTab ? [...tabs.slice(0, 1), graphTab, ...tabs.slice(1)] : tabs}
+      />
+      {/* DetailsLayout draws the graph, in the space left here for it. Someone who does not show it as a tab,
+        but was sent a link to it, sees the level's first tab instead. */}
+      {isGraphTab && !graphAsTab ? <Navigate replace to={{ pathname: ".", search }} /> : undefined}
+      {isGraphTab ? undefined : (
+        <Box flexGrow={1} overflow="auto" pb={3} px={2}>
+          <Outlet context={outletContext} />
+        </Box>
+      )}
     </>
   );
 };

@@ -161,6 +161,14 @@ const pluginRoute = {
   path: "plugin/:page/*",
 };
 
+// There is nothing to load: DetailsLayout draws the graph, so that moving between levels does not rebuild it.
+// The handle keeps the tab open when switching Dags, from any level.
+const graphRoute = {
+  handle: { entity: TabEntity.Dag, tab: TabName.Graph },
+  lazy: () => Promise.resolve({ element: null }),
+  path: TabName.Graph,
+};
+
 export const taskInstanceRoutes = [
   {
     index: true,
@@ -336,6 +344,7 @@ export const routerConfig = [
                 lazy: loadDagDetails,
                 path: "details",
               },
+              graphRoute,
               pluginRoute,
             ],
             lazy: loadDag,
@@ -351,6 +360,7 @@ export const routerConfig = [
               { lazy: loadDagRunDetails, path: "details" },
               { lazy: loadDagRunAssetEvents, path: "asset_events" },
               { lazy: loadDagRunCallbacks, path: "callbacks" },
+              graphRoute,
               pluginRoute,
             ],
             lazy: loadRun,
@@ -359,7 +369,7 @@ export const routerConfig = [
             shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
-            children: taskInstanceRoutes,
+            children: [...taskInstanceRoutes, graphRoute],
             lazy: loadTaskInstance,
             loader: createRunLoader(client),
             path: "runs/:runId/tasks/:taskId",
@@ -369,6 +379,7 @@ export const routerConfig = [
             children: [
               { index: true, lazy: loadTaskInstances },
               { lazy: loadMappedTaskInstanceDetails, path: "details" },
+              graphRoute,
             ],
             lazy: loadMappedTaskInstance,
             path: "runs/:runId/tasks/:taskId/mapped",
@@ -377,6 +388,7 @@ export const routerConfig = [
             children: [
               { index: true, lazy: loadGroupTaskInstances },
               { lazy: loadLoopIterations, path: "iterations" },
+              graphRoute,
             ],
             lazy: loadGroupTaskInstance,
             path: "runs/:runId/tasks/group/:groupId",
@@ -386,13 +398,14 @@ export const routerConfig = [
               { index: true, lazy: loadTaskOverview },
               { lazy: loadTaskInstances, path: "task_instances" },
               { lazy: loadHITLTaskInstances, path: "required_actions" },
+              graphRoute,
               pluginRoute,
             ],
             lazy: loadTask,
             path: "tasks/group/:groupId",
           },
           {
-            children: taskInstanceRoutes,
+            children: [...taskInstanceRoutes, graphRoute],
             lazy: loadTaskInstance,
             loader: createRunLoader(client),
             path: "runs/:runId/tasks/:taskId/mapped/:mapIndex",
@@ -404,6 +417,7 @@ export const routerConfig = [
               { lazy: loadTaskInstances, path: "task_instances" },
               { lazy: loadHITLTaskInstances, path: "required_actions" },
               { lazy: loadEvents, path: "events" },
+              graphRoute,
               pluginRoute,
             ],
             lazy: loadTask,

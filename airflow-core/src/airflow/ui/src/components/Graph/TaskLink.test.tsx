@@ -67,4 +67,24 @@ describe("TaskLink", () => {
       "/dags/test_dag/tasks/missing_task",
     );
   });
+
+  it.each([
+    { expected: "/dags/test_dag/runs/test_run/tasks/load/graph", id: "load" },
+    // Clicking the selected task deselects it.
+    { expected: "/dags/test_dag/runs/test_run/graph", id: "selected" },
+  ])("keeps the Graph tab open: $expected", ({ expected, id }) => {
+    render(
+      <MemoryRouter initialEntries={["/dags/test_dag/runs/test_run/tasks/selected/graph"]}>
+        <Routes>
+          <Route
+            element={<TaskLink id={id} label="load" />}
+            path="/dags/:dagId/runs/:runId/tasks/:taskId/graph"
+          />
+        </Routes>
+      </MemoryRouter>,
+      { wrapper: BaseWrapper },
+    );
+
+    expect(screen.getByRole("link")).toHaveAttribute("href", expected);
+  });
 });

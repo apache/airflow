@@ -186,6 +186,14 @@ describe("SearchDagRuns", () => {
     expect(screen.getByTestId("location").textContent).toBe("/dags/my_dag/runs/run_2/tasks/task_1/xcom");
   });
 
+  it("keeps the Graph tab open when switching runs", () => {
+    renderSearch("/dags/my_dag/runs/run_1/graph", "/dags/:dagId/runs/:runId/graph");
+
+    fireEvent.click(screen.getByRole("button", { name: RUN_2 }));
+
+    expect(screen.getByTestId("location").textContent).toBe("/dags/my_dag/runs/run_2/graph");
+  });
+
   it("keeps the task group in view when switching runs from one", () => {
     renderSearch(
       "/dags/my_dag/runs/run_1/tasks/group/group_1",
