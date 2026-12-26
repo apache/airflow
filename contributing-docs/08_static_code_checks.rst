@@ -251,15 +251,10 @@ To check other usage types of the pre-commit framework, see `Pre-commit website 
    type: agents-md-commands
    order: 30
    lines:
-     - "- **Type-check (non-providers):** run the prek hook \u2014 `prek run mypy-<project> --all-files` (e.g. `mypy-airflow-core`, `mypy-task-sdk`, `mypy-shared-logging`; each `shared/<dist>` workspace member has its own `mypy-shared-<dist>` hook). The hook uses a dedicated virtualenv and mypy cache under `.build/mypy-venvs/<hook>/` and `.build/mypy-caches/<hook>/`; mypy itself is installed from `uv.lock` via the `mypy` dependency group (`uv sync --group mypy`), so it never mutates your project `.venv`. The hook prefers `uv` from the project's main `.venv/bin/uv` (installed by `uv sync` \u2014 `uv` is part of the `dev` dependency group via the `all` extras) for a project-pinned uv version; it falls back to `uv` on `$PATH` with a warning if that binary is missing. Clear with `breeze down --cleanup-mypy-cache`."
-     - "- **Type-check (providers):** `breeze run mypy path/to/code`"
-     - "- **Lint with ruff only:** `prek run ruff --from-ref <target_branch>`"
-     - "- **Format with ruff only:** `prek run ruff-format --from-ref <target_branch>`"
-     - "- **Run regular (fast) static checks:** `prek run --from-ref <target_branch> --stage pre-commit`"
-     - "- **Run manual (slower) checks:** `prek run --from-ref <target_branch> --stage manual --skip compile-ui-assets-dev --skip view-skill-eval --skip run-skill-eval-codex` (the skipped hooks start long-running local servers or provision the opt-in Codex environment rather than run checks that complete)"
-     - "- **Build docs:** `breeze build-docs`"
-     - "- **List the local verification for your changes:** `breeze verify` (add `--full` for everything CI runs for the default matrix cell except static checks, `--json` for machine-readable output). It uses the same selective-checks logic as CI."
-     - "- **Determine which tests to run based on changed files:** `breeze ci selective-check --commit-ref <commit_with_squashed_changes>`"
+     - "- `breeze verify` lists [checks for the change](dev/breeze/doc/03_developer_tasks.rst#finding-out-what-ci-will-run-for-your-change). `breeze verify --run` runs them."
+     - "- Run `prek run --from-ref <target_branch> --stage pre-commit` separately. See [manual checks](contributing-docs/08_static_code_checks.rst#manual-prek-hooks) before pushing."
+     - "- Follow the [mypy instructions](contributing-docs/08_static_code_checks.rst#mypy-checks) for the package you changed."
+     - "- Build documentation with `breeze build-docs`."
 .. AGENT-SKILL-END
 
 Disabling particular checks
@@ -312,6 +307,11 @@ Manual prek hooks
 Most of the checks we run are configured to run automatically when you commit the code or push PR. However,
 there are some checks that are not run automatically and you need to run them manually. You can run
 them manually by running ``prek --stage manual <hook-id>``.
+
+**Run manual (slower) checks:**
+``prek run --from-ref <target_branch> --stage manual --skip compile-ui-assets-dev --skip view-skill-eval --skip run-skill-eval-codex``
+(the skipped hooks start long-running local servers or provision the opt-in Codex environment rather than run
+checks that complete)
 
 Mypy checks
 -----------

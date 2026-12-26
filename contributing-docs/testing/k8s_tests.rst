@@ -29,6 +29,21 @@ learn more.
    :depth: 2
    :local:
 
+Local clusters for agents
+-------------------------
+
+**Local Kubernetes clusters also go through** ``breeze k8s`` — create, deploy to and delete kind clusters with
+``breeze k8s``, including clusters used only to check Kubernetes behaviour, with no Airflow deployed. Take the
+steps from the `typical testing pattern <#typical-testing-pattern-for-kubernetes-tests>`__ and the options and
+allowed values from ``breeze k8s <command> --help``; Kubernetes versions take a ``v`` prefix (e.g.
+``--kubernetes-version v1.35.8``). Choose the Python and Kubernetes versions from the task, such as the
+versions in the issue being reproduced, and tell the user if breeze does not support them rather than
+substituting others. Do not run ``kind create cluster``, or ``helm install`` this repo's Airflow chart. Run
+``kubectl`` only through ``breeze k8s shell`` for that cluster, passing the command with ``-c`` instead of
+opening an interactive shell (e.g.
+``breeze k8s shell --python 3.12 --kubernetes-version v1.35.8 -c 'kubectl get pods -A'``), never from the host
+shell, so it cannot reach other clusters through the host's ``~/.kube/config``.
+
 K8S test environment
 --------------------
 
