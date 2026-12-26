@@ -30,7 +30,7 @@ from docker import types
 from docker.errors import APIError
 
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.docker.operators.docker import DockerOperator
+from airflow.providers.docker.operators.docker import DockerOperator, stringify
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
@@ -262,7 +262,7 @@ class DockerSwarmOperator(DockerOperator):
                 since=since,
                 timestamps=True,
             )
-            logs = list(map(lambda line: line.decode("utf-8"), logs))
+            logs = list(map(stringify, logs))
             if last_line_logged in logs:
                 logs = logs[logs.index(last_line_logged) + 1 :]
             for line in logs:
