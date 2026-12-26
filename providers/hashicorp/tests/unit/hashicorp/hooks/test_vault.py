@@ -30,6 +30,7 @@ from airflow.models import Connection
 from airflow.providers.hashicorp.hooks.vault import VaultHook
 
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.markers import xfail_on_python_315
 
 
 class TestVaultHook:
@@ -430,6 +431,7 @@ class TestVaultHook:
     @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_init_params(
         self, mock_build, mock_hvac, mock_get_connection, mock_get_credentials, mock_get_scopes
     ):
@@ -485,6 +487,7 @@ class TestVaultHook:
     @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_dejson(
         self, mock_build, mock_hvac, mock_get_connection, mock_get_credentials, mock_get_scopes
     ):
@@ -542,6 +545,7 @@ class TestVaultHook:
     @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_dict_dejson(
         self, mock_build, mock_hvac, mock_get_connection, mock_get_credentials, mock_get_scopes
     ):
