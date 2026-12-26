@@ -26,11 +26,12 @@ from unittest.mock import MagicMock
 import pytest
 from more_itertools import flatten
 
-from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.exceptions import AirflowException, AirflowProviderDeprecationWarning, TaskDeferred
 from airflow.models.connection import Connection
 from airflow.models.dag import DAG
 from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.common.sql.hooks.sql import DbApiHook
+from airflow.providers.common.sql.triggers.sql import DEFAULT_MAX_RESULT_BYTES
 from airflow.providers.mysql.hooks.mysql import MySqlHook
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
@@ -214,6 +215,10 @@ class TestGenericTransfer:
         # Reset mock states before each test
         self.mocked_source_hook.reset_mock()
         self.mocked_destination_hook.reset_mock()
+        # The deferred trigger falls back to `DbApiHook.run` for hooks without a real async
+        # driver -- a generic mocked hook stands in for the vast majority of DB-specific hooks.
+        self.mocked_source_hook.supports_async_execution = False
+        self.mocked_source_hook.descriptions = []
 
         # Set up the side effect for paginated read
         records = [
@@ -229,6 +234,7 @@ class TestGenericTransfer:
             return []
 
         self.mocked_source_hook.get_records.side_effect = get_records_side_effect
+        self.mocked_source_hook.run.side_effect = lambda sql, **kwargs: get_records_side_effect(sql)
 
     def test_templated_fields(self):
         dag = DAG(
@@ -433,19 +439,24 @@ class TestGenericTransfer:
 
         with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection):
             with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook):
-                operator = GenericTransfer(
-                    task_id="transfer_table",
-                    source_conn_id="my_source_conn_id",
-                    destination_conn_id="my_destination_conn_id",
-                    sql="SELECT * FROM HR.EMPLOYEES",
-                    destination_table="NEW_HR.EMPLOYEES",
-                    page_size=1000,  # Fetch data in chunks of 1000 rows for pagination
-                    insert_args=INSERT_ARGS,
-                    execution_timeout=timedelta(hours=1),
-                    deferrable=True,
-                )
+                with mock.patch(
+                    "airflow.providers.common.sql.triggers.sql.get_async_hook",
+                    autospec=True,
+                    side_effect=self.get_hook,
+                ):
+                    operator = GenericTransfer(
+                        task_id="transfer_table",
+                        source_conn_id="my_source_conn_id",
+                        destination_conn_id="my_destination_conn_id",
+                        sql="SELECT * FROM HR.EMPLOYEES",
+                        destination_table="NEW_HR.EMPLOYEES",
+                        page_size=1000,  # Fetch data in chunks of 1000 rows for pagination
+                        insert_args=INSERT_ARGS,
+                        execution_timeout=timedelta(hours=1),
+                        deferrable=True,
+                    )
 
-                results, events = execute_operator(operator)
+                    results, events = execute_operator(operator)
 
                 assert not results
                 assert len(events) == 3
@@ -453,17 +464,17 @@ class TestGenericTransfer:
                 assert events[1].payload["results"] == [[3, 4], [13, 14]]
                 assert not events[2].payload["results"]
 
-        assert self.mocked_source_hook.get_records.call_count == 3
+        assert self.mocked_source_hook.run.call_count == 3
         assert (
-            self.mocked_source_hook.get_records.call_args_list[0].args[0]
+            self.mocked_source_hook.run.call_args_list[0].kwargs["sql"]
             == "SELECT * FROM HR.EMPLOYEES LIMIT 1000 OFFSET 0"
         )
         assert (
-            self.mocked_source_hook.get_records.call_args_list[1].args[0]
+            self.mocked_source_hook.run.call_args_list[1].kwargs["sql"]
             == "SELECT * FROM HR.EMPLOYEES LIMIT 1000 OFFSET 1000"
         )
         assert (
-            self.mocked_source_hook.get_records.call_args_list[2].args[0]
+            self.mocked_source_hook.run.call_args_list[2].kwargs["sql"]
             == "SELECT * FROM HR.EMPLOYEES LIMIT 1000 OFFSET 2000"
         )
         assert self.mocked_destination_hook.insert_rows.call_count == 2
@@ -475,6 +486,66 @@ class TestGenericTransfer:
             **INSERT_ARGS,
             **{"rows": [[3, 4], [13, 14]], "table": "NEW_HR.EMPLOYEES"},
         }
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({}, DEFAULT_MAX_RESULT_BYTES, id="default"),
+            pytest.param({"max_result_bytes": 2048}, 2048, id="custom"),
+            pytest.param({"max_result_bytes": None}, None, id="unlimited"),
+        ],
+    )
+    def test_deferred_paginated_read_passes_max_result_bytes_to_trigger(self, kwargs, expected):
+        operator = GenericTransfer(
+            task_id="transfer_table",
+            source_conn_id="my_source_conn_id",
+            destination_conn_id="my_destination_conn_id",
+            sql="SELECT * FROM HR.EMPLOYEES",
+            destination_table="NEW_HR.EMPLOYEES",
+            page_size=1000,
+            deferrable=True,
+            **kwargs,
+        )
+        ti = MagicMock(spec=["map_index", "xcom_pull", "xcom_push"], map_index=-1)
+        ti.xcom_pull.return_value = 0
+
+        with mock.patch(
+            f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True, side_effect=self.get_connection
+        ):
+            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", autospec=True, side_effect=self.get_hook):
+                with pytest.raises(TaskDeferred) as first_page:
+                    operator.execute({})
+                with pytest.raises(TaskDeferred) as next_page:
+                    operator.execute_complete({"ti": ti}, event={"status": "success", "results": [[1, 2]]})
+
+        assert first_page.value.trigger.max_result_bytes == expected
+        assert next_page.value.trigger.max_result_bytes == expected
+
+    def test_deferred_paginated_read_raises_on_error_event(self):
+        self.mocked_source_hook.run.side_effect = Exception("boom")
+        with mock.patch(
+            f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True, side_effect=self.get_connection
+        ):
+            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", autospec=True, side_effect=self.get_hook):
+                with mock.patch(
+                    "airflow.providers.common.sql.triggers.sql.get_async_hook",
+                    autospec=True,
+                    side_effect=self.get_hook,
+                ):
+                    operator = GenericTransfer(
+                        task_id="transfer_table",
+                        source_conn_id="my_source_conn_id",
+                        destination_conn_id="my_destination_conn_id",
+                        sql="SELECT * FROM HR.EMPLOYEES",
+                        destination_table="NEW_HR.EMPLOYEES",
+                        page_size=1000,
+                        insert_args=INSERT_ARGS,
+                        execution_timeout=timedelta(hours=1),
+                        deferrable=True,
+                    )
+
+                    with pytest.raises(AirflowException, match="boom"):
+                        execute_operator(operator)
 
     def test_when_provider_min_airflow_version_is_3_0_or_higher_remove_obsolete_method(self):
         """
