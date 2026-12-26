@@ -83,6 +83,7 @@ from airflow.sdk.definitions.asset import (
     AssetAlias,
     AssetAliasEvent,
     AssetNameRef,
+    AssetRef,
     AssetUniqueKey,
     AssetUriRef,
 )
@@ -2405,6 +2406,8 @@ def _prepare(ti: RuntimeTaskInstance, log: Logger, context: Context) -> ToSuperv
     # Build the asset lookups now. This makes sync supervisor calls, which may
     # deadlock if they are first made from async task code instead.
     context["inlet_events"].build_lookups()
+    if outlet_refs := [outlet for outlet in ti.task.outlets if isinstance(outlet, AssetRef)]:
+        context["outlet_events"].build_lookups(outlet_refs)
     if (asset_state_store := context.get("asset_state_store")) is not None:
         asset_state_store.build_lookups()
 
