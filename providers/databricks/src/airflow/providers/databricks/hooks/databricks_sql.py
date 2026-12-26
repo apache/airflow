@@ -331,8 +331,9 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
         :return: return only result of the LAST SQL expression if handler was provided unless return_last
             is set to False.
         :param execution_timeout: Time budget per statement, including connection setup.
-            A statement still running at the deadline is cancelled, and a connection that opens
-            after the deadline is closed without running the statement.
+            At the deadline, the hook checks the statement status before requesting cancellation.
+            This check can delay cancellation. If the connection opens at or after the deadline,
+            the hook raises ``DatabricksSqlExecutionTimeout`` without running the statement.
             Fetching results with ``handler`` is not covered.
         """
         self.descriptions = []
@@ -410,15 +411,13 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
 
         # A blocking execute() has no statement ID to cancel until the server responds, which takes seconds.
         cur.execute_async(sql_statement, parameters or None)
-        while True:
+        # The statement may have finished during submission or the last sleep.
+        while cur.is_query_pending():
             if monotonic() >= deadline:
                 cur.cancel()
                 raise DatabricksSqlExecutionTimeout(
                     f"Timeout threshold exceeded for SQL statement: {sql_statement} was cancelled."
                 )
-            # The server can hold this request for seconds, so the cancel can arrive after the deadline.
-            if not cur.is_query_pending():
-                break
             sleep(max(0.0, min(deadline - monotonic(), 1)))
         cur.get_async_execution_result()
 

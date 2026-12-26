@@ -939,14 +939,15 @@ def test_statement_cancelled_at_deadline(monotonic, sleep, mock_get_conn):
 
 
 @patch("airflow.providers.databricks.hooks.databricks_sql.monotonic", autospec=True, side_effect=[10, 12, 15])
-def test_deadline_passed_during_submission_cancels_without_polling(monotonic, mock_get_conn):
+def test_deadline_passed_during_submission_cancels_pending_statement(monotonic, mock_get_conn):
     cur = mock.create_autospec(Cursor, instance=True)
+    cur.is_query_pending.return_value = True
     mock_get_conn.return_value.cursor.return_value = cur
 
     with pytest.raises(DatabricksSqlExecutionTimeout):
         DatabricksSqlHook().run("SELECT 1", execution_timeout=timedelta(seconds=5))
 
-    cur.is_query_pending.assert_not_called()
+    cur.is_query_pending.assert_called_once_with()
     cur.cancel.assert_called_once_with()
 
 
@@ -955,9 +956,10 @@ def test_deadline_passed_during_submission_cancels_without_polling(monotonic, mo
 @patch(
     "airflow.providers.databricks.hooks.databricks_sql.monotonic",
     autospec=True,
-    side_effect=[10, 11, 11, 12, 12.5],
+    side_effect=[10, 11, 11, 12, 13],
 )
-def test_statement_finished_before_deadline(monotonic, sleep, send_lineage, mock_get_conn):
+@pytest.mark.parametrize("timeout_seconds", [5, 3], ids=["before_deadline", "at_deadline"])
+def test_statement_finished_after_sleep(monotonic, sleep, send_lineage, mock_get_conn, timeout_seconds):
     cur = mock.create_autospec(Cursor, instance=True)
     cur.is_query_pending.side_effect = [True, False]
     cur.description = get_cursor_descriptions(["id", "value"])
@@ -965,7 +967,10 @@ def test_statement_finished_before_deadline(monotonic, sleep, send_lineage, mock
     mock_get_conn.return_value.cursor.return_value = cur
 
     result = DatabricksSqlHook().run(
-        "SELECT 1", parameters={"a": 1}, handler=fetch_all_handler, execution_timeout=timedelta(seconds=5)
+        "SELECT 1",
+        parameters={"a": 1},
+        handler=fetch_all_handler,
+        execution_timeout=timedelta(seconds=timeout_seconds),
     )
 
     assert result == [(1, 2)]
