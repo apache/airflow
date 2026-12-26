@@ -1158,7 +1158,7 @@ class TestCollectTableReferences:
             allowed_functions=frozenset({"json_build_object"}),
         )
         assert scan.unverifiable_sources == [
-            f"function(s) the parser cannot verify against allowed_tables (j{_LONG_S}on_build_object); "
+            f"function(s) the parser cannot verify (j{_LONG_S}on_build_object); "
             "if these functions are trusted, permit them via allowed_functions"
         ]
 
@@ -1215,6 +1215,24 @@ class TestCollectTableReferences:
     def test_does_not_flag_ordinary_in(self, sql):
         scan = collect_table_references(parse_sql(sql, dialect="sqlite"))
         assert scan.unverifiable_sources == []
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param("SELECT age(created_at) FROM salaries", "postgres", id="unrecognized-function"),
+            pytest.param(
+                "SELECT * FROM salaries, TABLE(FLATTEN(input => salaries.tags))",
+                "snowflake",
+                id="table-row-source",
+            ),
+            pytest.param("SELECT * FROM salaries WHERE id IN payroll", "sqlite", id="in-table-name"),
+        ],
+    )
+    def test_tables_are_reported_next_to_an_unverifiable_construct(self, sql, dialect):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect), dialect=dialect)
+
+        assert len(scan.unverifiable_sources) == 1
+        assert scan.tables == [("", "", "salaries")]
 
     @pytest.mark.parametrize("sql", ["LIST @mystage", "LS @mystage"], ids=["list", "ls"])
     def test_flags_snowflake_stage_listing_as_unverifiable(self, sql):
@@ -1341,6 +1359,11 @@ class TestCanonicalAllowLists:
     def test_functions_are_case_folded(self):
         assert canonical_allowed_functions(["JSON_Build_Object"]) == {"json_build_object"}
         assert canonical_allowed_functions(None) == frozenset()
+
+    @pytest.mark.parametrize("entry", [1, None], ids=["int", "none"])
+    def test_rejects_non_string_function_entry(self, entry):
+        with pytest.raises(TypeError, match="allowed_functions entries must be strings"):
+            canonical_allowed_functions([entry])
 
 
 class TestSqlglotDriftTripwires:
@@ -2513,3 +2536,181 @@ class TestNarrowedQueriesOnDuckDB:
         with closing(duckdb.connect()) as connection:
             _load_duckdb(connection, "a")
             assert connection.execute(_narrow_on_duckdb(connection, sql)).fetchall() == expected_rows
+
+
+class TestLateralAndApplySources:
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param("SELECT * FROM orders o CROSS APPLY salaries", "tsql", id="cross-apply"),
+            pytest.param("SELECT * FROM orders o CROSS APPLY hr.dbo.salaries s", "tsql", id="qualified"),
+            pytest.param("SELECT * FROM orders o OUTER APPLY salaries AS s", "oracle", id="outer-apply"),
+            pytest.param("SELECT * FROM orders JOIN LATERAL salaries ON true", "postgres", id="join"),
+            pytest.param("SELECT * FROM orders, LATERAL hr.salaries", None, id="comma"),
+            pytest.param("SELECT * FROM orders, LATERAL read_parquet('f') t", "duckdb", id="parquet"),
+            pytest.param("SELECT * FROM orders CROSS JOIN LATERAL read_csv('f') t", "duckdb", id="csv"),
+            pytest.param("SELECT * FROM orders, LATERAL hr.generate_series(1, 2)", "postgres", id="udf"),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL generate_series(1, o.n) g", "postgres", id="series"
+            ),
+            pytest.param("SELECT * FROM orders o, LATERAL generate_series(1, 3) g", None, id="generic"),
+            # A user function can carry this name, and sqlglot types it with or without COLUMNS.
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL JSON_TABLE(o.j, '$' COLUMNS (a INT PATH '$.a')) j",
+                "mysql",
+                id="json-table",
+            ),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL json_table(o.a, 'secrets') j",
+                "postgres",
+                id="json-table-without-columns",
+            ),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL json_table() j", "snowflake", id="json-table-empty"
+            ),
+            pytest.param(
+                "SELECT * FROM orders o CROSS APPLY json_table(o.a, 'secrets') j",
+                "tsql",
+                id="json-table-apply",
+            ),
+            # sqlglot cannot turn these two back into SQL.
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL OBJECT_CONSTRUCT(o.a, 1)", "snowflake", id="struct"
+            ),
+            pytest.param("SELECT * FROM orders o LATERAL VIEW DATEDIFF(o.a) t AS x", "spark", id="datediff"),
+        ],
+    )
+    def test_uncheckable_source_is_reported(self, sql, dialect):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect))
+
+        assert len(scan.unverifiable_sources) == 1
+        assert scan.unverifiable_sources[0].startswith("a LATERAL or APPLY source (")
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param("SELECT * FROM orders o, LATERAL (SELECT o.id) s", "postgres", id="subquery"),
+            pytest.param("SELECT * FROM orders o CROSS APPLY (SELECT o.id AS i) s", "tsql", id="apply"),
+            pytest.param("SELECT * FROM orders o, LATERAL unnest(o.tags) t", "postgres", id="unnest"),
+            pytest.param("SELECT * FROM orders LATERAL VIEW explode(a) v AS x", "spark", id="explode"),
+            pytest.param("SELECT * FROM orders LATERAL VIEW posexplode(a) v AS p, x", "hive", id="pos"),
+            pytest.param("SELECT * FROM orders LATERAL VIEW inline(a) v AS x", "spark", id="inline"),
+            pytest.param("SELECT * FROM orders o, LATERAL FLATTEN(input => o.a) f", "snowflake", id="flat"),
+            pytest.param("SELECT * FROM orders o CROSS APPLY OPENJSON(o.j)", "tsql", id="openjson"),
+        ],
+    )
+    def test_checkable_source_is_accepted(self, sql, dialect):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect))
+
+        assert scan.unverifiable_sources == []
+        assert [name for _, _, name in scan.tables] == ["orders"]
+
+    @pytest.mark.parametrize("function", ["json_each(o.j)", "public.json_each(o.j)"])
+    def test_allowed_function_is_still_refused_as_a_source(self, function):
+        statements = parse_sql(f"SELECT * FROM orders o, LATERAL {function} j", dialect="postgres")
+
+        scan = collect_table_references(statements, allowed_functions=frozenset({"json_each"}))
+        assert scan.unverifiable_sources
+
+    # Releases of sqlglot differ on whether they type these, so each is listed by name.
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "function"),
+        [
+            pytest.param(
+                "SELECT * FROM orders LATERAL VIEW stack(2, 1, 2) v AS x", "spark", "stack", id="stack"
+            ),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL SPLIT_TO_TABLE(o.a, ',') s",
+                "snowflake",
+                "split_to_table",
+                id="split",
+            ),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL STRTOK_SPLIT_TO_TABLE(o.a, ',') s",
+                "snowflake",
+                "strtok_split_to_table",
+                id="strtok-split",
+            ),
+        ],
+    )
+    def test_versioned_generators_are_accepted(self, sql, dialect, function):
+        statements = parse_sql(sql, dialect=dialect)
+
+        scan = collect_table_references(statements, allowed_functions=frozenset({function}), dialect=dialect)
+
+        assert scan.unverifiable_sources == []
+
+    @pytest.mark.parametrize("function", ["split_to_table", "strtok_split_to_table", "stack"])
+    @pytest.mark.parametrize("dialect", [None, "postgres", "mysql", "tsql", "duckdb"])
+    def test_generator_is_refused_on_a_dialect_without_it(self, dialect, function):
+        statements = parse_sql(f"SELECT * FROM orders o, LATERAL {function}(o.a, ',') s", dialect=dialect)
+
+        scan = collect_table_references(statements, allowed_functions=frozenset({function}), dialect=dialect)
+
+        [source] = scan.unverifiable_sources
+        assert source.startswith("a LATERAL or APPLY source (")
+
+    @pytest.mark.parametrize(
+        ("function", "dialects"),
+        [
+            ("split_to_table", {"snowflake"}),
+            ("strtok_split_to_table", {"snowflake"}),
+            ("stack", {"databricks", "hive", "spark", "spark2"}),
+        ],
+    )
+    def test_anonymous_generator_follows_the_dialect(self, function, dialects):
+        """Releases of sqlglot that do not type a generator parse it as exp.Anonymous."""
+        statements = parse_sql("SELECT * FROM orders o, LATERAL some_udtf(o.a) s", dialect="postgres")
+        [lateral] = statements[0].find_all(exp.Lateral)
+        lateral.this.set("this", function.upper())
+
+        accepted = {
+            dialect
+            for dialect in (None, "databricks", "hive", "postgres", "snowflake", "spark", "spark2")
+            if not collect_table_references(
+                statements, allowed_functions=frozenset({function}), dialect=dialect
+            ).unverifiable_sources
+        }
+
+        assert accepted == dialects
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "label"),
+        [
+            pytest.param(
+                "SELECT * FROM orders o CROSS APPLY hr.dbo.salaries s", "tsql", "hr.dbo.salaries", id="dotted"
+            ),
+            pytest.param("SELECT * FROM orders, LATERAL salaries", "postgres", "salaries", id="bare"),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL OBJECT_CONSTRUCT(o.a, 1)",
+                "snowflake",
+                "Struct",
+                id="value-error",
+            ),
+            pytest.param(
+                "SELECT * FROM orders o LATERAL VIEW DATEDIFF(o.a) t AS x",
+                "spark",
+                "DateDiff",
+                id="attribute-error",
+            ),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL J_S_O_N_OBJECT(o.a) s",
+                "postgres",
+                "JSONObject",
+                id="type-error",
+            ),
+        ],
+    )
+    def test_refused_source_is_named(self, sql, dialect, label):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect), dialect=dialect)
+
+        assert scan.unverifiable_sources == [f"a LATERAL or APPLY source ({label})"]
+
+    # sqlglot 30.0.0 raises KeyError rendering ``XOR()``; later releases do not parse it, so it is patched in.
+    @mock.patch.object(exp.Identifier, "sql", autospec=True, side_effect=KeyError("expression"))
+    def test_refused_source_that_raises_key_error_is_named_by_type(self, mock_sql):
+        statements = parse_sql("SELECT * FROM orders, LATERAL salaries", dialect="postgres")
+
+        scan = collect_table_references(statements, dialect="postgres")
+
+        assert scan.unverifiable_sources == ["a LATERAL or APPLY source (Identifier)"]

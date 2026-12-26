@@ -113,7 +113,7 @@ SCHEDULED_PROMPT = "What is the breakdown of respondents by Airflow version curr
 # punctuation.
 SURVEY_SCHEMA = """
 Table: survey
-Key columns (quote all names in SQL):
+Key columns (quote column names in SQL, not the table name):
   "How important is Airflow to your business?"                                                TEXT
   "Which version of Airflow do you currently use?"                                            TEXT
   "CeleryExecutor"                                                                            TEXT

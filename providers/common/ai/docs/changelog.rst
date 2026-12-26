@@ -128,9 +128,38 @@ Changelog
   constructed, so such a Dag now fails at import; write each entry as ``table`` or
   ``schema.table``. While ``allowed_tables`` is set, a query is also refused when it calls a
   function under ``LATERAL`` other than a subquery or a column generator such as ``UNNEST``,
-  even if the function is listed in ``allowed_functions``. Listing a function in
-  ``allowed_functions`` only permits calling it on values, never reading from it as a table.
+  even if the function is listed in ``allowed_functions``. ``split_to_table`` and
+  ``strtok_split_to_table`` count as column generators only on Snowflake, and ``stack`` only on
+  Hive, Spark and Databricks. Listing a function in ``allowed_functions`` only permits calling
+  it on values, never reading from it as a table; the only exception is these generators under
+  ``LATERAL``.
   See :ref:`allowed-tables-enforcement`.
+
+.. note::
+  **LLMSQLQueryOperator and @task.llm_sql now log SQL that reaches past the declared tables**
+
+  With ``validate_sql=True`` (the default) and no ``allowed_tables``, the generated SQL is compared
+  with the tables in ``table_names`` and the ``table_name`` of ``datasource_config``. The result is
+  only logged: the SQL is returned unchanged, and this comparison does not fail a task. To refuse
+  SQL that reaches another table with ``SQLSafetyError``, set ``allowed_tables``.
+
+  * A warning names a table outside the list. It also reports what cannot be compared, such as a
+    quoted identifier, a table-valued function or a function the parser does not recognize. List
+    trusted functions in the new ``allowed_functions``.
+  * ``allowed_functions`` does not apply to a table-valued function such as ``generate_series``,
+    which is still logged (``UNNEST`` is not affected). With ``allowed_tables`` such SQL is
+    refused, and the refusal goes back to the model. If the query needs the table function, omit
+    ``allowed_tables``: the statement type checks stay on, and a table or construct outside
+    ``table_names`` or ``datasource_config`` only logs a warning, with the SQL still returned.
+  * ``orders`` does not match ``public.orders``; set the new ``default_schema`` if it should.
+  * Only ``table`` and ``schema.table`` names are compared. A warning replaces the comparison for a
+    three-part name such as ``db.sales.orders``, a string instead of a list, an entry that is not a
+    string, or an unknown SQL dialect. A ``table_names`` that renders to nothing is logged too.
+    With ``datasource_config`` set, its table is still compared in that case.
+  * After ``LATERAL`` or ``APPLY``, only subqueries and recognized column generators pass the check;
+    any other source is logged, or refused with ``allowed_tables``.
+
+  See :ref:`howto/operator:llm_sql_table_scope`.
 
 .. warning::
   **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**

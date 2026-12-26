@@ -94,7 +94,7 @@ SURVEY_CSV_URI = f"file://{SURVEY_CSV_PATH}"
 # All column names must be quoted in SQL because they contain spaces and punctuation.
 SURVEY_SCHEMA = """
 Table: survey
-Key columns (quote all names in SQL):
+Key columns (quote column names in SQL, not the table name):
   "How important is Airflow to your business?"                                                TEXT
   "Which version of Airflow do you currently use?"                                            TEXT
   "CeleryExecutor"                                                                            TEXT
@@ -123,8 +123,8 @@ survey_datasource = DataSourceConfig(
 DIMENSION_KEYS = ["executor", "deployment", "cloud", "airflow_version"]
 
 SQL_SYSTEM_PROMPT = """\
-You are a SQL analysis agent working on the table "survey".
-Always quote all table and column names with double quotes.
+You are a SQL analysis agent working on the table survey.
+Always quote column names with double quotes, and never quote the table name.
 
 For the AI usage filter column
 "Are you using AI/LLM (ChatGPT/Cursor/Claude etc) to assist you in writing Airflow code?":

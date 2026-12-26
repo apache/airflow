@@ -187,6 +187,15 @@ class TableScan(NamedTuple):
 
 _DML_TYPES: tuple[type[exp.Expr], ...] = (exp.Insert, exp.Update, exp.Delete, exp.Merge)
 
+# Table generators accepted under LATERAL / APPLY only for the dialects that have them: elsewhere
+# the same name can be a user function that reads other tables. Keyed by function name; the value
+# is the sqlglot class name (releases without it parse the call as exp.Anonymous) and the dialects.
+_DIALECT_GENERATORS: dict[str, tuple[str, frozenset[str]]] = {
+    "split_to_table": ("SplitToTable", frozenset({"snowflake"})),
+    "strtok_split_to_table": ("StrtokSplitToTable", frozenset({"snowflake"})),
+    "stack": ("Stack", frozenset({"databricks", "hive", "spark", "spark2"})),
+}
+
 # Sources under LATERAL / APPLY that can be checked: a subquery (its tables are scanned) and
 # column generators (UNNEST, EXPLODE/FLATTEN, INLINE, OPENJSON) that only expand their
 # arguments, which the scans still walk.
@@ -367,8 +376,50 @@ def _find_cte_spellings_in_other_case(table: exp.Table) -> list[str]:
     )
 
 
+def _build_cte_case_hint(near_miss_ctes: Mapping[str, tuple[str, ...]], disallowed: Collection[str]) -> str:
+    """
+    Return a note for each name in ``disallowed`` that matches, up to case, a CTE in scope.
+
+    Names are written without quotes: both are unquoted, and a quoted name cannot be checked
+    against a table list. Empty when no name has such a CTE.
+    """
+    notes = []
+    for name in sorted(set(disallowed)):
+        if name in near_miss_ctes:
+            spellings = " or ".join(near_miss_ctes[name])
+            notes.append(
+                f"Note: {name} was read as a table, not as the CTE {spellings} that is in scope, "
+                f"because a CTE is matched by its exact spelling. To read the CTE, write {spellings}."
+            )
+    return " ".join(notes)
+
+
+def _is_dialect_generator(source: exp.Expr, dialect: str | None) -> bool:
+    """Report whether ``source`` is a generator of ``_DIALECT_GENERATORS`` that ``dialect`` has."""
+    for name, (class_name, dialects) in _DIALECT_GENERATORS.items():
+        if dialect not in dialects:
+            continue
+        node = getattr(exp, class_name, None)
+        if node is not None and isinstance(source, node):
+            return True
+        if isinstance(source, exp.Anonymous) and fold_ascii_case(source.name) == name:
+            return True
+    return False
+
+
+def _build_source_label(source: exp.Expr) -> str:
+    """Return ``source`` as SQL for a message, or its node type when sqlglot cannot render it."""
+    try:
+        return source.sql()
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return type(source).__name__
+
+
 def collect_table_references(
-    statements: list[exp.Expr], allowed_functions: frozenset[str] = frozenset()
+    statements: list[exp.Expr],
+    allowed_functions: frozenset[str] = frozenset(),
+    *,
+    dialect: str | None = None,
 ) -> TableScan:
     """
     Walk parsed statements and report every real table they reach, scope-correctly.
@@ -389,6 +440,8 @@ def collect_table_references(
       normal CTE scoping -- a CTE used as an INSERT/UPDATE source is not flagged.
     - **Catalog-qualified references are reported with their catalog**, so the caller
       rejects ``otherdb.public.orders`` instead of matching it to ``public.orders``.
+    - **An unrecognized function, ``TABLE(...)`` or ``IN <name>`` does not end the scan**, so a
+      caller that only logs can still name the tables the statement reaches.
     - **Unverifiable constructs are listed, not silently dropped:** nameless
       table-valued functions (``dblink``), including one under ``LATERAL``,
       ``TABLE('name')`` row sources
@@ -421,6 +474,9 @@ def collect_table_references(
     :param allowed_functions: ASCII-case-folded names of otherwise-unrecognized functions to
         allow (e.g. ``{"json_build_object"}``). Empty by default, so every function
         sqlglot cannot type is rejected while an allow-list is active.
+    :param dialect: sqlglot dialect the statements were parsed with. Table generators such as
+        ``split_to_table`` pass under ``LATERAL`` only for the dialects that have them; with
+        ``None`` they are reported as unverifiable.
 
     :return: A :class:`TableScan` of real table references and unverifiable constructs.
     """
@@ -474,10 +530,9 @@ def collect_table_references(
         )
         if unknown:
             unverifiable.append(
-                f"function(s) the parser cannot verify against allowed_tables "
-                f"({', '.join(unknown)}); if these functions are trusted, permit them via allowed_functions"
+                f"function(s) the parser cannot verify ({', '.join(unknown)}); "
+                "if these functions are trusted, permit them via allowed_functions"
             )
-            continue
 
         # A comment is a parser-vs-engine differential vector: sqlglot drops it, but the
         # engine may execute it (MySQL `/*! ... */`) or tokenize it differently (`--`
@@ -491,15 +546,17 @@ def collect_table_references(
         # cannot resolve; sqlglot models them as TableFromRows, not exp.Table.
         if any(True for _ in stmt.find_all(exp.TableFromRows)):
             unverifiable.append("a TABLE(...) row source")
-            continue
 
         # A function under LATERAL (DuckDB `LATERAL read_parquet('...')`, Postgres
         # `LATERAL generate_series(...)`) has no exp.Table node, so the table-valued
-        # function check below never sees it. Anything not in _CHECKABLE_LATERAL_SOURCES --
-        # including an allow-listed or schema-qualified function -- is refused.
+        # function check below never sees it. Anything that is neither in
+        # _CHECKABLE_LATERAL_SOURCES nor a generator the dialect has -- including an
+        # allow-listed or schema-qualified function -- is refused.
         for lateral in stmt.find_all(exp.Lateral):
-            if not isinstance(lateral.this, _CHECKABLE_LATERAL_SOURCES):
-                unverifiable.append(f"table-valued function ({lateral.this.sql()})")
+            source = lateral.this
+            if isinstance(source, _CHECKABLE_LATERAL_SOURCES) or _is_dialect_generator(source, dialect):
+                continue
+            unverifiable.append(f"a LATERAL or APPLY source ({_build_source_label(source)})")
 
         # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) is not
         # modelled by sqlglot; it parses incorrectly, leaking the reserved word TABLE as an
@@ -519,13 +576,12 @@ def collect_table_references(
         # allowed_functions.
         if any(node.args.get("field") for node in stmt.find_all(exp.In)):
             unverifiable.append("an IN <table name> form")
-            continue
 
         target_ids = _find_write_target_ids(stmt)
         for table in stmt.find_all(exp.Table):
             name = table.name
             if not name:
-                unverifiable.append(f"table-valued function ({table.sql()})")
+                unverifiable.append(f"table-valued function ({_build_source_label(table)})")
                 continue
             if _is_cte_reference(table, target_ids):
                 continue
@@ -1023,12 +1079,18 @@ def canonical_allowed_functions(allowed_functions: Iterable[str] | None) -> froz
     """
     Return the ASCII-case-folded ``allowed_functions`` names compared against a query's functions.
 
-    :raises TypeError: if ``allowed_functions`` is a string rather than a list of names.
+    :raises TypeError: if ``allowed_functions`` is a string rather than a list of names, or an
+        entry is not a string.
     """
     if allowed_functions is None:
         return frozenset()
     _reject_bare_string("allowed_functions", allowed_functions)
-    return frozenset(fold_ascii_case(name) for name in allowed_functions)
+    names: set[str] = set()
+    for name in allowed_functions:
+        if not isinstance(name, str):
+            raise TypeError(f"allowed_functions entries must be strings, got {name!r}.")
+        names.add(fold_ascii_case(name))
+    return frozenset(names)
 
 
 def _reject_bare_string(argument: str, value: Iterable[str]) -> None:
@@ -1055,6 +1117,7 @@ def find_allowed_tables_violations(
     *,
     default_schema: str | None = None,
     allowed_functions: frozenset[str] = frozenset(),
+    dialect: str | None = None,
 ) -> AllowedTablesViolations:
     """
     Report what in parsed ``statements`` an ``allowed_tables`` list does not permit.
@@ -1069,8 +1132,10 @@ def find_allowed_tables_violations(
     :param default_schema: Schema assumed for references that do not name one.
     :param allowed_functions: ASCII-case-folded names of functions sqlglot cannot type that
         are still permitted (see :func:`collect_table_references`).
+    :param dialect: sqlglot dialect the statements were parsed with (see
+        :func:`collect_table_references`).
     """
-    scan = collect_table_references(statements, allowed_functions=allowed_functions)
+    scan = collect_table_references(statements, allowed_functions=allowed_functions, dialect=dialect)
     disallowed = {
         ".".join(part for part in (catalog, schema, table) if part)
         for catalog, schema, table in scan.tables

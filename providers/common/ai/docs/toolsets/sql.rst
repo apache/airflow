@@ -95,7 +95,8 @@ The read-only check inspects statement types, not what a function does. By defau
 privileges. Setting ``allowed_tables`` turns on the function check: every function
 sqlglot cannot type is rejected unless it is listed in ``allowed_functions``, and a
 listed function is still rejected when it is used as a table source, in ``FROM`` or
-under ``LATERAL``. The check rejects only functions sqlglot cannot type; typed syntax
+under ``LATERAL``; the only exception is a few :ref:`dialect-specific generators
+<allowed-tables-enforcement>` under ``LATERAL``. The check rejects only functions sqlglot cannot type; typed syntax
 such as T-SQL ``NEXT VALUE FOR seq`` or Snowflake ``seq.nextval`` still passes, so
 ``allowed_tables`` is not a guarantee against side-effecting functions. Either way,
 point the connection at a least-privilege role and, where the database supports it,
@@ -129,10 +130,9 @@ also holds a ``secrets`` table, these queries were refused with these messages:
 
 ``SELECT pg_read_file('/etc/passwd')``
     ``The query tool failed: Query uses a data source that cannot be checked against
-    allowed_tables: function(s) the parser cannot verify against allowed_tables
-    (pg_read_file); if these functions are trusted, permit them via
-    allowed_functions. Query the allowed tables directly: use list_tables to see
-    them.``
+    allowed_tables: function(s) the parser cannot verify (pg_read_file); if these
+    functions are trusted, permit them via allowed_functions. Query the allowed
+    tables directly: use list_tables to see them.``
 
 ``DELETE FROM orders``
     ``The query tool failed: Statement type 'Delete' is not allowed. Allowed types:
@@ -585,7 +585,8 @@ Parameters
   ``["json_build_object"]`` or a project UDF). ``None`` (default) rejects every
   unrecognized function. Matching ignores ASCII case. Only consulted when
   ``allowed_tables`` is set. A listed function used as a table source, in ``FROM`` or
-  under ``LATERAL``, is still rejected.
+  under ``LATERAL``, is still rejected; the only exception is the
+  :ref:`dialect-specific generators <allowed-tables-enforcement>` under ``LATERAL``.
 - ``schema``: Default schema/namespace for unqualified table listing and
   introspection. Schema-qualified ``allowed_tables`` entries override it per table.
 - ``allow_writes``: Allow data-modifying SQL (INSERT, UPDATE, DELETE, etc.).
