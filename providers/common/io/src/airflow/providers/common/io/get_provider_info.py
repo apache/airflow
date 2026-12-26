@@ -33,6 +33,7 @@ def get_provider_info():
                 "how-to-guide": [
                     "/docs/apache-airflow-providers-common-io/operators.rst",
                     "/docs/apache-airflow-providers-common-io/transfer.rst",
+                    "/docs/apache-airflow-providers-common-io/transfer_stats.rst",
                 ],
                 "tags": ["software"],
             }
@@ -41,6 +42,12 @@ def get_provider_info():
             {
                 "integration-name": "Common IO",
                 "python-modules": ["airflow.providers.common.io.operators.file_transfer"],
+            }
+        ],
+        "plugins": [
+            {
+                "name": "common_io_transfer_stats",
+                "plugin-class": "airflow.providers.common.io.plugins.transfer_stats.TransferStatsPlugin",
             }
         ],
         "asset-uris": [
