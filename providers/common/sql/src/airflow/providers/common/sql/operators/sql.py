@@ -179,6 +179,11 @@ class BaseSQLOperator(BaseOperator):
     You can customize the behavior by overriding the .get_db_hook() method.
 
     :param conn_id: reference to a specific database
+    :param database: name of database which overwrite the defined one in connection
+    :param hook_params: (optional) extra parameters passed to the hook
+    :param retry_on_failure: whether a failed check raises an exception that allows the task to be
+        retried (``AirflowException``) instead of failing it immediately (``AirflowFailException``).
+        Defaults to True.
     """
 
     conn_id_field = "conn_id"
@@ -1223,6 +1228,7 @@ class SQLValueCheckOperator(BaseSQLOperator):
     :param pass_value: the value to check against
     :param tolerance: (optional) the tolerance allowed to pass records within for
         numeric queries
+    :param parameters: (optional) the parameters to render the SQL query with.
     """
 
     __mapper_args__ = {"polymorphic_identity": "SQLValueCheckOperator"}
@@ -1819,14 +1825,14 @@ class SQLInsertRowsOperator(BaseSQLOperator):
     """
     Insert rows (e.g. a collection of tuples) into a database table directly from an XCom or Python data structure.
 
-    :param table: the name of the table in which the rows will be inserted (templated).
+    :param table_name: the name of the table in which the rows will be inserted (templated).
     :param conn_id: the connection ID used to connect to the database
     :param schema: (optional) the name of schema in which the table is defined
     :param database: name of database (e.g. schema) which overwrite the defined one in connection
     :param columns: (optional) specify a list of columns being used for the insert when passing a list of
         dictionaries.
-    :param ignore_columns: (optional) specify a list of columns being ignored for the insert.  If no columns
-        where specified, the columns will be resolved dynamically from the metadata.
+    :param ignored_columns: (optional) specify a list of columns being ignored for the insert.  If no columns
+        were specified, the columns will be resolved dynamically from the metadata.
     :param rows: the rows to insert into the table. Rows can be a list of tuples or a list of dictionaries.
         When a list of dictionaries is provided, the column names are inferred from the dictionary keys and
         will be matched with the column names, ignored columns will be filtered out.
@@ -1835,6 +1841,7 @@ class SQLInsertRowsOperator(BaseSQLOperator):
         the underlying hook.
     :param preoperator: sql statement or list of statements to be executed prior to loading the data. (templated)
     :param postoperator: sql statement or list of statements to be executed after loading the data. (templated)
+    :param hook_params: (optional) extra parameters passed to the hook
     :param insert_args: (optional) dictionary of additional arguments passed to the underlying hook's
         `insert_rows` method. This allows you to configure options such as `replace`, `executemany`,
         `fast_executemany`, and `autocommit`.
