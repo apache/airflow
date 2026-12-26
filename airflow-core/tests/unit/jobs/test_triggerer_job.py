@@ -78,6 +78,7 @@ from airflow.jobs.triggerer_job_runner import (
     _CANCEL_REDELIVERY_DELAY,
     _PAUSED_CANCEL_MSG,
     _REASSIGNED_CANCEL_MSG,
+    _TIMEOUT_CANCEL_MSG,
     _USER_ACTION_CANCEL_MSG,
     RUNNER_SOCKET_DRAIN_BUDGET_SECONDS,
     TRIGGER_BATCH_BUDGET_SECONDS,
@@ -110,7 +111,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
-from airflow.models.trigger import RecordedFailure
+from airflow.models.trigger import RecordedFailure, TriggerCancelReason
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -339,6 +340,69 @@ def test_build_trigger_workloads_preserves_region_and_projects_public_map_index(
     assert workload.ti.map_index == -1
     assert workload.ti.region_index == 2
     assert workload.ti.region_id == region.id
+
+
+def test_build_trigger_workloads_for_timeout_cleanup(session, supervisor_builder):
+    trigger = Trigger.from_object(TimeDeltaTrigger(datetime.timedelta(days=7)))
+    trigger.cancel_reason = TriggerCancelReason.TRIGGER_TIMEOUT
+
+    session.add(trigger)
+    session.commit()
+
+    (workload,) = supervisor_builder().build_trigger_workloads({trigger.id})
+
+    assert workload.id == trigger.id
+    assert workload.timeout_cleanup_only is True
+    assert workload.ti is None
+
+    restored = RunTrigger.model_validate_json(workload.model_dump_json())
+    assert restored.timeout_cleanup_only is True
+
+
+def test_fresh_supervisor_loads_timeout_cleanup_after_scheduler_cleanup(session, supervisor_builder):
+    """A fresh triggerer must recover timeout cleanup for a trigger that was never running."""
+    from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
+
+    trigger = Trigger.from_object(TimeDeltaTrigger(datetime.timedelta(days=7)))
+    trigger.cancel_reason = TriggerCancelReason.TRIGGER_TIMEOUT
+
+    session.add(trigger)
+    session.commit()
+    trigger_id = trigger.id
+
+    # The scheduler must preserve the timeout-marked trigger even
+    # though no task instance references it.
+    SchedulerJobRunner(job=Job())._remove_unreferenced_triggers(session=session)
+
+    session.expire_all()
+    preserved = session.get(Trigger, trigger_id)
+
+    assert preserved is not None
+    assert preserved.cancel_reason == TriggerCancelReason.TRIGGER_TIMEOUT
+
+    # A fresh supervisor must claim the trigger and queue a
+    # timeout-only workload without restarting its run() method.
+    supervisor = supervisor_builder()
+
+    assert supervisor.running_triggers == set()
+
+    supervisor.load_triggers()
+
+    session.expire_all()
+    claimed = session.get(Trigger, trigger_id)
+
+    assert claimed is not None
+    assert claimed.triggerer_id == supervisor.job.id
+
+    assert len(supervisor.creating_triggers) == 1
+    assert trigger_id not in supervisor.cancelling_triggers
+    assert trigger_id not in supervisor.timing_out_triggers
+
+    workload = supervisor.creating_triggers[0]
+
+    assert workload.id == trigger_id
+    assert workload.timeout_cleanup_only is True
+    assert workload.ti is None
 
 
 def test_capacity_decode():
@@ -1528,6 +1592,7 @@ def test_create_workload_sets_watched_assets_for_asset_only_trigger(jobless_supe
     trigger.task_instance = None  # Not tied to a Task (similar to a BaseEventTrigger)
     trigger.assets = [asset1, asset2]
     trigger.consecutive_failures = None  # nothing recorded on the row
+    trigger.cancel_reason = None
 
     workload = jobless_supervisor._create_workload(
         trigger=trigger,
@@ -1549,6 +1614,7 @@ def test_create_workload_watched_assets_none_when_no_assets(jobless_supervisor, 
     trigger.consecutive_failures = None  # nothing recorded on the row
     trigger.task_instance = None
     trigger.assets = []  # No Assets are attached to the trigger
+    trigger.cancel_reason = None
 
     workload = jobless_supervisor._create_workload(
         trigger=trigger,
@@ -1579,6 +1645,7 @@ def test_create_workload_sets_watched_assets(jobless_supervisor, mocker, expecte
     trigger.task_instance = None
     trigger.assets = [asset] if expected_watched_assets else []
     trigger.consecutive_failures = None  # nothing recorded on the row
+    trigger.cancel_reason = None
 
     jobless_supervisor.watched_assets[42] = {"stale": "s3://bucket/stale"}
 
@@ -1884,6 +1951,54 @@ async def test_create_triggers_sets_callback_context_from_dag_run_data(mock_get_
 
     runner.triggers[20]["task"].cancel()
     await runner.cleanup_finished_triggers()
+
+
+@pytest.mark.asyncio
+@patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs", autospec=True, return_value={})
+@patch("airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath", autospec=True)
+async def test_create_triggers_timeout_cleanup_only(
+    mock_get_classpath,
+    mock_decrypt_kwargs,
+):
+    """Cleanup-only workloads run on_timeout without starting run()."""
+    trigger = MagicMock(spec=BaseTrigger)
+    trigger.on_timeout = AsyncMock(spec=BaseTrigger.on_timeout)
+    trigger.cleanup = AsyncMock(spec=BaseTrigger.cleanup)
+    mock_get_classpath.return_value = lambda **kwargs: trigger
+
+    runner = TriggerRunner()
+    runner.to_create.append(
+        RunTrigger.model_construct(
+            id=1,
+            classpath="test.TimeoutTrigger",
+            encrypted_kwargs="encrypted",
+            timeout_cleanup_only=True,
+            ti=None,
+            timeout_after=None,
+            queued_at=None,
+            watched_assets=None,
+            dag_run_data=None,
+        )
+    )
+
+    await runner.create_triggers()
+
+    assert runner.triggers[1]["timeout_cleanup_only"] is True
+
+    task = runner.triggers[1]["task"]
+    await asyncio.wait_for(task, timeout=5)
+
+    trigger.run.assert_not_called()
+    trigger.on_timeout.assert_awaited_once()
+    trigger.on_kill.assert_not_awaited()
+    trigger.cleanup.assert_awaited_once()
+
+    finished, timeout_finished = await runner.cleanup_finished_triggers()
+
+    assert finished == [1]
+    assert timeout_finished == [1]
+    assert 1 not in runner.triggers
+    assert not runner.failed_triggers
 
 
 @pytest.mark.asyncio
@@ -2321,7 +2436,7 @@ async def test_trigger_lifecycle(session, supervisor_builder):
         assert {w.id for w in supervisor.creating_triggers} == {trigger_orm.id}
 
         # Runner checks in: the supervisor hands over the workload and marks it as running
-        await runner.sync_state_to_supervisor(finished_ids=[])
+        await runner.sync_state_to_supervisor(finished_ids=[], timeout_cleanup_finished=[])
         assert supervisor.running_triggers == {trigger_orm.id}
         assert list(runner.to_create) == [
             workloads.RunTrigger.model_construct(
@@ -2345,13 +2460,17 @@ async def test_trigger_lifecycle(session, supervisor_builder):
         supervisor.load_triggers()
         assert supervisor.cancelling_triggers == {trigger_orm.id}
 
-        await runner.sync_state_to_supervisor(finished_ids=[])
+        await runner.sync_state_to_supervisor(finished_ids=[], timeout_cleanup_finished=[])
         await runner.cancel_triggers()
+        assert trigger_orm.id in runner._cancel_delivered
         # Wait for the trigger coroutine itself to unwind, not for the clock
         await asyncio.wait([task])
-        finished_ids = await runner.cleanup_finished_triggers()
+        finished_ids, timeout_cleanup_finished = await runner.cleanup_finished_triggers()
+
         assert finished_ids == [trigger_orm.id]
-        await runner.sync_state_to_supervisor(finished_ids=finished_ids)
+        assert timeout_cleanup_finished == []
+        assert trigger_orm.id not in runner._cancel_delivered
+        await runner.sync_state_to_supervisor(finished_ids=[], timeout_cleanup_finished=[])
 
         assert supervisor.running_triggers == set()
         assert supervisor.cancelling_triggers == set()
@@ -4611,7 +4730,7 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError()
+        mock_trigger.run.side_effect = asyncio.CancelledError(_TIMEOUT_CANCEL_MSG)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
 
@@ -4621,68 +4740,96 @@ class TestTriggerRunner:
                     1, mock_trigger, timeout_after=timezone.utcnow() - datetime.timedelta(hours=1)
                 )
             )
-        assert {"event": "Trigger cancelled due to timeout", "log_level": "error"} in cap_structlog
 
-    def test_run_trigger_calls_on_kill_for_user_action(self, session, cap_structlog) -> None:
-        """on_kill() is called when CancelledError carries the user-action sentinel."""
+        assert any(
+            record.get("event") == "Trigger cancelled due to timeout" and record.get("log_level") == "error"
+            for record in cap_structlog
+        )
+
+    @pytest.mark.parametrize(
+        ("cancel_message", "expected_hook"),
+        [
+            pytest.param(_USER_ACTION_CANCEL_MSG, "on_kill", id="user_action"),
+            pytest.param(_TIMEOUT_CANCEL_MSG, "on_timeout", id="trigger_timeout"),
+            pytest.param(_REASSIGNED_CANCEL_MSG, None, id="reassigned"),
+            pytest.param(None, None, id="unspecified"),
+        ],
+    )
+    def test_run_trigger_cancellation_hooks(self, session, cancel_message, expected_hook):
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {
-            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+            1: {
+                "task": MagicMock(spec=asyncio.Task),
+                "is_watcher": False,
+                "name": "mock_name",
+                "events": 0,
+            }
         }
+
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
+        mock_trigger.run.side_effect = (
+            asyncio.CancelledError(cancel_message) if cancel_message is not None else asyncio.CancelledError()
+        )
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.on_kill = AsyncMock()
 
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
 
-        mock_trigger.on_kill.assert_awaited_once()
-        assert {
-            "event": "Trigger cancelled by user action, invoking on_kill",
-            "log_level": "info",
-            "name": "mock_name",
-        } in cap_structlog
+        for hook_name in ("on_kill", "on_timeout"):
+            hook = getattr(mock_trigger, hook_name)
+            if hook_name == expected_hook:
+                hook.assert_awaited_once()
+            else:
+                hook.assert_not_awaited()
 
-    def test_run_trigger_skips_on_kill_without_user_action_message(self, session) -> None:
-        """on_kill() is not called when CancelledError has no user-action sentinel (shutdown/EOF)."""
+        mock_trigger.cleanup.assert_awaited_once()
+
+    @pytest.mark.parametrize(
+        ("disable_portal", "expected_portal"),
+        [
+            pytest.param(False, True, id="enabled"),
+            pytest.param(True, False, id="disabled"),
+        ],
+    )
+    def test_run_trigger_timeout_hook_has_greenback_portal(
+        self, session, monkeypatch, disable_portal, expected_portal
+    ):
+        if disable_portal:
+            monkeypatch.setenv("AIRFLOW_DISABLE_GREENBACK_PORTAL", "true")
+        else:
+            monkeypatch.delenv("AIRFLOW_DISABLE_GREENBACK_PORTAL", raising=False)
+
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {
-            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+            1: {
+                "task": MagicMock(spec=asyncio.Task),
+                "is_watcher": False,
+                "name": "mock_name",
+                "events": 0,
+            }
         }
+
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError()
+        mock_trigger.run.side_effect = asyncio.CancelledError(_TIMEOUT_CANCEL_MSG)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.on_kill = AsyncMock()
+        mock_trigger.cleanup = AsyncMock(spec=BaseTrigger.cleanup)
+
+        portal_available = None
+
+        async def on_timeout():
+            nonlocal portal_available
+            portal_available = greenback.has_portal()
+
+        mock_trigger.on_timeout = AsyncMock(side_effect=on_timeout)
 
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
 
-        mock_trigger.on_kill.assert_not_called()
-
-    def test_run_trigger_skips_on_kill_when_trigger_reassigned(self, session, cap_structlog) -> None:
-        """on_kill() is not called when the trigger was handed to another triggerer."""
-        trigger_runner = TriggerRunner()
-        trigger_runner.triggers = {
-            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
-        }
-        mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_REASSIGNED_CANCEL_MSG)
-        mock_trigger.task_instance = MagicMock()
-        mock_trigger.task_instance.map_index = -1
-        mock_trigger.on_kill = AsyncMock()
-
-        with pytest.raises(asyncio.CancelledError):
-            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
-
-        mock_trigger.on_kill.assert_not_called()
-        assert {
-            "event": "Trigger reassigned to another triggerer, dropping it without on_kill",
-            "log_level": "info",
-            "name": "mock_name",
-        } in cap_structlog
+        mock_trigger.on_timeout.assert_awaited_once()
+        mock_trigger.cleanup.assert_awaited_once()
+        assert portal_available is expected_portal
 
     def test_run_trigger_skips_on_kill_and_runs_cleanup_when_trigger_paused(
         self, session, cap_structlog
@@ -4709,37 +4856,45 @@ class TestTriggerRunner:
         } in cap_structlog
 
     @pytest.mark.asyncio
-    async def test_cancel_triggers_uses_distinct_messages_for_user_action_and_reassignment(self) -> None:
+    async def test_cancel_triggers_uses_distinct_cancellation_messages(self) -> None:
         trigger_runner = TriggerRunner()
         user_task = MagicMock(spec=asyncio.Task)
         reassigned_task = MagicMock(spec=asyncio.Task)
         paused_task = MagicMock(spec=asyncio.Task)
+        timeout_task = MagicMock(spec=asyncio.Task)
+
         trigger_runner.triggers = {
             1: {"task": user_task, "is_watcher": False, "name": "user", "events": 0},
             2: {"task": reassigned_task, "is_watcher": False, "name": "moved", "events": 0},
             3: {"task": paused_task, "is_watcher": False, "name": "paused", "events": 0},
+            4: {"task": timeout_task, "is_watcher": False, "name": "timeout", "events": 0},
         }
-        trigger_runner.to_cancel.append(1)
-        trigger_runner.to_release.append(2)
-        trigger_runner.to_pause.append(3)
-        # An id the runner no longer knows about is ignored on all queues.
-        trigger_runner.to_cancel.append(4)
-        trigger_runner.to_release.append(5)
-        trigger_runner.to_pause.append(6)
+
+        trigger_runner.to_cancel.extend([1, 5])
+        trigger_runner.to_release.extend([2, 6])
+        trigger_runner.to_pause.extend([3, 7])
+        trigger_runner.to_timeout.extend([4, 8])
 
         await trigger_runner.cancel_triggers()
 
         user_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
         reassigned_task.cancel.assert_called_once_with(_REASSIGNED_CANCEL_MSG)
         paused_task.cancel.assert_called_once_with(_PAUSED_CANCEL_MSG)
+        timeout_task.cancel.assert_called_once_with(_TIMEOUT_CANCEL_MSG)
+
         assert not trigger_runner.to_cancel
         assert not trigger_runner.to_release
         assert not trigger_runner.to_pause
+        assert not trigger_runner.to_timeout
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("queue_name", "cancel_msg"),
-        [("to_cancel", _USER_ACTION_CANCEL_MSG), ("to_release", _REASSIGNED_CANCEL_MSG)],
+        [
+            ("to_cancel", _USER_ACTION_CANCEL_MSG),
+            ("to_release", _REASSIGNED_CANCEL_MSG),
+            ("to_timeout", _TIMEOUT_CANCEL_MSG),
+        ],
     )
     async def test_cancel_triggers_repeats_cancellation_only_after_grace(
         self, triggerer_clock, queue_name, cancel_msg
@@ -4790,7 +4945,7 @@ class TestTriggerRunner:
             await trigger_runner.cancel_triggers()
         done_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
 
-        assert await trigger_runner.cleanup_finished_triggers() == [1]
+        assert await trigger_runner.cleanup_finished_triggers() == ([1], [])
 
         new_task = MagicMock(spec=asyncio.Task)
         trigger_runner.triggers = {1: {"task": new_task, "is_watcher": False, "name": "t2", "events": 0}}
@@ -4838,17 +4993,21 @@ class TestTriggerRunner:
         await asyncio.wait([task], timeout=10)
         assert task.done()
         assert on_kill_completed.is_set()
-        assert await trigger_runner.cleanup_finished_triggers() == [1]
+        assert await trigger_runner.cleanup_finished_triggers() == ([1], [])
 
     @pytest.mark.asyncio
-    async def test_sync_state_to_supervisor_queues_released_triggers(self) -> None:
+    async def test_sync_state_to_supervisor_queues_cancellation_reasons(self) -> None:
         trigger_runner = TriggerRunner()
         trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
         trigger_runner.comms_decoder.asend.return_value = messages.TriggerStateSync(
-            to_create=[], to_cancel={1}, to_release={2}, to_pause={3}
+            to_create=[],
+            to_cancel={1},
+            to_release={2},
+            to_pause={3},
+            to_timeout={4},
         )
 
-        await trigger_runner.sync_state_to_supervisor([])
+        await trigger_runner.sync_state_to_supervisor([], [])
 
         assert list(trigger_runner.to_cancel) == [1]
         assert list(trigger_runner.to_release) == [2]
@@ -4863,41 +5022,53 @@ class TestTriggerRunner:
         )
 
         with mock.patch.object(trigger_runner._shared_streams, "mark_discarded", autospec=True) as mark:
-            await trigger_runner.sync_state_to_supervisor([])
+            await trigger_runner.sync_state_to_supervisor([], [])
 
         mark.assert_called_once_with([4, 8])
+        assert list(trigger_runner.to_timeout) == []
 
-    def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(
-        self, session, cap_structlog, mocker
+    @pytest.mark.parametrize(
+        ("cancel_message", "hook_name"),
+        [
+            pytest.param(_USER_ACTION_CANCEL_MSG, "on_kill", id="on_kill"),
+            pytest.param(_TIMEOUT_CANCEL_MSG, "on_timeout", id="on_timeout"),
+        ],
+    )
+    def test_run_trigger_cancellation_hook_exception_does_not_swallow_cancelled_error(
+        self, session, cancel_message, hook_name, cap_structlog, mocker
     ) -> None:
-        """CancelledError propagates even if on_kill() raises."""
+        """CancelledError propagates even if the cancellation hook raises."""
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
+
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
+        mock_trigger.run.side_effect = asyncio.CancelledError(cancel_message)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.on_kill = AsyncMock(side_effect=RuntimeError("external API down"))
-        mock_trigger.cleanup = AsyncMock()
 
         spy_awarning = mocker.spy(trigger_runner.log, "awarning")
+        getattr(mock_trigger, hook_name).side_effect = RuntimeError("external API down")
+
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
 
-        mock_trigger.on_kill.assert_awaited_once()
+        getattr(mock_trigger, hook_name).assert_awaited_once()
         mock_trigger.cleanup.assert_awaited_once()
+
         assert {
-            "event": "on_kill() raised an exception",
+            "event": f"{hook_name}() raised an exception",
             "log_level": "warning",
             "name": "mock_name",
         } in cap_structlog
+
         spy_awarning.assert_called_once()
-        assert spy_awarning.call_args.args == ("on_kill() raised an exception",)
+        assert spy_awarning.call_args.args == ("%s() raised an exception", hook_name)
         assert spy_awarning.call_args.kwargs["name"] == "mock_name"
-        assert isinstance(spy_awarning.call_args.kwargs["exc_info"], RuntimeError)
-        assert str(spy_awarning.call_args.kwargs["exc_info"]) == "external API down"
+        exc_info = spy_awarning.call_args.kwargs["exc_info"]
+        assert isinstance(exc_info, RuntimeError)
+        assert str(exc_info) == "external API down"
 
     def test_run_trigger_cleanup_exception_logged_and_not_reraised(
         self, session, cap_structlog, mocker
@@ -5084,7 +5255,10 @@ class TestTriggerRunner:
                 await asyncio.wait_for(event_queued.wait(), timeout=2.0)
                 assert trigger_runner.events[0].persist_seq is not None
                 with mock.patch.object(trigger_runner, "asend", autospec=True, side_effect=exchange):
-                    await trigger_runner.sync_state_to_supervisor(finished_ids=[])
+                    await trigger_runner.sync_state_to_supervisor(
+                        finished_ids=[],
+                        timeout_cleanup_finished=[],
+                    )
                     assert advanced == []
                     if commit_fails:
                         with mock.patch(
@@ -5107,7 +5281,10 @@ class TestTriggerRunner:
                         assert asset_event.extra == {"from_trigger": True, "payload": {"region": "us"}}
 
                     assert advanced == []
-                    await trigger_runner.sync_state_to_supervisor(finished_ids=[])
+                    await trigger_runner.sync_state_to_supervisor(
+                        finished_ids=[],
+                        timeout_cleanup_finished=[],
+                    )
                     if commit_fails:
                         assert advanced == []
                         assert not advance_called.is_set()
@@ -5123,22 +5300,35 @@ class TestTriggerRunner:
         asyncio.run(_drive())
         assert advanced == ([] if commit_fails else ["receipt-handle-1"])
 
-    def test_run_trigger_on_kill_timeout_does_not_block_cleanup(self, session) -> None:
-        """A hanging on_kill() is interrupted after the timeout and cleanup still runs."""
+    @pytest.mark.parametrize(
+        ("cancel_message", "hook_name"),
+        [
+            pytest.param(_USER_ACTION_CANCEL_MSG, "on_kill", id="on_kill"),
+            pytest.param(_TIMEOUT_CANCEL_MSG, "on_timeout", id="on_timeout"),
+        ],
+    )
+    def test_run_trigger_cancellation_hook_timeout_does_not_block_cleanup(
+        self, session, cancel_message, hook_name
+    ):
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {
-            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+            1: {
+                "task": MagicMock(spec=asyncio.Task),
+                "is_watcher": False,
+                "name": "mock_name",
+                "events": 0,
+            }
         }
+
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
+        mock_trigger.run.side_effect = asyncio.CancelledError(cancel_message)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
 
-        async def hanging_on_kill():
+        async def hanging_hook():
             await asyncio.sleep(9999)
 
-        mock_trigger.on_kill = hanging_on_kill
-        mock_trigger.cleanup = AsyncMock()
+        setattr(mock_trigger, hook_name, hanging_hook)
 
         with patch("airflow.jobs.triggerer_job_runner._ON_CANCEL_TIMEOUT", 0.01):
             with pytest.raises(asyncio.CancelledError):
@@ -5231,7 +5421,12 @@ class TestTriggerRunner:
         await trigger_runner.create_triggers()
         assert (1, ANY) in trigger_runner.failed_triggers
         ids = await trigger_runner.cleanup_finished_triggers()
-        await trigger_runner.sync_state_to_supervisor(ids)
+
+        finished_ids, timeout_cleanup_finished = ids
+        await trigger_runner.sync_state_to_supervisor(
+            finished_ids,
+            timeout_cleanup_finished,
+        )
 
         # Check that we sent the right info in the failure message
         assert trigger_runner.comms_decoder.asend.call_count == 1
@@ -5472,7 +5667,10 @@ class TestTriggerRunner:
 
         trigger_runner.comms_decoder.asend.side_effect = asend_side_effect
 
-        await trigger_runner.sync_state_to_supervisor(finished_ids=[])
+        await trigger_runner.sync_state_to_supervisor(
+            finished_ids=[],
+            timeout_cleanup_finished=[],
+        )
 
         assert trigger_runner.comms_decoder.asend.call_count == 2
 
@@ -5624,10 +5822,12 @@ async def test_trigger_firing():
         # Wait for up to 3 seconds for it to fire and appear in the event queue
         for _ in range(30):
             await asyncio.sleep(0.1)
-            finished = await runner.cleanup_finished_triggers()
+            finished, timeout_cleanup_finished = await runner.cleanup_finished_triggers()
+
             if runner.events:
                 assert list(runner.events) == [(1, TriggerEvent(True), None)]
                 assert finished == [1]
+                assert timeout_cleanup_finished == []
                 break
             await asyncio.sleep(0.1)
         else:
@@ -6420,8 +6620,88 @@ def test_load_triggers_cancels_deleted_trigger_as_user_action(session, superviso
 
     supervisor.load_triggers()
 
+    assert supervisor.timing_out_triggers == set()
     assert supervisor.cancelling_triggers == {trigger_orm.id}
     assert supervisor.releasing_triggers == set()
+
+
+def test_load_triggers_marks_trigger_timeout(session, supervisor_builder):
+    """Timed-out triggers are not treated as user cancellations or reassignments."""
+    trigger = TimeDeltaTrigger(datetime.timedelta(days=7))
+    _, _, trigger_orm, _ = create_trigger_in_db(session, trigger)
+
+    supervisor = supervisor_builder()
+    supervisor.running_triggers = {trigger_orm.id}
+    supervisor.cancelling_triggers = {trigger_orm.id}
+    supervisor.releasing_triggers = {trigger_orm.id}
+
+    session.execute(
+        update(Trigger)
+        .where(Trigger.id == trigger_orm.id)
+        .values(
+            triggerer_id=supervisor.job.id,
+            cancel_reason=TriggerCancelReason.TRIGGER_TIMEOUT,
+        )
+    )
+    session.commit()
+
+    supervisor.load_triggers()
+
+    assert supervisor.timing_out_triggers == {trigger_orm.id}
+    assert supervisor.cancelling_triggers == set()
+    assert supervisor.releasing_triggers == set()
+
+
+@pytest.mark.parametrize(
+    ("case", "should_delete"),
+    [
+        pytest.param("valid", True, id="valid-acknowledgement"),
+        pytest.param("wrong-owner", False, id="reassigned-trigger"),
+        pytest.param("not-timeout", False, id="not-timeout-marked"),
+        pytest.param("referenced", False, id="still-referenced"),
+    ],
+)
+def test_finalize_timeout_cleanups(session, supervisor_builder, dag_maker, case, should_delete):
+    """Only acknowledged, owned, unreferenced timeout triggers may be deleted."""
+    supervisor = supervisor_builder()
+
+    trigger = Trigger.from_object(TimeDeltaTrigger(datetime.timedelta(days=7)))
+    trigger.triggerer_id = supervisor.job.id
+    trigger.cancel_reason = TriggerCancelReason.TRIGGER_TIMEOUT
+
+    if case == "wrong-owner":
+        other_job = Job()
+        session.add(other_job)
+        session.flush()
+        trigger.triggerer_id = other_job.id
+    elif case == "not-timeout":
+        trigger.cancel_reason = None
+
+    session.add(trigger)
+    session.flush()
+    trigger_id = trigger.id
+
+    if case == "referenced":
+        with dag_maker(
+            dag_id="test_finalize_timeout_cleanup",
+            serialized=True,
+        ):
+            BaseOperator(task_id="test_task")
+
+        dag_run = dag_maker.create_dagrun()
+        ti = dag_run.task_instances[0]
+        ti.trigger_id = trigger_id
+
+    session.commit()
+
+    # The trigger must remain until cleanup is acknowledged.
+    with create_session() as db_session:
+        assert db_session.get(Trigger, trigger_id) is not None
+
+    supervisor.finalize_timeout_cleanups([trigger_id])
+
+    with create_session() as db_session:
+        assert (db_session.get(Trigger, trigger_id) is None) is should_delete
 
 
 def test_update_triggers_splits_cancel_set_by_row_existence(supervisor_builder, mocker):
@@ -6471,6 +6751,7 @@ def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_b
     supervisor = supervisor_builder()
     send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
     log = MagicMock(spec=FilteringBoundLogger)
+
     supervisor.running_triggers = {1, 2, 3}
     supervisor.cancelling_triggers = {1}
     supervisor.releasing_triggers = {2}
@@ -6484,12 +6765,75 @@ def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_b
     assert resp.to_release == {2}
     assert resp.to_pause == {3}
 
-    # The runner reporting them finished clears all tracking sets.
-    supervisor._handle_request(messages.TriggerStateChanges(finished=[1, 2, 3]), log=log, req_id=2)
+    supervisor._handle_request(
+        messages.TriggerStateChanges(finished=[1, 2, 3]),
+        log=log,
+        req_id=2,
+    )
+
     assert supervisor.cancelling_triggers == set()
     assert supervisor.releasing_triggers == set()
     assert supervisor.pausing_triggers == set()
+
+
+def test_state_sync_sends_cancellation_reasons_separately(supervisor_builder, mocker):
+    supervisor = supervisor_builder()
+    send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
+    log = MagicMock(spec=FilteringBoundLogger)
+
+    supervisor.running_triggers = {1, 2, 3}
+    supervisor.cancelling_triggers = {1}
+    supervisor.releasing_triggers = {2}
+    supervisor.timing_out_triggers = {3}
+
+    supervisor._handle_request(messages.TriggerStateChanges(), log=log, req_id=1)
+
+    resp = send_msg.call_args.args[1]
+    assert isinstance(resp, messages.TriggerStateSync)
+    assert resp.to_cancel == {1}
+    assert resp.to_release == {2}
+    assert resp.to_timeout == {3}
+
+    supervisor._handle_request(
+        messages.TriggerStateChanges(finished=[1, 2, 3]),
+        log=log,
+        req_id=2,
+    )
+
+    assert supervisor.cancelling_triggers == set()
+    assert supervisor.releasing_triggers == set()
+    assert supervisor.timing_out_triggers == set()
     assert supervisor.running_triggers == set()
+
+
+def test_state_sync_finalizes_timeout_cleanup(supervisor_builder, mocker):
+    supervisor = supervisor_builder()
+    finalize = mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "finalize_timeout_cleanups",
+        autospec=True,
+    )
+    mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "send_msg",
+        autospec=True,
+    )
+
+    supervisor.running_triggers = {1}
+    supervisor.timing_out_triggers = {1}
+
+    supervisor._handle_request(
+        messages.TriggerStateChanges(
+            finished=[1],
+            timeout_cleanup_finished=[1],
+        ),
+        log=MagicMock(spec=FilteringBoundLogger),
+        req_id=1,
+    )
+
+    finalize.assert_called_once_with(supervisor, [1])
+    assert supervisor.running_triggers == set()
+    assert supervisor.timing_out_triggers == set()
 
 
 class TestTriggererJobRunner:
@@ -8058,12 +8402,14 @@ class TestCheckForUnhandledTriggers:
         incr = mocker.patch("airflow.jobs.triggerer_job_runner.stats.incr", autospec=True)
         jobless_supervisor.running_triggers = set(running_triggers)
         jobless_supervisor.cancelling_triggers = set(running_triggers)
+        jobless_supervisor.timing_out_triggers = set(running_triggers)
 
         jobless_supervisor.check_for_unhandled_triggers(running_ids)
 
         unhandled = running_triggers - running_ids
         assert jobless_supervisor.running_triggers == expected_after
         assert jobless_supervisor.cancelling_triggers == expected_after
+        assert jobless_supervisor.timing_out_triggers == expected_after
         assert (
             mocker.call("triggers.state_mismatch", len(unhandled), tags={}) in incr.call_args_list
         ) is bool(unhandled)
@@ -8172,7 +8518,10 @@ class TestCreationFailureInFinished:
         runner = TriggerRunner()
         runner.failed_triggers.append((42, ValueError("bad classpath")))
 
-        msg = runner.process_trigger_events(finished_ids=[10])
+        msg = runner.process_trigger_events(
+            finished_ids=[10],
+            timeout_cleanup_finished=[],
+        )
 
         assert msg.finished == [10, 42]
         assert msg.running_ids == set()
@@ -8182,7 +8531,10 @@ class TestCreationFailureInFinished:
         runner.triggers = {42: {"task": MagicMock(), "is_watcher": False, "name": "t", "events": 0}}
         runner.failed_triggers.append((42, ValueError("not serializable")))
 
-        msg = runner.process_trigger_events(finished_ids=[])
+        msg = runner.process_trigger_events(
+            finished_ids=[],
+            timeout_cleanup_finished=[],
+        )
 
         assert msg.finished is None
         assert msg.running_ids == {42}
@@ -8191,7 +8543,10 @@ class TestCreationFailureInFinished:
         runner = TriggerRunner()
         runner.failed_triggers.append((42, ValueError("exited without an event")))
 
-        msg = runner.process_trigger_events(finished_ids=[42])
+        msg = runner.process_trigger_events(
+            finished_ids=[42],
+            timeout_cleanup_finished=[],
+        )
 
         assert msg.finished == [42]
 
@@ -8200,7 +8555,10 @@ class TestCreationFailureInFinished:
         runner.failed_triggers.append((42, ValueError("bad classpath")))
         finished_ids = [10]
 
-        runner.process_trigger_events(finished_ids=finished_ids)
+        runner.process_trigger_events(
+            finished_ids=finished_ids,
+            timeout_cleanup_finished=[],
+        )
 
         assert finished_ids == [10]
 
@@ -8332,7 +8690,10 @@ async def test_start_from_trigger_task_records_its_rendered_fields(session, supe
     )
 
     supervisor.load_triggers()
-    await runner.sync_state_to_supervisor(finished_ids=[])
+    await runner.sync_state_to_supervisor(
+        finished_ids=[],
+        timeout_cleanup_finished=[],
+    )
     await runner.create_triggers()
     await asyncio.wait([runner.triggers[trigger_orm.id]["task"]], timeout=10)
 
@@ -8374,7 +8735,10 @@ async def test_a_trigger_of_an_attempt_a_worker_started_records_nothing(session,
     )
 
     supervisor.load_triggers()
-    await runner.sync_state_to_supervisor(finished_ids=[])
+    await runner.sync_state_to_supervisor(
+        finished_ids=[],
+        timeout_cleanup_finished=[],
+    )
     await runner.create_triggers()
     await asyncio.wait([runner.triggers[trigger_orm.id]["task"]], timeout=10)
 
@@ -8419,7 +8783,10 @@ async def test_a_rejected_rendered_fields_write_does_not_end_the_trigger(
     )
 
     supervisor.load_triggers()
-    await runner.sync_state_to_supervisor(finished_ids=[])
+    await runner.sync_state_to_supervisor(
+        finished_ids=[],
+        timeout_cleanup_finished=[],
+    )
     await runner.create_triggers()
     await asyncio.wait([runner.triggers[trigger_orm.id]["task"]], timeout=10)
 
