@@ -365,12 +365,26 @@ def _iter_mismatched_mock_assignments(path: Path) -> Iterator[tuple[ast.Call, st
         for target in targets:
             if not isinstance(target, ast.Attribute):
                 continue
-            if _is_unbound_method_reference(spec, target.attr):
-                yield node.value, f"{name} (unbound method spec)"
-                break
-            elif _is_class_reference(spec) and _is_likely_method_attribute(target.attr):
+            if _is_class_reference(spec) and _is_likely_method_attribute(target.attr):
                 yield node.value, f"{name} (class spec assigned to method)"
                 break
+
+
+def _iter_unbound_method_mock_calls(path: Path) -> Iterator[tuple[ast.Call, str]]:
+    source = path.read_text(encoding="utf-8", errors="replace")
+    tree = ast.parse(source, str(path))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _get_dotted_name(node.func)
+        if name is None or name.split(".")[-1] not in _MOCK_CLASSES:
+            continue
+        spec = _get_mock_spec(node)
+        if not isinstance(spec, (ast.Name, ast.Attribute)):
+            continue
+        spec_name = _get_dotted_name(spec)
+        if spec_name is not None and _is_unbound_method_reference(spec, spec_name.split(".")[-1]):
+            yield node, f"{name} (unbound method spec)"
 
 
 class UnspeccedMockAllowlistManager(AllowlistManager):
@@ -396,6 +410,7 @@ class UnspeccedMockAllowlistManager(AllowlistManager):
     @staticmethod
     def _iter_violations(path: Path) -> Iterator[tuple[ast.Call, str]]:
         yield from _iter_unspecced_mock_calls(path)
+        yield from _iter_unbound_method_mock_calls(path)
         yield from _iter_mismatched_mock_assignments(path)
 
     def violation_panel_text(self) -> str:

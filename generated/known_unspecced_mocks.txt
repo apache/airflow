@@ -219,6 +219,8 @@ dev/registry/tests/test_extract_parameters.py::35
 devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
 providers/amazon/tests/unit/amazon/aws/hooks/test_eks.py::2
+providers/amazon/tests/unit/amazon/aws/operators/test_redshift_sql.py::2
+providers/amazon/tests/unit/amazon/aws/transfers/test_sql_to_s3.py::11
 providers/apache/beam/tests/unit/apache/beam/triggers/test_beam.py::2
 providers/apache/livy/tests/unit/apache/livy/hooks/test_livy.py::4
 providers/apache/spark/tests/unit/apache/spark/operators/test_spark_submit.py::1
@@ -644,6 +646,7 @@ providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_wasb.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_data_factory.py::2
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_synapse.py::5
 providers/microsoft/azure/tests/unit/microsoft/azure/test_utils.py::1
+providers/modal/tests/unit/modal/hooks/test_modal.py::2
 providers/mysql/tests/unit/mysql/hooks/test_mysql.py::30
 providers/mysql/tests/unit/mysql/hooks/test_mysql_connector_python.py::6
 providers/mysql/tests/unit/mysql/transfers/test_presto_to_mysql.py::4
@@ -761,12 +764,13 @@ task-sdk/tests/task_sdk/definitions/test_asset.py::2
 task-sdk/tests/task_sdk/definitions/test_asset_decorators.py::8
 task-sdk/tests/task_sdk/definitions/test_connection.py::12
 task-sdk/tests/task_sdk/definitions/test_deadline.py::4
+task-sdk/tests/task_sdk/definitions/test_iterableoperator.py::2
 task-sdk/tests/task_sdk/definitions/test_retry_policy.py::2
 task-sdk/tests/task_sdk/definitions/test_variables.py::5
 task-sdk/tests/task_sdk/definitions/test_xcom_arg.py::4
 task-sdk/tests/task_sdk/execution_time/schema/test_integration.py::3
 task-sdk/tests/task_sdk/execution_time/test_bundles.py::6
-task-sdk/tests/task_sdk/execution_time/test_callback_supervisor.py::61
+task-sdk/tests/task_sdk/execution_time/test_callback_supervisor.py::63
 task-sdk/tests/task_sdk/execution_time/test_connection_test_supervisor.py::9
 task-sdk/tests/task_sdk/execution_time/test_context.py::59
 task-sdk/tests/task_sdk/execution_time/test_context_cache.py::15

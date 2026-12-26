@@ -211,6 +211,10 @@ class TestUnspeccedMockAllowlistManager:
         )
         assert count_violations(code) == 2
 
+    def test_property_mock_with_only_descriptor_spec_is_counted(self, count_violations):
+        code = "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, spec=Variable)"
+        assert count_violations(code) == 1
+
     def test_new_callable_lambda_with_unspecced_mock_is_counted(self, count_violations):
         code = "mock.patch('airflow.models.Variable.name', new_callable=lambda: mock.MagicMock())"
         assert count_violations(code) == 2
@@ -249,6 +253,10 @@ class TestUnspeccedMockAllowlistManager:
             pytest.param(
                 "mock_hook.close = other.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)",
                 id="chained-unbound-method-spec",
+            ),
+            pytest.param(
+                "method_mock = mock.Mock(spec=PodManager.container_is_running)",
+                id="standalone-unbound-method-spec",
             ),
         ],
     )
