@@ -1112,7 +1112,8 @@ class AssetStateStoreAccessor:
         await SUPERVISOR_COMMS.asend(self._build_set_message(key, value))
         self._incr("write")
 
-    def _build_set_message(self, key: str, value: JsonValue) -> ToSupervisor:
+    def _build_stored_value(self, key: str, value: JsonValue) -> JsonValue:
+        """Validate ``value`` and return what the database should hold for ``key``."""
         _validate_state_store_value(value)
 
         # if a custom backend is configured, it may store the value externally and return a reference to keep
@@ -1127,7 +1128,10 @@ class AssetStateStoreAccessor:
                 stored = _wrap_external_ref(ref)
 
         _warn_if_oversized("Asset", key, stored)
+        return stored
 
+    def _build_set_message(self, key: str, value: JsonValue) -> ToSupervisor:
+        stored = self._build_stored_value(key, value)
         msg: ToSupervisor
         if self._name:
             msg = SetAssetStateStoreByName(name=self._name, key=key, value=stored)
@@ -1368,6 +1372,22 @@ class _TriggerAssetStateStoreAccessors(AssetStateStoreAccessors):
         """Async version of `set` that awaits instead of blocking the event loop."""
         for accessor in self._build_sorted_accessors():
             await accessor.aset(key, value)
+
+    def build_event_writes(self, updates: dict[str, JsonValue]) -> dict[str, dict[str, JsonValue]]:
+        """
+        Return the stored values of an event's ``state_updates``, by watched asset name.
+
+        The triggerer writes them with the event instead of sending them to the API server, so a
+        worker-side state store backend offloads each value here, as ``set`` would.
+        """
+        writes: dict[str, dict[str, JsonValue]] = {}
+        for name, accessor in sorted(self._by_name.items()):
+            stored: dict[str, JsonValue] = {}
+            for key, value in updates.items():
+                stored[key] = accessor._build_stored_value(key, value)
+                accessor._incr("write")
+            writes[name] = stored
+        return writes
 
     def delete(self, key: str) -> None:
         """Delete ``key`` from every asset the trigger watches."""

@@ -3272,6 +3272,36 @@ class TestTriggerAssetStateStoreAccessors:
             mock.call(DeleteAssetStateStoreByName(name="asset_two", key="etag")),
         ]
 
+    def test_build_event_writes_returns_values_by_asset_name(self, mock_supervisor_comms):
+        store = _TriggerAssetStateStoreAccessors([self.A2, self.A1])
+
+        writes = store.build_event_writes({"etag": "etag-2", "seen": {"key": 1}})
+
+        assert writes == {
+            "asset_one": {"etag": "etag-2", "seen": {"key": 1}},
+            "asset_two": {"etag": "etag-2", "seen": {"key": 1}},
+        }
+        mock_supervisor_comms.send.assert_not_called()
+
+    @patch("airflow.sdk.execution_time.context._get_worker_state_store_backend", autospec=True)
+    def test_build_event_writes_offloads_through_worker_backend(self, mock_get_backend):
+        backend = MagicMock(spec=BaseStoreBackend)
+        backend.serialize_asset_state_store_to_ref.side_effect = lambda *, value, key, scope: (
+            f"s3://bucket/{scope.name}/{key}"
+        )
+        mock_get_backend.return_value = backend
+
+        writes = _TriggerAssetStateStoreAccessors([self.A1, self.A2]).build_event_writes({"etag": "etag-2"})
+
+        assert writes == {
+            "asset_one": {"etag": _wrap_external_ref("s3://bucket/asset_one/etag")},
+            "asset_two": {"etag": _wrap_external_ref("s3://bucket/asset_two/etag")},
+        }
+
+    def test_build_event_writes_rejects_none(self):
+        with pytest.raises(ValueError, match="Cannot set value as None"):
+            _TriggerAssetStateStoreAccessors([self.A1]).build_event_writes({"etag": None})
+
 
 class InMemoryStoreBackend(BaseStoreBackend):
     """Simple in-memory test backend."""

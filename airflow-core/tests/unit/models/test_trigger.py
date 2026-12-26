@@ -30,22 +30,24 @@ import time_machine
 from cryptography.fernet import Fernet
 from sqlalchemy import delete, event, func, insert, select, text, update
 from sqlalchemy.dialects import mysql, postgresql
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DataError, OperationalError
 
 from airflow._shared.timezones import timezone
 from airflow.jobs.job import Job
 from airflow.jobs.triggerer_job_runner import TriggererJobRunner
 from airflow.models import TaskInstance, Trigger
-from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
+from airflow.models.asset import AssetActive, AssetEvent, AssetModel, AssetWatcherModel
+from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
 from airflow.models.db_callback_request import DbCallbackRequest
-from airflow.models.trigger import RecordedFailure, TriggerStatus, handle_event_submit
+from airflow.models.trigger import RecordedFailure, TriggerStatus, _is_transient_db_error, handle_event_submit
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.serialization.encoders import encode_trigger
 from airflow.serialization.serialized_objects import BaseSerialization
+from airflow.state.metastore import set_watcher_asset_state_store
 from airflow.triggers.base import (
     AssetTriggerEvent,
     BaseEventTrigger,
@@ -79,6 +81,8 @@ def session():
 @pytest.fixture(autouse=True)
 def clear_db(session):
     session.execute(delete(TaskInstance))
+    session.execute(delete(AssetStateStoreModel))
+    session.execute(delete(AssetActive))
     session.execute(delete(AssetWatcherModel))
     session.execute(delete(Callback))
     session.execute(delete(Trigger))
@@ -87,6 +91,8 @@ def clear_db(session):
     session.execute(delete(Job))
     yield session
     session.execute(delete(TaskInstance))
+    session.execute(delete(AssetStateStoreModel))
+    session.execute(delete(AssetActive))
     session.execute(delete(AssetWatcherModel))
     session.execute(delete(Callback))
     session.execute(delete(Trigger))
@@ -564,6 +570,205 @@ def test_submit_event_preserves_native_asset_partition(session, partition_key):
     for asset_event in asset_events:
         assert asset_event.partition_key == partition_key
         assert asset_event.extra == {"from_trigger": True, "payload": payload}
+
+
+def test_submit_event_saves_asset_state_writes_for_active_watched_assets(session):
+    trigger = _create_watched_trigger(session, "state_active", "state_paused", "state_inactive")
+    session.scalars(
+        select(AssetWatcherModel).where(AssetWatcherModel.name == "state_paused_watcher")
+    ).one().is_paused = True
+    not_watched = AssetModel("state_not_watched")
+    session.add(not_watched)
+    session.flush()
+    active = session.scalars(
+        select(AssetModel).where(AssetModel.name.in_(["state_active", "state_paused", "state_not_watched"]))
+    )
+    session.add_all(AssetActive.for_asset(asset) for asset in active)
+    session.flush()
+
+    Trigger.submit_event(
+        trigger.id,
+        AssetTriggerEvent({"changed": True}),
+        session=session,
+        asset_state_writes={
+            "state_active": {"cursor": {"etag": "a"}},
+            "state_paused": {"cursor": "b"},
+            "state_inactive": {"cursor": "c"},
+            "state_not_watched": {"cursor": "d"},
+        },
+    )
+    session.flush()
+
+    rows = session.execute(
+        select(
+            AssetModel.name,
+            AssetStateStoreModel.key,
+            AssetStateStoreModel.value,
+            AssetStateStoreModel.last_updated_by_kind,
+        ).join(AssetStateStoreModel, AssetStateStoreModel.asset_id == AssetModel.id)
+    ).all()
+    assert sorted(rows) == [
+        ("state_active", "cursor", '{"etag": "a"}', "watcher"),
+        ("state_paused", "cursor", '"b"', "watcher"),
+    ]
+
+
+@pytest.mark.backend("postgres", "mysql")
+@patch("airflow.models.trigger.set_watcher_asset_state_store", autospec=True)
+def test_submit_event_saves_the_event_without_asset_state_that_cannot_be_written(mock_set, session):
+    trigger = _create_watched_trigger(session, "state_refused_a", "state_refused_b")
+    session.add_all(AssetActive.for_asset(watcher.asset) for watcher in trigger.asset_watchers)
+    session.flush()
+
+    def write_once_then_refuse(scope, key, value, *, session):
+        if mock_set.call_count > 1:
+            raise ValueError("the database refused the value")
+        set_watcher_asset_state_store(scope, key, value, session=session)
+
+    mock_set.side_effect = write_once_then_refuse
+
+    assert Trigger.submit_event(
+        trigger.id,
+        AssetTriggerEvent({"changed": True}),
+        session=session,
+        asset_state_writes={"state_refused_a": {"cursor": 1}, "state_refused_b": {"cursor": 1}},
+    )
+    session.flush()
+
+    assert mock_set.call_count == 2
+    assert session.scalars(select(AssetStateStoreModel)).all() == []
+    assert session.scalar(select(func.count()).select_from(AssetEvent)) == 2
+
+
+class _FakeDriverError(Exception):
+    pass
+
+
+def _make_db_error(cls, code, *, connection_invalidated=False):
+    return cls(
+        "UPSERT", {}, _FakeDriverError(code, "driver message"), connection_invalidated=connection_invalidated
+    )
+
+
+def _with_context(error, context):
+    error.__context__ = context
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        pytest.param(_make_db_error(OperationalError, 1213), True, id="mysql-deadlock"),
+        pytest.param(_make_db_error(OperationalError, 1205), True, id="lock-wait-timeout"),
+        pytest.param(
+            _make_db_error(OperationalError, 2006, connection_invalidated=True), True, id="disconnect"
+        ),
+        pytest.param(
+            _with_context(_make_db_error(OperationalError, 1305), _make_db_error(OperationalError, 1213)),
+            True,
+            id="savepoint-gone-after-deadlock",
+        ),
+        pytest.param(_make_db_error(DataError, 1406), False, id="value-refused"),
+        pytest.param(ValueError("custom backend refused"), False, id="custom-backend"),
+    ],
+)
+def test_is_transient_db_error(error, expected):
+    assert _is_transient_db_error(error) is expected
+
+
+@pytest.mark.backend("postgres", "mysql")
+@patch("airflow.models.trigger.set_watcher_asset_state_store", autospec=True)
+def test_submit_event_raises_a_transient_error_from_asset_state_writes(mock_set, session):
+    trigger = _create_watched_trigger(session, "state_deadlock")
+    session.add(AssetActive.for_asset(trigger.asset_watchers[0].asset))
+    session.flush()
+    mock_set.side_effect = _make_db_error(OperationalError, 1213)
+
+    with pytest.raises(OperationalError):
+        Trigger.submit_event(
+            trigger.id,
+            AssetTriggerEvent({}),
+            session=session,
+            asset_state_writes={"state_deadlock": {"cursor": 1}},
+        )
+
+
+def test_submit_event_does_not_save_asset_state_of_a_discarded_event(session):
+    trigger = _create_watched_trigger(session, "state_discarded")
+    watcher = trigger.asset_watchers[0]
+    watcher.is_paused = True
+    session.add(AssetActive.for_asset(watcher.asset))
+    session.flush()
+
+    assert not Trigger.submit_event(
+        trigger.id,
+        AssetTriggerEvent({}),
+        session=session,
+        asset_state_writes={"state_discarded": {"cursor": 1}},
+    )
+    session.flush()
+
+    assert session.scalars(select(AssetStateStoreModel)).all() == []
+
+
+@pytest.mark.backend("mysql")
+def test_submit_event_skips_an_active_asset_whose_name_only_matches_by_collation(session):
+    trigger = _create_watched_trigger(session, "state_padded")
+    padded = AssetModel("state_padded ", uri="s3://padded/")
+    session.add(padded)
+    session.flush()
+    session.add(AssetActive.for_asset(padded))
+    session.flush()
+
+    Trigger.submit_event(
+        trigger.id,
+        AssetTriggerEvent({}),
+        session=session,
+        asset_state_writes={"state_padded": {"cursor": 1}},
+    )
+    session.flush()
+
+    assert session.scalars(select(AssetStateStoreModel)).all() == []
+
+
+@patch("airflow.models.trigger.set_watcher_asset_state_store", autospec=True)
+def test_submit_event_writes_asset_state_in_sorted_order(mock_set, session):
+    trigger = _create_watched_trigger(session, "state_b", "state_a")
+    session.add_all(AssetActive.for_asset(watcher.asset) for watcher in trigger.asset_watchers)
+    session.flush()
+    asset_ids = {watcher.asset.name: watcher.asset.id for watcher in trigger.asset_watchers}
+
+    Trigger.submit_event(
+        trigger.id,
+        AssetTriggerEvent({}),
+        session=session,
+        asset_state_writes={"state_b": {"z": 1, "y": 2}, "state_a": {"z": 3, "y": 4}},
+    )
+
+    assert [(call.args[0].asset_id, call.args[1]) for call in mock_set.call_args_list] == [
+        (asset_ids["state_a"], "y"),
+        (asset_ids["state_a"], "z"),
+        (asset_ids["state_b"], "y"),
+        (asset_ids["state_b"], "z"),
+    ]
+
+
+@patch(
+    "airflow.models.trigger.AssetManager.register_asset_change",
+    autospec=True,
+    side_effect=RuntimeError("asset event failed"),
+)
+def test_submit_event_does_not_save_asset_state_writes_without_the_event(_, session):
+    trigger = _create_watched_trigger(session, "state_rolled_back")
+    session.add(AssetActive.for_asset(trigger.asset_watchers[0].asset))
+    session.commit()
+
+    with pytest.raises(RuntimeError, match="asset event failed"):
+        Trigger.submit_event(
+            trigger.id, AssetTriggerEvent({}), asset_state_writes={"state_rolled_back": {"cursor": 1}}
+        )
+
+    assert session.scalars(select(AssetStateStoreModel)).all() == []
 
 
 def test_submit_event_passes_watcher_info_to_asset_listener(session, listener_manager):

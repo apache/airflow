@@ -53,7 +53,7 @@ from airflow.models.asset import AssetModel
 from airflow.models.task_coordinates import public_map_index_expression
 from airflow.models.taskinstance import TaskInstance
 from airflow.state import get_state_backend
-from airflow.state.metastore import MetastoreBackend
+from airflow.state.metastore import MetastoreBackend, set_watcher_asset_state_store
 
 
 class _TIWriterFields(NamedTuple):
@@ -147,34 +147,27 @@ def _put_asset_state_store(
     token: TIToken,
     session: SessionDep,
 ) -> None:
+    if token.id == ASSET_WATCHER_ID:
+        set_watcher_asset_state_store(scope, key, json.dumps(body.value), session=session)
+        return
     backend = get_state_backend()
     if isinstance(backend, MetastoreBackend):
-        if token.id == ASSET_WATCHER_ID:
-            backend.set_asset_state_store(
-                scope,
-                key,
-                json.dumps(body.value),
-                kind=AssetStateStoreWriterKind.WATCHER,
-                session=session,
-            )
-        else:
-            writer = _fetch_ti_writer_fields(token, session)
-
-            backend.set_asset_state_store(
-                scope,
-                key,
-                json.dumps(body.value),
-                kind=AssetStateStoreWriterKind.TASK,
-                dag_id=writer.dag_id,
-                run_id=writer.run_id,
-                task_id=writer.task_id,
-                map_index=writer.map_index,
-                task_instance_id=writer.task_instance_id,
-                region_id=writer.region_id,
-                region_index=writer.region_index,
-                try_number=writer.try_number,
-                session=session,
-            )
+        writer = _fetch_ti_writer_fields(token, session)
+        backend.set_asset_state_store(
+            scope,
+            key,
+            json.dumps(body.value),
+            kind=AssetStateStoreWriterKind.TASK,
+            dag_id=writer.dag_id,
+            run_id=writer.run_id,
+            task_id=writer.task_id,
+            map_index=writer.map_index,
+            task_instance_id=writer.task_instance_id,
+            region_id=writer.region_id,
+            region_index=writer.region_index,
+            try_number=writer.try_number,
+            session=session,
+        )
     else:
         backend.set(scope, key, json.dumps(body.value), session=session)
 
