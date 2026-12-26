@@ -358,10 +358,12 @@ def _statement_breakdown(counts: Counter[tuple[str, str]]) -> str:
 # content is unchanged; once the hash has moved and [core] min_serialized_dag_update_interval has
 # lapsed it rewrites it, which costs two more statements per Dag and nothing extra per call. The
 # per-call price is a file that parsed cleanly: one reporting import errors also looks up whichever
-# of them are already recorded. One of the eleven is the pool lookup behind the non-existent pool
+# of them are already recorded. One statement is the pool lookup behind the non-existent pool
 # warning, which a file with no Dags skips. Another is the lookup of stored inlet references, which
 # has to run without assets in the file too: a Dag that stopped using them leaves stale ones behind.
-FIXED_PER_CALL = 11
+# Each of the two find_orm_dags calls (in add_dags and after asset sync) issues five extra SELECTs
+# to load the collections separately and avoid multiplying rows across the joins.
+FIXED_PER_CALL = 21
 UNCHANGED_PER_DAG = 3
 REWRITE_PER_DAG = 5
 # A file that failed to parse and so defines no Dags. Two of the six are import_error SELECTs: the
