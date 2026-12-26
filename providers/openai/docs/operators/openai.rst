@@ -263,8 +263,10 @@ Managed Agents sessions
 
 Use :class:`~airflow.providers.openai.operators.agent.OpenAIAgentSessionOperator`
 to submit a message to OpenAI's Managed Agents service. The service runs the agent
-loop. Airflow waits for the first turn to complete, optionally releasing the worker
-with ``deferrable=True``. This requires access to the beta Agents API on your
+loop. Without ``outcome``, Airflow waits for the first turn to complete. With
+``outcome``, it waits for the verdict of the :ref:`outcome evaluation
+<howto/operator:OpenAIAgentSessionOperator:outcomes>`. Either way, ``deferrable=True``
+releases the worker while waiting. This requires access to the beta Agents API on your
 configured endpoint.
 
 .. exampleinclude:: /../../openai/tests/system/openai/example_openai_agent.py
@@ -282,23 +284,39 @@ Parameters
   with a model in ``session_kwargs["agent"]``.
 * ``session_kwargs``: SDK session creation options, including agent overrides,
   ``vault_ids`` and ``metadata``. The keys ``input``, ``environment``, ``agent_id``
-  and ``stream`` are reserved.
+  and ``stream`` are reserved, and ``events`` cannot be combined with ``outcome``.
+  ``events`` must not contain a ``set_outcome`` event; use ``outcome`` instead.
+* ``outcome``: What the session's work is evaluated against, as a dict with the keys
+  ``model``, ``input`` (the evaluation criteria) and ``max_iterations`` (the maximum
+  number of evaluations, from 1 to 10). Templated. Omit it to run without an
+  evaluation; ``None``, including a template that renders to ``None``, fails the task.
+  See :ref:`Outcomes <howto/operator:OpenAIAgentSessionOperator:outcomes>`.
 * ``conn_id``: OpenAI connection, defaulting to ``openai_default``.
 * ``deferrable``: Whether to release the worker while waiting. Defaults to the
   Airflow ``operators.default_deferrable`` setting.
 * ``poll_interval``: Seconds between checks, defaulting to 10.
-* ``timeout``: Seconds to wait for completion, defaulting to 3600. A shorter
-  ``execution_timeout`` still applies to a deferred task and preempts the
-  cancel-on-timeout path below.
+* ``timeout``: Seconds to wait for completion, defaulting to 3600. With ``outcome``,
+  this covers all revisions and evaluations. A shorter ``execution_timeout`` still
+  applies to a deferred task and preempts the cancel-on-timeout path below.
 
 Transient polling failures are retried; three consecutive failures fail the task.
 
 The operator returns the session ID. When XCom pushing is enabled, it also writes
-``session_id``, ``turn_id`` and the turn's available token ``usage``. Usage includes
-the Airflow ``try_number``; it represents the current attempt, not cumulative spend
+``session_id``, ``turn_id`` and the turn's available token ``usage``. With ``outcome``,
+it also writes ``outcome_id`` when the new session reports one. ``turn_id`` is the turn
+that passed the evaluation. When a turn, the session or the evaluation fails, or the agent
+requests a function tool, it is the latest root turn, if there is one (subagent turns are
+ignored). A timeout or repeated polling errors write no ``turn_id`` or ``usage``.
+``usage`` is that of the whole session. Usage includes the Airflow ``try_number``; it represents the current attempt, not cumulative spend
 across retries. Full message histories and artifacts are not stored in XCom.
 Retrieve them with ``OpenAIHook().get_conn().beta.agents.sessions.items`` and
 ``.artifacts`` using the returned session ID.
+
+With ``outcome`` and an OpenAI-hosted environment, each completed turn can publish its
+own version of a file as an artifact. For the version that passed, use the artifacts
+whose ``turn_id`` equals the ``turn_id`` XCom of the successful task. The SDK's
+``artifacts.list`` has no ``turn_id`` filter, so compare ``turn_id`` on each result.
+Iterate over the result itself, not its ``.data``, to get every page.
 
 Each attempt creates a fresh session. Do not submit additional turns to it while
 this task is running. An idle session without a visible turn is not treated as
@@ -307,19 +325,57 @@ not executed by the operator and fail the task when requested; use service-side
 tools instead. A self-hosted environment must have an independently managed worker.
 
 On timeout or polling failure, the operator requests cancellation of its session's
-active turn. It retains the session and artifacts for inspection. Cancellation does
-not delete the environment or guarantee that its resources have been released.
-Killing a synchronous task also requests cancellation. Cancellation of a killed
-deferred task requires Airflow 3.3 or newer; on older versions, cancel it manually.
-A hard worker termination or Airflow execution timeout can bypass cleanup. Retrying
-the task creates another session and can repeat external side effects.
+active turn. With ``outcome``, it first clears the outcome to stop pending evaluations,
+also when the outcome fails or the task is killed. It retains the session and artifacts
+for inspection. Cancellation does not delete the environment or guarantee that its
+resources have been released. Killing a synchronous task also requests cancellation.
+Cancellation of a killed deferred task requires Airflow 3.3 or newer; on older versions,
+cancel it manually. A hard worker termination or Airflow execution timeout can bypass
+cleanup. Retrying the task creates another session and can repeat external side effects.
+
+.. _howto/operator:OpenAIAgentSessionOperator:outcomes:
+
+Outcomes
+^^^^^^^^
+
+An outcome makes the service evaluate the agent's work, which can lead to revision turns.
+With ``outcome``, the task succeeds only when the evaluation verdict is ``pass``.
+
+The evaluator can read files in the shared workspace, but it cannot see the agent's
+conversation. Use an environment with a workspace, such as ``{"type": "openai_hosted"}``,
+tell the agent to write its work to a file, and name that file in the criteria
+(``outcome["input"]``). You can also include the facts to verify in the criteria.
+
+.. exampleinclude:: /../../openai/tests/system/openai/example_openai_agent_outcome.py
+    :language: python
+    :start-after: [START howto_operator_openai_agent_outcome]
+    :end-before: [END howto_operator_openai_agent_outcome]
+
+The task fails when:
+
+* the verdict is still ``needs_revision`` after ``max_iterations`` evaluations;
+* an evaluation fails or is interrupted;
+* a turn fails or is cancelled, or the session fails;
+* the agent requests a client-side function tool;
+* no verdict is reached within ``timeout``.
+
+To render ``max_iterations`` from a template, set ``render_template_as_native_obj=True``
+on the Dag. Use the ``outcome`` argument rather than a ``set_outcome`` event in
+``session_kwargs["events"]``: the operator rejects the event with a ``ValueError``,
+because the task would not wait for the verdict.
+
+The operator does not check for ``budget_reached``. A turn stopped by the budget fails
+with the error code ``session_budget_exceeded``, and the task fails as soon as polling
+sees that the latest root turn failed. A session paused at its limit can keep the task
+waiting until ``timeout`` only when that turn has not failed.
 
 Hook methods
 ^^^^^^^^^^^^
 
 :class:`~airflow.providers.openai.hooks.openai.OpenAIHook` provides
 ``create_agent``, ``create_agent_session``, ``get_agent_session`` and
-``cancel_agent_session``. ``poll_agent_session`` checks the first turn of a fresh,
-exclusively owned session; it is not a general waiter for reused sessions.
+``cancel_agent_session``. ``poll_agent_session`` checks a fresh, exclusively owned
+session: its first turn, or with ``outcome_max_iterations`` the outcome verdict. It is
+not a general waiter for reused sessions.
 For other resources, use the SDK client returned by ``get_conn()``. See the
 `OpenAI Agents API reference <https://developers.openai.com/api/reference/python/resources/beta/subresources/agents>`__.
