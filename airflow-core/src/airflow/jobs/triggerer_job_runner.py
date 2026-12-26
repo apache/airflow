@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import fcntl
 import functools
 import gc
 import json
@@ -27,8 +28,10 @@ import os
 import selectors
 import signal
 import sys
+import termios
 import threading
 import time
+from array import array
 from collections import Counter, deque
 from collections.abc import Callable, Generator, Hashable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -49,6 +52,7 @@ from typing import (
     TextIO,
     TypedDict,
     TypeVar,
+    cast,
 )
 from uuid import uuid4
 
@@ -727,6 +731,19 @@ class WatcherLoggingFactory(TriggerLoggingFactory):
                 upload_watcher_log_file(handler, relative_path, path)
 
 
+@attrs.define
+class _QueuedLogBytes:
+    """Limit the existing log socket reader to a snapshot of the receive queue."""
+
+    sock: socket
+    remaining: int
+
+    def recv_into(self, buffer: bytearray) -> int:
+        received = self.sock.recv_into(buffer, min(len(buffer), self.remaining))
+        self.remaining -= received
+        return received
+
+
 @attrs.define(kw_only=True)
 class TriggerRunnerSupervisor(WatchedSubprocess):
     """
@@ -784,6 +801,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     )
     # When each trigger's log file last failed, so the warning is logged at most once a minute.
     _trigger_log_errors_at: dict[int, float] = attrs.field(factory=dict, init=False)
+    _finished_trigger_logs: list[int] = attrs.field(factory=list, init=False)
 
     # Watcher triggers' watched assets by trigger ID, so their lines can carry them.
     watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
@@ -940,7 +958,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.releasing_triggers.discard(id)
                 self.pausing_triggers.discard(id)
                 self.held_discarded_seqs.pop(id, None)
-                self.finalize_trigger_log(id)
+                self._finished_trigger_logs.append(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
 
@@ -1154,7 +1172,48 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # stops the triggerer, like the same error does when no response is being sent.
             self._output_handler_error = None
             raise error
+        if self._finished_trigger_logs:
+            # The runner writes its final lines before sending the finished report on a separate
+            # socket. Keep their logger available until we have processed the queued log bytes.
+            # Read after the selector pass, so we don't invalidate any of its ready events.
+            self._read_queued_trigger_logs()
+            for trigger_id in self._finished_trigger_logs:
+                self.finalize_trigger_log(trigger_id)
+            self._finished_trigger_logs.clear()
         return exit_code
+
+    def _read_queued_trigger_logs(self) -> None:
+        """Read the current backlog without waiting for other triggers to stop logging."""
+        sock = next((sock for sock, kind in self._open_sockets.items() if kind == "logs"), None)
+        if sock is None:
+            return
+
+        queued = array("i", [0])
+        fcntl.ioctl(sock.fileno(), termios.FIONREAD, queued)
+        if queued[0] <= 0:
+            return
+
+        read, on_close = self.selector.get_key(sock).data
+        budget = _QueuedLogBytes(sock, queued[0])
+        timeout = sock.gettimeout()
+        try:
+            # Some kernels overreport queued bytes after a partial read. Never block waiting
+            # for those bytes. The fixed budget also bounds the work if new logs keep arriving.
+            sock.setblocking(False)
+            while budget.remaining:
+                if not read(cast("socket", budget)):
+                    break
+            else:
+                return
+        except BlockingIOError:
+            return
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            sock.settimeout(timeout)
+
+        on_close(sock)
+        sock.close()
 
     def run(self) -> None:
         """Run synchronously and handle all database reads/writes."""
@@ -1425,8 +1484,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """
         Upload and close the log file of a trigger that no longer runs here.
 
-        Every path that drops an id from ``running_triggers`` has to call it: re-creation
-        reuses the log path, so a leftover entry is lost. The entry is popped here, on the
+        Every path that drops an id from ``running_triggers`` has to arrange for this call:
+        re-creation reuses the log path, so a leftover entry is lost. The entry is popped on the
         main loop, and the upload itself runs on ``_log_upload_executor`` so a slow remote
         store cannot block the loop behind a batch of finished triggers.
         """

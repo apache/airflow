@@ -22,6 +22,7 @@ import contextlib
 import copy
 import datetime
 import errno
+import fcntl
 import importlib.util
 import itertools
 import json
@@ -2457,17 +2458,117 @@ def test_trigger_logger_fd_closed_when_upload_to_remote_raises(jobless_superviso
     factory = MagicMock(spec=TriggerLoggingFactory)
     factory.upload_to_remote.side_effect = RuntimeError("simulated remote-logging failure")
 
+    jobless_supervisor._process.wait.return_value = 0
     jobless_supervisor.logger_cache[42] = factory
     jobless_supervisor.running_triggers.add(42)
 
     msg = messages.TriggerStateChanges(finished=[42])
     jobless_supervisor._handle_request(msg, log=MagicMock(spec=FilteringBoundLogger), req_id=0)
+    jobless_supervisor._service_subprocess(0)
     _wait_for_log_uploads(jobless_supervisor)
 
     factory.upload_to_remote.assert_called_once()
     factory.close.assert_called_once()
     assert 42 not in jobless_supervisor.logger_cache
     assert 42 not in jobless_supervisor.running_triggers
+
+
+@pytest.mark.parametrize("scenario", ["buffered-tail", "concurrent-logs", "overreported-backlog"])
+def test_finished_trigger_log_includes_buffered_tail(jobless_supervisor, mocker, tmp_path, scenario):
+    """The finished report and the log tail can be readable in the same selector pass."""
+    mocker.patch("airflow.sdk.log.configure_logging", autospec=True)
+    mocker.patch("airflow.sdk.log.init_log_file", autospec=True, side_effect=lambda name: tmp_path / name)
+    send_response = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
+    log = mocker.Mock(spec=FilteringBoundLogger)
+    factory = TriggerLoggingFactory(log_path="finished.log")
+    other_factory = TriggerLoggingFactory(log_path="running.log")
+    jobless_supervisor.logger_cache.update({42: factory, 7: other_factory})
+    jobless_supervisor.running_triggers.update({42, 7})
+
+    def encode_log(event: str, trigger_id: int) -> bytes:
+        return msgspec.json.encode({"event": event, "level": "info", "trigger_id": trigger_id}) + b"\n"
+
+    def read_events(log_path: str) -> list[str]:
+        path = tmp_path / log_path
+        return [msgspec.json.decode(line)["event"] for line in path.read_bytes().splitlines()]
+
+    uploaded_events = []
+    mocker.patch.object(
+        TriggerLoggingFactory,
+        "upload_to_remote",
+        autospec=True,
+        side_effect=lambda factory: uploaded_events.extend(read_events(factory.log_path)),
+    )
+    events = [f"line {n} {'x' * 80}" for n in range(48)] + ["Trigger fired event", "trigger completed"]
+    with contextlib.ExitStack() as stack:
+        selector = stack.enter_context(selectors.DefaultSelector())
+        (read_requests, requests), (read_logs, logs) = [
+            tuple(stack.enter_context(sock) for sock in socketpair()) for _ in range(2)
+        ]
+        stack.callback(factory.close)
+        stack.callback(other_factory.close)
+        read_logs.settimeout(5)
+        logs.settimeout(5)
+        jobless_supervisor.selector = selector
+        on_close = jobless_supervisor._on_socket_closed
+        jobless_supervisor._open_sockets.update({read_requests: "requests", read_logs: "logs"})
+        selector.register(
+            read_requests,
+            selectors.EVENT_READ,
+            supervisor.length_prefixed_frame_reader(jobless_supervisor.handle_requests(log), on_close),
+        )
+        selector.register(
+            read_logs,
+            selectors.EVENT_READ,
+            supervisor.make_buffered_socket_reader(
+                jobless_supervisor._process_log_messages_from_subprocess(), on_close=on_close
+            ),
+        )
+        if scenario == "concurrent-logs":
+            write_log = TriggerLoggingFactory.log
+
+            def log_while_other_trigger_writes(factory, level, event, **kwargs):
+                write_log(factory, level, event, **kwargs)
+                if event in events[-2:]:
+                    logs.sendall(encode_log(f"logged during {event}", 7))
+
+            mocker.patch.object(
+                TriggerLoggingFactory, "log", autospec=True, side_effect=log_while_other_trigger_writes
+            )
+        elif scenario == "overreported-backlog":
+            ioctl = fcntl.ioctl
+
+            def overreport_queued_bytes(fd, request, count):
+                ioctl(fd, request, count)
+                count[0] += 1
+
+            mocker.patch(
+                "airflow.jobs.triggerer_job_runner.fcntl.ioctl",
+                autospec=True,
+                side_effect=overreport_queued_bytes,
+            )
+
+        # Split a JSON line across the normal read boundary. There is still a tail regardless of
+        # whether the selector returns the requests socket or the log socket first.
+        payload = b"".join(encode_log(event, 42) for event in events)
+        assert len(payload) > 4096
+        logs.sendall(payload[:4096])
+        logs.sendall(payload[4096:])
+        body = messages.TriggerStateChanges(finished=[42]).model_dump()
+        requests.sendall(_RequestFrame(id=1, body=body).as_bytes())
+        jobless_supervisor._service_subprocess(0.1)
+        send_response.assert_called_once()
+        _wait_for_log_uploads(jobless_supervisor)
+
+        assert uploaded_events == events
+        assert read_events("finished.log") == events
+        assert 42 not in jobless_supervisor.logger_cache
+        assert read_logs.gettimeout() == 5
+        if scenario == "concurrent-logs":
+            assert not (tmp_path / "running.log").exists()
+            jobless_supervisor._service_subprocess(0.1)
+            assert read_events("running.log") == [f"logged during {event}" for event in events[-2:]]
 
 
 SHUT_RD_KEEPS_QUEUED_DATA = sys.platform != "darwin"
@@ -4153,9 +4254,9 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
 @pytest.mark.execution_timeout(30)
 def test_finished_trigger_logs_upload_off_the_main_loop(jobless_supervisor):
-    """A batch of finished triggers must not block _handle_request behind slow uploads.
+    """A batch of finished triggers must not block the supervisor behind slow uploads.
 
-    Every upload blocks on an event that is only set after _handle_request has
+    Every upload blocks on an event that is only set after _service_subprocess has
     returned, so if the uploads ran inline on the main loop the request could
     never complete; the uploads timing out instead keeps a failure bounded.
     """
@@ -4185,11 +4286,13 @@ def test_finished_trigger_logs_upload_off_the_main_loop(jobless_supervisor):
 
     jobless_supervisor.logger_cache.update({tid: make_factory(tid) for tid in trigger_ids})
     jobless_supervisor.running_triggers.update(trigger_ids)
+    jobless_supervisor._process.wait.return_value = 0
 
     msg = messages.TriggerStateChanges(finished=trigger_ids)
     jobless_supervisor._handle_request(msg, log=MagicMock(spec=FilteringBoundLogger), req_id=0)
+    jobless_supervisor._service_subprocess(0)
 
-    # _handle_request returned while every pool worker is still blocked in an
+    # _service_subprocess returned while every pool worker is still blocked in an
     # upload and none has finished: the uploads are running off the main loop.
     assert workers_busy.wait(timeout=5)
     assert not uploaded
