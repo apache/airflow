@@ -1018,9 +1018,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: Filter Dags by asset dependency (name or URI)
+          description: Filter Dags by asset dependency (name or URI). Only assets
+            the user can read are matched.
           title: Asset Dependency
-        description: Filter Dags by asset dependency (name or URI)
+        description: Filter Dags by asset dependency (name or URI). Only assets the
+          user can read are matched.
       - name: timetable_type
         in: query
         required: false

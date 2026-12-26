@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import functools
 import posixpath
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
@@ -1302,7 +1303,33 @@ def permitted_asset_filter_factory(
     return depends_permitted_assets_filter
 
 
-ReadableAssetsFilterDep = Annotated[PermittedAssetFilter, Depends(permitted_asset_filter_factory("GET"))]
+def get_readable_asset_ids_loader(user: GetUserDep, auth_manager: AuthManagerDep) -> Callable[[], set[int]]:
+    """
+    Return a loader of the ids of the assets the user may read, which looks them up on its first call only.
+
+    FastAPI resolves this dependency once per request, so every parameter of a request that uses it shares
+    one ``get_authorized_assets`` call, made only if one of them needs it.
+    """
+
+    def load_readable_asset_ids() -> set[int]:
+        # get_authorized_assets may assume this check has passed, as GET /assets checks it first: the FAB auth
+        # manager before 3.12.0, which has no per-asset permissions, returns every asset there.
+        if not auth_manager.is_authorized_asset(method="GET", details=AssetDetails(id=None), user=user):
+            return set()
+        return auth_manager.get_authorized_assets(user=user, method="GET")
+
+    return functools.cache(load_readable_asset_ids)
+
+
+ReadableAssetIdsLoaderDep = Annotated[Callable[[], set[int]], Depends(get_readable_asset_ids_loader)]
+
+
+def get_readable_assets_filter(load_readable_asset_ids: ReadableAssetIdsLoaderDep) -> PermittedAssetFilter:
+    """Return a filter of the assets the user may read, sharing the request's lookup of them."""
+    return PermittedAssetFilter(load_readable_asset_ids())
+
+
+ReadableAssetsFilterDep = Annotated[PermittedAssetFilter, Depends(get_readable_assets_filter)]
 ReadableAssetEventsByAssetFilterDep = Annotated[
     PermittedAssetEventByAssetFilter,
     Depends(permitted_asset_filter_factory("GET", PermittedAssetEventByAssetFilter)),
@@ -1375,14 +1402,14 @@ class PermittedTriggerFilter(OrmClause[None]):
         return any(watcher.asset_id in self.asset_ids for watcher in trigger.asset_watchers)
 
 
-def readable_triggers_filter(user: GetUserDep, auth_manager: AuthManagerDep) -> PermittedTriggerFilter:
+def readable_triggers_filter(
+    user: GetUserDep, auth_manager: AuthManagerDep, load_readable_asset_ids: ReadableAssetIdsLoaderDep
+) -> PermittedTriggerFilter:
     # Checked without a Dag id, then narrowed to the readable Dags, as GET /dags/~/dagRuns/~/taskInstances does.
     can_read_task_instances = auth_manager.is_authorized_dag(
         method="GET", access_entity=DagAccessEntity.TASK_INSTANCE, user=user
     )
     can_read_runs = auth_manager.is_authorized_dag(method="GET", access_entity=DagAccessEntity.RUN, user=user)
-    # get_authorized_assets may assume this check has passed, as GET /assets checks it first: the FAB auth
-    # manager, which has no per-asset permissions, returns every asset there.
     can_read_assets = auth_manager.is_authorized_asset(method="GET", details=AssetDetails(id=None), user=user)
     dag_ids = (
         auth_manager.get_authorized_dag_ids(user=user, method="GET")
@@ -1392,7 +1419,7 @@ def readable_triggers_filter(user: GetUserDep, auth_manager: AuthManagerDep) -> 
     return PermittedTriggerFilter(
         task_dag_ids=dag_ids if can_read_task_instances else set(),
         callback_dag_ids=dag_ids if can_read_runs else set(),
-        asset_ids=auth_manager.get_authorized_assets(user=user, method="GET") if can_read_assets else set(),
+        asset_ids=load_readable_asset_ids(),
         can_read_what_uses_triggers=can_read_task_instances or can_read_runs or can_read_assets,
     )
 

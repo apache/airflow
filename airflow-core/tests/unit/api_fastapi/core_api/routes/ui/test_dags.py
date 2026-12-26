@@ -30,6 +30,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessE
 from airflow.api_fastapi.auth.managers.simple.simple_auth_manager import SimpleAuthManager
 from airflow.configuration import conf
 from airflow.models import DagRun
+from airflow.models.asset import AssetModel
 from airflow.models.dag import DagModel, DagTag
 from airflow.models.dag_favorite import DagFavorite
 from airflow.models.dagbundle import DagBundleModel
@@ -627,6 +628,33 @@ class TestGetDagRuns(TestPublicDagEndpoint):
         }
         assert "s3://bucket/secret" not in response.text
 
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+        return_value={1},
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_asset",
+        autospec=True,
+        return_value=False,
+    )
+    def test_hides_all_assets_without_asset_read(
+        self, mock_is_authorized_asset, mock_get_authorized_assets, test_client, session
+    ):
+        # An auth manager without per-asset permissions may return every asset from get_authorized_assets.
+        dag_model = session.get(DagModel, DAG1_ID)
+        dag_model.asset_expression = {
+            "any": [{"asset": {"uri": "s3://bucket/visible", "name": "visible", "group": "asset", "id": 1}}]
+        }
+        session.commit()
+
+        response = test_client.get("/dags", params={"dag_ids": [DAG1_ID]})
+
+        assert response.status_code == 200
+        assert response.json()["dags"][0]["asset_expression"] == {
+            "any": [{"asset": {"group": "asset", "hidden": True}}]
+        }
+
     def test_get_dags_no_n_plus_one_queries(self, session, test_client):
         """Test that fetching DAGs with tags doesn't trigger n+1 queries."""
         num_dags = 5
@@ -748,6 +776,41 @@ class TestGetDagRuns(TestPublicDagEndpoint):
         body = response.json()
         assert body["total_entries"] == expected_dag_count
         assert len(body["dags"]) == expected_dag_count
+
+    @pytest.mark.parametrize(
+        ("readable_asset_names", "asset_dependency", "expected_dag_count"),
+        [
+            ({"test_asset_1"}, "test_asset", 1),
+            ({"test_asset_1"}, "dataset", 0),
+            (set(), "test_asset", 0),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+    )
+    def test_asset_dependency_matches_only_readable_assets(
+        self,
+        mock_get_authorized_assets,
+        test_client,
+        readable_asset_names,
+        asset_dependency,
+        expected_dag_count,
+        session,
+    ):
+        self._create_asset_test_data(session)
+        mock_get_authorized_assets.return_value = set(
+            session.scalars(select(AssetModel.id).where(AssetModel.name.in_(readable_asset_names)))
+        )
+
+        response = test_client.get("/dags", params={"asset_dependency": asset_dependency})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_entries"] == expected_dag_count
+        assert len(body["dags"]) == expected_dag_count
+        # The asset_dependency filter shares the readable assets the route already looks up.
+        mock_get_authorized_assets.assert_called_once()
 
     def test_is_favorite_field_with_multiple_favorites(self, test_client, session):
         """Test is_favorite field with multiple DAGs marked as favorites."""
