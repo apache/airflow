@@ -43,6 +43,8 @@ from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.deps.trigger_rule_dep import TriggerRuleDep, _UpstreamTIStates
 from airflow.utils.state import DagRunState, TaskInstanceState
 
+from tests_common.test_utils.mapping import push_mapped_length
+
 pytestmark = pytest.mark.db_test
 
 if TYPE_CHECKING:
@@ -2424,13 +2426,7 @@ def _test_trigger_rule(
 
 @contextmanager
 def _count_upstream_count_queries():
-    """
-    Count only the trigger-rule upstream-count query.
-
-    That query is ``SELECT task_instance.task_id, count(task_instance.task_id) ...
-    GROUP BY task_instance.task_id``; the filter below matches it and nothing else emitted while
-    evaluating the trigger rule for a plain (non-mapped-task-group) downstream.
-    """
+    """Count the trigger-rule upstream-count queries, the only ``GROUP BY`` counts on ``task_instance``."""
     counter = {"n": 0}
 
     def _on_execute(conn, cursor, statement, parameters, context, executemany):
@@ -2479,8 +2475,64 @@ def _expand_mapped_task(dr, dag, task_id, states, session):
     session.flush()
 
 
+@task
+def _load(store):
+    return store
+
+
+def _evaluate_copies_of_load(dag_maker, session, group, upstream_states):
+    """
+    Map ``group``, a task group function named ``process_store`` that calls ``_load``, over three stores.
+
+    :param upstream_states: The states of the copies of each upstream in ``group``. One left out stays
+        unexpanded.
+    :return: Whether the trigger rule of each copy of ``_load`` passed, and the upstream-count queries.
+    """
+
+    @task
+    def get_stores():
+        return [0, 1, 2]
+
+    with dag_maker(dag_id="trmemo_group", session=session):
+        group.expand(store=get_stores())
+    dr = dag_maker.create_dagrun()
+    stores = dr.get_task_instance("get_stores", session=session)
+    stores.state = SUCCESS
+    push_mapped_length(stores, [0, 1, 2], session=session)
+    for task_id, states in {**upstream_states, "process_store._load": [None] * 3}.items():
+        first = dr.get_task_instance(task_id, session=session)
+        first.map_index, first.state = 0, states[0]
+        session.add_all(
+            TaskInstance(
+                dag_maker.serialized_dag.get_task(task_id),
+                run_id=dr.run_id,
+                map_index=map_index,
+                state=state,
+                dag_version_id=first.dag_version_id,
+            )
+            for map_index, state in enumerate(states[1:], start=1)
+        )
+    session.commit()
+
+    load_task = dag_maker.serialized_dag.get_task("process_store._load")
+    loads = sorted(
+        (ti for ti in dr.get_task_instances(session=session) if ti.task_id == load_task.task_id),
+        key=lambda ti: ti.map_index,
+    )
+    dep_context = DepContext()
+    with _count_upstream_count_queries() as counter:
+        passed = []
+        for ti in loads:
+            ti.task = load_task
+            statuses = TriggerRuleDep()._evaluate_trigger_rule(
+                ti=ti, dep_context=dep_context, session=session
+            )
+            passed.append(all(status.passed for status in statuses))
+    return passed, counter["n"]
+
+
 class TestTriggerRuleUpstreamCountMemo:
-    """The upstream-count query is memoized per scheduling pass (one DepContext) in the simple case."""
+    """The upstream-count query is memoized per scheduling pass (one DepContext)."""
 
     def test_mapped_siblings_share_resolved_producers(self, dag_maker, session):
         with dag_maker(serialized=True):
@@ -2592,6 +2644,115 @@ class TestTriggerRuleUpstreamCountMemo:
                 assert len(statuses) == 1
                 assert not statuses[0].passed
         assert counter["n"] == 1
+
+    @pytest.mark.parametrize(
+        ("upstream_states", "expected"),
+        [
+            pytest.param(
+                {"process_store.extract": [SUCCESS, SUCCESS, TaskInstanceState.RUNNING]},
+                [True, True, False],
+                id="expanded",
+            ),
+            pytest.param({}, [False, False, False], id="not-expanded"),
+        ],
+    )
+    def test_memoized_across_copies_of_a_mapped_task_group(
+        self, dag_maker, session, upstream_states, expected
+    ):
+        @task
+        def extract(store):
+            return store
+
+        @task_group
+        def process_store(store):
+            extract(store) >> _load(store)
+
+        passed, queries = _evaluate_copies_of_load(dag_maker, session, process_store, upstream_states)
+        assert passed == expected
+        assert queries == 1
+
+    @pytest.mark.parametrize(
+        ("upstream_states", "expected"),
+        [
+            pytest.param({"process_store.parts.split": [SUCCESS] * 6}, [True, True, True], id="succeeded"),
+            pytest.param(
+                {"process_store.parts.split": [TaskInstanceState.RUNNING] * 6},
+                [False, False, False],
+                id="running",
+            ),
+            pytest.param({}, [False, False, False], id="not-expanded"),
+        ],
+    )
+    def test_memoized_across_copies_with_an_upstream_in_a_nested_mapped_task_group(
+        self, dag_maker, session, upstream_states, expected
+    ):
+        @task
+        def split(part):
+            return part
+
+        @task_group
+        def parts(part):
+            split(part)
+
+        @task_group
+        def process_store(store):
+            parts.expand(part=[0, 1]) >> _load(store)
+
+        passed, queries = _evaluate_copies_of_load(dag_maker, session, process_store, upstream_states)
+        assert passed == expected
+        assert queries == 1
+
+    def test_unexpanded_copy_counts_the_upstream_placeholder_once(self, dag_maker, session):
+        @task
+        def get_stores():
+            return [0, 1, 2]
+
+        @task
+        def extract(store):
+            return store
+
+        @task(trigger_rule=TriggerRule.ALL_DONE)
+        def load(store):
+            return store
+
+        @task_group
+        def process_store(store):
+            extract(store) >> load(store)
+
+        with dag_maker(dag_id="trmemo_unexpanded", session=session):
+            process_store.expand(store=get_stores())
+        dr = dag_maker.create_dagrun()
+        stores = dr.get_task_instance("get_stores", session=session)
+        stores.state = SUCCESS
+        push_mapped_length(stores, [0, 1, 2], session=session)
+        dr.get_task_instance("process_store.extract", session=session).state = SKIPPED
+        session.commit()
+        load_ti = dr.get_task_instance("process_store.load", session=session)
+        load_ti.task = dag_maker.serialized_dag.get_task("process_store.load")
+
+        statuses = TriggerRuleDep()._evaluate_trigger_rule(
+            ti=load_ti, dep_context=DepContext(), session=session
+        )
+
+        assert all(status.passed for status in statuses)
+
+    def test_copies_in_a_loop_wait_only_for_their_own_pass(self, dag_maker):
+        @task
+        def extract(store):
+            return store
+
+        @task_group
+        def process_store(store):
+            extract(store) >> _load(store)
+
+        @task_group
+        def body():
+            process_store.expand(store=[0, 1, 2])
+
+        with dag_maker(dag_id="trmemo_loop") as dag:
+            body.loop(max_iterations=2)
+
+        assert dag.test().state == DagRunState.SUCCESS
 
     def test_distinct_upstream_sets_are_not_collapsed(self, dag_maker, session):
         """Downstreams with different upstream sets get different cache keys -> one query each."""
