@@ -981,6 +981,80 @@ def test_other_implicit_legacy_sql_default_warns(operator_class, kwargs):
         operator_class(task_id=TASK_ID, **kwargs)
 
 
+class TestBigQueryCheckOperatorsLabels:
+    @pytest.mark.parametrize(
+        ("operator_class", "kwargs"),
+        [
+            pytest.param(BigQueryCheckOperator, {"sql": "SELECT 1"}, id="check"),
+            pytest.param(BigQueryValueCheckOperator, {"sql": "SELECT 1", "pass_value": 1}, id="value"),
+            pytest.param(
+                BigQueryIntervalCheckOperator,
+                {"table": "test_table", "metrics_thresholds": {"COUNT(*)": 1.5}},
+                id="interval",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.google.cloud.operators.bigquery.BigQueryHook", autospec=True)
+    def test_labels_are_set_on_deferred_jobs(self, mock_hook, operator_class, kwargs):
+        labels = {"team": "data"}
+        mock_hook.return_value.location = TEST_DATASET_LOCATION
+        mock_hook.return_value.insert_job.return_value.running.return_value = True
+        operator = operator_class(
+            task_id="TASK_ID",
+            labels=labels,
+            project_id=TEST_GCP_PROJECT_ID,
+            use_legacy_sql=False,
+            deferrable=True,
+            **kwargs,
+        )
+
+        with pytest.raises(TaskDeferred):
+            operator.execute({"ti": MagicMock(spec=["xcom_push"])})
+
+        calls = mock_hook.return_value.insert_job.call_args_list
+        assert calls
+        assert all(call.kwargs["configuration"]["labels"] == labels for call in calls)
+
+    @pytest.mark.parametrize(
+        ("operator_class", "kwargs", "result"),
+        [
+            pytest.param(
+                BigQueryColumnCheckOperator,
+                {"column_mapping": {"col": {"min": {"equal_to": 1}}}},
+                {"col_name": ["col"], "check_type": ["min"], "check_result": [1]},
+                id="column",
+            ),
+            pytest.param(
+                BigQueryTableCheckOperator,
+                {"checks": {"row_count": {"check_statement": "COUNT(*) = 1"}}},
+                {"check_name": ["row_count"], "check_result": [1]},
+                id="table",
+            ),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.google.cloud.operators.bigquery._BigQueryHookWithFlexibleProjectId", autospec=True
+    )
+    def test_labels_are_set_on_column_and_table_check_jobs(self, mock_hook, operator_class, kwargs, result):
+        labels = {"team": "data"}
+        mock_hook.return_value.insert_job.return_value.result.return_value.to_dataframe.return_value = (
+            pd.DataFrame(result)
+        )
+        operator = operator_class(
+            task_id="TASK_ID",
+            table="test_table",
+            labels=labels,
+            project_id=TEST_GCP_PROJECT_ID,
+            use_legacy_sql=False,
+            **kwargs,
+        )
+
+        operator.execute({"ti": MagicMock(spec=["xcom_push"])})
+
+        configuration = mock_hook.return_value.insert_job.call_args.kwargs["configuration"]
+        assert configuration["labels"] == labels
+
+
 class TestBigQueryUpsertTableOperator:
     @mock.patch("airflow.providers.google.cloud.operators.bigquery.BigQueryHook")
     def test_execute(self, mock_hook):
