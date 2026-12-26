@@ -34,6 +34,8 @@
     :caption: Guides
 
     Connection types <connections>
+    Operators <operators>
+    Sensors <sensors>
     Logging <logging/index>
     Message Queues <message-queues>
     Triggers <triggers>
