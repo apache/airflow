@@ -40,6 +40,10 @@ class DatabricksWarehouseError(AirflowException):
     """Raised when a SQL warehouse fails to reach or times out waiting for a target state."""
 
 
+class DatabricksJobRunError(AirflowException):
+    """Raised when an observed Databricks job run, or the watched task in it, did not succeed."""
+
+
 class DatabricksDataQualityError(AirflowException):
     """Raised when a data quality refresh fails or returns an invalid response."""
 

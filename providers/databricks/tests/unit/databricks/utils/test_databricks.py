@@ -27,6 +27,7 @@ from airflow.providers.databricks.hooks.databricks import RunState
 from airflow.providers.databricks.utils.databricks import (
     extract_failed_task_errors,
     extract_failed_task_errors_async,
+    find_latest_task_attempt,
     make_jsonb_safe,
     normalise_json_content,
     validate_trigger_event,
@@ -107,6 +108,44 @@ class TestDatabricksOperatorSharedFunctions:
 
     def test_make_jsonb_safe_passes_through_non_strings(self):
         assert make_jsonb_safe(123) == 123
+
+
+class TestFindLatestTaskAttempt:
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize(
+        ("older", "newer"),
+        [
+            pytest.param(
+                {"attempt_number": 0, "start_time": 10, "end_time": 20},
+                {"attempt_number": 1, "start_time": 0, "end_time": 0},
+                id="queued-retry-reports-start-time-0",
+            ),
+            pytest.param({}, {"attempt_number": 1, "end_time": 30}, id="higher-number-is-newest"),
+            pytest.param(
+                {"attempt_number": 0, "end_time": 20},
+                {"attempt_number": 0, "end_time": 0},
+                id="same-number-unfinished-attempt-is-newest",
+            ),
+            pytest.param(
+                {"attempt_number": 0, "end_time": 20},
+                {"attempt_number": 0, "end_time": 30},
+                id="same-number-later-end-is-newest",
+            ),
+        ],
+    )
+    def test_find_latest_task_attempt(self, older, newer, reverse):
+        tasks = [
+            {"task_key": TASK_KEY_1, "run_id": TASK_RUN_ID_1, **older},
+            {"task_key": TASK_KEY_1, "run_id": TASK_RUN_ID_2, **newer},
+            {"task_key": "other", "run_id": 99, "attempt_number": 7},
+        ]
+        run_info = {"tasks": list(reversed(tasks)) if reverse else tasks}
+
+        assert find_latest_task_attempt(run_info, TASK_KEY_1)["run_id"] == TASK_RUN_ID_2
+
+    @pytest.mark.parametrize("run_info", [{}, {"tasks": [{"task_key": "other"}]}])
+    def test_find_latest_task_attempt_returns_none_when_not_listed(self, run_info):
+        assert find_latest_task_attempt(run_info, TASK_KEY_1) is None
 
 
 class TestExtractFailedTaskErrors:

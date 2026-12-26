@@ -17,15 +17,27 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 from unittest import mock
 
 import pytest
 from tenacity import stop_after_attempt, wait_incrementing
 
 from airflow.models.dag import DAG
-from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred, timezone
-from airflow.providers.databricks.hooks.databricks import SQLStatementState
-from airflow.providers.databricks.sensors.databricks import DatabricksSQLStatementsSensor
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    AirflowSkipException,
+    TaskDeferred,
+    timezone,
+)
+from airflow.providers.databricks.exceptions import DatabricksApiError, DatabricksJobRunError
+from airflow.providers.databricks.hooks.databricks import DatabricksHook, SQLStatementState
+from airflow.providers.databricks.operators.databricks import DatabricksJobRunLink
+from airflow.providers.databricks.sensors.databricks import (
+    RETRY_LISTING_DELAY_SECONDS,
+    DatabricksJobRunSensor,
+    DatabricksSQLStatementsSensor,
+)
 from airflow.providers.databricks.triggers.databricks import DatabricksSQLStatementExecutionTrigger
 
 DEFAULT_CONN_ID = "databricks_default"
@@ -416,3 +428,311 @@ class TestDatabricksSQLStatementsSensor:
         sensor.execute(context=None)
 
         db_mock.post_sql_statement.assert_not_called()
+
+
+RUN_ID = 101
+TASK_KEY = "transform"
+RUN_PAGE_URL = "https://example.cloud.databricks.com/jobs/1/runs/101"
+SENSOR_MODULE = "airflow.providers.databricks.sensors.databricks"
+
+RUNNING = {"life_cycle_state": "RUNNING"}
+SUCCESS = {"life_cycle_state": "TERMINATED", "result_state": "SUCCESS"}
+FAILED = {"life_cycle_state": "TERMINATED", "result_state": "FAILED", "state_message": "boom"}
+RUN_FAILED = {"life_cycle_state": "INTERNAL_ERROR", "result_state": "FAILED", "state_message": "boom"}
+
+
+def _build_task(state, *, run_id=1, attempt_number=0, end_time=0, task_key=TASK_KEY):
+    return {
+        "task_key": task_key,
+        "run_id": run_id,
+        "attempt_number": attempt_number,
+        "end_time": end_time,
+        "state": state,
+        "run_page_url": f"{RUN_PAGE_URL}/tasks/{run_id}",
+    }
+
+
+def _build_run(state, *tasks):
+    run = {"run_id": RUN_ID, "state": state, "run_page_url": RUN_PAGE_URL}
+    return {**run, "tasks": list(tasks)} if tasks else run
+
+
+@pytest.fixture
+def get_run():
+    with mock.patch.object(DatabricksHook, "get_run", autospec=True) as mocked:
+        yield mocked
+
+
+@pytest.fixture
+def get_run_output():
+    with mock.patch.object(DatabricksHook, "get_run_output", autospec=True) as mocked:
+        mocked.return_value = {"error": "ValueError: bad input"}
+        yield mocked
+
+
+@pytest.fixture
+def sleep():
+    with mock.patch(f"{SENSOR_MODULE}.time", autospec=True) as mocked:
+        yield mocked.sleep
+
+
+@pytest.fixture
+def ti():
+    return mock.Mock(spec=["xcom_push"])
+
+
+@pytest.mark.usefixtures("get_run_output")
+class TestDatabricksJobRunSensor:
+    @staticmethod
+    def _build_sensor(**kwargs):
+        return DatabricksJobRunSensor(**{"task_id": TASK_ID, "run_id": RUN_ID, **kwargs})
+
+    @pytest.mark.parametrize("task_key", [None, TASK_KEY])
+    @pytest.mark.parametrize(
+        "state",
+        [
+            {"life_cycle_state": "QUEUED"},
+            {"life_cycle_state": "PENDING"},
+            {"life_cycle_state": "BLOCKED"},
+            {"life_cycle_state": "RUNNING"},
+            {"life_cycle_state": "TERMINATING"},
+            {"life_cycle_state": "TERMINATING", "result_state": "SUCCESS"},
+            {"life_cycle_state": "WAITING_FOR_RETRY"},
+        ],
+    )
+    def test_poke_waits_while_active(self, get_run, ti, state, task_key):
+        get_run.return_value = _build_run(state, _build_task(state))
+
+        assert self._build_sensor(databricks_task_key=task_key).poke({"ti": ti}) is False
+
+    @pytest.mark.parametrize(
+        ("task_key", "run_state"),
+        [
+            pytest.param(None, SUCCESS, id="run"),
+            pytest.param(TASK_KEY, RUNNING, id="task-while-siblings-run"),
+            pytest.param(TASK_KEY, RUN_FAILED, id="task-although-run-failed"),
+        ],
+    )
+    def test_poke_succeeds(self, get_run, ti, task_key, run_state):
+        get_run.return_value = _build_run(run_state, _build_task(SUCCESS, end_time=5))
+
+        assert self._build_sensor(databricks_task_key=task_key).poke({"ti": ti}) is True
+
+    @pytest.mark.parametrize("task_key", [None, TASK_KEY])
+    @pytest.mark.parametrize(
+        ("life_cycle_state", "result_state"),
+        [
+            ("TERMINATED", "FAILED"),
+            ("TERMINATED", "TIMEDOUT"),
+            ("TERMINATED", "CANCELED"),
+            ("TERMINATED", "SUCCESS_WITH_FAILURES"),
+            ("TERMINATED", "A_STATE_ADDED_LATER"),
+            ("INTERNAL_ERROR", "FAILED"),
+            ("INTERNAL_ERROR", ""),
+            ("SKIPPED", "MAXIMUM_CONCURRENT_RUNS_REACHED"),
+            ("SKIPPED", "EXCLUDED"),
+            ("SKIPPED", "UPSTREAM_FAILED"),
+            ("SKIPPED", "UPSTREAM_CANCELED"),
+            ("SKIPPED", "DISABLED"),
+        ],
+    )
+    def test_poke_fails_on_every_other_final_state(
+        self, get_run, ti, sleep, life_cycle_state, result_state, task_key
+    ):
+        state = {"life_cycle_state": life_cycle_state, "result_state": result_state, "state_message": "why"}
+        # The run itself can succeed although the watched task never ran.
+        get_run.return_value = _build_run(SUCCESS if task_key else state, _build_task(state, end_time=5))
+
+        with pytest.raises(DatabricksJobRunError) as exc_info:
+            self._build_sensor(databricks_task_key=task_key).poke({"ti": ti})
+
+        name = f"Task {TASK_KEY} of Databricks run {RUN_ID}" if task_key else f"Databricks run {RUN_ID}"
+        assert str(exc_info.value).startswith(f"{name} did not succeed")
+        for expected in (life_cycle_state, result_state, "why", RUN_PAGE_URL):
+            assert expected in str(exc_info.value)
+        assert ("Errors:" in str(exc_info.value)) is (result_state == "FAILED")
+        sleep.assert_not_called()
+
+    @pytest.mark.parametrize(("task_key", "reported"), [(None, [1, 2]), (TASK_KEY, [1])])
+    def test_poke_reports_errors_of_the_watched_tasks(self, get_run, get_run_output, ti, task_key, reported):
+        get_run.return_value = _build_run(
+            RUN_FAILED,
+            _build_task(FAILED, run_id=1, end_time=5),
+            _build_task(FAILED, run_id=2, end_time=5, task_key="other"),
+        )
+
+        with pytest.raises(DatabricksJobRunError, match="ValueError: bad input"):
+            self._build_sensor(databricks_task_key=task_key).poke({"ti": ti})
+        assert [call.args[1] for call in get_run_output.call_args_list] == reported
+
+    @pytest.mark.parametrize(
+        "error", [DatabricksApiError("no output", http_status_code=400), ConnectionError("dropped")]
+    )
+    def test_poke_reports_failure_when_details_are_unavailable(self, get_run, get_run_output, ti, error):
+        get_run.return_value = _build_run(RUN_FAILED, _build_task(FAILED, end_time=5))
+        get_run_output.side_effect = error
+
+        with pytest.raises(DatabricksJobRunError, match="boom"):
+            self._build_sensor().poke({"ti": ti})
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_poke_follows_listed_retry(self, get_run, ti, sleep, reverse):
+        tasks = [
+            _build_task(FAILED, run_id=1, attempt_number=0, end_time=5),
+            _build_task({"life_cycle_state": "WAITING_FOR_RETRY"}, run_id=2, attempt_number=1),
+        ]
+        get_run.return_value = _build_run(RUNNING, *(reversed(tasks) if reverse else tasks))
+
+        assert self._build_sensor(databricks_task_key=TASK_KEY).poke({"ti": ti}) is False
+        sleep.assert_not_called()
+
+    def test_poke_follows_retry_listed_after_the_failure(self, get_run, ti, sleep):
+        failed = _build_task(FAILED, run_id=1, attempt_number=0, end_time=5)
+        retry = _build_task({"life_cycle_state": "WAITING_FOR_RETRY"}, run_id=2, attempt_number=1)
+        get_run.return_value = _build_run(RUNNING, failed)
+
+        def list_retry(_):
+            get_run.return_value = _build_run(RUNNING, failed, retry)
+
+        sleep.side_effect = list_retry
+
+        assert self._build_sensor(databricks_task_key=TASK_KEY).poke({"ti": ti}) is False
+        sleep.assert_called_once()
+
+    def test_poke_fails_when_no_retry_follows(self, get_run, ti, sleep):
+        get_run.return_value = _build_run(RUNNING, _build_task(FAILED, end_time=5))
+
+        with pytest.raises(DatabricksJobRunError, match="ValueError: bad input"):
+            self._build_sensor(databricks_task_key=TASK_KEY).poke({"ti": ti})
+        sleep.assert_called_once_with(RETRY_LISTING_DELAY_SECONDS)
+        assert get_run.call_count == 2
+
+    @pytest.mark.parametrize("listed", [[], ["other"]])
+    @mock.patch.object(DatabricksJobRunSensor, "log", spec=logging.Logger)
+    def test_poke_waits_for_task_not_listed_yet(self, log, get_run, ti, listed):
+        get_run.return_value = _build_run(RUNNING, *(_build_task(RUNNING, task_key=key) for key in listed))
+
+        assert self._build_sensor(databricks_task_key=TASK_KEY).poke({"ti": ti}) is False
+        assert listed in log.warning.call_args.args
+        ti.xcom_push.assert_called_once_with(key="run_page_url", value=RUN_PAGE_URL)
+
+    def test_poke_fails_when_task_was_never_listed(self, get_run, ti):
+        get_run.return_value = _build_run(SUCCESS, _build_task(SUCCESS, task_key="other"))
+
+        with pytest.raises(DatabricksJobRunError, match=r"does not exist.*\['other'\]"):
+            self._build_sensor(databricks_task_key=TASK_KEY).poke({"ti": ti})
+
+    @pytest.mark.parametrize("run_id", [RUN_ID, str(RUN_ID)])
+    def test_poke_converts_run_id(self, get_run, ti, run_id):
+        get_run.return_value = _build_run(SUCCESS)
+
+        self._build_sensor(run_id=run_id).poke({"ti": ti})
+        get_run.assert_called_once_with(mock.ANY, RUN_ID)
+
+    @pytest.mark.parametrize("run_id", [None, "", "None", "abc", 1.5, True, [1]])
+    def test_poke_rejects_invalid_run_id(self, get_run, ti, run_id):
+        with pytest.raises(ValueError, match="run_id must be the numeric ID"):
+            self._build_sensor(run_id=run_id).poke({"ti": ti})
+        get_run.assert_not_called()
+
+    @pytest.mark.parametrize("rendered", [None, "", "None"])
+    def test_poke_rejects_task_key_rendered_to_nothing(self, get_run, ti, rendered):
+        sensor = self._build_sensor(databricks_task_key="{{ missing }}")
+        sensor.databricks_task_key = rendered
+
+        with pytest.raises(ValueError, match="empty after rendering"):
+            sensor.poke({"ti": ti})
+        get_run.assert_not_called()
+
+    @mock.patch.object(DatabricksHook, "__init__", autospec=True, return_value=None)
+    def test_poke_uses_rendered_fields_and_retry_settings(self, hook_init, get_run, ti):
+        get_run.return_value = _build_run(RUNNING, _build_task(SUCCESS, end_time=5))
+        sensor = self._build_sensor(
+            databricks_conn_id="{{ conn_id }}",
+            run_id="{{ job_run_id }}",
+            databricks_task_key="{{ key }}",
+            databricks_retry_limit=5,
+            databricks_retry_delay=2,
+            databricks_retry_args={"reraise": True},
+        )
+        sensor.render_template_fields({"conn_id": "my_conn", "job_run_id": RUN_ID, "key": TASK_KEY})
+
+        assert sensor.poke({"ti": ti}) is True
+        get_run.assert_called_once_with(mock.ANY, RUN_ID)
+        hook_init.assert_called_once_with(
+            mock.ANY,
+            "my_conn",
+            retry_limit=5,
+            retry_delay=2,
+            retry_args={"reraise": True},
+            caller="DatabricksJobRunSensor",
+        )
+
+    @pytest.mark.parametrize("rendered", [0, 123])
+    def test_poke_matches_task_key_rendered_to_int(self, get_run, ti, rendered):
+        get_run.return_value = _build_run(RUNNING, _build_task(SUCCESS, task_key=str(rendered)))
+        sensor = self._build_sensor(databricks_task_key="{{ key }}")
+        sensor.databricks_task_key = rendered
+
+        assert sensor.poke({"ti": ti}) is True
+
+    def test_poke_shares_run_page_url_once_per_attempt(self, get_run, ti):
+        first = _build_run(RUNNING, _build_task(RUNNING, run_id=1))
+        second = _build_run(
+            RUNNING,
+            _build_task(FAILED, run_id=1, end_time=5),
+            _build_task(RUNNING, run_id=2, attempt_number=1),
+        )
+        get_run.side_effect = [first, first, second]
+        sensor = self._build_sensor(databricks_task_key=TASK_KEY)
+
+        for _ in range(3):
+            sensor.poke({"ti": ti})
+
+        assert ti.xcom_push.call_args_list == [
+            mock.call(key="run_page_url", value=f"{RUN_PAGE_URL}/tasks/1"),
+            mock.call(key="run_page_url", value=f"{RUN_PAGE_URL}/tasks/2"),
+        ]
+        assert [type(link) for link in sensor.operator_extra_links] == [DatabricksJobRunLink]
+
+    def test_poke_does_not_push_xcom_when_disabled(self, get_run, ti):
+        get_run.return_value = _build_run(RUNNING)
+
+        self._build_sensor(do_xcom_push=False).poke({"ti": ti})
+        ti.xcom_push.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("task_key", "reason"),
+        [
+            pytest.param(None, "boom", id="failed-run"),
+            pytest.param("typo", "does not exist", id="missing-task"),
+        ],
+    )
+    def test_execute_skips_with_soft_fail(self, get_run, ti, task_key, reason):
+        get_run.return_value = _build_run(RUN_FAILED, _build_task(FAILED, end_time=5))
+
+        with pytest.raises(AirflowSkipException, match=reason):
+            self._build_sensor(databricks_task_key=task_key, soft_fail=True, timeout=0).execute({"ti": ti})
+
+    @mock.patch.object(DatabricksJobRunSensor, "log", spec=logging.Logger)
+    def test_execute_logs_the_failure_that_never_fail_skips(self, log, get_run, ti):
+        get_run.return_value = _build_run(RUN_FAILED)
+
+        with pytest.raises(AirflowSkipException):
+            self._build_sensor(never_fail=True).execute({"ti": ti})
+        assert "boom" in log.warning.call_args.args[0]
+
+    def test_execute_polls_until_success(self, get_run, ti):
+        get_run.side_effect = [_build_run(RUNNING), _build_run(SUCCESS)]
+
+        self._build_sensor(poke_interval=0).execute({"ti": ti})
+        assert get_run.call_count == 2
+
+    @mock.patch.object(DatabricksHook, "_do_api_call", autospec=True)
+    def test_sensor_never_writes_to_databricks(self, do_api_call, ti):
+        do_api_call.return_value = _build_run(RUNNING)
+        sensor = self._build_sensor()
+
+        sensor.poke({"ti": ti})
+        sensor.on_kill()
+        assert [call.args[1][0] for call in do_api_call.call_args_list] == ["GET"]
