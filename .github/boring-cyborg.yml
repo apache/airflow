@@ -383,23 +383,9 @@ labelPRBasedOnFilePath:
     - .rat-excludes
     - .readthedocs.yml
 
-  # This should be copy of the "area:dev-tools" above minus contributing docs and some files that should
-  # only make sense in main - it should be updated when we switch maintenance branch.
-  # Scoped to PRs targeting `main` only — a PR opened directly against v3-4-test
-  # does not need a backport-to-v3-4-test label.
-  backport-to-v3-4-test:
-    paths:
-      - scripts/**/*
-      - dev/**/*
-      - .github/**/*
-      - Dockerfile.ci
-      - yamllint-config.yml
-      - .dockerignore
-      - .hadolint.yaml
-      - .pre-commit-config.yaml
-      - .rat-excludes
-    targetBranchFilter:
-      - ^main$
+  # CI and dev-tooling changes get no backport-to-vX-Y-test label: they reach the release branch
+  # in periodic sync PRs instead. See "Syncing CI and dev-tooling changes to vX-Y-test" in
+  # dev/README_RELEASE_AIRFLOW.md.
 
   # Apply to PRs touching airflow-ctl code so the release manager notices when a
   # fix should land on the airflow-ctl/v0-1-test maintenance branch.
