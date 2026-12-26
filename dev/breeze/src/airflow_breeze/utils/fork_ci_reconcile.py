@@ -51,6 +51,7 @@ from airflow_breeze.utils.fork_ci_gate import (
     LABEL_USE_FORK_CI,
     LABEL_USE_PROJECT_CI,
     TAMPER_CHECKED_REASONS,
+    TRUSTED_ASSOCIATIONS,
     GateConfig,
     GateEvent,
     decide,
@@ -1695,8 +1696,18 @@ def project_ci_authorized_at(
     client: GitHubClient,
     repo: str,
     pr_number: int,
+    *,
+    author_login: str,
+    author_association: str,
 ) -> datetime | None:
-    """Return the latest authorized project CI label application time."""
+    """
+    Return the latest authorized project CI label application time.
+
+    The label is authorized when its latest actor has write permission or higher, or is the pull
+    request's own author with a trusted association: such an author's pull request runs project CI
+    unless they opted it into fork CI themselves (`[pilot]` or `use fork ci`), so the label only
+    undoes their own opt-in.
+    """
     events = client.rest_get(
         f"repos/{repo}/issues/{pr_number}/events?per_page=100",
         paginate=True,
@@ -1721,6 +1732,8 @@ def project_ci_authorized_at(
     if not actor:
         return None
 
+    if actor.lower() == author_login.lower() and author_association in TRUSTED_ASSOCIATIONS:
+        return _parse_label_time(latest)
     try:
         permission = client.rest_get(f"repos/{repo}/collaborators/{quote(actor, safe='')}/permission")
     except GitHubError as error:
@@ -1729,7 +1742,11 @@ def project_ci_authorized_at(
         raise
     if permission.get("permission") not in ("write", "maintain", "admin"):
         return None
-    authorized_at = parse_github_datetime(latest["created_at"])
+    return _parse_label_time(latest)
+
+
+def _parse_label_time(event: dict[str, Any]) -> datetime:
+    authorized_at = parse_github_datetime(event["created_at"])
     if authorized_at is None:
         raise ValueError("Invalid project CI label timestamp")
     return authorized_at
@@ -1739,9 +1756,17 @@ def is_project_ci_rerun_authorized(
     client: GitHubClient,
     repo: str,
     pr_number: int,
+    *,
+    author_login: str,
+    author_association: str,
 ) -> bool:
-    """Require write or higher permission for the latest project CI label actor."""
-    return project_ci_authorized_at(client, repo, pr_number) is not None
+    """Whether the latest project CI label is authorized, as `project_ci_authorized_at` decides."""
+    return (
+        project_ci_authorized_at(
+            client, repo, pr_number, author_login=author_login, author_association=author_association
+        )
+        is not None
+    )
 
 
 def find_project_ci_label_heads(client: GitHubClient, repo: str) -> set[str]:
@@ -2471,7 +2496,13 @@ def discover(
                 continue
 
             try:
-                authorized = is_project_ci_rerun_authorized(client, repo, node["number"])
+                authorized = is_project_ci_rerun_authorized(
+                    client,
+                    repo,
+                    node["number"],
+                    author_login=author,
+                    author_association=node["authorAssociation"],
+                )
             except GitHubError as e:
                 unknown.append((node["number"], describe_error(e)))
                 continue
@@ -4501,7 +4532,13 @@ def run_reconcile(
                     raise PullRequestChangedError("base changed before the project CI rerun")
                 if LABEL_USE_PROJECT_CI not in {label["name"] for label in live["labels"]}:
                     raise PullRequestChangedError("use project ci was removed before the rerun")
-                authorized_at = project_ci_authorized_at(client, repo, pr.number)
+                authorized_at = project_ci_authorized_at(
+                    client,
+                    repo,
+                    pr.number,
+                    author_login=pr.author_login,
+                    author_association=pr.author_association,
+                )
                 if authorized_at is not None:
                     release_run = bypass_finder.find_latest_gated_run(pr, defer_active=True)
                     if (

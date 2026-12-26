@@ -239,7 +239,8 @@ Draft state and labels:
   that time, is closed with an explanation. You can reopen it after setting up fork CI; reopening
   restarts the 30 days.
 * A maintainer can move a single pull request to project CI with the ``use project ci`` label.
-  On its next run, the monitor checks that the label actor has write permission or higher.
+  On its next run, the monitor checks that the label actor has write permission or higher, or is
+  a collaborator labelling their own pull request (which undoes their own opt-in to fork CI).
   It then reruns an eligible gated workflow or approves an eligible workflow awaiting approval.
   If the actor lacks the required permission, the monitor removes the label and explains that
   a project committer must apply it. If no eligible workflow is available, a new push or closing

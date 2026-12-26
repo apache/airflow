@@ -279,7 +279,8 @@ usual. To move a single pull request to project CI:
 - Add `use project ci`. Removing `fork ci required` by hand is not enough: the next monitor run
   labels a gated pull request again.
 - Wait for the reconciler to request a rerun of the eligible original gated workflow.
-  Automatic reruns require the label actor to have write permission or higher.
+  Automatic reruns require the label actor to have write permission or higher, or to be the
+  pull request's own author with a `MEMBER`, `OWNER` or `COLLABORATOR` association.
   If no eligible run is available, rebase the pull request, ask the author to push,
   or close and reopen it. Repository workflow approval requirements still apply.
 - After a close and reopen, wait for the `CI passed` status to turn `pending` before merging or

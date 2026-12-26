@@ -7929,6 +7929,9 @@ def test_permanent_rerun_refusal_revokes_fork_ci_success(client):
     assert plan.attention == ["Workflow run 77 is unavailable; project CI requires a new run"]
 
 
+EXTERNAL_AUTHOR = {"author_login": "contributor", "author_association": "CONTRIBUTOR"}
+
+
 @pytest.mark.parametrize(
     ("permission", "expected"),
     [
@@ -7959,7 +7962,7 @@ def test_project_ci_rerun_actor_permission(client, permission, expected):
         {"permission": permission},
     ]
 
-    assert is_project_ci_rerun_authorized(client, "apache/airflow", 77101) is expected
+    assert is_project_ci_rerun_authorized(client, "apache/airflow", 77101, **EXTERNAL_AUTHOR) is expected
 
     client.rest_get.assert_any_call("repos/apache/airflow/collaborators/label-actor/permission")
 
@@ -7996,9 +7999,66 @@ def test_project_ci_rerun_rejects_missing_authorization(client, event, actor):
         ]
     ]
 
-    assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+    assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101, **EXTERNAL_AUTHOR)
 
     assert client.rest_get.call_count == 1
+
+
+@pytest.mark.parametrize("association", ["COLLABORATOR", "MEMBER", "OWNER"])
+def test_project_ci_authorized_for_trusted_author_labelling_own_pull_request(client, association):
+    from airflow_breeze.utils.fork_ci_reconcile import project_ci_authorized_at
+
+    client.rest_get.side_effect = [
+        [
+            {
+                "id": 1,
+                "event": "labeled",
+                "created_at": "2026-12-07T10:00:00Z",
+                "label": {"name": "use project ci"},
+                "actor": {"login": "Dev-iL"},
+            }
+        ],
+    ]
+
+    authorized_at = project_ci_authorized_at(
+        client, "apache/airflow", 77101, author_login="dev-il", author_association=association
+    )
+
+    assert authorized_at == datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
+    assert client.rest_get.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("actor", "association"),
+    [
+        pytest.param("author", "CONTRIBUTOR", id="external-author-labelling-own"),
+        pytest.param("author", "FIRST_TIME_CONTRIBUTOR", id="first-time-author-labelling-own"),
+        pytest.param("someone-else", "COLLABORATOR", id="triager-labelling-trusted-authors-pr"),
+    ],
+)
+def test_project_ci_label_by_author_needs_trusted_association(client, actor, association):
+    from airflow_breeze.utils.fork_ci_reconcile import project_ci_authorized_at
+
+    client.rest_get.side_effect = [
+        [
+            {
+                "id": 1,
+                "event": "labeled",
+                "created_at": "2026-12-07T10:00:00Z",
+                "label": {"name": "use project ci"},
+                "actor": {"login": actor},
+            }
+        ],
+        {"permission": "read"},
+    ]
+
+    assert (
+        project_ci_authorized_at(
+            client, "apache/airflow", 77101, author_login="author", author_association=association
+        )
+        is None
+    )
+    client.rest_get.assert_any_call(f"repos/apache/airflow/collaborators/{actor}/permission")
 
 
 def test_project_ci_rerun_rejects_missing_label_history(client):
@@ -8008,7 +8068,7 @@ def test_project_ci_rerun_rejects_missing_label_history(client):
 
     client.rest_get.side_effect = [[]]
 
-    assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+    assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101, **EXTERNAL_AUTHOR)
 
 
 def test_apply_plan_approves_held_workflow_before_releasing(client):
@@ -8062,10 +8122,10 @@ def test_project_ci_rerun_permission_lookup_errors(client, status):
     ]
 
     if status == 404:
-        assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+        assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101, **EXTERNAL_AUTHOR)
     else:
         with pytest.raises(GitHubError, match=f"HTTP {status}"):
-            is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+            is_project_ci_rerun_authorized(client, "apache/airflow", 77101, **EXTERNAL_AUTHOR)
 
 
 @pytest.mark.parametrize(
@@ -8860,7 +8920,9 @@ def test_discover_validates_early_project_ci_label(client, authorization):
             unknown=unknown,
         )
 
-    authorize.assert_called_once_with(client, REPO, 1)
+    authorize.assert_called_once_with(
+        client, REPO, 1, author_login="someone", author_association="CONTRIBUTOR"
+    )
 
     if authorization == "unauthorized":
         assert discovery.labelled == [1]
@@ -9458,7 +9520,9 @@ def test_discover_does_not_repeat_project_ci_release(
     assert discovery.labelled == expected_labelled
     assert not unknown
     if expected_labelled:
-        authorize.assert_called_once_with(client, REPO, 1)
+        authorize.assert_called_once_with(
+            client, REPO, 1, author_login="someone", author_association="CONTRIBUTOR"
+        )
         client.add_labels.assert_called_once_with(1, ["fork ci required"])
     else:
         authorize.assert_not_called()
