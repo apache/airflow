@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import gc
 import inspect
 import json
 import logging
@@ -628,6 +629,36 @@ class TestWatchedSubprocess:
             "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
             lambda: [EnvironmentVariablesBackend(), fresh_execution_backend()],
         )
+
+    def test_forked_process_freezes_only_its_own_gc(self, tmp_path, client_with_ti_start):
+        result = tmp_path / "is_frozen"
+
+        def is_gc_frozen():
+            return not any(obj is sys.modules for obj in gc.get_objects())
+
+        def subprocess_main():
+            CommsDecoder()._get_response()
+            result.write_text(str(is_gc_frozen()))
+
+        proc = ActivitySubprocess.start(
+            dag_rel_path=os.devnull,
+            bundle_info=FAKE_BUNDLE,
+            what=TaskInstance(
+                id="4d828a62-a417-4936-a7a6-2b3fabacecab",
+                task_id="b",
+                dag_id="c",
+                run_id="d",
+                try_number=1,
+                dag_version_id=uuid7(),
+                queue="default",
+            ),
+            client=client_with_ti_start,
+            target=subprocess_main,
+        )
+
+        assert proc.wait() == 0
+        assert result.read_text() == "True"
+        assert not is_gc_frozen()
 
     def test_reading_from_pipes(self, captured_logs, time_machine, client_with_ti_start):
         def subprocess_main():

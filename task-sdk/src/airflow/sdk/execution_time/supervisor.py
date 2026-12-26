@@ -22,6 +22,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import functools
+import gc
 import importlib.util
 import io
 import logging
@@ -983,6 +984,10 @@ class WatchedSubprocess:
         else:
             pid = os.fork()
             if pid == 0:
+                # A collection writes to the header of every tracked object, which would make the kernel
+                # copy the pages this process shares with its parent.
+                gc.freeze()
+
                 if new_process_group:
                     # Put the task-runner into its own process group so its PGID
                     # equals its own PID. The supervisor can then deliver signals
