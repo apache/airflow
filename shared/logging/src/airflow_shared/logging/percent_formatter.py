@@ -22,16 +22,20 @@ import datetime
 import operator
 import re
 import sys
+import time
 from io import StringIO
 from typing import TYPE_CHECKING, ClassVar
 
 import structlog.dev
 from structlog.dev import ConsoleRenderer
-from structlog.processors import CallsiteParameter
+from structlog.processors import NAME_TO_LEVEL, CallsiteParameter
 
 if TYPE_CHECKING:
     from structlog.dev import ColumnStyles
     from structlog.typing import EventDict, WrappedLogger
+
+# The sub-second digits of a formatted timestamp, e.g. "2026-11-28T01:02:03.045678Z".
+_TIMESTAMP_FRACTION = re.compile(r":\d{2}[.,](\d+)")
 
 
 class _LazyLogRecordDict(collections.abc.Mapping):
@@ -71,6 +75,10 @@ class _LazyLogRecordDict(collections.abc.Mapping):
             return self.event.get("logger") or self.event.get("logger_name", "(unknown)")
         if key == "levelname":
             return self.event.get("level", self.method_name).upper()
+        if key == "levelno":
+            return NAME_TO_LEVEL.get(self.event.get("level", self.method_name).lower(), 0)
+        if key == "msecs":
+            return self._msecs()
         if key == "asctime" or key == "created":
             return self.event.get("timestamp", None) or datetime.datetime.now(tz=datetime.UTC).isoformat()
         if key == "message":
@@ -88,6 +96,18 @@ class _LazyLogRecordDict(collections.abc.Mapping):
             return self.level_styles.get(self.event.get("level", self.method_name), "")
 
         return self.event.get(key)
+
+    def _msecs(self) -> int:
+        # The LogRecord is gone by now, so read the milliseconds from the event's timestamp: it can be
+        # older than this call, as a supervisor re-emits a subprocess's lines with their own timestamp.
+        timestamp = self.event.get("timestamp")
+        if isinstance(timestamp, datetime.datetime):
+            return timestamp.microsecond // 1000
+        if isinstance(timestamp, str) and (fraction := _TIMESTAMP_FRACTION.search(timestamp)):
+            return int(fraction[1][:3].ljust(3, "0"))
+        # No sub-second digits, e.g. with log_timestamp_format = "%Y-%m-%d %H:%M:%S". Rendering runs in
+        # the log call, so the current time is when the event was logged.
+        return time.time_ns() // 1_000_000 % 1000
 
     def __iter__(self):
         return self.event.__iter__()
