@@ -521,8 +521,7 @@ def _strip_comment_lines_and_dedent(source: str) -> str:
     # f-strings/t-strings so they are neither dedented nor allowed to block dedenting.
     raw_lines = io.StringIO(source).readlines()
     lines = [
-        line[:-1].removesuffix("\r") if line.endswith("\n") else line.removesuffix("\r")
-        for line in raw_lines
+        line[:-1].removesuffix("\r") if line.endswith("\n") else line.removesuffix("\r") for line in raw_lines
     ]
     comment_only_lines: set[int] = set()
     string_continuation_lines: set[int] = set()
@@ -533,9 +532,7 @@ def _strip_comment_lines_and_dedent(source: str) -> str:
         if (tok := getattr(tokenize, name, None)) is not None
     }
     interp_ends = {
-        tok
-        for name in ("FSTRING_END", "TSTRING_END")
-        if (tok := getattr(tokenize, name, None)) is not None
+        tok for name in ("FSTRING_END", "TSTRING_END") if (tok := getattr(tokenize, name, None)) is not None
     }
     interp_start_lines: list[int] = []
 
@@ -553,30 +550,22 @@ def _strip_comment_lines_and_dedent(source: str) -> str:
             elif tok_type in interp_starts:
                 if interp_start_lines:
                     outer_start = interp_start_lines[0]
-                    string_continuation_lines.update(
-                        range(max(outer_start + 1, start_line), end_line + 1)
-                    )
+                    string_continuation_lines.update(range(max(outer_start + 1, start_line), end_line + 1))
                 interp_start_lines.append(start_line)
             elif tok_type in interp_ends:
                 if interp_start_lines:
                     outer_start = interp_start_lines[0]
-                    string_continuation_lines.update(
-                        range(max(outer_start + 1, start_line), end_line + 1)
-                    )
+                    string_continuation_lines.update(range(max(outer_start + 1, start_line), end_line + 1))
                     interp_start_lines.pop()
             elif interp_start_lines:
                 outer_start = interp_start_lines[0]
-                string_continuation_lines.update(
-                    range(max(outer_start + 1, start_line), end_line + 1)
-                )
+                string_continuation_lines.update(range(max(outer_start + 1, start_line), end_line + 1))
     except (tokenize.TokenError, IndentationError):
         raw_source_lines = [line for line in source.splitlines() if not line.strip().startswith("#")]
         return textwrap.dedent("\n".join(raw_source_lines)) + "\n"
 
     kept_lines = [
-        (lineno, line)
-        for lineno, line in enumerate(lines, start=1)
-        if lineno not in comment_only_lines
+        (lineno, line) for lineno, line in enumerate(lines, start=1) if lineno not in comment_only_lines
     ]
 
     indents = [
