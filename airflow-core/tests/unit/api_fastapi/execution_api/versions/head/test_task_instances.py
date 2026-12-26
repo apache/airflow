@@ -17,14 +17,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from threading import Barrier, Event
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 from uuid import UUID, uuid4
 
@@ -38,14 +39,17 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import ValidationError
-from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, select, update
+from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, event, select, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.selectable import Select
 
+from airflow import settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.observability.traces import OverrideableRandomIdGenerator
 from airflow._shared.state import TaskScope
@@ -88,6 +92,7 @@ from airflow.serialization.definitions.param import SerializedParam, SerializedP
 from airflow.state.metastore import MetastoreBackend
 from airflow.utils.state import DagRunState, State, TaskInstanceState, TerminalTIState
 
+from tests_common.test_utils.api_fastapi import is_on_event_loop
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
@@ -3038,6 +3043,18 @@ class TestTIRunState:
         assert mock_stats.timing.call_args.kwargs["tags"]["queue"] == "default"
 
 
+@asynccontextmanager
+async def _nullpool_async_session(*, session_info: dict[str, Any] | None = None):
+    assert settings.SQL_ALCHEMY_CONN_ASYNC is not None
+    engine = create_async_engine(settings.SQL_ALCHEMY_CONN_ASYNC, poolclass=NullPool)
+    factory = async_sessionmaker(bind=engine, class_=AsyncSession, autoflush=False, expire_on_commit=False)
+    try:
+        async with factory(info=session_info or {}) as async_session:
+            yield async_session
+    finally:
+        await engine.dispose()
+
+
 class TestTIUpdateState:
     def test_loop_continues_while_earlier_body_branch_is_running(self, client, session, dag_maker):
         @task_group
@@ -3214,17 +3231,19 @@ class TestTIUpdateState:
         mocker.patch.object(Session, "_execute_internal", autospec=True, side_effect=coordinate)
 
         def acknowledge():
-            with Session(bind=bind, info={"role": "ack"}) as other:
-                result = ti_update_state(
-                    task_instance_id=archiving_id,
-                    ti_patch_payload=TITerminalStatePayload(
-                        state="server_terminated", end_date=DEFAULT_END_DATE, hostname="worker", pid=123
-                    ),
-                    session=other,
-                    dag_bag=DBDagBag(),
-                )
-                other.commit()
-                return result.status_code
+            async def _run():
+                async with _nullpool_async_session(session_info={"role": "ack"}) as other:
+                    result = await ti_update_state(
+                        task_instance_id=archiving_id,
+                        ti_patch_payload=TITerminalStatePayload(
+                            state="server_terminated", end_date=DEFAULT_END_DATE, hostname="worker", pid=123
+                        ),
+                        session=other,
+                        dag_bag=DBDagBag(),
+                    )
+                return result.status_code if result is not None else 204
+
+            return asyncio.run(_run())
 
         def clear_again():
             assert ack_locked.wait(timeout=10)
@@ -3427,25 +3446,28 @@ class TestTIUpdateState:
         gate = running_loop_gate
         dr = gate.dag_run
         gate_id = gate.id
-        bind = session.get_bind()
         barrier = Barrier(2)
 
         def complete():
             # A direct call has no request to set the API version, which the version checks read.
             version_bundle.api_version_var.set(None)
-            with Session(bind=bind) as request_session:
-                barrier.wait(timeout=10)
-                result = ti_update_state(
-                    task_instance_id=gate_id,
-                    ti_patch_payload=TISuccessStatePayload(
-                        state="success",
-                        end_date=DEFAULT_END_DATE,
-                        loop_decision=LoopDecisionPayload(stop=False),
-                    ),
-                    session=request_session,
-                    dag_bag=DBDagBag(),
-                )
-                return result.status_code if result is not None else 204
+
+            async def _run():
+                async with _nullpool_async_session() as request_session:
+                    barrier.wait(timeout=10)
+                    result = await ti_update_state(
+                        task_instance_id=gate_id,
+                        ti_patch_payload=TISuccessStatePayload(
+                            state="success",
+                            end_date=DEFAULT_END_DATE,
+                            loop_decision=LoopDecisionPayload(stop=False),
+                        ),
+                        session=request_session,
+                        dag_bag=DBDagBag(),
+                    )
+                    return result.status_code if result is not None else 204
+
+            return asyncio.run(_run())
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(complete) for _ in range(2)]
@@ -5926,6 +5948,55 @@ class TestTIUpdateState:
         assert response.status_code == 422
         session.expire_all()
         assert session.get(TaskInstance, ti.id).state == State.RUNNING
+
+    def test_ti_update_state_runs_prefix_async_and_listeners_off_loop(
+        self, client, session, create_task_instance, event_loop_queries, mocker
+    ):
+        """ti_update_state must run its initial lookup on the async dialect and run listeners off the loop."""
+        ti = create_task_instance(
+            task_id="test_ti_update_state_async_prefix_and_worker_listeners",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        async_select_ran: list[bool] = []
+        callback_on_loop: list[bool] = []
+
+        def record_prefix_select(connection, cursor, statement, parameters, context, executemany):
+            compiled = context.compiled
+            if compiled is None or not isinstance(compiled.statement, Select):
+                return
+            selected = compiled.statement.selected_columns
+            if (
+                len(selected) == 2
+                and selected[0].shares_lineage(TaskInstance.__table__.c.state)
+                and selected[1].shares_lineage(TaskInstance.__table__.c.working_set)
+            ):
+                async_select_ran.append(connection.dialect.is_async)
+
+        def fake_register_asset_changes(ti_obj, task_outlets, outlet_events, *, session):
+            return [lambda: callback_on_loop.append(is_on_event_loop())]
+
+        mocker.patch.object(
+            TaskInstance,
+            "register_asset_changes_in_db",
+            side_effect=fake_register_asset_changes,
+            autospec=True,
+        )
+        event.listen(Engine, "before_cursor_execute", record_prefix_select)
+        try:
+            response = client.patch(
+                f"/execution/task-instances/{ti.id}/state",
+                json={"state": "success", "end_date": "2024-10-31T12:00:00Z"},
+            )
+        finally:
+            event.remove(Engine, "before_cursor_execute", record_prefix_select)
+
+        assert response.status_code == 204
+        assert [query.site for query in event_loop_queries] == []
+        assert async_select_ran == [True]
+        assert callback_on_loop == [False]
 
 
 class TestTISkipDownstream:

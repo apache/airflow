@@ -15,3 +15,4 @@
 # specific language governing permissions and limitations
 # under the License.
 airflow-core/src/airflow/api_fastapi/auth/managers/base_auth_manager.py::BaseAuthManager.get_user_from_token
+airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py::ti_update_state
