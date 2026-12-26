@@ -98,6 +98,7 @@ __all__ = [
     "StartOfQuarterMapper",
     "StartOfWeekMapper",
     "StartOfYearMapper",
+    "StaticOperatorLink",
     "TaskGroup",
     "TaskInstance",
     "TaskInstanceState",
@@ -144,7 +145,7 @@ if TYPE_CHECKING:
         chain_linear,
         cross_downstream,
     )
-    from airflow.sdk.bases.operatorlink import BaseOperatorLink
+    from airflow.sdk.bases.operatorlink import BaseOperatorLink, StaticOperatorLink
     from airflow.sdk.bases.resumablejobmixin import ResumableJobMixin, ResumeDecision
     from airflow.sdk.bases.sensor import BaseSensorOperator, PokeReturnValue
     from airflow.sdk.bases.skipmixin import SkipMixin
@@ -334,6 +335,7 @@ __lazy_imports: dict[str, tuple[str, str]] = {
     "StartOfQuarterMapper": (".definitions.partition_mappers.temporal", "StartOfQuarterMapper"),
     "StartOfWeekMapper": (".definitions.partition_mappers.temporal", "StartOfWeekMapper"),
     "StartOfYearMapper": (".definitions.partition_mappers.temporal", "StartOfYearMapper"),
+    "StaticOperatorLink": (".bases.operatorlink", "StaticOperatorLink"),
     "TaskGroup": (".definitions.taskgroup", "TaskGroup"),
     "TaskInstance": (".types", "TaskInstance"),
     "TaskInstanceState": (".api.datamodels._generated", "TaskInstanceState"),

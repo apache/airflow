@@ -34,7 +34,10 @@ from airflow.sdk.bases.operator import (
     chain_linear as chain_linear,
     cross_downstream as cross_downstream,
 )
-from airflow.sdk.bases.operatorlink import BaseOperatorLink as BaseOperatorLink
+from airflow.sdk.bases.operatorlink import (
+    BaseOperatorLink as BaseOperatorLink,
+    StaticOperatorLink as StaticOperatorLink,
+)
 from airflow.sdk.bases.resumablejobmixin import (
     ResumableJobMixin as ResumableJobMixin,
     ResumeDecision as ResumeDecision,
@@ -222,6 +225,7 @@ __all__ = [
     "StartOfQuarterMapper",
     "StartOfWeekMapper",
     "StartOfYearMapper",
+    "StaticOperatorLink",
     "SyncCallback",
     "TaskGroup",
     "TaskInstanceState",

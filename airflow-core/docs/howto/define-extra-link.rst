@@ -62,6 +62,7 @@ The following code shows how to add extra links to an operator via Plugins:
 
 The extra links defined via custom Airflow Provider or Airflow operators will be pushed as an xcom to the XCom table in
 metadata DB during task execution. During display in the grid view, this xcom is retrieved and displayed.
+:ref:`Static extra links <static-extra-links>` are the exception: they are stored with the Dag instead.
 
 You can also add a global operator extra link that will be available to
 all the operators through an Airflow plugin or through Airflow providers. You can learn more about it in the
@@ -70,6 +71,34 @@ all the operators through an Airflow plugin or through Airflow providers. You ca
 You can see all the extra links available via community-managed providers in
 :doc:`apache-airflow-providers:core-extensions/extra-links`.
 
+
+.. _static-extra-links:
+
+Static extra links
+------------------
+
+When the URL of a link is the same for every task instance, for example the documentation page of the operator,
+derive the link from :class:`~airflow.sdk.StaticOperatorLink` and set ``static_url`` instead of implementing
+``get_link``:
+
+.. code-block:: python
+
+    from airflow.sdk import BaseOperator, StaticOperatorLink
+
+
+    class DocsLink(StaticOperatorLink):
+        name = "Docs"
+        static_url = "https://docs.example.com/operators/my-operator"
+
+
+    class MyOperator(BaseOperator):
+        operator_extra_links = (DocsLink(),)
+
+        def execute(self, context):
+            self.log.info("Hello World!")
+
+No XCom is written for a static link when the task finishes. The link is therefore also displayed while the task is
+still running or after it has failed, not only once it has succeeded.
 
 Add or override Links to Existing Operators
 -------------------------------------------

@@ -92,7 +92,11 @@ from airflow.serialization.definitions.baseoperator import SerializedBaseOperato
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.definitions.deadline import SerializedDeadlineAlert
 from airflow.serialization.definitions.node import DAGNode
-from airflow.serialization.definitions.operatorlink import XComOperatorLink
+from airflow.serialization.definitions.operatorlink import (
+    SerializedOperatorLink,
+    deserialize_operator_extra_link,
+    serialize_operator_extra_link,
+)
 from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
 from airflow.serialization.definitions.taskgroup import (
     SerializedLoopTaskGroup,
@@ -1559,11 +1563,12 @@ class OperatorSerialization(DAGNode, BaseSerialization):
     @classmethod
     def _deserialize_operator_extra_links(
         cls, encoded_op_links: dict[str, str]
-    ) -> dict[str, XComOperatorLink]:
+    ) -> dict[str, SerializedOperatorLink]:
         """
-        Deserialize Operator Links if the Classes are registered in Airflow Plugins.
+        Deserialize Operator Links.
 
-        Error is raised if the OperatorLink is not found in Plugins too.
+        Each entry maps the name of the link to the XCom key that holds it, or for a static link
+        to its URL prefixed with ``STATIC_LINK_PREFIX``.
 
         :param encoded_op_links: Serialized Operator Link
         :return: De-Serialized Operator Link
@@ -1571,25 +1576,9 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         from airflow import plugins_manager
 
         plugins_manager.get_operator_extra_links()
-        op_predefined_extra_links = {}
-
-        for name, xcom_key in encoded_op_links.items():
-            # Get the name and xcom_key of the encoded operator and use it to create a XComOperatorLink object
-            # during deserialization.
-            #
-            # Example:
-            # enc_operator['_operator_extra_links'] =
-            # {
-            #     'airflow': 'airflow_link_key',
-            #     'foo-bar': 'link-key',
-            #     'no_response': 'key',
-            #     'raise_error': 'key'
-            # }
-
-            op_predefined_extra_link = XComOperatorLink(name=name, xcom_key=xcom_key)
-            op_predefined_extra_links.update({op_predefined_extra_link.name: op_predefined_extra_link})
-
-        return op_predefined_extra_links
+        return {
+            name: deserialize_operator_extra_link(name, locator) for name, locator in encoded_op_links.items()
+        }
 
     @classmethod
     def _serialize_operator_extra_links(
@@ -1603,10 +1592,12 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         For example:
         ``{'link-name-1': 'xcom-key-1'}``
 
+        The URL of a static link is stored instead, prefixed with ``STATIC_LINK_PREFIX``.
+
         :param operator_extra_links: Operator Link
         :return: Serialized Operator Link
         """
-        return {link.name: link.xcom_key for link in operator_extra_links}
+        return {link.name: serialize_operator_extra_link(link) for link in operator_extra_links}
 
     @classmethod
     def serialize(cls, var: Any, *, strict: bool = False) -> Any:
