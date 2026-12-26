@@ -6,8 +6,10 @@ import { DagRunState, DagSchedulingState, ReprocessBehavior, TriggerKind, Trigge
 export type AssetServiceGetAssetsDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssets>>;
 export type AssetServiceGetAssetsQueryResult<TData = AssetServiceGetAssetsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useAssetServiceGetAssetsKey = "AssetServiceGetAssets";
-export const UseAssetServiceGetAssetsKeyFn = ({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }: {
+export const UseAssetServiceGetAssetsKeyFn = ({ dagIds, groupPattern, groupPrefixPattern, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }: {
   dagIds?: string[] | undefined;
+  groupPattern?: string | null | undefined;
+  groupPrefixPattern?: string | null | undefined;
   limit?: number | undefined;
   namePattern?: string | null | undefined;
   namePrefixPattern?: string | null | undefined;
@@ -18,7 +20,7 @@ export const UseAssetServiceGetAssetsKeyFn = ({ dagIds, limit, namePattern, name
   uri?: string[] | undefined;
   uriPattern?: string | null | undefined;
   uriPrefixPattern?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetsKey, ...(queryKey ?? [{ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }])];
+} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetsKey, ...(queryKey ?? [{ dagIds, groupPattern, groupPrefixPattern, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }])];
 export type AssetServiceGetAssetAliasesDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetAliases>>;
 export type AssetServiceGetAssetAliasesQueryResult<TData = AssetServiceGetAssetAliasesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useAssetServiceGetAssetAliasesKey = "AssetServiceGetAssetAliases";
@@ -90,8 +92,9 @@ export const UseAssetServiceGetDagAssetQueuedEventKeyFn = ({ assetId, before, da
 export type AssetServiceGetAssetsUiDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetsUi>>;
 export type AssetServiceGetAssetsUiQueryResult<TData = AssetServiceGetAssetsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useAssetServiceGetAssetsUiKey = "AssetServiceGetAssetsUi";
-export const UseAssetServiceGetAssetsUiKeyFn = ({ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }: {
+export const UseAssetServiceGetAssetsUiKeyFn = ({ dagIds, group, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }: {
   dagIds?: string[] | undefined;
+  group?: string | null | undefined;
   groupPattern?: string | null | undefined;
   groupPrefixPattern?: string | null | undefined;
   hasEvents?: boolean | null | undefined;
@@ -108,7 +111,18 @@ export const UseAssetServiceGetAssetsUiKeyFn = ({ dagIds, groupPattern, groupPre
   uri?: string[] | undefined;
   uriPattern?: string | null | undefined;
   uriPrefixPattern?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetsUiKey, ...(queryKey ?? [{ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }])];
+} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetsUiKey, ...(queryKey ?? [{ dagIds, group, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }])];
+export type AssetServiceGetAssetGroupsUiDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetGroupsUi>>;
+export type AssetServiceGetAssetGroupsUiQueryResult<TData = AssetServiceGetAssetGroupsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useAssetServiceGetAssetGroupsUiKey = "AssetServiceGetAssetGroupsUi";
+export const UseAssetServiceGetAssetGroupsUiKeyFn = ({ groupPattern, groupPrefixPattern, limit, offset, onlyActive, orderBy }: {
+  groupPattern?: string | null | undefined;
+  groupPrefixPattern?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  onlyActive?: boolean | undefined;
+  orderBy?: string | undefined;
+} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetGroupsUiKey, ...(queryKey ?? [{ groupPattern, groupPrefixPattern, limit, offset, onlyActive, orderBy }])];
 export type AssetServiceNextRunAssetsDefaultResponse = Awaited<ReturnType<typeof AssetService.nextRunAssets>>;
 export type AssetServiceNextRunAssetsQueryResult<TData = AssetServiceNextRunAssetsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useAssetServiceNextRunAssetsKey = "AssetServiceNextRunAssets";
@@ -1176,6 +1190,12 @@ export const UseDependenciesServiceGetDependenciesKeyFn = ({ dependencyType, nod
   dependencyType?: "scheduling" | "data" | undefined;
   nodeId?: string | null | undefined;
 } = {}, queryKey?: Array<unknown>) => [useDependenciesServiceGetDependenciesKey, ...(queryKey ?? [{ dependencyType, nodeId }])];
+export type DependenciesServiceGetAssetGroupDependenciesDefaultResponse = Awaited<ReturnType<typeof DependenciesService.getAssetGroupDependencies>>;
+export type DependenciesServiceGetAssetGroupDependenciesQueryResult<TData = DependenciesServiceGetAssetGroupDependenciesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useDependenciesServiceGetAssetGroupDependenciesKey = "DependenciesServiceGetAssetGroupDependencies";
+export const UseDependenciesServiceGetAssetGroupDependenciesKeyFn = ({ group }: {
+  group: string;
+}, queryKey?: Array<unknown>) => [useDependenciesServiceGetAssetGroupDependenciesKey, ...(queryKey ?? [{ group }])];
 export type DashboardServiceHistoricalMetricsDefaultResponse = Awaited<ReturnType<typeof DashboardService.historicalMetrics>>;
 export type DashboardServiceHistoricalMetricsQueryResult<TData = DashboardServiceHistoricalMetricsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useDashboardServiceHistoricalMetricsKey = "DashboardServiceHistoricalMetrics";

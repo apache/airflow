@@ -37,10 +37,11 @@ import { isValidFilterValue } from "../utils";
 export const TextSearchFilter = ({ filter, onChange, onRemove }: FilterPluginProps) => {
   const { t: translate } = useTranslation("common");
   const hotkeyInputRef = useRef<HTMLInputElement>(null);
-  const advanced = useAdvancedSearch(filter.config.key);
   const showAdvancedToggle = filter.config.supportsAdvancedSearch === true;
-
   const hasValue = isValidFilterValue(filter.config.type, filter.value);
+  const advanced = useAdvancedSearch(filter.config.key, {
+    resetOffset: hasValue && filter.config.resetOffsetOnToggle,
+  });
 
   const handleInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const newValue = event.target.value;

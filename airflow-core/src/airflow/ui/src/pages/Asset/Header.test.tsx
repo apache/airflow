@@ -98,4 +98,21 @@ describe("Asset header", () => {
     expect(screen.queryByRole("button", { name: /alias/iu })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /watcher/iu })).not.toBeInTheDocument();
   });
+
+  it.each([
+    { expectedHref: "/asset_groups/g-asset_group", expectedText: "asset_group", group: "asset_group" },
+    { expectedHref: "/asset_groups/g-", expectedText: "emptyGroup", group: "" },
+    { expectedHref: "/asset_groups/g-..", expectedText: "..", group: ".." },
+  ])(
+    "links the group stat for '$group' to '$expectedHref'",
+    async ({ expectedHref, expectedText, group }) => {
+      server.use(
+        http.get("/api/v2/assets/:assetId", () => HttpResponse.json({ ...assetWithDependencies, group })),
+      );
+
+      render(<AppWrapper initialEntries={["/assets/1"]} />);
+
+      expect(await screen.findByRole("link", { name: expectedText })).toHaveAttribute("href", expectedHref);
+    },
+  );
 });

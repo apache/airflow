@@ -21,6 +21,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
@@ -37,6 +38,7 @@ import type * as SystemComponents from "src/system-components";
 
 import type { DagRunTriggerParams } from "src/components/TriggerDag/types";
 
+import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { CreateAssetEventModal } from "./CreateAssetEventModal";
@@ -122,6 +124,7 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
 const {
   useAssetServiceCreateAssetEvent,
+  useAssetServiceGetAssetGroupsUiKey,
   useAssetServiceGetAssetsUiKey,
   useAssetServiceMaterializeAsset,
   useDagServiceGetDagDetails,
@@ -276,7 +279,7 @@ describe("CreateAssetEventModal", () => {
     });
   });
 
-  it("invalidates the assets list cache after creating an event", async () => {
+  it("invalidates the assets and asset groups list caches after creating an event", async () => {
     const invalidateSpy = vi.spyOn(QueryClient.prototype, "invalidateQueries").mockResolvedValue();
 
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
@@ -288,6 +291,35 @@ describe("CreateAssetEventModal", () => {
     await onSuccess?.({ id: 1 } as unknown as AssetEventResponse);
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [useAssetServiceGetAssetsUiKey] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [useAssetServiceGetAssetGroupsUiKey] });
+    invalidateSpy.mockRestore();
+  });
+
+  it("keeps the group cache fresh and the modal open when event creation fails", async () => {
+    const actual = await vi.importActual<typeof OpenapiQueries>("openapi/queries");
+    const queryClient = new QueryClient();
+    const groupKey = actual.UseAssetServiceGetAssetGroupsUiKeyFn({ limit: 10 });
+    const onClose = vi.fn();
+
+    queryClient.setQueryData(groupKey, { asset_groups: [], total_entries: 0 });
+    vi.mocked(useAssetServiceCreateAssetEvent).mockImplementation(actual.useAssetServiceCreateAssetEvent);
+    server.use(
+      http.post("/api/v2/assets/events", () =>
+        HttpResponse.json({ detail: "Event creation failed" }, { status: 500 }),
+      ),
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CreateAssetEventModal asset={asset} onClose={onClose} open />
+      </QueryClientProvider>,
+      { wrapper: Wrapper },
+    );
+    fireEvent.click(screen.getByText("createEvent.button"));
+
+    expect(await screen.findByTestId("error-alert")).toHaveTextContent("Event creation failed");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(queryClient.getQueryState(groupKey)?.isInvalidated).toBe(false);
   });
 
   it("sends the entered manual partition key as-is", () => {
@@ -366,11 +398,14 @@ describe("CreateAssetEventModal", () => {
     await onSuccess?.({ dag_id: "upstream_dag", dag_run_id: "materialize__run" } as DAGRunResponse);
 
     for (const queryKey of [
+      [useAssetServiceGetAssetsUiKey],
+      [useAssetServiceGetAssetGroupsUiKey],
       UseDagServiceGetDagKeyFn({ dagId: "upstream_dag" }, [{ dagId: "upstream_dag" }]),
       UseDagServiceGetDagDetailsKeyFn({ dagId: "upstream_dag" }, [{ dagId: "upstream_dag" }]),
     ]) {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });
     }
+    invalidateSpy.mockRestore();
   });
 
   it("sends the materialize partition_key from the trigger form as-is", async () => {

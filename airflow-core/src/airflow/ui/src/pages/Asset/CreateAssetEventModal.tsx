@@ -26,6 +26,7 @@ import { FiPlay } from "react-icons/fi";
 import {
   useAssetServiceCreateAssetEvent,
   UseAssetServiceGetAssetEventsKeyFn,
+  useAssetServiceGetAssetGroupsUiKey,
   useAssetServiceGetAssetsUiKey,
   useAssetServiceMaterializeAsset,
   UseDagRunServiceGetDagRunsKeyFn,
@@ -88,9 +89,10 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
 
     let queryKeys = [
       UseAssetServiceGetAssetEventsKeyFn({ assetId: asset.id }, [{ assetId: asset.id }]),
-      // The Assets list defaults to sorting by last asset event, so a new event changes both the
-      // displayed timestamp and the row's position; refresh it for manual events and materializes.
+      // Both the Assets list and Asset Groups list default to sorting by last asset event, so a
+      // new event changes displayed timestamps and row ordering; refresh both on event creation.
       [useAssetServiceGetAssetsUiKey],
+      [useAssetServiceGetAssetGroupsUiKey],
     ];
 
     if ("dag_run_id" in response) {

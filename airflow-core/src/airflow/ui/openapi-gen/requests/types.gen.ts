@@ -3079,6 +3079,32 @@ export type XComUpdateBody = {
 };
 
 /**
+ * Collection of asset groups.
+ */
+export type AssetGroupCollectionResponse = {
+    asset_groups: Array<AssetGroupResponse>;
+    total_entries: number;
+};
+
+/**
+ * Dependency graph for an asset group, including member asset node IDs.
+ */
+export type AssetGroupGraphResponse = {
+    edges: Array<BaseEdgeResponse>;
+    nodes: Array<BaseNodeResponse>;
+    asset_node_ids: Array<(string)>;
+};
+
+/**
+ * Summary of a single asset group.
+ */
+export type AssetGroupResponse = {
+    group: string;
+    asset_count: number;
+    last_asset_event_timestamp?: string | null;
+};
+
+/**
  * Partition keys of an asset with their status.
  */
 export type AssetPartitionCollectionResponse = {
@@ -4012,6 +4038,14 @@ export type category = 'info' | 'warning' | 'error';
 
 export type GetAssetsData = {
     dagIds?: Array<(string)>;
+    /**
+     * Case-insensitive substring match (SQL `ILIKE`). Slower than `group_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     */
+    groupPattern?: string | null;
+    /**
+     * Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
+     */
+    groupPrefixPattern?: string | null;
     limit?: number;
     /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
@@ -4024,7 +4058,7 @@ export type GetAssetsData = {
     offset?: number;
     onlyActive?: boolean;
     /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, name, uri, created_at, updated_at`
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, name, uri, group, created_at, updated_at`
      */
     orderBy?: Array<(string)>;
     /**
@@ -4200,6 +4234,10 @@ export type PatchAssetWatcherResponse = AssetWatcherResponse;
 export type GetAssetsUiData = {
     dagIds?: Array<(string)>;
     /**
+     * Exact-match filter on the asset group.
+     */
+    group?: string | null;
+    /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `group_prefix_pattern` on large tables — see "Filtering with pattern parameters".
      */
     groupPattern?: string | null;
@@ -4245,6 +4283,23 @@ export type GetAssetsUiData = {
 };
 
 export type GetAssetsUiResponse = AssetCollectionResponse;
+
+export type GetAssetGroupsUiData = {
+    /**
+     * Case-insensitive substring match (SQL `ILIKE`). Slower than `group_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     */
+    groupPattern?: string | null;
+    /**
+     * Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
+     */
+    groupPrefixPattern?: string | null;
+    limit?: number;
+    offset?: number;
+    onlyActive?: boolean;
+    orderBy?: string;
+};
+
+export type GetAssetGroupsUiResponse = AssetGroupCollectionResponse;
 
 export type NextRunAssetsData = {
     dagId: string;
@@ -6145,6 +6200,15 @@ export type GetDependenciesData = {
 
 export type GetDependenciesResponse = BaseGraphResponse;
 
+export type GetAssetGroupDependenciesData = {
+    /**
+     * Exact asset group name.
+     */
+    group: string;
+};
+
+export type GetAssetGroupDependenciesResponse = AssetGroupGraphResponse;
+
 export type HistoricalMetricsData = {
     endDate?: string | null;
     startDate: string;
@@ -6780,6 +6844,25 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: AssetCollectionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/asset_groups': {
+        get: {
+            req: GetAssetGroupsUiData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetGroupCollectionResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -10718,6 +10801,21 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/asset_groups/dependencies': {
+        get: {
+            req: GetAssetGroupDependenciesData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetGroupGraphResponse;
                 /**
                  * Validation Error
                  */

@@ -42,6 +42,8 @@ from airflow.api_fastapi.common.parameters import (
     QueryAssetEventExtraFilter,
     QueryAssetEventPartitionKeyFilter,
     QueryAssetEventPartitionKeyRegex,
+    QueryAssetGroupPatternSearch,
+    QueryAssetGroupPrefixPatternSearch,
     QueryAssetNamePatternSearch,
     QueryAssetNamePrefixPatternSearch,
     QueryLimit,
@@ -266,12 +268,18 @@ def get_assets(
     uri: QueryUriExactMatch,
     uri_pattern: QueryUriPatternSearch,
     uri_prefix_pattern: QueryUriPrefixPatternSearch,
+    group_pattern: QueryAssetGroupPatternSearch,
+    group_prefix_pattern: QueryAssetGroupPrefixPatternSearch,
     dag_ids: QueryAssetDagIdPatternSearch,
     trigger_id: QueryAssetTriggerIdFilter,
     only_active: Annotated[OnlyActiveFilter, Depends(OnlyActiveFilter.depends)],
     order_by: Annotated[
         SortParam,
-        Depends(SortParam(["id", "name", "uri", "created_at", "updated_at"], AssetModel).dynamic_depends()),
+        Depends(
+            SortParam(
+                ["id", "name", "uri", "group", "created_at", "updated_at"], AssetModel
+            ).dynamic_depends()
+        ),
     ],
     readable_assets_filter: ReadableAssetsFilterDep,
     readable_dags_filter: ReadableDagsFilterDep,
@@ -319,6 +327,8 @@ def get_assets(
             uri,
             uri_pattern,
             uri_prefix_pattern,
+            group_pattern,
+            group_prefix_pattern,
             dag_ids,
             trigger_id,
             readable_assets_filter,
