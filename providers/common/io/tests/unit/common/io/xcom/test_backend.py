@@ -34,6 +34,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_0_PLUS,
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
     XCOM_RETURN_KEY,
 )
 
@@ -43,6 +44,8 @@ if AIRFLOW_V_3_1_PLUS:
     from airflow.models.xcom import XComModel
 if AIRFLOW_V_3_4_PLUS:
     from airflow.sdk.bases.xcom import XComCoordinate
+if AIRFLOW_V_3_5_PLUS:
+    from airflow.sdk.execution_time.comms import XComSequenceSliceResult
 if AIRFLOW_V_3_0_PLUS:
     from airflow.models.xcom import XComModel
     from airflow.sdk import ObjectStoragePath
@@ -628,3 +631,72 @@ class TestXComObjectStorageBackend:
             stored = XComObjectStorageBackend.store_value(coordinate, "key", "value")
 
             assert XComObjectStorageBackend.load_value(stored) == "value"
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Looking up the path requires Airflow 3")
+    def test_get_path_returns_where_a_large_value_is_stored(self, mock_supervisor_comms):
+        stored = f"{self.path}/test-dag-id/test-run/test-task-id/value.json"
+        mock_supervisor_comms.send.return_value = XComResult(key=XCOM_RETURN_KEY, value=stored)
+
+        path = XComObjectStorageBackend.get_path(
+            key=XCOM_RETURN_KEY, dag_id="test-dag-id", task_id="test-task-id", run_id="test-run"
+        )
+
+        assert path == ObjectStoragePath(stored)
+        request = mock_supervisor_comms.send.call_args.args[0]
+        assert (request.dag_id, request.task_id, request.run_id, request.map_index) == (
+            "test-dag-id",
+            "test-task-id",
+            "test-run",
+            None,
+        )
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Looking up the path requires Airflow 3")
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            pytest.param({"key": "value"}, id="stored in the database"),
+            pytest.param(None, id="no such XCom"),
+        ],
+    )
+    def test_get_path_is_none_without_a_file(self, mock_supervisor_comms, stored):
+        mock_supervisor_comms.send.return_value = XComResult(key=XCOM_RETURN_KEY, value=stored)
+
+        path = XComObjectStorageBackend.get_path(
+            key=XCOM_RETURN_KEY, dag_id="test-dag-id", task_id="test-task-id", run_id="test-run"
+        )
+
+        assert path is None
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="A mapped task's XComs are read as a list from 3.5")
+    def test_get_path_asks_for_the_map_index_of_a_mapped_task(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = XComSequenceSliceResult(
+            root=[
+                f"{self.path}/test-dag-id/test-run/test-task-id/0.json",
+                {"small": True},
+            ]
+        )
+
+        with pytest.raises(ValueError, match="pass the map_index"):
+            XComObjectStorageBackend.get_path(
+                key=XCOM_RETURN_KEY, dag_id="test-dag-id", task_id="test-task-id", run_id="test-run"
+            )
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="A mapped task's XComs are read as a list from 3.5")
+    def test_get_path_is_none_for_a_mapped_task_with_every_value_in_the_database(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = XComSequenceSliceResult(root=[{"small": True}, [1, 2]])
+
+        path = XComObjectStorageBackend.get_path(
+            key=XCOM_RETURN_KEY, dag_id="test-dag-id", task_id="test-task-id", run_id="test-run"
+        )
+
+        assert path is None
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Looking up the path requires Airflow 3")
+    def test_get_path_refuses_another_backend(self, mock_supervisor_comms):
+        with conf_vars({("core", "xcom_backend"): "airflow.sdk.bases.xcom.BaseXCom"}):
+            with pytest.raises(TypeError, match="does not store values in object storage"):
+                XComObjectStorageBackend.get_path(
+                    key=XCOM_RETURN_KEY, dag_id="test-dag-id", task_id="test-task-id", run_id="test-run"
+                )
+
+        mock_supervisor_comms.send.assert_not_called()
