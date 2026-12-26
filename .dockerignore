@@ -118,6 +118,7 @@ airflow/www/node_modules
 
 # Exclude docs artifacts
 **/_inventory_cache/
+**/_swagger_ui_cache/
 
 # Exclude python generated files
 **/__pycache__/
