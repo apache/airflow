@@ -336,7 +336,14 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
         else:
             self.log.warning("Forcing exit due to second exit signal %s", signum)
             if self.trigger_runner:
-                self.trigger_runner.kill(signal.SIGKILL)
+                try:
+                    self.trigger_runner.kill(signal.SIGKILL)
+                except Exception:
+                    # The runner may be handling a request while this signal arrives. In that case
+                    # kill() can raise (for example, when it re-enters an executing generator),
+                    # and sys.exit() would never run. Log the error and still exit via sys.exit()
+                    # so _execute()'s finally block can clean up and upload logs.
+                    self.log.exception("Failed to kill trigger runner on second exit signal %s", signum)
             sys.exit(os.EX_SOFTWARE)
 
     def _execute(self) -> int | None:
