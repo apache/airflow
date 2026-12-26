@@ -22,7 +22,6 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetTaskInstances } from "openapi/queries";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { RouterLink, ActionBar } from "src/system-components";
@@ -56,7 +55,7 @@ import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searc
 import { usePluginActions } from "src/hooks/usePluginActions";
 import { useConfig } from "src/queries/useConfig";
 import { useLoopGroupIds } from "src/queries/useIsLoopGroup";
-import { formatNumber, useAutoRefresh, isStatePending, useDocumentTitle } from "src/utils";
+import { formatNumber, useDocumentTitle } from "src/utils";
 import { shouldListReportError } from "src/utils/errorHandling";
 import { getTaskInstanceLink } from "src/utils/links";
 
@@ -67,6 +66,7 @@ import DeleteTaskInstanceButton from "./DeleteTaskInstanceButton";
 import TaskInstanceNoteButton from "./TaskInstanceNoteButton";
 import { TaskInstancesFilter } from "./TaskInstancesFilter";
 import { useTaskInstanceSearchArgs } from "./useTaskInstanceSearchArgs";
+import { useTaskInstances } from "./useTaskInstances";
 
 type TaskInstanceRow = { row: { original: TaskInstanceResponse } };
 
@@ -362,47 +362,37 @@ export const TaskInstances = () => {
   const hasFilteredState = filteredState.length > 0;
   const teams = searchParams.getAll(TEAMS_PARAM);
 
-  const refetchInterval = useAutoRefresh({});
-
   const { prefixSearch, searchArgs } = useTaskInstanceSearchArgs({ runId, searchParams });
 
-  const { data, error, isLoading } = useTaskInstanceServiceGetTaskInstances(
-    {
-      cursor: cursor ?? "",
-      dagId: dagId ?? "~",
-      ...searchArgs,
-      dagRunId: runId ?? "~",
-      durationGte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
-      durationLte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
-      endDateLte: endDate ?? undefined,
-      // The loop is named by the author; the server turns that into the regions behind it.
-      // A pass number is meaningless without the loop that counts it, and the endpoint rejects
-      // the pair outright, so a stale iteration left in the URL is dropped rather than sent.
-      iteration: loopInScope && Number.isInteger(parsedIteration) ? parsedIteration : undefined,
-      limit: pagination.pageSize,
-      logicalDateGte: logicalDateGte ?? undefined,
-      logicalDateLte: logicalDateLte ?? undefined,
-      loopId: loopInScope ? loopFilter : undefined,
-      mapIndex: mapIndexFilter !== null && mapIndexFilter !== "" ? [Number(mapIndexFilter)] : undefined,
-      orderBy,
-      runAfterGte: runAfterGte ?? undefined,
-      runAfterLte: runAfterLte ?? undefined,
-      startDateGte: startDate ?? undefined,
-      state: hasFilteredState ? filteredState : undefined,
-      taskGroupId: groupId ?? undefined,
-      taskId: groupId ? undefined : taskId,
-      teams: teams.length > 0 ? teams : undefined,
-      tryNumber: tryNumberFilter !== null && tryNumberFilter !== "" ? [Number(tryNumberFilter)] : undefined,
-      versionNumber:
-        filteredDagVersion !== null && filteredDagVersion !== "" ? [Number(filteredDagVersion)] : undefined,
-    },
-    undefined,
-    {
-      placeholderData: (prev) => prev,
-      refetchInterval: (query) =>
-        query.state.data?.task_instances.some(({ state }) => isStatePending(state)) ? refetchInterval : false,
-    },
-  );
+  const { data, error, isLoading } = useTaskInstances({
+    cursor: cursor ?? "",
+    dagId: dagId ?? "~",
+    ...searchArgs,
+    dagRunId: runId ?? "~",
+    durationGte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
+    durationLte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
+    endDateLte: endDate ?? undefined,
+    // The loop is named by the author; the server turns that into the regions behind it.
+    // A pass number is meaningless without the loop that counts it, and the endpoint rejects
+    // the pair outright, so a stale iteration left in the URL is dropped rather than sent.
+    iteration: loopInScope && Number.isInteger(parsedIteration) ? parsedIteration : undefined,
+    limit: pagination.pageSize,
+    logicalDateGte: logicalDateGte ?? undefined,
+    logicalDateLte: logicalDateLte ?? undefined,
+    loopId: loopInScope ? loopFilter : undefined,
+    mapIndex: mapIndexFilter !== null && mapIndexFilter !== "" ? [Number(mapIndexFilter)] : undefined,
+    orderBy,
+    runAfterGte: runAfterGte ?? undefined,
+    runAfterLte: runAfterLte ?? undefined,
+    startDateGte: startDate ?? undefined,
+    state: hasFilteredState ? filteredState : undefined,
+    taskGroupId: groupId ?? undefined,
+    taskId: groupId ? undefined : taskId,
+    teams: teams.length > 0 ? teams : undefined,
+    tryNumber: tryNumberFilter !== null && tryNumberFilter !== "" ? [Number(tryNumberFilter)] : undefined,
+    versionNumber:
+      filteredDagVersion !== null && filteredDagVersion !== "" ? [Number(filteredDagVersion)] : undefined,
+  });
 
   const nextCursor = data?.next_cursor ?? undefined;
   const previousCursor = data?.previous_cursor ?? undefined;
