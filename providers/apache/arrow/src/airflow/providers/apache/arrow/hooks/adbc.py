@@ -21,7 +21,7 @@ import pathlib
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import cached_property, partial
 from importlib import resources as importlib_resources
 from typing import TYPE_CHECKING, Any
@@ -32,6 +32,7 @@ from more_itertools import chunked
 from pyarrow import RecordBatch, Schema, array, schema
 
 from airflow.providers.common.sql.dialects.dialect import Dialect
+from airflow.providers.common.sql.hooks.handlers import fetch_one_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 if TYPE_CHECKING:
@@ -96,6 +97,8 @@ class AdbcHook(DbApiHook):
           ``"adbc.connection.read_only": "true"``,
           ``"adbc.connection.current_catalog": "my_catalog"``,
           ``"adbc.connection.current_db_schema": "my_schema"``.
+          The hook uses ``adbc.connection.autocommit`` to select the DBAPI connection's
+          initial mode and the default for ``get_records()`` and ``get_first()`` (default: ``"false"``).
           Short names such as ``autocommit`` or ``read_only`` are **not**
           recognized by ADBC drivers and will raise ``NotSupportedError``.
         - dialect: SQL dialect name (default: "default").
@@ -201,14 +204,45 @@ class AdbcHook(DbApiHook):
     def dialect_name(self) -> str:
         return self.connection_extra_lower.get("dialect", "default")
 
-    def get_conn(self) -> Connection:
+    @cached_property
+    def _default_autocommit(self) -> bool:
+        value = self.conn_kwargs.get("adbc.connection.autocommit", "false")
+        if value not in ("true", "false"):
+            raise ValueError('adbc.connection.autocommit must be "true" or "false"')
+        return value == "true"
+
+    def get_conn(self, *, autocommit: bool | None = None) -> Connection:
+        """Create an ADBC connection in the configured or explicitly requested autocommit mode."""
+        configured_autocommit = self._default_autocommit
+        if autocommit is None:
+            autocommit = configured_autocommit
+        conn_kwargs = dict(self.conn_kwargs)
+        # The DBAPI constructor tracks whether commit is supported. Applying this
+        # option only at the driver level can leave that bookkeeping inconsistent.
+        conn_kwargs.pop("adbc.connection.autocommit", None)
         return connect(
             driver=self._driver_path,
             entrypoint=self.entrypoint,
             db_kwargs=self.db_kwargs,
-            conn_kwargs=self.conn_kwargs,
-            autocommit=False,
+            conn_kwargs=conn_kwargs,
+            autocommit=autocommit,
         )
+
+    @contextmanager
+    def _create_autocommit_connection(self, autocommit: bool = False):
+        # DBAPI connections opened with autocommit=True cannot subsequently
+        # commit through DBAPI, even after enabling transactions at the driver.
+        # Retain the no-argument get_conn() call for existing hook subclasses
+        # except when overriding the newly supported autocommit configuration.
+        connection = (
+            self.get_conn(autocommit=False)
+            if self._default_autocommit and not autocommit
+            else self.get_conn()
+        )
+        with closing(connection) as conn:
+            if self.supports_autocommit:
+                self.set_autocommit(conn, autocommit)
+            yield conn
 
     def set_autocommit(self, conn: Connection, autocommit: bool) -> None:
         """
@@ -227,14 +261,43 @@ class AdbcHook(DbApiHook):
         self,
         sql: str | list[str],
         parameters: Iterable | Mapping[str, Any] | None = None,
+        *,
+        autocommit: bool | None = None,
     ) -> Any:
         """
         Execute the sql and return a set of records.
 
         :param sql: the sql statement to be executed (str) or a list of sql statements to execute
         :param parameters: The parameters to render the SQL query with.
+        :param autocommit: Override the connection's configured autocommit mode, if provided.
         """
-        return self.run(sql=sql, parameters=parameters, handler=fetch_all_handler)
+        return self.run(
+            sql=sql,
+            autocommit=self._default_autocommit if autocommit is None else autocommit,
+            parameters=parameters,
+            handler=fetch_all_handler,
+        )
+
+    def get_first(
+        self,
+        sql: str | list[str],
+        parameters: Iterable | Mapping[str, Any] | None = None,
+        *,
+        autocommit: bool | None = None,
+    ) -> Any:
+        """
+        Execute the sql and return the first resulting row.
+
+        :param sql: the sql statement to be executed (str) or a list of sql statements to execute
+        :param parameters: The parameters to render the SQL query with.
+        :param autocommit: Override the connection's configured autocommit mode, if provided.
+        """
+        return self.run(
+            sql=sql,
+            autocommit=self._default_autocommit if autocommit is None else autocommit,
+            parameters=parameters,
+            handler=fetch_one_handler,
+        )
 
     def _run_command(self, cur, sql_statement, parameters):
         """Run a statement using an already open cursor."""
