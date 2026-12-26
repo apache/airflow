@@ -3737,7 +3737,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         latest_fp_by_dag: dict[str, dict] = {}
         for dag_id, serdag in serdags_by_dag_id.items():
             try:
-                latest_fp_by_dag[dag_id] = compute_rollup_fingerprint(serdag.dag.timetable)
+                latest_fp_by_dag[dag_id] = compute_rollup_fingerprint(serdag.timetable)
             except Exception:
                 # If deserialization fails, skip rather than treating as stale —
                 # a broken serdag should not silently wipe pending progress.
