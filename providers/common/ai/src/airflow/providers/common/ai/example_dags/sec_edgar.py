@@ -15,29 +15,73 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-SEC EDGAR as a source of documents, for any spec with a ``source.sec_edgar`` section.
+SEC EDGAR as a source of documents: which filings to fetch, and how EDGAR's fields fill their metadata.
 
-Nothing here is specific to one form type: the spec says which forms to fetch, how EDGAR's fields
-fill its metadata, and what each filing must contain. Each filing is saved as a file for
-``DocumentLoaderOperator`` to parse, and its documents are checked against the spec afterwards.
-The 10-K examples import this module, which has no Dag, and pass it the ``User-Agent`` for SEC's
-requests: SEC requires a contact name and email on every EDGAR request.
+Nothing here is specific to one form type: an :class:`EdgarSource` says which forms to fetch and
+how EDGAR's fields fill each filing's metadata, and :data:`FORM_10K` is the one the 10-K examples
+use. Each filing is saved as a file for ``DocumentLoaderOperator`` to parse, and its documents are
+checked against a document spec afterwards, which describes the document, not where it comes
+from. The 10-K examples import this module, which has no Dag, and pass it the ``User-Agent`` for
+SEC's requests: SEC requires a contact name and email on every EDGAR request.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import urllib.request
 import uuid
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterator
+from typing import Any
+
+from pydantic import BaseModel
 
 from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
 
-if TYPE_CHECKING:
-    from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, EdgarSource, SpecCheck
-
 log = logging.getLogger(__name__)
+
+
+class EdgarSource(BaseModel, extra="forbid", frozen=True):
+    """Which SEC EDGAR filings to fetch, and how EDGAR's fields fill each filing's metadata."""
+
+    # Form types to fetch, such as "10-K"; a company's latest filings of any of them are taken.
+    forms: list[str]
+    # Metadata key: field in EDGAR's list of a company's filings, such as "reportDate".
+    metadata: dict[str, str] = {}
+    # For an annual report, the metadata key holding the end of the fiscal year it covers, such as
+    # "fiscal_period_end": each filing then gets a ``fiscal_year`` from it (see :func:`fiscal_year`).
+    fiscal_year_from: str | None = None
+
+
+# The 10-K examples' source: each company's latest 10-Ks, with the fields the 10-K spec asks for.
+# Every filing also gets its company's CIK, ticker and name, and its fiscal year.
+FORM_10K = EdgarSource(
+    forms=["10-K"],
+    metadata={
+        "form_type": "form",
+        "fiscal_period_end": "reportDate",
+        "filing_date": "filingDate",
+        "accession_number": "accessionNumber",
+    },
+    fiscal_year_from="fiscal_period_end",
+)
+
+
+def fiscal_year(period_end: Any) -> int | None:
+    """
+    Return the fiscal year an annual report covers, from the date its fiscal year ends.
+
+    It is the year the period ends in, except that a 52/53-week year can end in the first days
+    of January: a fiscal year that ends on Saturday, January 3, 2026 is fiscal 2025. Taken from
+    each filing's own period end, so a company that has since moved its year end still gets the
+    right year on its older filings. Returns ``None`` when the date is missing or not a date.
+    """
+    try:
+        end = datetime.date.fromisoformat(period_end)
+    except (TypeError, ValueError):
+        return None
+    return end.year - 1 if end.month == 1 and end.day <= 7 else end.year
 
 
 def _edgar_get_json(url: str, user_agent: str) -> Any:
@@ -69,46 +113,100 @@ def _resolve_ticker(ticker: str, user_agent: str) -> tuple[int, str]:
     raise ValueError(f"Ticker {ticker!r} not found in SEC EDGAR. Check the ticker symbol and try again.")
 
 
-def _find_latest_filing(cik: int, source: EdgarSource, user_agent: str) -> dict[str, Any]:
+def _filing_lists(cik: int, user_agent: str) -> Iterator[dict[str, list]]:
     """
-    Find a company's latest filing of one of the forms the source names.
+    Yield EDGAR's lists of a company's filings, newest first, each fetched only when it is asked for.
 
-    Returns its URL, accession number, document name and form, and the metadata the source maps
-    from EDGAR's fields.
+    The first holds the last year's filings, or the last 1,000. A bank files so many that it holds
+    a single 10-K; the older filings are in further files with the same columns.
+    """
+    base = "https://data.sec.gov/submissions"
+    filings = _edgar_get_json(f"{base}/CIK{cik:010d}.json", user_agent)["filings"]
+    yield filings["recent"]
+    for page in sorted(filings.get("files") or [], key=lambda page: page["filingTo"], reverse=True):
+        yield _edgar_get_json(f"{base}/{page['name']}", user_agent)
+
+
+def _find_filings(cik: int, source: EdgarSource, user_agent: str, count: int) -> list[dict[str, Any]]:
+    """
+    Find a company's latest ``count`` filings of the forms the source names, newest first.
+
+    Returns each filing's URL, accession number, document name and form, and the metadata the
+    source maps from EDGAR's fields.
     """
     padded = f"{cik:010d}"
-    submissions = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json", user_agent)
-    recent = submissions["filings"]["recent"]
-    for i, form in enumerate(recent["form"]):
-        if form in source.forms:
-            accession = recent["accessionNumber"][i].replace("-", "")
-            primary_doc = recent["primaryDocument"][i]
-            return {
-                "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
-                "accession": accession,
-                "file_name": primary_doc,
-                "form": form,
-                "metadata": {key: recent[field][i] for key, field in source.metadata.items()},
-            }
-    raise ValueError(f"No {' or '.join(source.forms)} filing found for CIK {padded}")
+    filings = []
+    for listed in _filing_lists(cik, user_agent):
+        for i, form in enumerate(listed["form"]):
+            if form not in source.forms:
+                continue
+            accession = listed["accessionNumber"][i].replace("-", "")
+            primary_doc = listed["primaryDocument"][i]
+            metadata = {key: listed[field][i] for key, field in source.metadata.items()}
+            if source.fiscal_year_from is not None:
+                year = fiscal_year(metadata.get(source.fiscal_year_from))
+                if year is not None:
+                    metadata["fiscal_year"] = year
+            filings.append(
+                {
+                    "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
+                    "accession": accession,
+                    "file_name": primary_doc,
+                    "form": form,
+                    "metadata": metadata,
+                }
+            )
+            if len(filings) == count:
+                return filings
+    if not filings:
+        # Without this, the index Dag would quietly skip the company. A retry finds no more.
+        raise AirflowFailException(f"No {' or '.join(source.forms)} filing found for CIK {padded}")
+    log.warning(
+        "Found %d %s filings for CIK %s on EDGAR, fewer than the %d asked for",
+        len(filings),
+        " or ".join(source.forms),
+        padded,
+        count,
+    )
+    return filings
 
 
-def download_filing(ticker: str, folder: str, spec: DocumentSpec, user_agent: str) -> dict[str, Any]:
+def download_filing(ticker: str, folder: str, source: EdgarSource, user_agent: str) -> dict[str, Any]:
     """
-    Save a company's latest filing of the forms ``spec`` names under ``folder``, unless it is there.
+    Save a company's latest filing of the forms ``source`` names under ``folder``, unless it is there.
 
     Each filing has a path of its own, ``<cik>/<accession number>/<document>``, so a filing saved by
     an earlier run is not downloaded again. ``user_agent`` is sent with every request to SEC, and
     must give a name and contact email. Returns the loader's arguments for the filing: the file,
-    and the metadata the spec's source maps from EDGAR's fields.
+    and the metadata ``source`` maps from EDGAR's fields.
     """
-    if spec.source is None or spec.source.sec_edgar is None:
+    return download_recent_filings(ticker, folder, source, user_agent, count=1)[0]
+
+
+def download_recent_filings(
+    ticker: str, folder: str, source: EdgarSource, user_agent: str, count: int
+) -> list[dict[str, Any]]:
+    """
+    Save a company's latest ``count`` filings of the forms ``source`` names, newest first.
+
+    Like :func:`download_filing`, for each of the filings: each is saved under its own path,
+    once, and the loader's arguments are returned for each. A company with fewer such filings gets
+    the ones it has, and a warning in the log.
+    """
+    if count < 1:
         # A setting to fix, which a retry would read the same way.
-        raise AirflowFailException(
-            f"The {spec.document_type} spec has no source.sec_edgar section to fetch from"
-        )
+        raise AirflowFailException(f"count must be at least 1, got {count}")
     cik, company_name = _resolve_ticker(ticker, user_agent)
-    filing = _find_latest_filing(cik, spec.source.sec_edgar, user_agent)
+    return [
+        _save_filing(cik, ticker, company_name, filing, folder, user_agent)
+        for filing in _find_filings(cik, source, user_agent, count)
+    ]
+
+
+def _save_filing(
+    cik: int, ticker: str, company_name: str, filing: dict[str, Any], folder: str, user_agent: str
+) -> dict[str, Any]:
+    """Save one filing under ``<cik>/<accession number>/<document>``, unless it is there."""
     path = ObjectStoragePath(folder) / str(cik) / filing["accession"] / filing["file_name"]
     if not path.exists():
         content = _edgar_get_bytes(filing["url"], user_agent)
@@ -127,26 +225,3 @@ def download_filing(ticker: str, folder: str, spec: DocumentSpec, user_agent: st
             **filing["metadata"],
         },
     }
-
-
-def check_filing(documents: list[dict], spec: DocumentSpec) -> SpecCheck:
-    """
-    Check a loaded filing against ``spec``, and cut it into the items the spec requires.
-
-    Returns the spec check: one labeled document per item in ``passed``, or, when the filing
-    breaks the spec, nothing passed and the reasons in ``held_back``. Embedding a filing whose
-    items cannot be found would index its cover pages and boilerplate instead.
-    """
-    report = spec.check(documents, by_section=True)
-    if report.held_back:
-        # Any of these may be what is missing, which is a reason to hold the filing back.
-        metadata = documents[0]["metadata"]
-        ticker = metadata.get("ticker")
-        log.warning(
-            "Held back %s %s (%s): %s",
-            f"{ticker}'s" if ticker else "a",
-            metadata.get("form_type", "filing"),
-            metadata.get("file_name"),
-            "; ".join(reason for reasons in report.held_back.values() for reason in reasons),
-        )
-    return report
