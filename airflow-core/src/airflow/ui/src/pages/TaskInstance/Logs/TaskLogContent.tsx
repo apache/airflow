@@ -63,6 +63,7 @@ export type TaskLogContentProps = {
   readonly expanded: boolean;
   readonly isLoading: boolean;
   readonly logError: unknown;
+  readonly navigationKey?: string;
   readonly parsedLogs: Array<ParsedLogEntry>;
   readonly searchMatchIndices?: Set<number>;
   readonly searchQuery?: string;
@@ -80,6 +81,7 @@ export const TaskLogContent = ({
   expanded,
   isLoading,
   logError,
+  navigationKey,
   parsedLogs,
   searchMatchIndices,
   searchQuery,
@@ -292,19 +294,23 @@ export const TaskLogContent = ({
     prevVisibleCountRef.current = visibleItems.length;
   }, [visibleItems.length, rowVirtualizer]);
 
+  // A refresh rebuilds visibleItems even when the task view and navigation target are unchanged.
+  const view = navigationKey ?? visibleItems;
+  const linkedIndex = visibleCurrentMatchIndex === undefined ? hashVisibleIndex : undefined;
+
   useLayoutEffect(() => {
-    if (location.hash && !isLoading && hashVisibleIndex !== undefined) {
-      rowVirtualizer.scrollToIndex(Math.min(hashVisibleIndex + 5, visibleItems.length - 1));
+    if (!isLoading && linkedIndex !== undefined) {
+      rowVirtualizer.scrollToIndex(linkedIndex + 5);
     }
-    // React Compiler auto-memoizes; safe to include in deps
-  }, [isLoading, rowVirtualizer, visibleItems, hashVisibleIndex]);
+  }, [expandedGroups, hash, isLoading, linkedIndex, rowVirtualizer, view]);
 
   useLayoutEffect(() => {
     if (visibleCurrentMatchIndex !== undefined && !isLoading) {
-      rowVirtualizer.scrollToIndex(Math.min(visibleCurrentMatchIndex + 3, visibleItems.length - 1));
+      rowVirtualizer.scrollToIndex(visibleCurrentMatchIndex + 3);
+      // A match already in view after a line link emits no scroll event to update tail following.
+      handleScroll();
     }
-    // React Compiler auto-memoizes; safe to include in deps
-  }, [visibleCurrentMatchIndex, isLoading, rowVirtualizer, visibleItems]);
+  }, [expandedGroups, handleScroll, isLoading, rowVirtualizer, searchQuery, view, visibleCurrentMatchIndex]);
 
   const handleScrollTo = (position: "bottom" | "top") => {
     if (visibleItems.length === 0) {

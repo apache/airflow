@@ -20,7 +20,7 @@ import { useState } from "react";
 
 import { Box, Button, Heading } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 import { useLocalStorage } from "usehooks-ts";
 
@@ -52,6 +52,7 @@ const debounceDelay = 200;
 
 export const Logs = () => {
   const { dagId = "", taskId = "" } = useParams();
+  const { pathname } = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { error, historical, isLoading, taskInstance } = useTaskInstanceView();
   const { t: translate } = useTranslation("dag");
@@ -285,6 +286,17 @@ export const Logs = () => {
     expanded,
     isLoading: isLoading || isLoadingLogs,
     logError,
+    navigationKey: JSON.stringify([
+      pathname,
+      taskInstance?.region_id,
+      taskInstance?.region_index,
+      tryNumber,
+      logLevelFilters,
+      sourceFilters,
+      showLogLevel,
+      showSource,
+      showTimestamp,
+    ]),
     parsedLogs: parsedData.parsedLogs ?? [],
     searchMatchIndices: searchQuery ? new Set(searchMatchIndices) : undefined,
     searchQuery: searchQuery || undefined,
