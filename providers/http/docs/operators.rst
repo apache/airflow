@@ -237,12 +237,13 @@ Here we pass form data to a ``POST`` operation which is equal to a usual form su
     :start-after: [START howto_operator_http_task_post_op_formenc]
     :end-before: [END howto_operator_http_task_post_op_formenc]
 
-The :class:`~airflow.providers.http.operators.paginated.HttpOperator` also allows to repeatedly call an API
-endpoint, typically to loop over its pages. All API responses are stored in memory by the Operator and returned
-in one single result. Thus, it can be more memory and CPU intensive compared to a non-paginated call.
+When paginating through an API, :class:`~airflow.providers.http.operators.http.HttpOperator` collects all
+responses in memory and returns a single result. By default, the result is a list of response bodies as
+text. Pagination can use more memory and CPU than a single request.
 
-By default, the result of the HttpOperator will become a list of Response.text (instead of one single
-Response.text object).
+In deferrable mode, Airflow also stores the responses from previous pages in the task's resume arguments
+in the metadata database until the last page arrives. Keep the page count small, especially when individual
+responses are large.
 
 Example - Let's assume your API returns a JSON body containing a cursor:
 You can write a ``pagination_function`` that will receive the raw ``request.Response`` object of your request, and

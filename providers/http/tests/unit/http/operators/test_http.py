@@ -445,15 +445,15 @@ class TestHttpOperator:
             deferrable=True,
         )
 
+        first_page = create_resume_response_parameters()
         with pytest.raises(TaskDeferred) as exc_info:
-            operator.execute_complete(**create_resume_response_parameters())
+            operator.execute_complete(**first_page)
 
-        paginated_responses = exc_info.value.kwargs["paginated_responses"]
-        assert [r.text for r in paginated_responses] == ['{"value": 5}']
+        # Airflow persists the resume kwargs between pages.
+        resume_kwargs = json.loads(json.dumps(exc_info.value.kwargs))
+        assert resume_kwargs["paginated_responses"] == [first_page["event"]["response"]]
 
-        result = operator.execute_complete(
-            **create_resume_response_parameters(), paginated_responses=paginated_responses
-        )
+        result = operator.execute_complete(**create_resume_response_parameters(), **resume_kwargs)
         assert result == ['{"value": 5}', '{"value": 10}']
 
     def test_async_pagination_with_response_filter(self, requests_mock):
@@ -489,19 +489,13 @@ class TestHttpOperator:
             response_filter=lambda resp: [entry.json()["value"] for entry in resp],
         )
 
-        with pytest.raises(TaskDeferred) as exc_info:
-            operator.execute_complete(**create_resume_response_parameters())
-        paginated_responses = exc_info.value.kwargs["paginated_responses"]
+        resume_kwargs = {}
+        for _ in range(2):
+            with pytest.raises(TaskDeferred) as exc_info:
+                operator.execute_complete(**create_resume_response_parameters(), **resume_kwargs)
+            resume_kwargs = json.loads(json.dumps(exc_info.value.kwargs))
 
-        with pytest.raises(TaskDeferred) as exc_info:
-            operator.execute_complete(
-                **create_resume_response_parameters(), paginated_responses=paginated_responses
-            )
-        paginated_responses = exc_info.value.kwargs["paginated_responses"]
-
-        result = operator.execute_complete(
-            **create_resume_response_parameters(), paginated_responses=paginated_responses
-        )
+        result = operator.execute_complete(**create_resume_response_parameters(), **resume_kwargs)
         assert result == [1, 2, 3]
 
     def test_execute_complete_raises_the_http_status_the_trigger_reported(self):
