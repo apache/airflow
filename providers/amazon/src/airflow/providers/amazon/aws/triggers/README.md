@@ -111,6 +111,7 @@ Here, we are calling the `get_waiter` function defined in `base_aws.py` which ta
                 },
                 {
                     "expected": "ClusterNotFound",
+                    "argument": "Clusters[].ClusterStatus",
                     "matcher": "error",
                     "state": "retry"
                 },
@@ -121,7 +122,7 @@ Here, we are calling the `get_waiter` function defined in `base_aws.py` which ta
                     "argument": "Clusters[].ClusterStatus"
                 }
             ]
-        },
+        }
     }
 }
 ```
