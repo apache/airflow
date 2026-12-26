@@ -25,7 +25,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Iterable, Mapping
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from airflow.exceptions import AirflowOptionalProviderFeatureException
@@ -218,8 +218,6 @@ class HiveCliHook(BaseHook):
             cmd_extra += ["-u", jdbc_url]
             if conn.login:
                 cmd_extra += ["-n", conn.login]
-            if conn.password:
-                cmd_extra += ["-p", conn.password]
 
         hive_params_list = self.hive_cli_params.split()
 
@@ -327,11 +325,24 @@ class HiveCliHook(BaseHook):
         if schema:
             hql = f"USE {schema};\n{hql}"
 
-        with TemporaryDirectory(prefix="airflow_hiveop_") as tmp_dir, NamedTemporaryFile(dir=tmp_dir) as f:
+        with (
+            TemporaryDirectory(prefix="airflow_hiveop_") as tmp_dir,
+            NamedTemporaryFile(dir=tmp_dir) as f,
+            contextlib.ExitStack() as stack,
+        ):
             hql += "\n"
             f.write(hql.encode("UTF-8"))
             f.flush()
             hive_cmd = self._prepare_cli_cmd()
+            popen_kwargs: dict[str, Any] = {}
+            if self.use_beeline and conn.password:
+                # A file without a name: nothing stays on disk, even if this process is killed.
+                password_file = stack.enter_context(TemporaryFile(dir=tmp_dir))
+                password_file.write(conn.password.encode("utf-8"))
+                password_file.seek(0)
+                popen_kwargs["stdin"] = password_file
+                # Beeline uses the first -w it finds, so one given in hive_cli_params keeps precedence.
+                hive_cmd.extend(["-w", "/dev/stdin"])
             env_context = get_context_from_env_var()
             # Only extend the hive_conf if it is defined.
             if hive_conf:
@@ -361,7 +372,12 @@ class HiveCliHook(BaseHook):
             if verbose:
                 self.log.info("%s", " ".join(hive_cmd))
             sub_process: Any = subprocess.Popen(
-                hive_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmp_dir, close_fds=True
+                hive_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                cwd=tmp_dir,
+                close_fds=True,
+                **popen_kwargs,
             )
             self.sub_process = sub_process
             stdout = ""

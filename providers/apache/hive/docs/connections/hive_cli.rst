@@ -52,7 +52,8 @@ Login (optional)
     Specify your username for a proxy user or for the Beeline CLI.
 
 Password (optional)
-    Specify your Beeline CLI password.
+    Specify your Beeline CLI password. It is passed to Beeline with the ``-w`` option (Beeline 1.2.0 or
+    later), on its standard input.
 
 Host (optional)
     Specify your JDBC Hive host that is used for Hive Beeline.
