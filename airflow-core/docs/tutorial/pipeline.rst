@@ -83,7 +83,7 @@ Create a Postgres Connection
 
 Before our pipeline can write to Postgres, we need to tell Airflow how to connect to it. In the UI, open the **Admin >
 Connections** page and click the + button to add a new
-`connection <https://airflow.apache.org/docs/apache-airflow/stable/concepts/connections.html>`_.
+:doc:`connection </authoring-and-scheduling/connections>`.
 
 Fill in the following details:
 
