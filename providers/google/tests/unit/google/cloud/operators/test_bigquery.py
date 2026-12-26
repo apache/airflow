@@ -3584,7 +3584,9 @@ class TestBigQueryTableCheckOperator:
             pytest.param([None, 0], True, "with_rows", id="other-check-fails"),
         ],
     )
-    @mock.patch("airflow.providers.google.cloud.operators.bigquery._BigQueryHookWithFlexibleProjectId")
+    @mock.patch(
+        "airflow.providers.google.cloud.operators.bigquery._BigQueryHookWithFlexibleProjectId", autospec=True
+    )
     def test_check_without_rows(self, mock_hook, results, accept_none, failed):
         """The query returns NULL, not zero records, for a row-level check on an empty table."""
         mock_hook.return_value.insert_job.return_value.result.return_value.to_dataframe.return_value = (
@@ -3602,12 +3604,13 @@ class TestBigQueryTableCheckOperator:
             use_legacy_sql=False,
         )
         operator.accept_none = accept_none
+        context = {"ti": MagicMock(spec=["xcom_push"])}
 
         if failed is None:
-            operator.execute(MagicMock())
+            operator.execute(context)
         else:
             with pytest.raises(AirflowException, match="have failed") as raised:
-                operator.execute(MagicMock())
+                operator.execute(context)
             assert str(raised.value).count("\tCheck: ") == 1
             assert f"\tCheck: {failed}," in str(raised.value)
 
