@@ -171,16 +171,22 @@ const TaskInstanceTooltip = ({
                   <Text>
                     {translate("startDate")}: <Time datetime={taskInstance.min_start_date} />
                   </Text>
-                  {taskInstance.max_end_date !== null && (
-                    <>
-                      <Text>
-                        {translate("endDate")}: <Time datetime={taskInstance.max_end_date} />
-                      </Text>
-                      <Text>
-                        {translate("duration")}:{" "}
-                        {formatElapsed(taskInstance.min_start_date, taskInstance.max_end_date)}
-                      </Text>
-                    </>
+                  {taskInstance.state === "running" ? (
+                    <Text>
+                      {translate("duration")}: {formatElapsed(taskInstance.min_start_date, null)}
+                    </Text>
+                  ) : (
+                    taskInstance.max_end_date !== null && (
+                      <>
+                        <Text>
+                          {translate("endDate")}: <Time datetime={taskInstance.max_end_date} />
+                        </Text>
+                        <Text>
+                          {translate("duration")}:{" "}
+                          {formatElapsed(taskInstance.min_start_date, taskInstance.max_end_date)}
+                        </Text>
+                      </>
+                    )
                   )}
                 </>
               ) : undefined}
