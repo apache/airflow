@@ -167,10 +167,59 @@ def _is_spec_or_new_argument(param: str, value: ast.expr) -> bool:
     if param == "new":
         return _get_dotted_name(value) not in _DEFAULT_NAMES
     if param == "new_callable":
-        name = _get_dotted_name(value)
-        if name is not None and name.split(".")[-1] in _UNSPECCED_FACTORIES:
-            return False
+        return _is_new_callable_factory_specified(value)
     return not _is_none_or_false(value)
+
+
+def _is_property_mock_return_value_specified(value: ast.expr) -> bool:
+    if not isinstance(value, ast.Call):
+        return True
+    name = _get_dotted_name(value.func)
+    if name is None:
+        return True
+    rule = _get_spec_rule(name)
+    return rule is None or not _is_unspecced(value, rule)
+
+
+def _is_property_mock_configured(arguments: dict[str, ast.expr]) -> bool:
+    if "side_effect" in arguments:
+        return True
+    return "return_value" in arguments and _is_property_mock_return_value_specified(arguments["return_value"])
+
+
+def _is_new_callable_factory_specified(value: ast.expr) -> bool:
+    if _is_none_or_false(value):
+        return False
+    if not isinstance(value, ast.Lambda):
+        name = _get_dotted_name(value)
+        return name is None or name.split(".")[-1] not in _UNSPECCED_FACTORIES
+    if not isinstance(value.body, ast.Call):
+        return True
+    name = _get_dotted_name(value.body.func)
+    if name is None:
+        return True
+    rule = _get_spec_rule(name)
+    if rule is None:
+        return True
+    if name.split(".")[-1] == "PropertyMock":
+        return _is_property_mock_configured(
+            {name: argument for name, argument in _iter_keywords(value.body) if name is not None}
+        )
+    return not _is_unspecced(value.body, rule)
+
+
+def _is_property_mock_factory(value: ast.expr) -> bool:
+    if isinstance(value, ast.Lambda):
+        value = value.body
+    if isinstance(value, ast.Call):
+        value = value.func
+    return (_get_dotted_name(value) or "").split(".")[-1] == "PropertyMock"
+
+
+def _is_property_mock_factory_configured(value: ast.expr, arguments: dict[str, ast.expr]) -> bool:
+    if isinstance(value, ast.Lambda) and isinstance(value.body, ast.Call):
+        arguments = {name: argument for name, argument in _iter_keywords(value.body) if name is not None}
+    return _is_property_mock_configured(arguments)
 
 
 def _iter_keywords(call: ast.Call) -> Iterator[tuple[str | None, ast.expr]]:
@@ -195,6 +244,8 @@ def _is_unspecced(call: ast.Call, rule: _SpecRule) -> bool:
         return False
     arguments = dict(zip(rule.positional_params, call.args[rule.target_arg_count :]))
     arguments.update((name, value) for name, value in keywords if name)
+    if "new_callable" in arguments and _is_property_mock_factory(arguments["new_callable"]):
+        return not _is_property_mock_factory_configured(arguments["new_callable"], arguments)
     return not any(
         param in rule.spec_params and _is_spec_or_new_argument(param, value)
         for param, value in arguments.items()

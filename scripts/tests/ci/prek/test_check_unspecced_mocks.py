@@ -149,6 +149,30 @@ class TestUnspeccedMockAllowlistManager:
                 id="patch-new_callable-factory",
             ),
             pytest.param(
+                "mock.patch('airflow.models.Variable.get', new_callable=lambda: mock.MagicMock(spec=Variable))",
+                id="patch-new-callable-lambda-specced-mock",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.get', new_callable=lambda: mock.create_autospec(Variable))",
+                id="patch-new-callable-lambda-autospec",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.name', new_callable=lambda: mock.PropertyMock(return_value=False))",
+                id="patch-new-callable-lambda-property-mock",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, return_value=False)",
+                id="patch-property-mock-scalar-return-value",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, return_value=mock.MagicMock(spec=Variable))",
+                id="patch-property-mock-specced-return-value",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, side_effect=ValueError)",
+                id="patch-property-mock-side-effect",
+            ),
+            pytest.param(
                 "mock.patch('airflow.models.Variable.get', new_callable=MagicMock, autospec=True)",
                 id="patch-new_callable-mock-class-autospec",
             ),
@@ -174,6 +198,17 @@ class TestUnspeccedMockAllowlistManager:
     )
     def test_mock_with_spec_or_other_call_is_not_counted(self, count_violations, code):
         assert count_violations(code) == 0
+
+    def test_property_mock_with_unspecced_return_value_is_counted(self, count_violations):
+        code = (
+            "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, "
+            "return_value=mock.MagicMock())"
+        )
+        assert count_violations(code) == 2
+
+    def test_new_callable_lambda_with_unspecced_mock_is_counted(self, count_violations):
+        code = "mock.patch('airflow.models.Variable.name', new_callable=lambda: mock.MagicMock())"
+        assert count_violations(code) == 2
 
     def test_invalid_utf8_is_still_counted(self, tmp_path):
         path = tmp_path / "invalid_utf8.py"
