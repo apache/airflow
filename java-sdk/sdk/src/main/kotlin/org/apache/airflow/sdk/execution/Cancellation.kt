@@ -48,6 +48,26 @@ internal class Cancellation : AutoCloseable {
   @Volatile
   private var hook: (() -> Unit)? = null
 
+  /** [System.nanoTime] when the first stop signal arrived, or null before one has. */
+  @Volatile
+  private var requestedAt: Long? = null
+
+  /** [System.nanoTime] when Airflow asked the task to stop, or null when it has not; unlike [check], any task may ask. */
+  fun stopRequestedAt(): Long? = requestedAt
+
+  /**
+   * Holds the first stop signal, and lets a second one stop the JVM, for a task that did not hold
+   * them while it ran, so that its retry policy can decide and the SDK can send the result. The trap
+   * stays open until [close].
+   */
+  fun holdForPolicy() {
+    if (trap != null) return
+    trap = trapStopSignals(::takeSignal)
+    if (trap == null) {
+      logger.warning("The SDK cannot catch SIGTERM or SIGINT in this JVM, so a stop signal can end the retry policy")
+    }
+  }
+
   fun check(): Boolean {
     throwIfTaskCannotSeeRequest()
     return requested.count == 0L
@@ -115,6 +135,7 @@ internal class Cancellation : AutoCloseable {
         logger.warning("Asking the task to stop", mapOf("signal" to signal))
       }
       // Record first: a task that stores state and then checks sees the request, onKill sees the state, or both.
+      requestedAt = System.nanoTime()
       requested.countDown()
       hook?.invoke()
       true

@@ -43,6 +43,8 @@ import org.apache.airflow.sdk.Label
 import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.LoopRef
 import org.apache.airflow.sdk.Param
+import org.apache.airflow.sdk.RetryPolicies
+import org.apache.airflow.sdk.RetryPolicy
 import org.apache.airflow.sdk.SwitchRef
 import org.apache.airflow.sdk.SwitchTask
 import org.apache.airflow.sdk.Task
@@ -194,6 +196,26 @@ fun main(args: Array<String>) {
   ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(File(args[1]), serialized)
 }
 
+/**
+ * The policy the `retry_policy` key of [node] asks for: a policy for `true`, [RetryPolicies.none] for
+ * `null` on a task, and none when the key is absent. compare.py compares only `has_retry_policy`, so
+ * any policy will do.
+ */
+private fun conformanceRetryPolicy(
+  node: JsonNode,
+  label: String,
+  onTask: Boolean,
+): RetryPolicy? {
+  val value = node.path("retry_policy")
+  if (value.isMissingNode) return null
+  if (value.isNull) {
+    require(onTask) { "$label: only a task opts out of a policy with retry_policy: null" }
+    return RetryPolicies.none()
+  }
+  require(strictBoolean("retry_policy", value)) { "$label: retry_policy is true or null" }
+  return RetryPolicies.rules()
+}
+
 private fun buildDag(case: JsonNode): DagDef {
   val dag = DagDef(case.path("dag_id").asText())
   case.path("spec").fields().forEach { (key, value) ->
@@ -203,6 +225,7 @@ private fun buildDag(case: JsonNode): DagDef {
       dag.config(key, toValue(SchemaFields.DAG, key, value))
     }
   }
+  conformanceRetryPolicy(case, "Dag '${case.path("dag_id").asText()}'", onTask = false)?.let { dag.retryPolicy(it) }
 
   // A group ID is fully qualified, so its parent is whatever comes before the last dot.
   // A loop is a group with a bound, so the group of each entry of `loops` is made as a loop.
@@ -272,6 +295,7 @@ private fun buildDag(case: JsonNode): DagDef {
     if (!branch.isMissingNode) {
       deciders += (if (branch.has("cases")) SwitchRef.of(ref) else asCondition(ref)) to branch
     }
+    conformanceRetryPolicy(task, "task '$localId'", onTask = true)?.let { ref.retryPolicy(it) }
     // on_failure_fail_dagrun is a setting of a teardown alone, so the generated task table leaves it out.
     task.path("spec").fields().forEach { (key, value) ->
       when (key) {

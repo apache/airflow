@@ -30,7 +30,7 @@ import org.apache.airflow.sdk.execution.comm.DagRun.DagRunType as CommDagRunType
 
 private val logger = Logger(Context::class)
 
-private fun Any?.toDateTime(): OffsetDateTime? =
+internal fun Any?.toDateTime(): OffsetDateTime? =
   when (this) {
     null -> null
     is OffsetDateTime -> this

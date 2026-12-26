@@ -81,6 +81,27 @@ class DagDef(
   /** Outermost class that declared this Dag, or `null` if it could not be told. */
   internal var declaringClass: Class<*>? = DagSource.capture()
 
+  /** The retry policy of every task that sets none, from [retryPolicy]. */
+  internal var retryPolicy: RetryPolicy? = null
+
+  /**
+   * Sets the retry policy of every task of this Dag that sets none, as `default_args["retry_policy"]`
+   * does in Python. A second call replaces the first. A task opts out with
+   * [RetryPolicies.none] on its handle.
+   *
+   * @param policy The policy; see [RetryPolicy].
+   * @return This Dag, for chaining.
+   * @throws IllegalArgumentException if [policy] is [RetryPolicies.none], which only a task takes.
+   */
+  fun retryPolicy(policy: RetryPolicy): DagDef {
+    require(policy !== NonePolicy) {
+      "DagDef.retryPolicy() got RetryPolicies.none(), which only opts a task out of its Dag's policy; " +
+        "leave the Dag's policy unset for a Dag without one"
+    }
+    retryPolicy = policy
+    return this
+  }
+
   /**
    * Sets one Dag-level configuration value.
    *
@@ -767,6 +788,21 @@ class TaskDef(
 
   /** The Dag run this task starts, for a task declared from a [TriggerDagRun]; null otherwise. */
   internal var trigger: TriggerDagRun? = null
+
+  /** This task's own retry policy, from [retryPolicy]; null takes its Dag's. */
+  internal var retryPolicy: RetryPolicy? = null
+
+  /**
+   * Sets the retry policy of this task, which replaces its Dag's. [RetryPolicies.none] opts the task
+   * out of its Dag's policy, as `retry_policy=None` does in Python. A second call replaces the first.
+   *
+   * @param policy The policy; see [RetryPolicy].
+   * @return This task definition, for chaining.
+   */
+  fun retryPolicy(policy: RetryPolicy): TaskDef {
+    retryPolicy = policy
+    return this
+  }
 
   /**
    * Sets one task-level configuration value.

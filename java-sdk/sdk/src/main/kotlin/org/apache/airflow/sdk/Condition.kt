@@ -172,6 +172,17 @@ class ConditionRef private constructor(
     return this
   }
 
+  /**
+   * Sets the retry policy of the deciding task, as [TaskDef.retryPolicy] does.
+   *
+   * @param policy The policy; see [RetryPolicy].
+   * @return This condition, for chaining.
+   */
+  fun retryPolicy(policy: RetryPolicy): ConditionRef {
+    ref.def.retryPolicy(policy)
+    return this
+  }
+
   override fun nodes(): List<TaskDef> = ref.nodes()
 
   override fun before(vararg next: Deps.Flow): ConditionRef {
