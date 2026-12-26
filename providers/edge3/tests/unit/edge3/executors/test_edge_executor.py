@@ -45,6 +45,7 @@ from airflow.providers.edge3.models.edge_logs import EdgeLogsModel
 from airflow.providers.edge3.models.edge_worker import EdgeWorkerModel, EdgeWorkerState
 from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG, TEST_CONNECTION_TAG
 from airflow.providers.edge3.worker_api.routes.jobs import state as set_job_state
+from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
 
@@ -518,7 +519,15 @@ class TestEdgeExecutor:
             assert len(jobs) == 1
 
         # Revoke the task
-        executor.revoke_task(ti=ti)
+        ti2 = TaskInstance(
+            dag_version_id=None,
+            run_id=ti.run_id,
+            map_index=ti.map_index,
+            task=SerializedBaseOperator(
+                task_id=ti.task_id,
+            ),
+        )
+        executor.revoke_task(ti=ti2)
 
         # Verify task is removed from executor's internal state
         assert key not in executor.running
@@ -552,7 +561,15 @@ class TestEdgeExecutor:
         )
 
         # Revoke a task that doesn't exist (should not raise error)
-        executor.revoke_task(ti=ti)
+        ti2 = TaskInstance(
+            dag_version_id=None,
+            run_id=ti.run_id,
+            map_index=ti.map_index,
+            task=SerializedBaseOperator(
+                task_id=ti.task_id,
+            ),
+        )
+        executor.revoke_task(ti=ti2)
 
         # Verify nothing breaks
         assert key not in executor.running
