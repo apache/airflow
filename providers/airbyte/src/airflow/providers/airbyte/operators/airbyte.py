@@ -85,7 +85,7 @@ class AirbyteTriggerSyncOperator(BaseOperator):
         self.asynchronous = asynchronous
         self.deferrable = deferrable
 
-    def execute(self, context: Context) -> None:
+    def execute(self, context: Context) -> int:
         """Create Airbyte Job and wait to finish."""
         hook = AirbyteHook(airbyte_conn_id=self.airbyte_conn_id, api_version=self.api_version)
         job_object = hook.submit_sync_connection(connection_id=self.connection_id)
@@ -138,7 +138,7 @@ class AirbyteTriggerSyncOperator(BaseOperator):
                 )
             elif state == JobStatusEnum.SUCCEEDED:
                 self.log.info("Job %s completed successfully", self.job_id)
-                return
+                return self.job_id
             elif state == JobStatusEnum.FAILED:
                 raise AirflowException(f"Job failed:\n{self.job_id}")
             elif state == JobStatusEnum.CANCELLED:
@@ -148,9 +148,9 @@ class AirbyteTriggerSyncOperator(BaseOperator):
 
         return self.job_id
 
-    def execute_complete(self, context: Context, event: Any = None) -> None:
+    def execute_complete(self, context: Context, event: Any = None) -> int | None:
         """
-        Invoke this callback when the trigger fires; return immediately.
+        Invoke this callback when the trigger fires; return the job id.
 
         Relies on trigger to throw an exception, otherwise it assumes execution was
         successful.
@@ -183,7 +183,7 @@ class AirbyteTriggerSyncOperator(BaseOperator):
             raise RuntimeError(event["message"])
 
         self.log.info("%s completed successfully.", self.task_id)
-        return None
+        return event.get("job_id")
 
     def on_kill(self):
         """Cancel the job if task is cancelled."""

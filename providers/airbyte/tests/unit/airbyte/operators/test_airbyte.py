@@ -188,6 +188,32 @@ class TestAirbyteTriggerSyncOp:
             poll_interval=60,
         )
 
+    @mock.patch("airbyte_api.jobs.Jobs.create_job", autospec=True)
+    def test_execute_deferrable_returns_job_id_when_job_already_succeeded(
+        self, mock_create_job, create_connection_without_db
+    ):
+        conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
+        create_connection_without_db(conn)
+
+        mock_response = mock.Mock(spec=CreateJobResponse)
+        mock_response.job_response = JobResponse(
+            connection_id="connection-mock",
+            job_id=1,
+            start_time="today",
+            job_type=JobTypeEnum.SYNC,
+            status=JobStatusEnum.SUCCEEDED,
+        )
+        mock_create_job.return_value = mock_response
+
+        op = AirbyteTriggerSyncOperator(
+            task_id="test_airbyte_op",
+            airbyte_conn_id=self.airbyte_conn_id,
+            connection_id=self.connection_id,
+            deferrable=True,
+        )
+
+        assert op.execute({}) == self.job_id
+
     @pytest.mark.parametrize(
         ("status", "should_raise", "expected_message"),
         [
@@ -220,7 +246,7 @@ class TestAirbyteTriggerSyncOp:
                 op.execute_complete(context={}, event=event)
         else:
             result = op.execute_complete(context={}, event=event)
-            assert result is None
+            assert result == self.job_id
 
     @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job", autospec=True)
