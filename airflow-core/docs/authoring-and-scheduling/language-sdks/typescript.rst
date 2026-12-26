@@ -716,6 +716,18 @@ downstream task receives. A handler that returns nothing (``undefined``) pushes 
 stores a null XCom. A task that sets ``doXcomPush: false`` pushes no ``return_value``. An uncaught exception or
 a rejected promise fails the task, and retries it if the task has retries.
 
+A handler that throws a ``SkipError`` skips the task instead, as raising ``AirflowSkipException`` does in Python:
+the task ends ``skipped``, it is not retried, and the error's message is logged as the reason.
+
+.. code-block:: typescript
+
+    import { SkipError } from "@apache-airflow/ts-sdk";
+
+    dag.task("load", async ({ rows }: { rows: number }) => {
+      if (rows === 0) throw new SkipError("nothing to load");
+      // ...
+    }, { rows: extracted });
+
 When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTimeoutError`` as its ``reason``. The
 handler then has until Airflow sends SIGTERM,
 :ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the timeout, to finish. When it

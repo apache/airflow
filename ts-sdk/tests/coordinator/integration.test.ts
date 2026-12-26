@@ -42,7 +42,7 @@ import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
-import { getClient, getContext, TaskTimeoutError } from "../../src/sdk/task.js";
+import { getClient, getContext, SkipError, TaskTimeoutError } from "../../src/sdk/task.js";
 import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
@@ -510,6 +510,40 @@ describe("coordinator runtime integration", () => {
       type: "RetryTask",
       retry_reason: "boom",
     });
+  });
+
+  it("skips the task when the handler throws a SkipError, though a retry is left", async () => {
+    testDag.task("skip_me", async () => {
+      throw new SkipError("nothing to load");
+    });
+
+    const result = await driveSupervisor(
+      makeStartupDetails("skip_me", "test_dag", "r1", { should_retry: true, max_tries: 3 }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "skipped" });
+    expect(result.logRecords).toContainEqual(
+      expect.objectContaining({
+        event: "[ts-sdk.runtime] Skipping task.",
+        task_id: "skip_me",
+        reason: "nothing to load",
+      }),
+    );
+    expect(result.logRecords.some((r) => r["level"] === "error")).toBe(false);
+  });
+
+  it("skips a subclass of SkipError the same way, and logs no reason when it has no message", async () => {
+    class NothingNew extends SkipError {}
+    testDag.task("skip_me", async () => {
+      throw new NothingNew();
+    });
+
+    const result = await driveSupervisor(makeStartupDetails("skip_me"));
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "skipped" });
+    const skipped = result.logRecords.find((r) => r["event"] === "[ts-sdk.runtime] Skipping task.");
+    expect(skipped).toBeDefined();
+    expect(skipped).not.toHaveProperty("reason");
   });
 
   it.each([

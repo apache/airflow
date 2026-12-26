@@ -24,8 +24,8 @@ min_airflow_version: "3.5.0"
 supervisor_schema_version: "2027-02-28"
 
 # The runtime terminates a task with SucceedTask, RetryTask, TaskState (failed/removed), or, for a
-# human-in-the-loop task, AwaitInputTask; only a triggerDagRun task emits TaskState skipped or
-# DeferTask. It does not emit RescheduleTask.
+# human-in-the-loop task, AwaitInputTask. A handler that throws SkipError and a triggerDagRun task
+# emit TaskState skipped; only a triggerDagRun task emits DeferTask. It does not emit RescheduleTask.
 states:
   success:
     supported: true
@@ -44,7 +44,7 @@ states:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
-    note: "triggerDagRun with skipWhenAlreadyExists only"
+    note: "A handler that throws SkipError, or triggerDagRun with skipWhenAlreadyExists"
   deferred:
     supported: true
     since: "3.4.0"
