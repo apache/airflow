@@ -517,6 +517,35 @@ class TestCalculatedDeadlineReferences:
         with pytest.raises(ValueError, match="min_runs must be at least 1"):
             DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=-1)
 
+    @pytest.mark.parametrize("multiplier", [pytest.param(1.5, id="1.5x"), pytest.param(0.5, id="0.5x")])
+    def test_average_runtime_with_multiplier(self, session, dag_maker, multiplier):
+        """The multiplier scales the average runtime before the interval is added."""
+        with dag_maker(DAG_ID):
+            EmptyOperator(task_id="test_task")
+
+        durations = [3600, 7200, 1800]  # 1h, 2h, 30min -> 70min average
+        for i, duration in enumerate(durations):
+            logical_date = DEFAULT_DATE + timedelta(days=i)
+            dagrun = dag_maker.create_dagrun(
+                logical_date=logical_date, run_id=f"multiplier_test_{i}", state=DagRunState.SUCCESS
+            )
+            dagrun.start_date = logical_date + timedelta(minutes=5)
+            dagrun.end_date = dagrun.start_date + timedelta(seconds=duration)
+        session.commit()
+
+        reference = SerializedReferenceModels.AverageRuntimeDeadline(
+            max_runs=10, min_runs=3, multiplier=multiplier
+        )
+        interval = timedelta(minutes=10)
+
+        with time_machine.travel(DEFAULT_DATE, tick=False):
+            result = reference.evaluate_with(
+                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+            )
+
+        expected = DEFAULT_DATE + timedelta(seconds=4200 * multiplier) + interval
+        assert abs(result - expected) < timedelta(seconds=1)
+
     def test_average_runtime_excludes_non_successful_runs(self, session, dag_maker):
         """Only SUCCESSFUL runs contribute to the average; FAILED runs must be ignored.
 

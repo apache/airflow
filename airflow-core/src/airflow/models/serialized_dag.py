@@ -510,9 +510,15 @@ class SerializedDagModel(Base):
             # The reference is compared on the fields the stored row already has: a field added to
             # the serialized form by an upgrade would otherwise mark every stored alert as changed,
             # orphaning the deadlines of running Dag runs. Such a row is refreshed in place below.
-            new_reference = deadline_data[DeadlineAlertFields.REFERENCE]
+            # Settings that are left out at their default are filled in first, so that changing one
+            # from or to its default is seen. A custom reference can share its name with a built-in
+            # one, so the class path must match too.
+            defaults = existing.reference_class.omitted_defaults
+            stored_reference = defaults | existing.reference
+            new_reference = defaults | deadline_data[DeadlineAlertFields.REFERENCE]
             return (
-                all(new_reference.get(field) == value for field, value in existing.reference.items())
+                new_reference.get("__class_path") == stored_reference.get("__class_path")
+                and all(new_reference.get(field) == value for field, value in stored_reference.items())
                 and deadline_data[DeadlineAlertFields.INTERVAL] == existing.interval
                 and deadline_data[DeadlineAlertFields.CALLBACK] == existing.callback_def
             )
