@@ -906,6 +906,8 @@ export type ConnectionResponse = {
     password: string | null;
     extra: string | null;
     team_name: string | null;
+    updated_at: string | null;
+    used_at: string | null;
 };
 
 /**
@@ -2980,6 +2982,8 @@ export type VariableResponse = {
     description: string | null;
     is_encrypted: boolean;
     team_name: string | null;
+    updated_at: string | null;
+    used_at: string | null;
 };
 
 /**
@@ -4414,7 +4418,7 @@ export type GetConnectionsData = {
     limit?: number;
     offset?: number;
     /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `conn_id, conn_type, description, host, port, id, team_name, connection_id`
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `conn_id, conn_type, description, host, port, id, team_name, updated_at, used_at, connection_id`
      */
     orderBy?: Array<(string)>;
 };
@@ -6042,7 +6046,7 @@ export type GetVariablesData = {
     limit?: number;
     offset?: number;
     /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `key, id, _val, description, is_encrypted, team_name`
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `key, id, _val, description, is_encrypted, team_name, updated_at, used_at`
      */
     orderBy?: Array<(string)>;
     /**
