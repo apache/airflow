@@ -113,6 +113,7 @@ class CloudVideoIntelligenceDetectVideoLabelsOperator(GoogleCloudBaseOperator):
         operation = hook.annotate_video(
             input_uri=self.input_uri,
             input_content=self.input_content,
+            output_uri=self.output_uri,
             video_context=self.video_context,
             location=self.location,
             retry=self.retry,
@@ -203,6 +204,7 @@ class CloudVideoIntelligenceDetectVideoExplicitContentOperator(GoogleCloudBaseOp
         operation = hook.annotate_video(
             input_uri=self.input_uri,
             input_content=self.input_content,
+            output_uri=self.output_uri,
             video_context=self.video_context,
             location=self.location,
             retry=self.retry,
@@ -293,6 +295,7 @@ class CloudVideoIntelligenceDetectVideoShotsOperator(GoogleCloudBaseOperator):
         operation = hook.annotate_video(
             input_uri=self.input_uri,
             input_content=self.input_content,
+            output_uri=self.output_uri,
             video_context=self.video_context,
             location=self.location,
             retry=self.retry,
