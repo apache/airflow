@@ -46,7 +46,7 @@ class TestCustomDataBrewWaiters:
     @pytest.fixture
     def mock_describe_job_runs(self):
         """Mock ``GlueDataBrewHook.Client.describe_job_run`` method."""
-        with mock.patch.object(self.client, "describe_job_run") as m:
+        with mock.patch.object(self.client, "describe_job_run", autospec=True) as m:
             yield m
 
     @staticmethod

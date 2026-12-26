@@ -169,7 +169,9 @@ export const Gantt = ({
       enabled: Boolean(dagId) && Boolean(runId) && Boolean(selectedRun),
       placeholderData: (previous) => previous,
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti) => isStatePending(ti.state)) ? refetchInterval : false,
+        query.state.data?.task_instances.some((taskInstance) => isStatePending(taskInstance.state))
+          ? refetchInterval
+          : false,
     },
   );
 
@@ -181,8 +183,8 @@ export const Gantt = ({
 
   const isLoading = runsLoading || structureLoading || summariesLoading || ganttLoading;
 
-  const allTries = (ganttData?.task_instances ?? []).filter((ti) => ti.map_index === -1);
-  const mappedTries = (ganttData?.task_instances ?? []).filter((ti) => ti.map_index !== -1);
+  const allTries = (ganttData?.task_instances ?? []).filter((instance) => instance.map_index === -1);
+  const mappedTries = (ganttData?.task_instances ?? []).filter((instance) => instance.map_index !== -1);
   const gridSummaries = gridTiSummaries?.task_instances ?? [];
 
   const ganttDataItems =

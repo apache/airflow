@@ -17,13 +17,14 @@
 # under the License.
 from __future__ import annotations
 
-from unittest import mock
 from unittest.mock import ANY, patch
 
 import pytest
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 
 @mock_aws
@@ -86,11 +87,11 @@ class TestAwsLogsHook:
             ),
         ],
     )
-    @patch("airflow.providers.amazon.aws.hooks.logs.AwsLogsHook.conn", new_callable=mock.PropertyMock)
+    @patch("airflow.providers.amazon.aws.hooks.logs.AwsLogsHook.conn", spec=get_client_class("logs"))
     def test_get_log_events(
         self, mock_conn, get_log_events_response, num_skip_events, expected_num_events, end_time
     ):
-        mock_conn().get_log_events.side_effect = get_log_events_response
+        mock_conn.get_log_events.side_effect = get_log_events_response
 
         log_group_name = "example-group"
         log_stream_name = "example-log-stream"
@@ -114,4 +115,4 @@ class TestAwsLogsHook:
         }
         if end_time:
             kwargs["endTime"] = end_time
-        mock_conn().get_log_events.assert_called_with(**kwargs)
+        mock_conn.get_log_events.assert_called_with(**kwargs)

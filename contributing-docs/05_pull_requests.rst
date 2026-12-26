@@ -146,15 +146,14 @@ these guidelines:
     big PRs so by splitting it to smaller PRs you actually speed up the review process and make it easier
     for your change to be eventually merged.
 
--   To learn more about ``cherry-pick`` of PRs, refer to the `Airflow 3 development documentation <../blob/main/dev/README_AIRFLOW3_DEV.md>`_.
+-   To learn more about cherry-picking PRs, see the `Airflow 3 development documentation <../dev/README_AIRFLOW3_DEV.md>`_.
 
--   Run relevant tests locally before opening PR. Often tests are placed in the files that are corresponding
-    to the changed code (for example for ``airflow/cli/cli_parser.py`` changes you have tests in
-    ``tests/cli/test_cli_parser.py``). However there are a number of cases where the tests that should run
-    are placed elsewhere - you can either run tests for the whole ``TEST_TYPE`` that is relevant (see
-    ``breeze testing core-tests --help`` or ``breeze testing providers-tests --help`` output for
-    available test types for each of the testing commands) or you can run all tests, or eventually
-    you can push your code to PR and see results of the tests in the CI.
+-   Run relevant tests locally before opening a PR. Test files often mirror the source directory structure.
+    For example, tests for ``airflow-core/src/airflow/cli/cli_parser.py`` are in
+    ``airflow-core/tests/unit/cli/test_cli_parser.py``. If relevant tests are spread across multiple
+    directories, you can run all tests for the relevant ``TEST_TYPE``. To list the available test types,
+    run ``breeze testing core-tests --help`` or ``breeze testing providers-tests --help``.
+    You can also run the full test suite or push your changes and check the CI results on your PR.
 
 -   You can use any supported python version to run the tests, but the best is to check
     if it works for the oldest supported version (Python 3.11 currently). In rare cases
@@ -251,10 +250,12 @@ and approves them automatically when all of these hold:
   maintainer.
 * The PR does not change files that decide which CI jobs run and on which runners: anything under
   ``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
-  ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``. Changes to the other files CI uses
-  (the rest of ``dev/breeze/`` and ``scripts/ci/``, ``scripts/docker/``, ``scripts/in_container/``,
-  ``Dockerfile*``, ``.pre-commit-config.yaml``) are not held, but a one-time comment on the PR
-  points them out to the reviewer.
+  ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``. Under ``.github/`` this leaves out
+  the issue and pull request templates, ``CODEOWNERS``, ``SECURITY.md``, agent skills and
+  instructions, and the configuration of GitHub apps, Dependabot and ``zizmor``.
+  Changes to those and to the other files CI uses (the rest of ``dev/breeze/`` and ``scripts/ci/``,
+  ``scripts/docker/``, ``scripts/in_container/``, ``Dockerfile*``, ``.pre-commit-config.yaml``) are
+  not held, but a one-time comment on the PR points them out to the reviewer.
 * The change does not need the full set of tests, does not change dependencies (``pyproject.toml``,
   lock files, ``package.json``, ``go.mod``, Gradle build files) and does not add a new provider.
 * The CI jobs your change selects are estimated to take at most 310 job-minutes, about a quarter of
@@ -281,6 +282,14 @@ runs either way.
 The runs of PRs opened from the repositories of trusted stakeholders (``astronomer/airflow``,
 ``aws-mwaa/upstream-to-airflow`` and ``VladaZakharova/airflow``) are always approved, so none of
 the rules above apply to them.
+
+Once a maintainer approves your PR in a review of its latest commit, its waiting runs are approved
+too, whatever the rules above say: the maintainer has read the change, CI changes included. A
+review of an earlier commit does not count for a later push, and neither does an approval the
+maintainer later replaced with a request for changes. While another maintainer's request for
+changes stands, the approval does not count, and the rules above decide. The approval also covers
+PRs to release branches, whose runs otherwise always wait for a maintainer. A rebase that leaves
+the diff unchanged keeps the approval: GitHub moves it to the new commit.
 
 Each new push is checked again, because approval applies to one commit. Only runs started in the
 last 24 hours are considered, so older waiting runs stay with maintainers. If your PR does not

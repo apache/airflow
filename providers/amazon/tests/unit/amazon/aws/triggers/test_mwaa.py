@@ -111,11 +111,11 @@ class TestMwaaDagRunCompletedTrigger:
         assert kwargs.get("failure_states") == failure_states
 
     @pytest.mark.asyncio
-    @mock.patch.object(MwaaHook, "get_waiter")
-    @mock.patch.object(MwaaHook, "get_async_conn")
+    @mock.patch.object(MwaaHook, "get_waiter", autospec=True)
+    @mock.patch.object(MwaaHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = MwaaDagRunCompletedTrigger(**TRIGGER_DAG_RUN_KWARGS)
 
         generator = trigger.run()
@@ -125,7 +125,7 @@ class TestMwaaDagRunCompletedTrigger:
             {"status": "success", "dag_run_id": TRIGGER_DAG_RUN_KWARGS["external_dag_run_id"]}
         )
         assert_expected_waiter_type(mock_get_waiter, "mwaa_dag_run_complete")
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
 
 class TestMwaaTaskCompletedTrigger:
@@ -161,11 +161,11 @@ class TestMwaaTaskCompletedTrigger:
         assert kwargs.get("failure_states") == failure_states
 
     @pytest.mark.asyncio
-    @mock.patch.object(MwaaHook, "get_waiter")
-    @mock.patch.object(MwaaHook, "get_async_conn")
+    @mock.patch.object(MwaaHook, "get_waiter", autospec=True)
+    @mock.patch.object(MwaaHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = MwaaTaskCompletedTrigger(**TRIGGER_TASK_KWARGS)
 
         generator = trigger.run()
@@ -175,4 +175,4 @@ class TestMwaaTaskCompletedTrigger:
             {"status": "success", "task_id": TRIGGER_TASK_KWARGS["external_task_id"]}
         )
         assert_expected_waiter_type(mock_get_waiter, "mwaa_task_complete")
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()

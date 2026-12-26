@@ -244,7 +244,7 @@ class TestPowerBIHook:
     async def test_get_refresh_history(self, powerbi_hook):
         response_data = {"value": [{"requestId": "1234", "status": "Completed", "serviceExceptionJson": ""}]}
 
-        with mock.patch.object(KiotaRequestAdapterHook, "run", new_callable=mock.AsyncMock) as mock_run:
+        with mock.patch.object(KiotaRequestAdapterHook, "run", autospec=True) as mock_run:
             mock_run.return_value = response_data
             result = await powerbi_hook.get_refresh_history(DATASET_ID, GROUP_ID)
 
@@ -255,7 +255,7 @@ class TestPowerBIHook:
     async def test_get_refresh_history_airflow_exception(self, powerbi_hook):
         """Test handling of AirflowException in get_refresh_history."""
 
-        with mock.patch.object(KiotaRequestAdapterHook, "run", new_callable=mock.AsyncMock) as mock_run:
+        with mock.patch.object(KiotaRequestAdapterHook, "run", autospec=True) as mock_run:
             mock_run.side_effect = AirflowException("Test exception")
 
             with pytest.raises(PowerBIDatasetRefreshException, match="Failed to retrieve refresh history"):
@@ -311,7 +311,9 @@ class TestPowerBIHook:
     async def test_get_refresh_details_by_refresh_id(self, powerbi_hook):
         # Mock the get_refresh_history method to return a list of refresh histories
         refresh_histories = FORMATTED_RESPONSE
-        powerbi_hook.get_refresh_history = mock.AsyncMock(return_value=refresh_histories)
+        powerbi_hook.get_refresh_history = mock.create_autospec(
+            powerbi_hook.get_refresh_history, return_value=refresh_histories
+        )
 
         # Call the function with a valid request ID
         refresh_id = "5e2d9921-e91b-491f-b7e1-e7d8db49194c"
@@ -338,7 +340,9 @@ class TestPowerBIHook:
     async def test_get_refresh_details_by_refresh_id_empty_history(self, powerbi_hook):
         """Test exception when refresh history is empty."""
         # Mock the get_refresh_history method to return an empty list
-        powerbi_hook.get_refresh_history = mock.AsyncMock(return_value=[])
+        powerbi_hook.get_refresh_history = mock.create_autospec(
+            powerbi_hook.get_refresh_history, return_value=[]
+        )
 
         # Call the function with a request ID
         refresh_id = "any_request_id"
@@ -354,7 +358,9 @@ class TestPowerBIHook:
     async def test_get_refresh_details_by_refresh_id_not_found(self, powerbi_hook):
         """Test exception when the refresh ID is not found in the refresh history."""
         # Mock the get_refresh_history method to return a list of refresh histories without the specified ID
-        powerbi_hook.get_refresh_history = mock.AsyncMock(return_value=FORMATTED_RESPONSE)
+        powerbi_hook.get_refresh_history = mock.create_autospec(
+            powerbi_hook.get_refresh_history, return_value=FORMATTED_RESPONSE
+        )
 
         # Call the function with an invalid request ID
         invalid_request_id = "invalid_request_id"
@@ -370,7 +376,7 @@ class TestPowerBIHook:
     async def test_trigger_dataset_refresh_success(self, powerbi_hook):
         response_data = {"requestid": "5e2d9921-e91b-491f-b7e1-e7d8db49194c"}
 
-        with mock.patch.object(KiotaRequestAdapterHook, "run", new_callable=mock.AsyncMock) as mock_run:
+        with mock.patch.object(KiotaRequestAdapterHook, "run", autospec=True) as mock_run:
             mock_run.return_value = response_data
             result = await powerbi_hook.trigger_dataset_refresh(dataset_id=DATASET_ID, group_id=GROUP_ID)
 
@@ -379,7 +385,7 @@ class TestPowerBIHook:
     @pytest.mark.asyncio
     async def test_trigger_dataset_refresh_failure(self, powerbi_hook):
         """Test failure to trigger dataset refresh due to AirflowException."""
-        with mock.patch.object(KiotaRequestAdapterHook, "run", new_callable=mock.AsyncMock) as mock_run:
+        with mock.patch.object(KiotaRequestAdapterHook, "run", autospec=True) as mock_run:
             mock_run.side_effect = AirflowException("Test exception")
 
             with pytest.raises(PowerBIDatasetRefreshException, match="Failed to trigger dataset refresh."):
@@ -389,10 +395,11 @@ class TestPowerBIHook:
     async def test_cancel_dataset_refresh(self, powerbi_hook):
         dataset_refresh_id = "5e2d9921-e91b-491f-b7e1-e7d8db49194c"
 
-        with mock.patch.object(KiotaRequestAdapterHook, "run", new_callable=mock.AsyncMock) as mock_run:
+        with mock.patch.object(KiotaRequestAdapterHook, "run", autospec=True) as mock_run:
             await powerbi_hook.cancel_dataset_refresh(DATASET_ID, GROUP_ID, dataset_refresh_id)
 
         mock_run.assert_called_once_with(
+            mock.ANY,
             url="myorg/groups/{group_id}/datasets/{dataset_id}/refreshes/{dataset_refresh_id}",
             response_type=None,
             path_parameters={

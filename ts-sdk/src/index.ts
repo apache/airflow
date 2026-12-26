@@ -33,20 +33,20 @@ export type { DagRunState, TriggerDagRunSpec, TriggerDagRunTask } from "./sdk/tr
 export type {
   Branch,
   Condition,
-  ConditionElse,
-  DeciderArgs,
   DagSpec,
   LoopOptions,
   LoopRef,
   Node,
-  TaskFactory,
   TaskGroupOptions,
+  TaskArgs,
   TaskGroupRef,
   TaskInput,
   TaskInputs,
   TaskOptions,
   TaskRef,
   TaskSpec,
+  TeardownArgs,
+  TeardownOptions,
   TriggerRule,
   WeightRule,
 } from "./sdk/dag.js";
@@ -60,4 +60,5 @@ export type {
 } from "./sdk/client-types.js";
 export type { DagRun, DagRunType, TaskContext, TaskFunction } from "./sdk/task.js";
 export type { LoopContext, LoopDecision, UntilCallable } from "./sdk/loop.js";
+export type { Param } from "./sdk/param.js";
 export type { XComSequence } from "./sdk/xcom-sequence.js";

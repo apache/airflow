@@ -85,7 +85,7 @@ export const Run = () => {
         the error and reports itself as pending again, so the raw error would drop the header
         back to the skeleton every time anything on the page refetches this run. */}
       {dagRun === undefined ? (
-        Boolean(shownError) ? (
+        shownError ? (
           <HeaderError error={shownError} runId={runId} />
         ) : (
           <HeaderCardSkeleton stats={RUN_STAT_SKELETON} type="dagRun" />

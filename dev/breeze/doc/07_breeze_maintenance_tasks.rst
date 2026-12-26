@@ -37,7 +37,7 @@ only those that need regeneration). You can also run the command with ``--check-
 check if there are any images that need regeneration.
 
 .. image:: ./images/output_setup_regenerate-command-images.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_setup_regenerate-command-images.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup_regenerate-command-images.svg
   :width: 100%
   :alt: Breeze setup regenerate-command-images
 
@@ -49,7 +49,7 @@ for the command is present and that all parameters are assigned to the right gro
 nicely presented in ``--help`` output. You can check that via ``check-all-params-in-groups`` command.
 
 .. image:: ./images/output_setup_check-all-params-in-groups.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_setup_check-all-params-in-groups.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup_check-all-params-in-groups.svg
   :width: 100%
   :alt: Breeze setup check-all-params-in-group
 
@@ -61,7 +61,7 @@ are added by plain ``docker`` command, but they also need to be synchronized wit
 done via ``synchronize-local-mounts`` command.
 
 .. image:: ./images/output_setup_synchronize-local-mounts.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_setup_synchronize-local-mounts.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup_synchronize-local-mounts.svg
   :width: 100%
   :alt: Breeze setup synchronize-local-mounts
 

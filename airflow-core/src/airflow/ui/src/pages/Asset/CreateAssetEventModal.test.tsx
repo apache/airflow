@@ -33,7 +33,7 @@ import type {
   DAGRunResponse,
 } from "openapi/requests/types.gen";
 
-import type * as Ui from "src/system-components";
+import type * as SystemComponents from "src/system-components";
 
 import type { DagRunTriggerParams } from "src/components/TriggerDag/types";
 
@@ -53,7 +53,7 @@ const materializeSubmitParams = vi.hoisted<DagRunTriggerParams>(() => ({
 }));
 
 vi.mock("src/system-components", async (importOriginal) => {
-  const actual = await importOriginal<typeof Ui>();
+  const actual = await importOriginal<typeof SystemComponents>();
 
   return {
     ...actual,

@@ -34,6 +34,8 @@ from airflow.providers.common.compat.openlineage.facet import (
 )
 from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 MOCK_REGION_NAME = "eu-north-1"
 
 
@@ -65,7 +67,7 @@ class TestRedshiftSQLOpenLineage:
             ),
         ],
     )
-    @patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn")
+    @patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn", spec=get_client_class("redshift"))
     def test_execute_openlineage_events(
         self,
         mock_aws_hook_conn,
@@ -88,8 +90,8 @@ class TestRedshiftSQLOpenLineage:
         }
 
         class RedshiftSQLHook(OriginalRedshiftSQLHook):
-            get_conn = MagicMock(name="conn")
-            get_connection = MagicMock()
+            get_conn = MagicMock(spec=OriginalRedshiftSQLHook.get_conn)
+            get_connection = MagicMock(spec=OriginalRedshiftSQLHook.get_connection)
 
             def get_first(self, *_):
                 self.log.error("CALLING FIRST")

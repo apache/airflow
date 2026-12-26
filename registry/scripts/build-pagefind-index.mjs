@@ -84,9 +84,12 @@ async function buildPagefindIndex() {
       ? `/providers/${module.provider_id}/${version}/#${module.id}`
       : `/providers/${module.provider_id}/#${module.id}`;
 
-    // Lets "durable" find these modules; the flag is not in their name or description.
-    const durableText = module.supports_durable_execution ? 'durable execution' : '';
-    const content = `${module.name} ${module.name} ${module.name} ${module.short_description} ${module.provider_name} ${module.import_path} ${durableText}`;
+    // Lets "durable" and "deferrable" find these modules; the flags are not in their name or description.
+    const capabilityText = [
+      module.supports_durable_execution ? 'durable execution' : '',
+      module.supports_deferrable ? 'deferrable' : ''
+    ].join(' ');
+    const content = `${module.name} ${module.name} ${module.name} ${module.short_description} ${module.provider_name} ${module.import_path} ${capabilityText}`;
 
     await index.addCustomRecord({
       url: url,
@@ -114,7 +117,8 @@ async function buildPagefindIndex() {
 
   await index.addCustomRecord({
     url: '/durable/',
-    content: 'Durable Execution durable deferrable operators sensors decorators reconnect to their job on retry',
+    // Repeated like module names above, so the page stays near the top when hundreds of modules also match "deferrable".
+    content: 'Durable Execution Durable Execution Durable Execution durable durable deferrable deferrable deferrable operators sensors decorators reconnect to their job on retry',
     language: 'en',
     meta: {
       type: 'page',

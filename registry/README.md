@@ -118,6 +118,8 @@ extraction:
 1. **Discovers modules at runtime** — imports each module listed in `provider.yaml`,
    iterates over classes with `inspect.getmembers()`, and uses `issubclass()` to
    classify them (operator, hook, sensor, trigger, etc.)
+   - **Skips providers missing from `providers.json`** — these are the unreleased ones that
+     `extract_metadata.py` dropped
 2. **Resolves documentation URLs via Sphinx inventory** — downloads `objects.inv` files
    from S3 for each provider (cached locally with 12-hour TTL), parses them to get
    canonical documentation URLs for each class. Falls back to manual URL construction

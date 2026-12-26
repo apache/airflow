@@ -48,7 +48,7 @@ def test_provider_user_agent():
 
 
 def test_provider_user_agent_hook_not_exists():
-    with mock.patch("airflow.providers_manager.ProvidersManager") as mock_pm_class:
+    with mock.patch("airflow.providers_manager.ProvidersManager", autospec=True) as mock_pm_class:
         mock_pm_class.return_value.hooks = {}
 
         user_agent = provider_user_agent()

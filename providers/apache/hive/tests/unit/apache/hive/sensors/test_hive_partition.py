@@ -33,6 +33,7 @@ from unit.apache.hive import DEFAULT_DATE, MockHiveMetastoreHook, TestHiveEnviro
 @patch(
     "airflow.providers.apache.hive.sensors.hive_partition.HiveMetastoreHook",
     side_effect=MockHiveMetastoreHook,
+    autospec=True,
 )
 class TestHivePartitionSensor(TestHiveEnvironment):
     def test_hive_partition_sensor(self, mock_hive_metastore_hook):

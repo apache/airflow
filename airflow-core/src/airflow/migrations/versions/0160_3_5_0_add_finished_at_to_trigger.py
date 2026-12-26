@@ -17,16 +17,11 @@
 # under the License.
 
 """
-Add task_group_retries to DagRun.
+Add finished_at to trigger.
 
-Records, per DagRun, how many times each retryable TaskGroup has already been
-retried as a unit. The scheduler reads and increments this map to bound
-TaskGroup-level retries (the ``retries`` argument on ``TaskGroup``); see
-https://github.com/apache/airflow/issues/21867.
-
-Revision ID: 0dd0802788b0
+Revision ID: 3f9a1c2b7d4e
 Revises: 0541ebdbf0e7
-Create Date: 2026-11-01 00:00:00.000000
+Create Date: 2026-11-14 00:00:00.000000
 
 """
 
@@ -35,9 +30,10 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-from airflow.utils.sqlalchemy import ExtendedJSON
+from airflow.migrations.utils import disable_sqlite_fkeys
+from airflow.utils.sqlalchemy import UtcDateTime
 
-revision = "0dd0802788b0"
+revision = "3f9a1c2b7d4e"
 down_revision = "0541ebdbf0e7"
 branch_labels = None
 depends_on = None
@@ -45,12 +41,14 @@ airflow_version = "3.5.0"
 
 
 def upgrade():
-    """Add ``task_group_retries`` to ``dag_run``."""
-    with op.batch_alter_table("dag_run", schema=None) as batch_op:
-        batch_op.add_column(sa.Column("task_group_retries", ExtendedJSON, nullable=True))
+    """Add nullable finished_at to trigger; it marks a failed, unreferenced trigger."""
+    with disable_sqlite_fkeys(op):
+        with op.batch_alter_table("trigger", schema=None) as batch_op:
+            batch_op.add_column(sa.Column("finished_at", UtcDateTime(), nullable=True))
 
 
 def downgrade():
-    """Drop ``task_group_retries`` from ``dag_run``."""
-    with op.batch_alter_table("dag_run", schema=None) as batch_op:
-        batch_op.drop_column("task_group_retries")
+    """Remove finished_at from trigger."""
+    with disable_sqlite_fkeys(op):
+        with op.batch_alter_table("trigger", schema=None) as batch_op:
+            batch_op.drop_column("finished_at")

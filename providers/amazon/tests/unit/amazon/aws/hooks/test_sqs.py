@@ -169,6 +169,16 @@ class TestSqsHook:
         assert queue_attrs["Attributes"]["MaximumMessageSize"] == "262144"
 
 
+class AsyncSqsClient:
+    """The aiobotocore client methods the hook uses."""
+
+    async def __aenter__(self): ...
+
+    async def __aexit__(self, *exc_info): ...
+
+    async def send_message(self, **kwargs): ...
+
+
 @pytest.mark.asyncio
 class TestAsyncSqsHook:
     """The mock_aws decorator uses `moto` which does not currently support async SQS so we mock it manually."""
@@ -179,13 +189,13 @@ class TestAsyncSqsHook:
 
     @pytest.fixture
     def mock_async_client(self):
-        mock_client = mock.AsyncMock()
+        mock_client = mock.AsyncMock(spec=AsyncSqsClient)
         mock_client.send_message.return_value = {MESSAGE_ID_KEY: "test-message-id"}
         return mock_client
 
     @pytest.fixture
     def mock_get_async_conn(self, mock_async_client):
-        with mock.patch.object(SqsHook, "get_async_conn") as mocked_conn:
+        with mock.patch.object(SqsHook, "get_async_conn", autospec=True) as mocked_conn:
             mocked_conn.return_value = mock_async_client
             mocked_conn.return_value.__aenter__.return_value = mock_async_client
             yield mocked_conn

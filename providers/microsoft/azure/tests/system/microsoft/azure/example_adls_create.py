@@ -42,7 +42,9 @@ with models.DAG(
     )
     # [END howto_operator_adls_create]
 
-    delete_file = ADLSDeleteOperator(task_id="remove_task", path=REMOTE_FILE_PATH, recursive=True)
+    delete_file = ADLSDeleteOperator(
+        task_id="remove_task", file_system_name="Fabric", path=REMOTE_FILE_PATH, recursive=True
+    )
 
     upload_data >> delete_file
 
