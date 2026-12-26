@@ -91,6 +91,14 @@ Example "extras" field using ``key_file`` or ``private_key``:
        "no_host_key_check": "true"
     }
 
+.. code-block:: json
+
+    {
+      "private_key": "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----\n"
+    }
+
+Preserving line breaks as ``\n`` in JSON.
+
 When specifying the connection in environment variable you should specify
 it using URI syntax.
 
