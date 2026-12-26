@@ -1463,8 +1463,8 @@ class TestGCSToBigQueryOperator:
         assert len(lineage.inputs) == 1
         assert lineage.inputs[0].name == expected_dataset_name
         if "*" in source_object:
-            assert lineage.inputs[0].facets.get("symlink")
-            assert lineage.inputs[0].facets.get("symlink") == expected_symlink
+            assert lineage.inputs[0].facets.get("symlinks")
+            assert lineage.inputs[0].facets.get("symlinks") == expected_symlink
 
     @mock.patch(GCS_TO_BQ_PATH.format("BigQueryHook"))
     def test_get_openlineage_facets_on_complete_gcs_multiple_uris(self, hook):
@@ -1489,7 +1489,7 @@ class TestGCSToBigQueryOperator:
         assert len(lineage.inputs) == 4
         assert lineage.inputs[0].name == TEST_OBJECT_NO_WILDCARD
         assert lineage.inputs[1].name == "/"
-        assert lineage.inputs[1].facets.get("symlink") == SymlinksDatasetFacet(
+        assert lineage.inputs[1].facets.get("symlinks") == SymlinksDatasetFacet(
             identifiers=[
                 Identifier(
                     namespace=f"gs://{TEST_BUCKET}",
@@ -1500,7 +1500,7 @@ class TestGCSToBigQueryOperator:
         )
         assert lineage.inputs[2].name == f"{TEST_FOLDER}1/{TEST_OBJECT_NO_WILDCARD}"
         assert lineage.inputs[3].name == f"{TEST_FOLDER}2"
-        assert lineage.inputs[3].facets.get("symlink") == SymlinksDatasetFacet(
+        assert lineage.inputs[3].facets.get("symlinks") == SymlinksDatasetFacet(
             identifiers=[
                 Identifier(
                     namespace=f"gs://{TEST_BUCKET}",
@@ -1657,7 +1657,7 @@ class TestGCSToBigQueryOperator:
             namespace=f"gs://{TEST_BUCKET}",
             name="/",
             facets={
-                "symlink": SymlinksDatasetFacet(
+                "symlinks": SymlinksDatasetFacet(
                     identifiers=[
                         Identifier(
                             namespace=f"gs://{TEST_BUCKET}",
@@ -1685,7 +1685,7 @@ class TestGCSToBigQueryOperator:
 
         expected_input_wildcard_dataset_facets = {
             "schema": schema_facet,
-            "symlink": SymlinksDatasetFacet(
+            "symlinks": SymlinksDatasetFacet(
                 identifiers=[
                     Identifier(
                         namespace=f"gs://{TEST_BUCKET}",

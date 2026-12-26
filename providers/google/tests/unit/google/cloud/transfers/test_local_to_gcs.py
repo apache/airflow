@@ -206,7 +206,7 @@ class TestFileToGcsOperator:
         assert result.inputs[0].namespace == "file"
         assert result.inputs[0].name == expected_input
         if symlink:
-            assert result.inputs[0].facets["symlink"] == SymlinksDatasetFacet(
+            assert result.inputs[0].facets["symlinks"] == SymlinksDatasetFacet(
                 identifiers=[Identifier(namespace="file", name=f"{self.tmpdir_posix}/{src}", type="file")]
             )
 
