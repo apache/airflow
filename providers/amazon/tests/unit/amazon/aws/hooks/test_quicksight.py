@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
@@ -25,6 +26,8 @@ from botocore.exceptions import ClientError
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.amazon.aws.hooks.quicksight import QuickSightHook
 from airflow.providers.common.compat.sdk import AirflowException
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 DEFAULT_AWS_ACCOUNT_ID = "123456789012"
 MOCK_DATA = {
@@ -79,14 +82,13 @@ ACCOUNT_TEST_CASES = [
 
 @pytest.fixture
 def mocked_account_id():
-    with mock.patch.object(QuickSightHook, "account_id", new_callable=mock.PropertyMock) as m:
-        m.return_value = DEFAULT_AWS_ACCOUNT_ID
-        yield m
+    with mock.patch.object(QuickSightHook, "account_id", DEFAULT_AWS_ACCOUNT_ID):
+        yield
 
 
 @pytest.fixture
 def mocked_client():
-    with mock.patch.object(QuickSightHook, "conn") as m:
+    with mock.patch.object(QuickSightHook, "conn", spec=get_client_class("quicksight")) as m:
         yield m
 
 
@@ -170,8 +172,8 @@ class TestQuicksight:
             == error_info
         )
 
-    @mock.patch.object(QuickSightHook, "get_status", return_value="FAILED")
-    @mock.patch.object(QuickSightHook, "get_error_info")
+    @mock.patch.object(QuickSightHook, "get_status", return_value="FAILED", autospec=True)
+    @mock.patch.object(QuickSightHook, "get_error_info", autospec=True)
     @pytest.mark.parametrize(("aws_account_id", "expected_account_id"), ACCOUNT_TEST_CASES)
     def test_wait_for_state_failure(
         self,
@@ -191,10 +193,10 @@ class TestQuicksight:
             hook.wait_for_state(
                 aws_account_id, "data_set_id", "ingestion_id", target_state={"COMPLETED"}, check_interval=0
             )
-        mocked_get_status.assert_called_with(expected_account_id, "data_set_id", "ingestion_id")
-        mocked_get_error_info.assert_called_with(expected_account_id, "data_set_id", "ingestion_id")
+        mocked_get_status.assert_called_with(ANY, expected_account_id, "data_set_id", "ingestion_id")
+        mocked_get_error_info.assert_called_with(ANY, expected_account_id, "data_set_id", "ingestion_id")
 
-    @mock.patch.object(QuickSightHook, "get_status", return_value="CANCELLED")
+    @mock.patch.object(QuickSightHook, "get_status", return_value="CANCELLED", autospec=True)
     def test_wait_for_state_canceled(self, _):
         hook = QuickSightHook(aws_conn_id=None, region_name="us-east-1")
         with (
@@ -205,7 +207,7 @@ class TestQuicksight:
                 "aws_account_id", "data_set_id", "ingestion_id", target_state={"COMPLETED"}, check_interval=0
             )
 
-    @mock.patch.object(QuickSightHook, "get_status")
+    @mock.patch.object(QuickSightHook, "get_status", autospec=True)
     def test_wait_for_state_completed(self, mocked_get_status):
         mocked_get_status.side_effect = ["INITIALIZED", "QUEUED", "RUNNING", "COMPLETED"]
         hook = QuickSightHook(aws_conn_id=None, region_name="us-east-1")
@@ -226,7 +228,9 @@ class TestQuicksight:
         mocked_client.create_ingestion.return_value = MOCK_CREATE_INGESTION_RESPONSE
 
         hook = QuickSightHook(aws_conn_id=None, region_name="us-east-1")
-        with mock.patch.object(QuickSightHook, "wait_for_ingestion") as mocked_wait_for_ingestion:
+        with mock.patch.object(
+            QuickSightHook, "wait_for_ingestion", autospec=True
+        ) as mocked_wait_for_ingestion:
             assert (
                 hook.create_ingestion(
                     data_set_id="DemoDataSet",
@@ -241,6 +245,7 @@ class TestQuicksight:
             )
             if wait_for_completion:
                 mocked_wait_for_ingestion.assert_called_once_with(
+                    ANY,
                     data_set_id="DemoDataSet",
                     ingestion_id="DemoDataSet_Ingestion",
                     aws_account_id=expected_account_id,
@@ -263,8 +268,8 @@ class TestQuicksight:
             )
 
     @pytest.mark.parametrize(("aws_account_id", "expected_account_id"), ACCOUNT_TEST_CASES)
-    @mock.patch("airflow.providers.amazon.aws.hooks.quicksight.wait")
-    @mock.patch.object(QuickSightHook, "get_waiter")
+    @mock.patch("airflow.providers.amazon.aws.hooks.quicksight.wait", autospec=True)
+    @mock.patch.object(QuickSightHook, "get_waiter", autospec=True)
     def test_wait_for_ingestion(
         self, mocked_get_waiter, mocked_wait, aws_account_id, expected_account_id, mocked_account_id
     ):
@@ -276,7 +281,7 @@ class TestQuicksight:
             waiter_delay=1,
             waiter_max_attempts=2,
         )
-        mocked_get_waiter.assert_called_once_with("ingestion_complete")
+        mocked_get_waiter.assert_called_once_with(ANY, "ingestion_complete")
         mocked_wait.assert_called_once_with(
             waiter=mocked_get_waiter.return_value,
             waiter_delay=1,
@@ -294,8 +299,9 @@ class TestQuicksight:
     @mock.patch(
         "airflow.providers.amazon.aws.hooks.quicksight.wait",
         side_effect=AirflowException("Waiter error: max attempts reached"),
+        autospec=True,
     )
-    @mock.patch.object(QuickSightHook, "get_waiter")
+    @mock.patch.object(QuickSightHook, "get_waiter", autospec=True)
     def test_wait_for_ingestion_failure(self, mocked_get_waiter, mocked_wait):
         hook = QuickSightHook(aws_conn_id=None, region_name="us-east-1")
         with pytest.raises(RuntimeError, match="max attempts reached"):

@@ -21,6 +21,8 @@ from collections.abc import Callable
 from unittest import mock
 
 import pytest
+from kubernetes import client
+from kubernetes.client import models as k8s
 
 from tests_common.test_utils.compat import timezone
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs, clear_rendered_ti_fields
@@ -89,35 +91,43 @@ class TestKubernetesDecoratorsBase:
 
         self.dag = self.dag_maker.dag
 
-        self.mock_create_pod = mock.patch(f"{POD_MANAGER_CLASS}.create_pod").start()
-        self.mock_create_pod.return_value = mock.MagicMock(
-            **{
-                "metadata.name": "test-pod",
-                "metadata.namespace": "default",
-                "metadata.uid": "test-uid",
-            }
+        self.mock_create_pod = mock.patch(f"{POD_MANAGER_CLASS}.create_pod", autospec=True).start()
+        self.mock_create_pod.return_value = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="test-pod", namespace="default", uid="test-uid"),
         )
-        self.mock_await_pod_start = mock.patch(f"{POD_MANAGER_CLASS}.await_pod_start").start()
-        self.mock_watch_pod_events = mock.patch(f"{POD_MANAGER_CLASS}.watch_pod_events").start()
+        self.mock_await_pod_start = mock.patch(f"{POD_MANAGER_CLASS}.await_pod_start", autospec=True).start()
+        self.mock_watch_pod_events = mock.patch(
+            f"{POD_MANAGER_CLASS}.watch_pod_events", autospec=True
+        ).start()
         self.mock_await_xcom_sidecar_container_start = mock.patch(
-            f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start"
+            f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start", autospec=True
         ).start()
 
-        self.mock_extract_xcom = mock.patch(f"{POD_MANAGER_CLASS}.extract_xcom").start()
+        self.mock_extract_xcom = mock.patch(f"{POD_MANAGER_CLASS}.extract_xcom", autospec=True).start()
         self.mock_extract_xcom.return_value = '{"key1": "value1", "key2": "value2"}'
 
-        self.mock_await_pod_completion = mock.patch(f"{POD_MANAGER_CLASS}.await_pod_completion").start()
-        base_container_status = mock.MagicMock()
-        base_container_status.name = "base"
-        base_container_status.state.terminated.exit_code = 0
-        self.mock_await_pod_completion.return_value = mock.MagicMock(
-            **{
-                "status.phase": "Succeeded",
-                "status.container_statuses": [base_container_status],
-                "status.init_container_statuses": None,
-            }
+        self.mock_await_pod_completion = mock.patch(
+            f"{POD_MANAGER_CLASS}.await_pod_completion", autospec=True
+        ).start()
+        base_container_status = k8s.V1ContainerStatus(
+            image="image",
+            image_id="image-id",
+            name="base",
+            ready=True,
+            restart_count=0,
+            state=k8s.V1ContainerState(terminated=k8s.V1ContainerStateTerminated(exit_code=0)),
         )
-        self.mock_hook = mock.patch(HOOK_CLASS).start()
+        self.mock_await_pod_completion.return_value = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="test-pod", namespace="default", uid="test-uid"),
+            status=k8s.V1PodStatus(
+                phase="Succeeded",
+                container_statuses=[base_container_status],
+                init_container_statuses=None,
+            ),
+        )
+        self.mock_hook = mock.patch(HOOK_CLASS, autospec=True).start()
+        self.mock_hook.return_value.core_v1_client = mock.MagicMock(spec=client.CoreV1Api)
+        self.mock_hook.return_value.core_v1_client.list_namespaced_pod.return_value.items = []
         self.mock_hook.return_value.get_xcom_sidecar_container_security_context.return_value = None
 
         try:
@@ -128,13 +138,15 @@ class TestKubernetesDecoratorsBase:
             # context.get("task_state_store") already returns None on those versions.
             pass
         else:
-            mock.patch.object(TaskStateStoreAccessor, "get", return_value=None).start()
-            mock.patch.object(TaskStateStoreAccessor, "set").start()
+            mock.patch.object(TaskStateStoreAccessor, "get", autospec=True, return_value=None).start()
+            mock.patch.object(TaskStateStoreAccessor, "set", autospec=True).start()
 
         # Without this patch each time pod manager would try to extract logs from the pod
         # and log an error about it's inability to get containers for the log
         # {pod_manager.py:572} ERROR - Could not retrieve containers for the pod: ...
-        self.mock_fetch_logs = mock.patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs").start()
+        self.mock_fetch_logs = mock.patch(
+            f"{POD_MANAGER_CLASS}.fetch_requested_container_logs", autospec=True
+        ).start()
         self.mock_fetch_logs.return_value = "logs"
 
         with contextlib.suppress(Exception):

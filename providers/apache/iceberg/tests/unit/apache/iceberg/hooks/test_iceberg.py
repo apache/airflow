@@ -20,6 +20,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests_mock
+from pyiceberg.partitioning import PartitionField, PartitionSpec
+from pyiceberg.schema import Schema
+from pyiceberg.transforms import DayTransform, IdentityTransform
+from pyiceberg.types import (
+    DateType,
+    ListType,
+    LongType,
+    MapType,
+    NestedField,
+    StringType,
+    StructType,
+    TimestamptzType,
+)
 
 from airflow.models import Connection
 from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook
@@ -82,8 +95,7 @@ class TestIcebergHookCatalogConfig:
     def test_catalog_from_connection_fields(self, iceberg_connection):
         """Catalog is configured from host, login, password."""
         hook = IcebergHook()
-        with patch(LOAD_CATALOG) as mock_load:
-            mock_load.return_value = MagicMock()
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
             catalog = hook.get_conn()
 
             mock_load.assert_called_once_with(
@@ -108,8 +120,7 @@ class TestIcebergHookCatalogConfig:
             )
         )
         hook = IcebergHook()
-        with patch(LOAD_CATALOG) as mock_load:
-            mock_load.return_value = MagicMock()
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
             hook.get_conn()
 
             call_kwargs = mock_load.call_args[1]
@@ -119,8 +130,7 @@ class TestIcebergHookCatalogConfig:
     def test_catalog_without_credentials(self, iceberg_connection_no_creds):
         """Catalog works without OAuth2 credentials (e.g., local/unsigned catalogs)."""
         hook = IcebergHook()
-        with patch(LOAD_CATALOG) as mock_load:
-            mock_load.return_value = MagicMock()
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
             hook.get_conn()
 
             call_kwargs = mock_load.call_args[1]
@@ -138,8 +148,7 @@ class TestIcebergHookCatalogConfig:
             )
         )
         hook = IcebergHook()
-        with patch(LOAD_CATALOG) as mock_load:
-            mock_load.return_value = MagicMock()
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
             hook.get_conn()
 
             call_kwargs = mock_load.call_args[1]
@@ -156,8 +165,7 @@ class TestIcebergHookCatalogConfig:
             )
         )
         hook = IcebergHook()
-        with patch(LOAD_CATALOG) as mock_load:
-            mock_load.return_value = MagicMock()
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
             hook.get_conn()
 
             call_kwargs = mock_load.call_args[1]
@@ -174,8 +182,7 @@ class TestIcebergHookCatalogConfig:
             )
         )
         hook = IcebergHook()
-        with patch(LOAD_CATALOG) as mock_load:
-            mock_load.return_value = MagicMock()
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
             hook.get_conn()
 
             call_kwargs = mock_load.call_args[1]
@@ -194,8 +201,7 @@ class TestIcebergHookCatalogConfig:
             )
         )
         hook = IcebergHook()
-        with patch(LOAD_CATALOG) as mock_load:
-            mock_load.return_value = MagicMock()
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
             hook.get_conn()
 
             call_kwargs = mock_load.call_args[1]
@@ -212,8 +218,7 @@ class TestIcebergHookCatalogConfig:
             )
         )
         hook = IcebergHook()
-        with patch(LOAD_CATALOG) as mock_load:
-            mock_load.return_value = MagicMock()
+        with patch(LOAD_CATALOG, autospec=True) as mock_load:
             hook.get_conn()
 
             call_kwargs = mock_load.call_args[1]
@@ -285,23 +290,12 @@ class TestIcebergHookCatalog:
 
     def test_get_table_schema(self):
         """get_table_schema returns list of {name, type} dicts matching DbApiHook contract."""
-        mock_field1 = MagicMock()
-        mock_field1.name = "id"
-        mock_field1.field_type = MagicMock(__str__=lambda s: "long")
-
-        mock_field2 = MagicMock()
-        mock_field2.name = "name"
-        mock_field2.field_type = MagicMock(__str__=lambda s: "string")
-
-        mock_field3 = MagicMock()
-        mock_field3.name = "created_at"
-        mock_field3.field_type = MagicMock(__str__=lambda s: "timestamptz")
-
-        mock_schema = MagicMock()
-        mock_schema.fields = [mock_field1, mock_field2, mock_field3]
-
         mock_table = _make_mock_table()
-        mock_table.schema.return_value = mock_schema
+        mock_table.schema.return_value = Schema(
+            NestedField(1, "id", LongType()),
+            NestedField(2, "name", StringType()),
+            NestedField(3, "created_at", TimestamptzType()),
+        )
 
         mock_cat = _make_mock_catalog()
         mock_cat.load_table.return_value = mock_table
@@ -317,23 +311,13 @@ class TestIcebergHookCatalog:
 
     def test_get_table_schema_nested_types(self):
         """Nested types (struct, list, map) are stringified correctly."""
-        mock_field1 = MagicMock()
-        mock_field1.name = "tags"
-        mock_field1.field_type = MagicMock(__str__=lambda s: "list<string>")
-
-        mock_field2 = MagicMock()
-        mock_field2.name = "metadata"
-        mock_field2.field_type = MagicMock(__str__=lambda s: "map<string, string>")
-
-        mock_field3 = MagicMock()
-        mock_field3.name = "address"
-        mock_field3.field_type = MagicMock(__str__=lambda s: "struct<city: string, zip: string>")
-
-        mock_schema = MagicMock()
-        mock_schema.fields = [mock_field1, mock_field2, mock_field3]
-
+        address_type = StructType(NestedField(6, "city", StringType()), NestedField(7, "zip", StringType()))
         mock_table = _make_mock_table()
-        mock_table.schema.return_value = mock_schema
+        mock_table.schema.return_value = Schema(
+            NestedField(1, "tags", ListType(4, StringType())),
+            NestedField(2, "metadata", MapType(5, StringType(), 8, StringType())),
+            NestedField(3, "address", address_type),
+        )
 
         mock_cat = _make_mock_catalog()
         mock_cat.load_table.return_value = mock_table
@@ -344,35 +328,19 @@ class TestIcebergHookCatalog:
         assert result == [
             {"name": "tags", "type": "list<string>"},
             {"name": "metadata", "type": "map<string, string>"},
-            {"name": "address", "type": "struct<city: string, zip: string>"},
+            {"name": "address", "type": str(address_type)},
         ]
 
     def test_get_partition_spec(self):
         """get_partition_spec returns field names and transforms."""
-        mock_source_field1 = MagicMock()
-        mock_source_field1.name = "event_date"
-        mock_source_field2 = MagicMock()
-        mock_source_field2.name = "region"
-
-        mock_partition_field1 = MagicMock()
-        mock_partition_field1.source_id = 1
-        mock_partition_field1.transform = MagicMock(__str__=lambda s: "day")
-        mock_partition_field2 = MagicMock()
-        mock_partition_field2.source_id = 2
-        mock_partition_field2.transform = MagicMock(__str__=lambda s: "identity")
-
-        mock_spec = MagicMock()
-        mock_spec.fields = [mock_partition_field1, mock_partition_field2]
-
-        mock_schema = MagicMock()
-        mock_schema.find_field.side_effect = lambda sid: {
-            1: mock_source_field1,
-            2: mock_source_field2,
-        }[sid]
-
         mock_table = _make_mock_table()
-        mock_table.spec.return_value = mock_spec
-        mock_table.schema.return_value = mock_schema
+        mock_table.spec.return_value = PartitionSpec(
+            PartitionField(source_id=1, field_id=1000, transform=DayTransform(), name="event_day"),
+            PartitionField(source_id=2, field_id=1001, transform=IdentityTransform(), name="region_part"),
+        )
+        mock_table.schema.return_value = Schema(
+            NestedField(1, "event_date", DateType()), NestedField(2, "region", StringType())
+        )
 
         mock_cat = _make_mock_catalog()
         mock_cat.load_table.return_value = mock_table
@@ -387,12 +355,9 @@ class TestIcebergHookCatalog:
 
     def test_get_partition_spec_no_partitions(self):
         """Unpartitioned table returns empty list."""
-        mock_spec = MagicMock()
-        mock_spec.fields = []
-
         mock_table = _make_mock_table()
-        mock_table.spec.return_value = mock_spec
-        mock_table.schema.return_value = MagicMock()
+        mock_table.spec.return_value = PartitionSpec()
+        mock_table.schema.return_value = Schema()
 
         mock_cat = _make_mock_catalog()
         mock_cat.load_table.return_value = mock_table
@@ -423,7 +388,7 @@ class TestIcebergHookCatalog:
 
     def test_get_snapshots_returns_most_recent_first(self):
         """get_snapshots returns snapshots in reverse chronological order."""
-        mock_arrow = MagicMock()
+        mock_arrow = MagicMock(spec=["__len__", "slice", "to_pylist"])
         mock_arrow.__len__ = lambda s: 3
         mock_arrow.to_pylist.return_value = [
             {"snapshot_id": 1, "committed_at": "2024-01-01"},
@@ -447,10 +412,9 @@ class TestIcebergHookCatalog:
 
     def test_get_snapshots_respects_limit(self):
         """Limit parameter caps the number of returned snapshots, taking the most recent."""
-        mock_arrow = MagicMock()
+        mock_arrow = MagicMock(spec=["__len__", "slice", "to_pylist"])
         mock_arrow.__len__ = lambda s: 20
         # When sliced to last 5 items (offset=15, length=5), return those
-        mock_arrow.slice.return_value = MagicMock()
         mock_arrow.slice.return_value.to_pylist.return_value = [{"snapshot_id": i} for i in range(15, 20)]
 
         mock_table = _make_mock_table()

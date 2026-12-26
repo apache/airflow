@@ -87,15 +87,10 @@ class TestPysparkDecorator:
         )
 
     @pytest.mark.db_test
-    @mock.patch("pyspark.SparkConf")
-    @mock.patch("pyspark.sql.SparkSession")
+    @mock.patch("pyspark.SparkConf", autospec=True)
+    @mock.patch("pyspark.sql.SparkSession", autospec=True)
     def test_pyspark_decorator_with_connection(self, spark_mock, conf_mock, dag_maker):
         config = FakeConfig()
-
-        builder = mock.MagicMock()
-        spark_mock.builder.config.return_value = builder
-        builder.getOrCreate.return_value = builder
-        builder.sparkContext.return_value = builder
 
         conf_mock.return_value = config
 
@@ -119,8 +114,8 @@ class TestPysparkDecorator:
         spark_mock.builder.config.assert_called_once_with(conf=conf_mock())
 
     @pytest.mark.db_test
-    @mock.patch("pyspark.SparkConf")
-    @mock.patch("pyspark.sql.SparkSession")
+    @mock.patch("pyspark.SparkConf", autospec=True)
+    @mock.patch("pyspark.sql.SparkSession", autospec=True)
     def test_pyspark_decorator_renders_template_fields(self, spark_mock, conf_mock, dag_maker):
         config = FakeConfig()
         conf_mock.return_value = config
@@ -141,8 +136,8 @@ class TestPysparkDecorator:
         assert config.get("spark.app.name") == "app-f"
 
     @pytest.mark.db_test
-    @mock.patch("pyspark.SparkConf")
-    @mock.patch("pyspark.sql.SparkSession")
+    @mock.patch("pyspark.SparkConf", autospec=True)
+    @mock.patch("pyspark.sql.SparkSession", autospec=True)
     def test_simple_pyspark_decorator(self, spark_mock, conf_mock, dag_maker):
         config = FakeConfig()
         conf_mock.return_value = config
@@ -162,8 +157,8 @@ class TestPysparkDecorator:
         spark_mock.builder.config.assert_called_once_with(conf=conf_mock())
 
     @pytest.mark.db_test
-    @mock.patch("pyspark.SparkConf")
-    @mock.patch("pyspark.sql.SparkSession")
+    @mock.patch("pyspark.SparkConf", autospec=True)
+    @mock.patch("pyspark.sql.SparkSession", autospec=True)
     def test_spark_connect(self, spark_mock, conf_mock, dag_maker):
         config = FakeConfig()
         conf_mock.return_value = config
@@ -185,8 +180,8 @@ class TestPysparkDecorator:
         spark_mock.builder.config.assert_called_once_with(conf=conf_mock())
 
     @pytest.mark.db_test
-    @mock.patch("pyspark.SparkConf")
-    @mock.patch("pyspark.sql.SparkSession")
+    @mock.patch("pyspark.SparkConf", autospec=True)
+    @mock.patch("pyspark.sql.SparkSession", autospec=True)
     def test_spark_connect_auth(self, spark_mock, conf_mock, dag_maker):
         config = FakeConfig()
         conf_mock.return_value = config

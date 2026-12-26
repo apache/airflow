@@ -17,11 +17,12 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import boto3
 import pytest
 from botocore.exceptions import ClientError, WaiterError
+from botocore.waiter import Waiter
 from tenacity import wait_fixed
 
 from airflow.providers.amazon.aws.hooks.redshift_cluster import RedshiftHook
@@ -42,6 +43,7 @@ from airflow.providers.amazon.aws.triggers.redshift_cluster import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -61,7 +63,7 @@ class TestRedshiftCreateClusterOperator:
         assert redshift_operator.master_username == "adminuser"
         assert redshift_operator.master_user_password == "Test123$"
 
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_create_single_node_cluster(self, mock_conn):
         redshift_operator = RedshiftCreateClusterOperator(
             task_id="task_test",
@@ -95,7 +97,7 @@ class TestRedshiftCreateClusterOperator:
             ClusterIdentifier="test-cluster", WaiterConfig={"Delay": 60, "MaxAttempts": 5}
         )
 
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_create_multi_node_cluster(self, mock_conn):
         redshift_operator = RedshiftCreateClusterOperator(
             task_id="task_test",
@@ -129,7 +131,7 @@ class TestRedshiftCreateClusterOperator:
         mock_conn.get_waiter.assert_not_called()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_create_cluster_deferrable(self, mock_conn, wait_for_completion):
         redshift_operator = RedshiftCreateClusterOperator(
             task_id="task_test",
@@ -161,8 +163,8 @@ class TestRedshiftCreateClusterOperator:
         )
         validate_template_fields(operator)
 
-    @mock.patch.object(RedshiftHook, "delete_cluster")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "delete_cluster", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_create_cluster_cleanup_on_waiter_auth_failure(
         self,
         mock_conn,
@@ -196,12 +198,13 @@ class TestRedshiftCreateClusterOperator:
 
         # Cleanup attempted at least once.
         mock_delete_cluster.assert_called_with(
+            ANY,
             cluster_identifier="test-cluster",
         )
         assert mock_delete_cluster.call_count >= 1
 
-    @mock.patch.object(RedshiftHook, "delete_cluster")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "delete_cluster", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_create_cluster_cleanup_failure_does_not_mask_original_error(
         self,
         mock_conn,
@@ -251,20 +254,23 @@ class TestRedshiftCreateClusterOperator:
 
         # Cleanup attempted despite failure.
         mock_delete_cluster.assert_called_with(
+            ANY,
             cluster_identifier="test-cluster",
         )
 
         # Cleanup attempted despite failure.
         mock_delete_cluster.assert_called_with(
+            ANY,
             cluster_identifier="test-cluster",
         )
         assert mock_delete_cluster.call_count >= 1
 
     @mock.patch(
         "airflow.providers.amazon.aws.operators.redshift_cluster.wait_fixed",
+        autospec=True,
     )
-    @mock.patch.object(RedshiftHook, "delete_cluster")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "delete_cluster", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_create_cluster_cleanup_retries_on_active_operation(
         self,
         mock_conn,
@@ -318,8 +324,8 @@ class TestRedshiftCreateClusterOperator:
 
 
 class TestRedshiftCreateClusterSnapshotOperator:
-    @mock.patch.object(RedshiftHook, "cluster_status")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "cluster_status", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_create_cluster_snapshot_is_called_when_cluster_is_available(
         self, mock_conn, mock_cluster_status
     ):
@@ -351,7 +357,7 @@ class TestRedshiftCreateClusterSnapshotOperator:
 
         mock_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(RedshiftHook, "cluster_status")
+    @mock.patch.object(RedshiftHook, "cluster_status", autospec=True)
     def test_raise_exception_when_cluster_is_not_available(self, mock_cluster_status):
         mock_cluster_status.return_value = "paused"
         create_snapshot = RedshiftCreateClusterSnapshotOperator(
@@ -360,8 +366,8 @@ class TestRedshiftCreateClusterSnapshotOperator:
         with pytest.raises(AirflowException):
             create_snapshot.execute(None)
 
-    @mock.patch.object(RedshiftHook, "cluster_status")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "cluster_status", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_create_cluster_snapshot_with_wait(self, mock_conn, mock_cluster_status):
         mock_cluster_status.return_value = "available"
         create_snapshot = RedshiftCreateClusterSnapshotOperator(
@@ -377,8 +383,8 @@ class TestRedshiftCreateClusterSnapshotOperator:
         )
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RedshiftHook, "cluster_status")
-    @mock.patch.object(RedshiftHook, "create_cluster_snapshot")
+    @mock.patch.object(RedshiftHook, "cluster_status", autospec=True)
+    @mock.patch.object(RedshiftHook, "create_cluster_snapshot", autospec=True)
     def test_create_cluster_snapshot_deferred(
         self, mock_create_cluster_snapshot, mock_cluster_status, wait_for_completion
     ):
@@ -412,9 +418,10 @@ class TestRedshiftCreateClusterSnapshotOperator:
 
 class TestRedshiftDeleteClusterSnapshotOperator:
     @mock.patch(
-        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.get_cluster_snapshot_status"
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.get_cluster_snapshot_status",
+        autospec=True,
     )
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_delete_cluster_snapshot_wait(self, mock_conn, mock_get_cluster_snapshot_status):
         mock_get_cluster_snapshot_status.return_value = None
         delete_snapshot = RedshiftDeleteClusterSnapshotOperator(
@@ -429,13 +436,15 @@ class TestRedshiftDeleteClusterSnapshotOperator:
         )
 
         mock_get_cluster_snapshot_status.assert_called_once_with(
+            ANY,
             snapshot_identifier="test_snapshot",
         )
 
     @mock.patch(
-        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.get_cluster_snapshot_status"
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.get_cluster_snapshot_status",
+        autospec=True,
     )
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_delete_cluster_snapshot(self, mock_conn, mock_get_cluster_snapshot_status):
         delete_snapshot = RedshiftDeleteClusterSnapshotOperator(
             task_id="test_snapshot",
@@ -470,7 +479,7 @@ class TestResumeClusterOperator:
         assert redshift_operator.cluster_identifier == "test_cluster"
         assert redshift_operator.aws_conn_id == "aws_conn_test"
 
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_resume_cluster_is_called_when_cluster_is_paused(self, mock_conn):
         redshift_operator = RedshiftResumeClusterOperator(
             task_id="task_test", cluster_identifier="test_cluster", aws_conn_id="aws_conn_test"
@@ -478,8 +487,8 @@ class TestResumeClusterOperator:
         redshift_operator.execute(None)
         mock_conn.resume_cluster.assert_called_once_with(ClusterIdentifier="test_cluster")
 
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_resume_cluster_multiple_attempts(self, mock_sleep, mock_conn):
         exception = boto3.client("redshift").exceptions.InvalidClusterStateFault({}, "test")
         returned_exception = type(exception)
@@ -494,8 +503,8 @@ class TestResumeClusterOperator:
         redshift_operator.execute(None)
         assert mock_conn.resume_cluster.call_count == 3
 
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_resume_cluster_multiple_attempts_fail(self, mock_sleep, mock_conn):
         exception = boto3.client("redshift").exceptions.InvalidClusterStateFault({}, "test")
         returned_exception = type(exception)
@@ -512,8 +521,8 @@ class TestResumeClusterOperator:
             redshift_operator.execute(None)
         assert mock_conn.resume_cluster.call_count == 10
 
-    @mock.patch.object(RedshiftHook, "cluster_status")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "cluster_status", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_resume_cluster_deferrable(self, mock_conn, mock_cluster_status):
         """Test Resume cluster operator deferrable"""
         mock_conn.resume_cluster.return_value = True
@@ -534,9 +543,12 @@ class TestResumeClusterOperator:
             "Trigger is not a RedshiftResumeClusterTrigger"
         )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.redshift_cluster.RedshiftResumeClusterOperator.defer")
-    @mock.patch.object(RedshiftHook, "cluster_status")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.redshift_cluster.RedshiftResumeClusterOperator.defer",
+        autospec=True,
+    )
+    @mock.patch.object(RedshiftHook, "cluster_status", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_resume_cluster_deferrable_in_deleting_state(self, mock_conn, mock_cluster_status, mock_defer):
         """Test Resume cluster operator deferrable"""
         mock_conn.resume_cluster.return_value = True
@@ -554,12 +566,12 @@ class TestResumeClusterOperator:
             redshift_operator.execute({})
         assert not mock_defer.called
 
-    @mock.patch.object(RedshiftHook, "get_waiter")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "get_waiter", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_resume_cluster_wait_for_completion(self, mock_conn, mock_get_waiter):
         """Test Resume cluster operator wait for complettion"""
         mock_conn.resume_cluster.return_value = True
-        mock_get_waiter().wait.return_value = None
+        mock_get_waiter.return_value.wait.return_value = None
 
         redshift_operator = RedshiftResumeClusterOperator(
             task_id="task_test",
@@ -570,9 +582,9 @@ class TestResumeClusterOperator:
         redshift_operator.execute(None)
         mock_conn.resume_cluster.assert_called_once_with(ClusterIdentifier="test_cluster")
 
-        mock_get_waiter.assert_called_with("cluster_resumed")
-        assert mock_get_waiter.call_count == 2
-        mock_get_waiter().wait.assert_called_once_with(
+        mock_get_waiter.assert_called_with(ANY, "cluster_resumed")
+        assert mock_get_waiter.call_count == 1
+        mock_get_waiter.return_value.wait.assert_called_once_with(
             ClusterIdentifier="test_cluster", WaiterConfig={"Delay": 30, "MaxAttempts": 30}
         )
 
@@ -608,7 +620,7 @@ class TestPauseClusterOperator:
         assert redshift_operator.cluster_identifier == "test_cluster"
         assert redshift_operator.aws_conn_id == "aws_conn_test"
 
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_pause_cluster_is_called_when_cluster_is_available(self, mock_conn):
         redshift_operator = RedshiftPauseClusterOperator(
             task_id="task_test", cluster_identifier="test_cluster", aws_conn_id="aws_conn_test"
@@ -616,8 +628,8 @@ class TestPauseClusterOperator:
         redshift_operator.execute(None)
         mock_conn.pause_cluster.assert_called_once_with(ClusterIdentifier="test_cluster")
 
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_pause_cluster_multiple_attempts(self, mock_sleep, mock_conn):
         exception = boto3.client("redshift").exceptions.InvalidClusterStateFault({}, "test")
         returned_exception = type(exception)
@@ -634,8 +646,8 @@ class TestPauseClusterOperator:
         redshift_operator.execute(None)
         assert mock_conn.pause_cluster.call_count == 3
 
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_pause_cluster_multiple_attempts_fail(self, mock_sleep, mock_conn):
         exception = boto3.client("redshift").exceptions.InvalidClusterStateFault({}, "test")
         returned_exception = type(exception)
@@ -652,12 +664,12 @@ class TestPauseClusterOperator:
             redshift_operator.execute(None)
         assert mock_conn.pause_cluster.call_count == 10
 
-    @mock.patch.object(RedshiftHook, "get_waiter")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "get_waiter", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_pause_cluster_wait_for_completion(self, mock_conn, mock_get_waiter):
         """Test Pause cluster operator with defer when deferrable param is true"""
         mock_conn.pause_cluster.return_value = True
-        waiter = Mock()
+        waiter = Mock(spec=Waiter)
         mock_get_waiter.return_value = waiter
 
         redshift_operator = RedshiftPauseClusterOperator(
@@ -668,8 +680,8 @@ class TestPauseClusterOperator:
 
         waiter.wait.assert_called_once()
 
-    @mock.patch.object(RedshiftHook, "cluster_status")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "cluster_status", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_pause_cluster_deferrable_mode(self, mock_conn, mock_cluster_status):
         """Test Pause cluster operator with defer when deferrable param is true"""
         mock_conn.pause_cluster.return_value = True
@@ -686,9 +698,12 @@ class TestPauseClusterOperator:
             "Trigger is not a RedshiftPauseClusterTrigger"
         )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.redshift_cluster.RedshiftPauseClusterOperator.defer")
-    @mock.patch.object(RedshiftHook, "cluster_status")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.redshift_cluster.RedshiftPauseClusterOperator.defer",
+        autospec=True,
+    )
+    @mock.patch.object(RedshiftHook, "cluster_status", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_pause_cluster_deferrable_mode_in_deleting_status(
         self, mock_conn, mock_cluster_status, mock_defer
     ):
@@ -709,7 +724,7 @@ class TestPauseClusterOperator:
         task = RedshiftPauseClusterOperator(
             task_id="task_test", cluster_identifier="test_cluster", deferrable=True
         )
-        with mock.patch.object(task.log, "info") as mock_log_info:
+        with mock.patch.object(task.log, "info", autospec=True) as mock_log_info:
             task.execute_complete(context=None, event={"status": "success"})
         mock_log_info.assert_called_with("Paused cluster successfully")
 
@@ -732,8 +747,10 @@ class TestPauseClusterOperator:
 
 
 class TestDeleteClusterOperator:
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status")
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status", autospec=True
+    )
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_delete_cluster_with_wait_for_completion(self, mock_conn, mock_cluster_status):
         mock_cluster_status.return_value = "cluster_not_found"
         redshift_operator = RedshiftDeleteClusterOperator(
@@ -746,7 +763,7 @@ class TestDeleteClusterOperator:
             FinalClusterSnapshotIdentifier="",
         )
 
-    @mock.patch.object(RedshiftHook, "conn")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
     def test_delete_cluster_without_wait_for_completion(self, mock_conn):
         redshift_operator = RedshiftDeleteClusterOperator(
             task_id="task_test",
@@ -761,11 +778,11 @@ class TestDeleteClusterOperator:
             FinalClusterSnapshotIdentifier="",
         )
 
-        mock_conn.cluster_status.assert_not_called()
+        mock_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(RedshiftHook, "delete_cluster")
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(RedshiftHook, "delete_cluster", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_delete_cluster_multiple_attempts(self, _, mock_conn, mock_delete_cluster):
         exception = boto3.client("redshift").exceptions.InvalidClusterStateFault({}, "test")
         returned_exception = type(exception)
@@ -782,9 +799,9 @@ class TestDeleteClusterOperator:
 
         assert mock_delete_cluster.call_count == 3
 
-    @mock.patch.object(RedshiftHook, "delete_cluster")
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(RedshiftHook, "delete_cluster", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_delete_cluster_multiple_attempts_fail(self, _, mock_conn, mock_delete_cluster):
         exception = boto3.client("redshift").exceptions.InvalidClusterStateFault({}, "test")
         returned_exception = type(exception)
@@ -804,8 +821,12 @@ class TestDeleteClusterOperator:
         assert mock_delete_cluster.call_count == 3
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster", autospec=True
+    )
     def test_delete_cluster_deferrable_mode(
         self, mock_delete_cluster, mock_cluster_status, wait_for_completion
     ):
@@ -831,8 +852,12 @@ class TestDeleteClusterOperator:
         # Delete is attempted exactly once (no synchronous busy-retry loop in deferrable mode).
         mock_delete_cluster.assert_called_once()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster", autospec=True
+    )
     def test_delete_cluster_deferrable_mode_already_gone(self, mock_delete_cluster, mock_cluster_status):
         """When the cluster is already gone after the delete, deferrable mode completes without deferring."""
         mock_delete_cluster.return_value = True
@@ -849,8 +874,10 @@ class TestDeleteClusterOperator:
         mock_delete_cluster.assert_called_once()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster", autospec=True
+    )
     def test_delete_cluster_deferrable_mode_busy_defers_to_settle_trigger(
         self, mock_delete_cluster, mock_conn, wait_for_completion
     ):
@@ -876,8 +903,12 @@ class TestDeleteClusterOperator:
         # Delete attempted once; the synchronous busy-retry loop never runs in deferrable mode.
         mock_delete_cluster.assert_called_once()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster", autospec=True
+    )
     def test_retry_delete_when_settled_reissues_delete(self, mock_delete_cluster, mock_cluster_status):
         """The settle-wait callback re-issues the delete and defers to the delete-complete trigger."""
         mock_delete_cluster.return_value = True
@@ -897,8 +928,12 @@ class TestDeleteClusterOperator:
         assert isinstance(exc.value.trigger, RedshiftDeleteClusterTrigger)
         mock_delete_cluster.assert_called_once()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster", autospec=True
+    )
     def test_retry_delete_when_settled_uses_cluster_id_from_event(
         self, mock_delete_cluster, mock_cluster_status
     ):
@@ -917,13 +952,16 @@ class TestDeleteClusterOperator:
         )
 
         mock_delete_cluster.assert_called_once_with(
+            ANY,
             cluster_identifier="original_cluster",
             skip_final_cluster_snapshot=True,
             final_cluster_snapshot_identifier=None,
         )
 
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster")
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.delete_cluster", autospec=True
+    )
     def test_retry_delete_when_settled_redefers_on_race(self, mock_delete_cluster, mock_conn):
         """If the cluster re-enters a transitional state (race), the callback re-defers to settle-wait."""
         exception = boto3.client("redshift").exceptions.InvalidClusterStateFault({}, "test")
@@ -958,9 +996,9 @@ class TestDeleteClusterOperator:
                 context=None, event={"status": "error", "message": "timed out"}
             )
 
-    @mock.patch.object(RedshiftHook, "delete_cluster")
-    @mock.patch.object(RedshiftHook, "conn")
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(RedshiftHook, "delete_cluster", autospec=True)
+    @mock.patch.object(RedshiftHook, "conn", spec=get_client_class("redshift"))
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_delete_cluster_sync_mode_still_uses_busy_retry_loop(
         self, mock_sleep, mock_conn, mock_delete_cluster
     ):
@@ -990,7 +1028,7 @@ class TestDeleteClusterOperator:
             deferrable=True,
             wait_for_completion=False,
         )
-        with mock.patch.object(task.log, "info") as mock_log_info:
+        with mock.patch.object(task.log, "info", autospec=True) as mock_log_info:
             task.execute_complete(context=None, event={"status": "success", "message": "Cluster deleted"})
         mock_log_info.assert_called_with("Cluster deleted successfully")
 

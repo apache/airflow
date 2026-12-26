@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import collections
 import itertools
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -29,8 +28,11 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    PrivateAttr,
+    StrictStr,
     Tag,
     ValidationInfo,
+    field_validator,
     model_validator,
 )
 
@@ -45,9 +47,8 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     _LITERAL_TAG,
     _MISPLACED_TAG,
     EXPAND_KEY,
-    EXPAND_KEYWORD,
     IMPORT_KEY,
-    KEYWORD_KEY,
+    ArgRef,
     ConstRef,
     FileRef,
     ImportRef,
@@ -71,6 +72,8 @@ if TYPE_CHECKING:
     from pydantic.json_schema import JsonSchemaValue
     from pydantic_core import CoreSchema
 
+    from airflow.sdk.importers.yaml_importer.models._structure import DocumentStructure
+
 DAG_CALLBACK_KEYS = {"on_success_callback", "on_failure_callback"}
 TASK_CALLBACK_KEYS = {
     "on_success_callback",
@@ -84,7 +87,7 @@ TASK_ASSET_IO_KEYS = {"inlets", "outlets"}
 
 def _operator_argument_discriminator(v: Any) -> str:
     """Route an operator argument's whole value; it may also be ``$expand``."""
-    return _get_marker_tag(v, (ExpandRef,)) or _value_discriminator(v)
+    return _get_marker_tag(v, (ArgRef, ExpandRef)) or _value_discriminator(v)
 
 
 def _handler_argument_discriminator(v: Any) -> str:
@@ -96,7 +99,7 @@ def _handler_argument_discriminator(v: Any) -> str:
     does not offer one. One nested in a literal is rejected by ``Task``'s check
     of what a handler binds instead, as nested values share ``Value``.
     """
-    if tag := _get_marker_tag(v, (ExpandPlaceholder,)):
+    if tag := _get_marker_tag(v, (ArgRef, ExpandPlaceholder)):
         return tag
     if (tag := _operator_argument_discriminator(v)) in (
         ImportRef._marker_keys[0],
@@ -107,12 +110,13 @@ def _handler_argument_discriminator(v: Any) -> str:
 
 
 OperatorArgumentValue = Annotated[
-    Annotated[XComRef, Tag(XComRef._marker_keys[0])]
-    | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
-    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
-    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
+    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
+    | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
+    | Annotated[XComRef, Tag(XComRef._marker_keys[0])]
     | Annotated[Literal, Tag(_LITERAL_TAG)]
     | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     Discriminator(_operator_argument_discriminator),
@@ -120,16 +124,36 @@ OperatorArgumentValue = Annotated[
 """An argument's whole value in ``with:``."""
 
 HandlerArgumentValue = Annotated[
-    Annotated[XComRef, Tag(XComRef._marker_keys[0])]
-    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
-    | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[ExpandPlaceholder, Tag(ExpandPlaceholder._marker_keys[0])]
+    | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
+    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[XComRef, Tag(XComRef._marker_keys[0])]
     | Annotated[Literal, Tag(_LITERAL_TAG)]
     | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     Discriminator(_handler_argument_discriminator),
 ]
 """An argument's whole value in ``run:``."""
+
+
+def _group_argument_discriminator(v: Any) -> str:
+    """Route a group argument's whole value; it may also be ``$arg``."""
+    return _get_marker_tag(v, (ArgRef,)) or _value_discriminator(v)
+
+
+GroupArgumentValue = Annotated[
+    Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
+    | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
+    | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
+    | Annotated[XComRef, Tag(XComRef._marker_keys[0])]
+    | Annotated[Literal, Tag(_LITERAL_TAG)]
+    | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
+    Discriminator(_group_argument_discriminator),
+]
+"""An argument's whole value in a group's ``with:``."""
 
 
 def _get_arguments_key(task: Mapping[str, Any]) -> str:
@@ -157,20 +181,6 @@ def _extract_expand_kwargs(data: dict[str, Any]) -> dict[str, Any]:
             data[EXPAND_KEY] = args.pop(EXPAND_KEY)
             data[name] = args
     return data
-
-
-def _get_placeholder_names(args: dict[str, Any]) -> set[str]:
-    """
-    Get the arguments of a raw ``run:`` that are $expand placeholders.
-
-    This does not check for ``{$: expand}`` exactly, but looks up the key-value
-    pair ("$", "expand"), since the placeholder may contain additional options.
-    """
-    return {
-        name
-        for name, value in args.items()
-        if isinstance(value, dict) and value.get(KEYWORD_KEY) == EXPAND_KEYWORD
-    }
 
 
 def _check_python_objects(value: Any, info: ValidationInfo) -> Any:
@@ -201,7 +211,7 @@ class Task(BaseModel):
     ``EmptyOperator``. Unknown keys pass through untyped as operator arguments.
     """
 
-    id_: str = Field(alias="id", min_length=1, title="Task ID")
+    id_: str = Field(alias="id", min_length=1, title="Task ID", json_schema_extra={"pattern": r"^[^.]"})
     needs: list[str] = Field(default_factory=list)
     extends: list[str] = Field(default_factory=list, title="Template names")
     with_: dict[str, OperatorArgumentValue] = Field(
@@ -225,6 +235,8 @@ class Task(BaseModel):
     inlets: PythonObjects = None
     outlets: PythonObjects = None
 
+    _dag_task_id: str | None = PrivateAttr(default=None)
+
     model_config = ConfigDict(
         extra="allow",
         json_schema_extra={"description": "A ready-made operator (uses) or task with custom code (run)."},
@@ -240,6 +252,21 @@ class Task(BaseModel):
                 raise ValueError("'map_index_template' is not supported; YAML values are literal")
             data = _extract_expand_kwargs(data)
         return data
+
+    @field_validator("id_")
+    @classmethod
+    def _check_id(cls, v: str) -> str:
+        if v.startswith("."):
+            raise ValueError(f"task id {v!r} may not start with a dot, which makes a relative reference")
+        return v
+
+    @property
+    def task_id(self) -> str:
+        """The task's id in the Dag, prefixed by its groups'; ``id`` until the document is resolved."""
+        return self._dag_task_id or self.id_
+
+    def set_dag_id(self, dag_id: str) -> None:
+        self._dag_task_id = dag_id
 
     @property
     def arguments(self) -> dict[str, OperatorArgumentValue] | dict[str, HandlerArgumentValue]:
@@ -265,12 +292,19 @@ class Task(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _check_run_bindings(self):
-        """Check every value a ``run:`` handler binds can cross the binding."""
+    def _validate_run_bindings(self):
+        self.check_run_bindings()
+        return self
+
+    def check_run_bindings(self) -> None:
+        """
+        Check every value a ``run:`` handler binds can cross the binding.
+
+        This runs again once each ``$arg`` is replaced by its bound value.
+        """
         for value in self._iter_handler_bound_values():
             if error := value.get_run_binding_error():
-                raise ValueError(f"task {self.id_!r}: {error}")
-        return self
+                raise ValueError(f"task {self.task_id!r}: {error}")
 
     @model_validator(mode="after")
     def _reject_run_python_objects(self):
@@ -295,7 +329,7 @@ class Task(BaseModel):
         if self.run is None:
             return
         for value in self.run.values():
-            if not isinstance(value, (ExpandRef, ExpandPlaceholder)):
+            if not isinstance(value, (ExpandRef, ExpandPlaceholder, ArgRef)):  # $arg: its bound value is.
                 yield value
         if isinstance(self.expand_kwargs, KwargsListSource):
             for row in self.expand_kwargs.root:
@@ -311,6 +345,19 @@ class Task(BaseModel):
         for value in itertools.chain(self.with_.values(), (self.run or {}).values()):
             if isinstance(value, ExpandRef):
                 yield from value.iter_xcom_refs()
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        """Yield every XCom reference in the task's arguments, nested and expanded ones included."""
+        for value in itertools.chain(self.with_.values(), (self.run or {}).values()):
+            if isinstance(value, ExpandRef):
+                yield from value.iter_xcom_refs()
+            elif isinstance(value, (XComRef, Literal)):
+                yield from _iter_value_xcom_refs(value)
+        if isinstance(source := self.expand_kwargs, KwargsListSource):
+            for item in source.root:
+                yield from _iter_value_xcom_refs(item)
+        elif source is not None:
+            yield from source.iter_xcom_refs()
 
     def get_dependency_ids(self) -> set[str]:
         """Ids of the tasks this task depends on: explicit ``needs`` plus any XCom references."""
@@ -356,12 +403,151 @@ class Task(BaseModel):
             "title": properties["run"]["title"],
             "type": ["object", "null"],
         }
-        properties["extends"] = {
-            "title": properties["extends"]["title"],
-            "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
-        }
+        properties["extends"] = _EXTENDS_SCHEMA | {"title": properties["extends"]["title"]}
+        properties["group"] = False  # An item with group: is a group, so the two are disjoint.
 
         return schema
+
+
+_EXTENDS_SCHEMA: JsonSchemaValue = {
+    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+}
+
+GROUP_DISPLAY_ARGS = ("tooltip", "group_display_name", "doc_md", "ui_color", "ui_fgcolor", "prefix_group_id")
+
+# Keys TaskGroup takes that a group may not set, and why.
+_REJECTED_GROUP_KEYS = {
+    "group_id": "the group id comes from 'group'",
+    "parent_group": "the parent group comes from where the group is written",
+    "dag": "the importer sets it",
+    "default_args": "use a template with 'extends' on the group's tasks instead",
+    "add_suffix_on_collision": "an id a suffix may change cannot be referenced",
+}
+
+
+def _check_doc_md(value: Any) -> Any:
+    """Reject a marker other than ``$f`` as a ``doc_md``."""
+    if (key := _get_marker_key(value)) is not None and key not in FileRef._marker_keys:
+        raise ValueError(f"doc_md is a string or a $f, not {key}")
+    return value
+
+
+def _doc_md_discriminator(v: Any) -> str:
+    """Route a ``doc_md``: a ``$f`` reads it from a file, anything else must be a string."""
+    return _get_marker_tag(v, (FileRef,)) or _LITERAL_TAG
+
+
+DocMd = Annotated[
+    Annotated[FileRef, Tag(FileRef._marker_keys[0])] | Annotated[StrictStr, Tag(_LITERAL_TAG)],
+    Discriminator(_doc_md_discriminator),
+    BeforeValidator(_check_doc_md),
+]
+"""The Dag's or a group's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
+
+
+class Group(BaseModel):
+    """
+    A task group, holding tasks and groups of its own.
+
+    Besides its structure, a group takes only ``TaskGroup``'s display arguments.
+    Unlike a task, a group passes nothing through, so any other key is an error.
+    """
+
+    group_id: str = Field(alias="group", min_length=1, pattern=r"^[\w-]+$", title="Group ID")
+    tasks: list[TaskItem] = Field(default_factory=list, title="Tasks and groups")
+    needs: list[str] = Field(default_factory=list)
+    extends: list[str] = Field(default_factory=list, title="Template names")
+    with_: dict[str, GroupArgumentValue] = Field(default_factory=dict, alias="with", title="Group arguments")
+    tooltip: str = Field(default="", strict=True)
+    group_display_name: str = Field(default="", strict=True)
+    doc_md: DocMd = ""
+    ui_color: str = Field(default="CornflowerBlue", strict=True)
+    ui_fgcolor: str = Field(default="#000", strict=True)
+    prefix_group_id: bool = Field(default=True, strict=True)
+
+    _dag_group_id: str | None = PrivateAttr(default=None)
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"description": "A task group, holding tasks and groups of its own."},
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_group(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        for key, why in _REJECTED_GROUP_KEYS.items():
+            if key in data:
+                raise ValueError(f"group {data.get('group')!r}: {key!r} is not supported; {why}")
+        if callbacks := sorted(
+            k for k in data if isinstance(k, str) and k.startswith("on_") and k.endswith("_callback")
+        ):
+            raise ValueError(
+                f"group {data.get('group')!r}: {callbacks} are not supported; put callbacks on its tasks"
+            )
+        if isinstance(args := data.get("with"), dict) and (
+            reserved := sorted(k for k in args if _is_reserved_key(k))
+        ):
+            raise ValueError(f"group {data.get('group')!r}: unexpected key {reserved[0]!r} in 'with:'")
+        return data
+
+    @model_validator(mode="after")
+    def _check_not_empty(self):
+        if not self.tasks:
+            raise ValueError(f"group {self.group_id!r} has no tasks or groups")
+        return self
+
+    @property
+    def dag_group_id(self) -> str:
+        """The group's id in the Dag, prefixed by its parents'; ``group`` until the document is resolved."""
+        return self._dag_group_id or self.group_id
+
+    def set_dag_id(self, dag_id: str) -> None:
+        self._dag_group_id = dag_id
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        """Yield every XCom reference in the group's own arguments."""
+        for value in self.with_.values():
+            if isinstance(value, (XComRef, Literal)):
+                yield from _iter_value_xcom_refs(value)
+
+    def get_display_args(self) -> dict[str, Any]:
+        """Return the display arguments written on the group, to pass to ``TaskGroup``."""
+        return {name: getattr(self, name) for name in GROUP_DISPLAY_ARGS if name in self.model_fields_set}
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        schema = handler(core_schema)
+        properties = schema["properties"]
+        properties["extends"] = _EXTENDS_SCHEMA | {"title": properties["extends"]["title"]}
+        properties["with"]["propertyNames"] = {"not": {"pattern": r"^\$"}}
+        _as_exclusive_union(properties["tasks"]["items"])
+        return schema
+
+
+def _task_item_discriminator(v: Any) -> str | None:
+    """Route an item of ``tasks:`` by its ``id:`` or ``group:``; both, or neither, is an error."""
+    if not isinstance(v, dict):  # An already-built instance; Cadwyn copies the models.
+        return "group" if hasattr(v, "group_id") else "task"
+    if ("id" in v) == ("group" in v):
+        return None
+    return "group" if "group" in v else "task"
+
+
+TaskItem = Annotated[
+    Annotated[Task, Tag("task")] | Annotated[Group, Tag("group")],
+    Discriminator(
+        _task_item_discriminator,
+        custom_error_type="invalid_task_item",
+        custom_error_message="an item of 'tasks:' needs exactly one of 'id' (a task) or 'group' (a group)",
+    ),
+]
+"""An item of ``tasks:``, the Dag's or a group's."""
+
+Group.model_rebuild()
 
 
 class TaskTemplate(BaseModel):
@@ -395,55 +581,6 @@ class TimetableSchedule(BaseModel):
 Schedule = str | None | TimetableSchedule
 
 
-def _merge_task(base: dict, over: dict) -> dict:
-    """
-    Shallow merge *over* onto *base*.
-
-    Note that ``with`` and ``run`` need to merge one level deep. All other
-    fields simply replace.
-    """
-    out = base.copy()
-    for k, v in over.items():
-        if k in ("with", "run") and isinstance(v, dict) and isinstance(out.get(k), dict):
-            merged = dict(out[k])
-            merged.update(v)
-            out[k] = merged
-        else:
-            out[k] = v
-    return out
-
-
-def _validate_extends(value: Any, *, where: str) -> list[str]:
-    """
-    Return *value* as the list of template names it must be, or raise a clear ``ValueError``.
-
-    A bare string is accepted as shorthand for a single-element list.
-    """
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [value]
-    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
-        raise ValueError(f"{where}: 'extends' must be a list of template names, got {value!r}")
-    return value
-
-
-def _expand_template(name: str, templates: dict[str, Any], _seen: tuple = ()) -> dict:
-    if name in _seen:
-        raise ValueError(f"template cycle via {name!r}")
-    try:
-        spec = templates[name]
-    except KeyError:
-        raise ValueError(f"unknown template {name!r}") from None
-    if not isinstance(spec, dict):
-        raise ValueError(f"template {name!r} must be a mapping")
-    acc: dict = {}
-    for parent in _validate_extends(spec.get("extends"), where=f"template {name!r}"):
-        acc = _merge_task(acc, _expand_template(parent, templates, _seen + (name,)))
-    own = {k: v for k, v in spec.items() if k != "extends"}
-    return _merge_task(acc, own)
-
-
 class DagDocument(BaseModel):
     """
     A Dag represented by one YAML document.
@@ -455,9 +592,12 @@ class DagDocument(BaseModel):
     dag_id: str = Field(min_length=1, title="Dag ID")
     schedule: Schedule = None
     templates: dict[str, TaskTemplate] = Field(default_factory=dict)
-    tasks: list[Task] = Field(default_factory=list)
+    tasks: list[TaskItem] = Field(default_factory=list)
     on_success_callback: PythonObjects = None
     on_failure_callback: PythonObjects = None
+    doc_md: DocMd | None = Field(default=None, title="Dag documentation")
+
+    _structure: DocumentStructure | None = PrivateAttr(default=None)
 
     model_config = ConfigDict(extra="allow")
 
@@ -467,7 +607,15 @@ class DagDocument(BaseModel):
     ) -> JsonSchemaValue:
         schema = handler(core_schema)
         _as_exclusive_union(schema["properties"]["schedule"])
+        _as_exclusive_union(schema["properties"]["tasks"]["items"])
         return schema
+
+    @property
+    def structure(self) -> DocumentStructure:
+        """The document's tasks and groups, with their ids in the Dag, edges, and build order."""
+        if self._structure is None:
+            raise RuntimeError("the document's structure is only resolved by validating it at head")
+        return self._structure
 
     @model_validator(mode="before")
     @classmethod
@@ -475,70 +623,37 @@ class DagDocument(BaseModel):
         if isinstance(data, dict):
             if "default_args" in data:
                 raise ValueError("default_args is not supported; use 'templates' with 'extends' instead")
+            if "template_searchpath" in data:
+                raise ValueError(
+                    "template_searchpath is not supported; templates are looked up next to the document"
+                )
         return data
 
     @model_validator(mode="before")
     @classmethod
     def _resolve_extends(cls, data: Any) -> Any:
-        """Merge in each task's ``extends`` templates before task validation."""
+        """Merge each task's and group's ``extends`` templates in before validation."""
+        # Imported here, since the module imports this one.
+        from airflow.sdk.importers.yaml_importer.models._templates import TemplateResolver
+
         if not isinstance(data, dict):
             return data
         templates = data.get("templates")
-        if templates is None:
-            templates = {}
         tasks = data.get("tasks")
         # Only merge when the shapes are as expected. A malformed input is left
         # untouched, so normal field validation reports it as a ValidationError.
-        if not isinstance(templates, dict) or not isinstance(tasks, list):
+        if not isinstance(templates, (dict, type(None))) or not isinstance(tasks, list):
             return data
-        for name, spec in templates.items():
-            if not isinstance(spec, dict):
-                continue  # Reported when a task extends it.
-            for key in ("with", "run"):
-                if not isinstance(args := spec.get(key), dict):
-                    continue
-                if EXPAND_KEY in args or any(_get_marker_key(v) == EXPAND_KEY for v in args.values()):
-                    raise ValueError(f"only a task can use $expand, not template {name!r}")
-        resolved = []
-        for task in tasks:
-            if not isinstance(task, dict) or "extends" not in task:
-                resolved.append(task)
-                continue
-            if not (extends := _validate_extends(task["extends"], where=f"task {task.get('id')!r}")):
-                resolved.append(task)
-                continue
-            merged: dict = {}
-            for name in extends:
-                merged = _merge_task(merged, _expand_template(name, templates))
-            merged = _merge_task(merged, {k: v for k, v in task.items() if k != "extends"})
-            if not isinstance(run := merged.get("run"), dict) or EXPAND_KEY in run:
-                resolved.append(merged)
-                continue
-            if placeholders := _get_placeholder_names(run):
-                template_runs = {name: _expand_template(name, templates).get("run") for name in extends}
-                sources = [
-                    name
-                    for name, value in template_runs.items()
-                    if isinstance(value, dict) and placeholders & _get_placeholder_names(value)
-                ]
-                if sources:
-                    raise ValueError(
-                        f"task {task.get('id')!r} inherits {{$: expand}} from template(s) {sources}, "
-                        f"but its 'run:' has no $expand key"
-                    )
-            resolved.append(merged)
-        return {**data, "tasks": resolved}
+        group_keys = {field.alias or name for name, field in Group.model_fields.items()}
+        resolver = TemplateResolver.for_document(data, group_keys=group_keys)
+        resolver.check_templates()
+        return {**data, "tasks": resolver.resolve_items(tasks)}
 
     @model_validator(mode="after")
     def _check_refs(self):
-        """Check task ID uniqueness and ensure dependencies are internal."""
-        task_id_counts = collections.Counter(t.id_ for t in self.tasks)
-        if duplicates := sorted(i for i, n in task_id_counts.items() if n > 1):
-            raise ValueError(f"duplicate task id(s): {duplicates}")
-        validated_task_ids = set(task_id_counts)
-        for t in self.tasks:
-            if t.id_ in (refs := t.get_dependency_ids()):
-                raise ValueError(f"task {t.id_!r} depends on itself")
-            if missing := (refs - validated_task_ids):
-                raise ValueError(f"task {t.id_!r} references unknown task(s): {sorted(missing)}")
+        """Give each task and group its id in the Dag, and resolve references to them."""
+        # Imported here, since the module imports this one.
+        from airflow.sdk.importers.yaml_importer.models._structure import build_structure
+
+        self._structure = build_structure(self)
         return self

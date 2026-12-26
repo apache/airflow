@@ -992,6 +992,7 @@ class TestSnowflakeSqlApiHook:
         mock_geturl_header_params.return_value = HEADERS, params, "/test/airflow/"
         mock_async_request.__aenter__.return_value.status = status_code
         mock_async_request.__aenter__.return_value.json = AsyncMock(return_value=response)
+        mock_async_request.__aenter__.return_value.raise_for_status = mock.Mock(spec=[])
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
         response = await hook.get_sql_api_query_status_async("uuid")
         assert response == expected_response

@@ -39,8 +39,12 @@ from pydantic_ai_harness.code_mode import CodeMode
 
 from airflow.providers.common.ai.durable import AirflowDurability
 from airflow.providers.common.ai.durable.journal import DurableJournal, journal_scope
+from airflow.providers.common.ai.exceptions import SQLToolsetConnectionError
+from airflow.providers.common.ai.toolsets.sql import SQLToolset
+from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 
 from unit.common.ai.durable.test_capability import Calls, attempt, responses_so_far, tool_returns
+from unit.common.ai.sqlite_connection import create_orders_table, sqlite_connection
 
 GATHER = "import asyncio\na, b = await asyncio.gather(fetch(name='a'), fetch(name='b'))\n[a, b]"
 
@@ -158,6 +162,33 @@ class TestReplay:
         assert result.output == "answer: ['a-data', 'b-data']"
         assert dict(journal.stats.replayed) == {"model": 1}
         assert (calls["fetch:a"], calls["fetch:b"]) == (2, 2)
+
+
+class TestFailedNestedCall:
+    @pytest.mark.asyncio
+    async def test_a_nested_call_that_failed_the_attempt_runs_live_on_retry(self, memory_storage, tmp_path):
+        """The raised call is not journaled, so the retry queries the database again and finds it."""
+        path = tmp_path / "warehouse" / "warehouse.db"  # its directory does not exist yet
+        calls = Calls()
+        model_fn = run_code_then_answer(
+            calls, ["query(sql='SELECT count(*) FROM orders')"], fail_final=[False]
+        )
+
+        def build() -> Agent[None, str]:
+            return Agent(
+                FunctionModel(model_fn),
+                name="analyst",
+                toolsets=[SQLToolset("warehouse")],
+                capabilities=[CodeMode(), AirflowDurability(), AttemptFailureCapability()],
+            )
+
+        with sqlite_connection("warehouse", path):
+            with pytest.raises(SQLToolsetConnectionError, match="connection 'warehouse'"):
+                await attempt(memory_storage, build())
+            create_orders_table(path)
+            result = await attempt(memory_storage, build())
+
+        assert '"rows":[[2]]' in result.output
 
 
 class TestEarlyExecution:

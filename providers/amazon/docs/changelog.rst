@@ -26,6 +26,13 @@
 Changelog
 ---------
 
+.. note::
+  CloudWatch remote log stream names now percent-encode ``%``, ``:``, and ``*`` (for example, ``:`` becomes
+  ``%3A`` instead of ``_``) and hash paths over 460 characters so streams stay distinct and within CloudWatch's
+  512-character limit. Airflow falls back to reading pre-upgrade stream names, so existing logs remain readable
+  in the UI, but external CloudWatch Logs Insights queries and metric or subscription filters matching stream
+  names (such as ``manual__`` and ``scheduled__`` runs) will need to be updated.
+
 9.43.0
 ......
 

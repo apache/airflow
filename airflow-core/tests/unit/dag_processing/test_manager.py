@@ -33,7 +33,7 @@ import time
 import zipfile
 from collections import Counter, OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from socket import socket, socketpair
@@ -46,6 +46,8 @@ import msgspec
 import pytest
 import structlog
 import time_machine
+from pydantic import BaseModel, field_serializer
+from pydantic_core import PydanticSerializationError
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import OperationalError
 from statsd import StatsClient
@@ -165,6 +167,20 @@ DEFAULT_DATE = timezone.datetime(2016, 1, 1)
 
 def _get_file_infos(files: list[str | Path]) -> list[DagFileInfo]:
     return [DagFileInfo(bundle_name="testing", bundle_path=TEST_DAGS_FOLDER, rel_path=Path(f)) for f in files]
+
+
+def _serialize_while_exiting(manager: DagFileProcessorManager) -> str:
+    """Deliver the exit signal during pydantic serialization, as a real SIGTERM can."""
+
+    class Body(BaseModel):
+        value: int = 0
+
+        @field_serializer("value")
+        def deliver_exit_signal(self, value: int) -> int:
+            manager._exit_gracefully(signal.SIGTERM, None)
+            return value
+
+    return Body().model_dump_json()
 
 
 def _get_versioned_file_info(file: str | Path, bundle_version: str = "v1") -> DagFileInfo:
@@ -342,9 +358,10 @@ def _statement_breakdown(counts: Counter[tuple[str, str]]) -> str:
 # content is unchanged; once the hash has moved and [core] min_serialized_dag_update_interval has
 # lapsed it rewrites it, which costs two more statements per Dag and nothing extra per call. The
 # per-call price is a file that parsed cleanly: one reporting import errors also looks up whichever
-# of them are already recorded. One of the ten is the pool lookup behind the non-existent pool
-# warning, which a file with no Dags skips.
-FIXED_PER_CALL = 10
+# of them are already recorded. One of the eleven is the pool lookup behind the non-existent pool
+# warning, which a file with no Dags skips. Another is the lookup of stored inlet references, which
+# has to run without assets in the file too: a Dag that stopped using them leaves stale ones behind.
+FIXED_PER_CALL = 11
 UNCHANGED_PER_DAG = 3
 REWRITE_PER_DAG = 5
 # A file that failed to parse and so defines no Dags. Two of the six are import_error SELECTs: the
@@ -6483,6 +6500,49 @@ class TestDagFileProcessorManager:
                 manager.run()
             after_run_mock.assert_called_once_with()
 
+    def test_exit_signal_wrapped_by_pydantic_still_exits_cleanly(
+        self, tmp_path, configure_testing_dag_bundle
+    ):
+        with configure_testing_dag_bundle(tmp_path):
+            manager = DagFileProcessorManager(max_runs=1)
+            with (
+                mock.patch.object(manager, "before_run", autospec=True),
+                mock.patch.object(manager, "after_run", autospec=True) as after_run_mock,
+                mock.patch.object(
+                    manager,
+                    "_run_parsing_loop",
+                    autospec=True,
+                    side_effect=lambda: _serialize_while_exiting(manager),
+                ),
+                pytest.raises(SystemExit) as exc_info,
+            ):
+                manager.run()
+            assert exc_info.value.code == os.EX_OK
+            after_run_mock.assert_called_once_with()
+
+    @mock.patch.object(DagFileProcessorManager, "fetch_callbacks", autospec=True, return_value=[])
+    @mock.patch.object(DagFileProcessorManager, "_start_new_processes", autospec=True)
+    @mock.patch.object(DagFileProcessorManager, "_queue_requested_files_for_parsing", autospec=True)
+    @mock.patch.object(DagFileProcessorManager, "_refresh_dag_bundles", autospec=True)
+    def test_exit_signal_caught_inside_the_loop_starts_no_new_work(
+        self, _refresh, _queue, start_new_processes_mock, fetch_callbacks_mock
+    ):
+        client = mock.create_autospec(DagProcessorAPIClient, instance=True)
+        with selectors.DefaultSelector() as selector:
+            manager = create_manager(max_runs=2, api_client=client, selector=selector)
+
+            def heartbeat_that_swallows_the_exit():
+                with suppress(PydanticSerializationError):
+                    _serialize_while_exiting(manager)
+
+            manager.heartbeat = heartbeat_that_swallows_the_exit
+            with pytest.raises(SystemExit) as exc_info:
+                manager._run_parsing_loop()
+        assert exc_info.value.code == os.EX_OK
+        start_new_processes_mock.assert_not_called()
+        fetch_callbacks_mock.assert_not_called()
+        assert manager._num_run == 0
+
     def test_prepare_server_process_context_can_be_skipped(self, tmp_path, configure_testing_dag_bundle):
         """API-backed subclasses can skip server-context setup without losing selector/stats init."""
         with configure_testing_dag_bundle(tmp_path):
@@ -9734,6 +9794,23 @@ def test_publication_sends_every_ready_result_within_the_loop_budget():
     assert sent == ["a.py", "b.py"]
     assert not manager._pending_publications
     assert all(manager._file_stats[file].num_dags == 1 for file in files)
+
+
+def test_exit_signal_during_publication_leaves_the_priority_claim_unacknowledged():
+    client = mock.create_autospec(DagProcessorAPIClient, instance=True)
+    client.publish_parse_result.side_effect = lambda body: _serialize_while_exiting(manager)
+    manager = create_manager(max_runs=1, api_client=client)
+    file = _get_file_infos(["a.py"])[0]
+    work = _claim_priority_parse(manager, file)
+    manager._pending_publications[file] = _make_pending_publication(
+        file, attempt_id=get_api_work_source(manager)._priority_claims[work.id, work.claim_id].attempt_id
+    )
+
+    with pytest.raises(PydanticSerializationError):
+        manager._publish_pending_results()
+
+    assert not get_api_work_source(manager)._pending_work_acks
+    assert (work.id, work.claim_id) in get_api_work_source(manager)._priority_claims
 
 
 @conf_vars({("workers", "execution_api_retries"): "1"})

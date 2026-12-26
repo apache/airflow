@@ -287,7 +287,7 @@ class TestJobsApiRoutes:
         assert session.scalar(select(EdgeJobModel)).state == TaskInstanceState.RUNNING
         assert warning.call_count == int(known_coordinates)
 
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_state_finish_metric_omits_team_name_for_global_job(self, mock_stats_incr, session: Session):
         with create_session() as session:
             job = EdgeJobModel(
@@ -324,7 +324,7 @@ class TestJobsApiRoutes:
                 },
             )
 
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_returns_highest_priority_job_first(self, mock_stats_incr, session: Session):
         with create_session() as session:
             session.add(
@@ -362,7 +362,7 @@ class TestJobsApiRoutes:
             assert [job.task_id for job in fetched if job] == ["high", "medium_early", "medium_late", "low"]
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteCallback requires Airflow 3.3+")
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_returns_callbacks_before_higher_priority_tasks(self, mock_stats_incr, session: Session):
         """Callbacks are fetched in queue order regardless of their own priority_weight."""
         queued_dttm = timezone.datetime(2026, 1, 1)
@@ -541,7 +541,7 @@ class TestJobsApiRoutes:
             ),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_needs_full_callback_identity_to_jump_the_queue(
         self, mock_stats_incr, dag_id, run_id, try_number, map_index, session: Session
     ):
@@ -589,7 +589,7 @@ class TestJobsApiRoutes:
 
             assert [job.task_id for job in fetched if job] == ["high", "low"]
 
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_filters_by_worker_team_name(self, mock_stats_incr, session: Session):
         with create_session() as session:
             session.add(
@@ -648,7 +648,7 @@ class TestJobsApiRoutes:
         assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
         assert exc_info.value.detail == "Worker not found"
 
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_without_team_name_returns_any_team(self, mock_stats_incr, session: Session):
         """When a worker has no team_name, no team filter is applied so any queued job can be returned."""
         with create_session() as session:

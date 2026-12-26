@@ -644,3 +644,13 @@ def test_task_protocol_declares_every_method_of_a_decorated_callable():
         return {name for name, value in vars(cls).items() if not name.startswith("_") and callable(value)}
 
     assert public_methods(_TaskDecorator) <= public_methods(Task)
+
+
+@pytest.mark.parametrize("kwargs", [pytest.param(5, id="int"), pytest.param([1, 2], id="list-of-ints")])
+@pytest.mark.parametrize("trigger_rule", [TriggerRule.ALL_SUCCESS, TriggerRule.ALWAYS])
+def test_expand_kwargs_rejects_a_value_that_is_not_xcomarg_or_list_of_dicts(kwargs, trigger_rule):
+    @task(trigger_rule=trigger_rule)
+    def f(x): ...
+
+    with DAG("d"), pytest.raises(TypeError, match="expected XComArg or list\\[dict\\]"):
+        f.expand_kwargs(kwargs)

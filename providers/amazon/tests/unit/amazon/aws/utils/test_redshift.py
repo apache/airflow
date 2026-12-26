@@ -25,7 +25,7 @@ from airflow.providers.amazon.aws.utils.redshift import build_credentials_block
 
 
 class TestS3ToRedshiftTransfer:
-    @mock.patch("boto3.session.Session")
+    @mock.patch("boto3.session.Session", autospec=True)
     def test_build_credentials_block(self, mock_session):
         access_key = "aws_access_key_id"
         secret_key = "aws_secret_access_key"
@@ -41,7 +41,7 @@ class TestS3ToRedshiftTransfer:
         assert secret_key in credentials_block
         assert token not in credentials_block
 
-    @mock.patch("boto3.session.Session")
+    @mock.patch("boto3.session.Session", autospec=True)
     def test_build_credentials_block_sts(self, mock_session):
         access_key = "ASIA_aws_access_key_id"
         secret_key = "aws_secret_access_key"
