@@ -2054,6 +2054,36 @@ class TestAgentOperatorExecute:
     )
     @patch("airflow.providers.common.ai.operators.agent.AgentOperator.run_hitl_review", autospec=True)
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_execute_with_hitl_pushes_no_transcript_when_the_regeneration_fails(
+        self, mock_hook_cls, mock_run_hitl, make_mock_run_result
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.side_effect = [make_mock_run_result("42"), ConnectionError("db down")]
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        mock_run_hitl.side_effect = lambda op, context, output, *, message_history: (
+            op.regenerate_with_feedback(feedback="Answer 7", message_history=message_history)
+        )
+        op = AgentOperator(
+            task_id="test",
+            prompt="Summarize",
+            llm_conn_id="my_llm",
+            enable_hitl_review=True,
+            hitl_timeout=timedelta(minutes=5),
+            emit_message_history=True,
+        )
+        context = _make_context()
+
+        with pytest.raises(ConnectionError, match="db down"):
+            op.execute(context=context)
+
+        pushed_keys = {c.kwargs["key"] for c in context["task_instance"].xcom_push.call_args_list}
+        assert not {"message_history", "failed_message_history"} & pushed_keys
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
+    )
+    @patch("airflow.providers.common.ai.operators.agent.AgentOperator.run_hitl_review", autospec=True)
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_execute_with_hitl_returns_the_regenerated_output_once_it_is_approved(
         self, mock_hook_cls, mock_run_hitl, make_mock_run_result
     ):
@@ -3184,24 +3214,38 @@ class TestAgentOperatorDurable:
             prompt="hi",
             llm_conn_id="c",
             durable=True,
+            emit_message_history=True,
             enable_tool_logging=False,
             toolsets=[FunctionToolset(tools=[send_email, explode], id="tools")],
         )
         op.llm_hook = MagicMock(spec=["create_agent"])
         op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        context = _make_context()
 
         with (
             patch.object(AgentOperator, "_build_durable_storage", autospec=True, return_value=storage),
             caplog.at_level("INFO"),
             pytest.raises(RuntimeError, match="downstream failure"),
         ):
-            op.execute(context=_make_context())
+            op.execute(context=context)
 
         assert "recorded 2 new steps (2 model, 0 tool, 0 other)" in caplog.text
         assert (
             "1 tool results were not recorded, and a retry runs them again: "
             "t__function_toolset__tools.call_tool:send_email" in caplog.text
         )
+
+        # The capture sees the messages of a run that goes through the journal.
+        pushes = {
+            c.kwargs["key"]: c.kwargs["value"] for c in context["task_instance"].xcom_push.call_args_list
+        }
+        tool_names = [
+            part.tool_name
+            for message in ModelMessagesTypeAdapter.validate_json(pushes["failed_message_history"])
+            for part in message.parts
+            if isinstance(part, (ToolCallPart, ToolReturnPart))
+        ]
+        assert tool_names == ["send_email", "send_email", "explode"]
 
     def test_cleanup_skipped_when_post_run_step_fails(self):
         """The journal must survive a post-run step (the message-history XCom push) that
@@ -3351,6 +3395,144 @@ class TestAgentOperatorMessageHistory:
         assert ("message_history" in pushes) is emits
         if emits:
             assert len(ModelMessagesTypeAdapter.validate_json(pushes["message_history"])) == 2
+
+    @staticmethod
+    def _run_failing_agent(mock_hook_cls, *, failure, context=None, **kwargs):
+        """Run an agent that calls a tool that raises ``failure`` (or loops until ``request_limit``)."""
+
+        def lookup() -> str:
+            if failure is not None:
+                raise failure
+            return "found"
+
+        def model_fn(messages, info: AgentInfo) -> ModelResponse:
+            return ModelResponse(parts=[ToolCallPart("lookup", {}, tool_call_id="c1")])
+
+        mock_hook_cls.get_hook.return_value.create_agent.side_effect = lambda **kw: Agent(
+            FunctionModel(model_fn), tools=[lookup], **kw
+        )
+        context = _make_context() if context is None else context
+        op = AgentOperator(task_id="t", prompt="run", llm_conn_id="c", **kwargs)
+        with pytest.raises((UsageLimitExceeded, ConnectionError)) as raised:
+            op.execute(context=context)
+        pushes = {
+            c.kwargs["key"]: c.kwargs["value"] for c in context["task_instance"].xcom_push.call_args_list
+        }
+        return raised.value, pushes
+
+    @pytest.mark.parametrize(
+        ("failure", "usage_limits"),
+        [
+            pytest.param(None, UsageLimits(request_limit=2), id="usage-limit"),
+            pytest.param(ConnectionError("db down"), None, id="tool-raises"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_pushes_the_transcript_it_got_to(
+        self, mock_hook_cls, failure, usage_limits, task_state_store_accessor
+    ):
+        """A run that raises still leaves its transcript, under a key a new run is never seeded from."""
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls,
+            failure=failure,
+            context=_make_context(task_state_store=task_state_store_accessor),
+            usage_limits=usage_limits,
+            emit_message_history=True,
+        )
+
+        messages = ModelMessagesTypeAdapter.validate_json(pushes["failed_message_history"])
+        assert isinstance(messages[0], ModelRequest)
+        assert messages[0].parts[0].content == "run"
+        # The tool call the run got stuck on is in the transcript.
+        assert any(
+            isinstance(part, ToolCallPart)
+            for message in messages
+            if isinstance(message, ModelResponse)
+            for part in message.parts
+        )
+        assert "message_history" not in pushes
+        assert {"run_id", "usage"} <= pushes.keys()
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_transcript_starts_with_the_seeded_history(self, mock_hook_cls):
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls, failure=ConnectionError("db down"), message_history=_sample_history()
+        )
+
+        messages = ModelMessagesTypeAdapter.validate_json(pushes["failed_message_history"])
+        assert [part.content for message in messages[:2] for part in message.parts] == [
+            "first question",
+            "first answer",
+        ]
+        assert messages[2].parts[0].content == "run"
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_transcript_is_not_taken_by_a_capability_that_runs_its_own_agent(self, mock_hook_cls):
+        class Guardrail(AbstractCapability):
+            async def before_run(self, ctx: RunContext[Any]) -> None:
+                await Agent(FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("ok")]))).run(
+                    "is this input allowed?"
+                )
+
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls,
+            failure=ConnectionError("db down"),
+            emit_message_history=True,
+            capabilities=[Guardrail()],
+        )
+
+        transcript = pushes["failed_message_history"]
+        assert ModelMessagesTypeAdapter.validate_json(transcript)[0].parts[0].content == "run"
+        assert "lookup" in transcript
+        assert "is this input allowed?" not in transcript
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
+    )
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_first_generation_pushes_the_transcript_with_hitl_review(self, mock_hook_cls):
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls,
+            failure=ConnectionError("db down"),
+            emit_message_history=True,
+            enable_hitl_review=True,
+            hitl_timeout=timedelta(minutes=5),
+        )
+
+        assert "lookup" in pushes["failed_message_history"]
+        assert "message_history" not in pushes
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_pushes_no_transcript_unless_asked_to(self, mock_hook_cls):
+        _, pushes = self._run_failing_agent(mock_hook_cls, failure=ConnectionError("db down"))
+
+        assert "failed_message_history" not in pushes
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_transcript_follows_emit_message_history_not_do_xcom_push(self, mock_hook_cls):
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls, failure=ConnectionError("db down"), emit_message_history=True, do_xcom_push=False
+        )
+
+        assert "failed_message_history" in pushes
+        assert not {"run_id", "usage"} & pushes.keys()
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_transcript_push_does_not_mask_the_run_error(self, mock_hook_cls):
+        context = _make_context()
+
+        def _push(*, key, value):
+            if key == "failed_message_history":
+                raise RuntimeError("xcom too big")
+
+        context["task_instance"].xcom_push.side_effect = _push
+        error, _ = self._run_failing_agent(
+            mock_hook_cls, failure=ConnectionError("db down"), context=context, emit_message_history=True
+        )
+
+        assert str(error) == "db down"
+        pushed_keys = [c.kwargs["key"] for c in context["task_instance"].xcom_push.call_args_list]
+        assert {"run_id", "usage", "failed_message_history"} <= set(pushed_keys)
 
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_usage_limits_still_forwarded_with_history(
