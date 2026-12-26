@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import time_machine
@@ -32,11 +32,13 @@ from airflow.sdk.definitions.dag import DAG
 from airflow.sdk.exceptions import (
     AirflowException,
     AirflowFailException,
+    AirflowNotFoundException,
     AirflowRescheduleException,
     AirflowSensorTimeout,
     AirflowSkipException,
     AirflowTaskTimeout,
     TaskDeferralError,
+    TaskDeferred,
 )
 from airflow.sdk.execution_time.comms import RescheduleTask, TaskRescheduleStartDate
 from airflow.sdk.timezone import datetime
@@ -691,14 +693,16 @@ class TestAsyncSensor:
     @pytest.mark.parametrize(
         ("soft_fail", "expected_exception"),
         [
-            (True, AirflowSkipException),
+            (True, AirflowException),
             (False, AirflowException),
         ],
     )
     def test_fail_after_resuming_deferred_sensor(self, soft_fail, expected_exception):
         async_sensor = DummyAsyncSensor(task_id="dummy_async_sensor", soft_fail=soft_fail)
-        with pytest.raises(expected_exception):
+        with pytest.raises(expected_exception) as exc_info:
             async_sensor.resume_execution("execute_complete", None, {})
+
+        assert exc_info.type is expected_exception
 
     @pytest.mark.parametrize(
         ("soft_fail", "expected_exception"),
@@ -730,14 +734,14 @@ class TestAsyncSensor:
     @pytest.mark.parametrize(
         ("soft_fail", "expected_exception"),
         [
-            (True, AirflowSkipException),
+            (True, TaskDeferralError),
             (False, TaskDeferralError),
         ],
     )
     def test_trigger_failure_after_resuming_deferred_sensor_with_soft_fail(
         self, soft_fail, expected_exception
     ):
-        """Test that deferrable sensors with soft_fail skip on trigger failure instead of failing."""
+        """Test that deferrable sensors fail on trigger failure even when soft_fail is set."""
         async_sensor = DummyAsyncSensor(task_id="dummy_async_sensor", soft_fail=soft_fail)
         with pytest.raises(expected_exception):
             async_sensor.resume_execution(
@@ -755,3 +759,49 @@ class TestAsyncSensor:
                 next_kwargs={"error": TriggerFailureReason.TRIGGER_FAILURE},
                 context={},
             )
+
+    @pytest.mark.parametrize(
+        "exception_cls",
+        [AirflowSensorTimeout, AirflowTaskTimeout, AirflowFailException],
+    )
+    @pytest.mark.parametrize("soft_fail", [True, False])
+    def test_soft_fail_skips_timeout_and_fail_exceptions_on_resume(self, exception_cls, soft_fail):
+        sensor = DummyAsyncSensor(task_id="dummy_async_sensor", soft_fail=soft_fail)
+        sensor.execute_complete = Mock(side_effect=exception_cls("boom"))
+        expected = AirflowSkipException if soft_fail else exception_cls
+
+        with pytest.raises(expected) as exc_info:
+            sensor.resume_execution("execute_complete", None, {})
+
+        assert exc_info.type is expected
+
+    @pytest.mark.parametrize("exception_cls", [AirflowNotFoundException, ValueError])
+    def test_unexpected_errors_on_resume(self, exception_cls):
+        soft_sensor = DummyAsyncSensor(task_id="soft_sensor", soft_fail=True)
+        soft_sensor.execute_complete = Mock(side_effect=exception_cls("unexpected"))
+        with pytest.raises(exception_cls) as exc_info:
+            soft_sensor.resume_execution("execute_complete", None, {})
+        assert exc_info.type is exception_cls
+
+        never_sensor = DummyAsyncSensor(task_id="never_sensor", never_fail=True)
+        never_sensor.execute_complete = Mock(side_effect=exception_cls("unexpected"))
+        with pytest.raises(AirflowSkipException) as skip_info:
+            never_sensor.resume_execution("execute_complete", None, {})
+        assert skip_info.type is AirflowSkipException
+
+    @pytest.mark.parametrize("flags", [{"soft_fail": True}, {"never_fail": True}])
+    def test_skip_exception_preserved_on_resume(self, flags):
+        sensor = DummyAsyncSensor(task_id="dummy_async_sensor", **flags)
+        sensor.execute_complete = Mock(side_effect=AirflowSkipException("custom skip"))
+
+        with pytest.raises(AirflowSkipException, match="custom skip"):
+            sensor.resume_execution("execute_complete", None, {})
+
+    def test_re_defer_passes_through_on_resume_with_never_fail(self):
+        sensor = DummyAsyncSensor(task_id="dummy_async_sensor", never_fail=True)
+        sensor.execute_complete = Mock(
+            side_effect=TaskDeferred(trigger=MagicMock(), method_name="execute_complete")
+        )
+
+        with pytest.raises(TaskDeferred):
+            sensor.resume_execution("execute_complete", None, {})
