@@ -1,10 +1,10 @@
-Default PgBouncer image updated to PgBouncer 1.26.1 and PgBouncer exporter image to 0.22.0
+Default PgBouncer image updated to PgBouncer 1.26.2 and PgBouncer exporter image to 0.22.0
 
-The default PgBouncer image is now ``airflow-pgbouncer-2026.11.22-1.26.1``, previously it was
+The default PgBouncer image is now ``airflow-pgbouncer-2026.12.21-1.26.2``, previously it was
 ``airflow-pgbouncer-2025.03.05-1.23.1``. It fixes CVE-2026-6664, CVE-2026-6665, CVE-2026-6666,
-CVE-2026-6667, CVE-2026-19888, CVE-2026-6668, CVE-2026-6669, CVE-2026-107348, CVE-2026-107349 and
-CVE-2026-107350. The default PgBouncer exporter image is now
-``airflow-pgbouncer-exporter-2026.11.22-0.22.0``, previously it was
+CVE-2026-6667, CVE-2026-19888, CVE-2026-6668, CVE-2026-6669, CVE-2026-107348, CVE-2026-107349,
+CVE-2026-107350 and CVE-2026-145678 through CVE-2026-145687. The default PgBouncer exporter
+image is now ``airflow-pgbouncer-exporter-2026.11.22-0.22.0``, previously it was
 ``airflow-pgbouncer-exporter-2025.03.05-0.18.0``, built with Go 1.27.2. Exporter 0.22.0
 (`jbub/pgbouncer_exporter#35`_) is required to scrape PgBouncer 1.26.x; 0.21.0 only returned
 ``build_info`` against 1.26. Metric names are unchanged.
@@ -30,6 +30,9 @@ PgBouncer 1.26 changes some further behaviour:
 * Passwords in ``auth_file`` can now be up to 65535 bytes, matching libpq. Earlier versions
   rejected entries longer than 2047 characters (``password too long in auth file``), which
   broke long cloud IAM tokens.
+* Since 1.26.2, users whose stored password is empty can no longer log in with SCRAM
+  (CVE-2026-145680), and passwords longer than the maximum supported length are rejected; LDAP
+  and PAM authentication previously truncated them (CVE-2026-145686).
 
 The 1.24/1.25 defaults can be restored through ``pgbouncer.extraIni``. The security fixes and the
 removal of ``-R``/``SUSPEND``/``SHOW FDS`` cannot be turned off.

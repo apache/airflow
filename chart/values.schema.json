@@ -933,7 +933,7 @@
                         "tag": {
                             "description": "The PgBouncer image tag.",
                             "type": "string",
-                            "default": "airflow-pgbouncer-2026.11.22-1.26.1"
+                            "default": "airflow-pgbouncer-2026.12.21-1.26.2"
                         },
                         "pullPolicy": {
                             "description": "The PgBouncer image pull policy.",
