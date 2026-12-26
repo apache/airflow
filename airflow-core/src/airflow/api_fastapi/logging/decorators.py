@@ -33,11 +33,14 @@ from sqlalchemy import select
 from airflow._shared.secrets_masker import secrets_masker
 from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.core_api.datamodels.connections import ConnectionBody
+from airflow.api_fastapi.core_api.datamodels.dag_run import password_conf_keys
 from airflow.api_fastapi.core_api.datamodels.pools import PoolBody
 from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 from airflow.api_fastapi.core_api.security import TEAM_SCOPED_RESOURCES, GetUserDep
 from airflow.configuration import conf
 from airflow.models import Log
+from airflow.models.asset import TaskOutletAssetReference
+from airflow.models.dag_version import DagVersion
 from airflow.models.task_coordinates import build_coordinate_filters
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import find_invalid_team_names
@@ -207,6 +210,85 @@ def _mask_xcom_fields(extra_fields):
     return {k: "***" if k == "value" else v for k, v in extra_fields.items()}
 
 
+_PASSWORD_CONF_BODY_KEYS = {
+    "trigger_dag_run": "conf",
+    "materialize_asset": "conf",
+    "create_backfill": "dag_run_conf",
+}
+
+
+def _mask_password_conf_values(conf_values: dict, password_keys: frozenset[str]) -> dict:
+    return {
+        k: "***" if k in password_keys and v is not None and v != "" else v for k, v in conf_values.items()
+    }
+
+
+async def _get_password_conf_keys(
+    dag_id: str, *, bundle_version: str | None = None, session: AsyncSession
+) -> frozenset[str]:
+    dag_version = await session.scalar(
+        DagVersion._latest_version_select(dag_id, bundle_version=bundle_version, load_serialized_dag=True)
+    )
+    if dag_version is None and bundle_version is not None:
+        # Unknown bundle_version requests still get logged before the route rejects them.
+        dag_version = await session.scalar(
+            DagVersion._latest_version_select(dag_id, load_serialized_dag=True)
+        )
+    if dag_version is None or dag_version.serialized_dag is None:
+        return frozenset()
+    return password_conf_keys(dag_version.serialized_dag.dag)
+
+
+async def _mask_event_password_conf(
+    event_name: str,
+    conf_value: dict,
+    request: Request,
+    request_body: dict,
+    *,
+    session: AsyncSession,
+) -> dict:
+    if event_name == "materialize_asset":
+        raw_asset_id = request.path_params.get("asset_id")
+        if raw_asset_id is None or isinstance(raw_asset_id, bool):
+            return conf_value
+        try:
+            asset_id = int(raw_asset_id)
+        except (TypeError, ValueError):
+            return conf_value
+        dag_ids = (
+            await session.scalars(
+                select(TaskOutletAssetReference.dag_id)
+                .where(TaskOutletAssetReference.asset_id == asset_id)
+                .group_by(TaskOutletAssetReference.dag_id)
+                .limit(2)
+            )
+        ).all()
+        if not dag_ids:
+            return conf_value
+        if len(dag_ids) > 1:
+            # Ambiguous asset (route returns 409): mask all conf values rather than guess a Dag.
+            return _mask_password_conf_values(conf_value, frozenset(conf_value))
+        target_dag_id: str | None = dag_ids[0]
+    else:
+        raw_dag_id = request.path_params.get("dag_id") or request_body.get("dag_id")
+        target_dag_id = raw_dag_id if isinstance(raw_dag_id, str) and raw_dag_id else None
+
+    if not target_dag_id:
+        return conf_value
+
+    bundle_version = (
+        request_body.get("bundle_version") if event_name in {"trigger_dag_run", "materialize_asset"} else None
+    )
+    password_keys = await _get_password_conf_keys(
+        target_dag_id,
+        bundle_version=bundle_version if isinstance(bundle_version, str) else None,
+        session=session,
+    )
+    if not password_keys:
+        return conf_value
+    return _mask_password_conf_values(conf_value, password_keys)
+
+
 def _get_body_model(route) -> type | None:
     """Return the model of the route's request body, or None if it declares none."""
     body_field = getattr(route, "body_field", None)
@@ -351,6 +433,13 @@ def action_logging(event: str | None = None):
 
                 if event_name in skip_dry_run_events and request_body.get("dry_run", True):
                     return
+
+                if conf_key := _PASSWORD_CONF_BODY_KEYS.get(event_name):
+                    conf_value = masked_body_json.get(conf_key)
+                    if isinstance(conf_value, dict) and conf_value:
+                        masked_body_json[conf_key] = await _mask_event_password_conf(
+                            event_name, conf_value, request, request_body, session=session
+                        )
 
         fields_skip_logging = {
             "csrf_token",
