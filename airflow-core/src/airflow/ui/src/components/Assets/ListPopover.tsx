@@ -26,6 +26,7 @@ import type { AssetAliasResponse, AssetWatcherResponse } from "openapi/requests/
 import { Popover, RouterLink } from "src/system-components";
 
 import Time from "src/components/Time";
+import { TogglePauseWatcher } from "src/components/TogglePauseWatcher";
 import { TriggerStatusBadge } from "src/components/TriggerStatusBadge";
 
 import { formatNumber } from "src/utils";
@@ -52,7 +53,8 @@ export const ListPopover = ({ colorPalette, count, items, noun }: ListPopoverPro
         <Popover.Arrow />
         <Popover.Body>
           {items.map(({ key, label }) => (
-            <Text key={key} py={2}>
+            // A div, not a p: a status badge's tooltip renders a div inside the row.
+            <Text as="div" key={key} py={2}>
               {label}
             </Text>
           ))}
@@ -73,10 +75,16 @@ export const AliasesPopover = ({ aliases }: { readonly aliases: Array<AssetAlias
   );
 };
 
-export const WatchersPopover = ({ watchers }: { readonly watchers: Array<AssetWatcherResponse> }) => {
+export const WatchersPopover = ({
+  assetId,
+  watchers,
+}: {
+  readonly assetId?: number;
+  readonly watchers: Array<AssetWatcherResponse>;
+}) => {
   const { t: translate } = useTranslation("assets");
-  const failing = watchers.filter(({ status }) => status === "failing").length;
-  const orphaned = watchers.filter(({ status }) => status === "orphaned").length;
+  const failing = watchers.filter((watcher) => !watcher.is_paused && watcher.status === "failing").length;
+  const orphaned = watchers.filter((watcher) => !watcher.is_paused && watcher.status === "orphaned").length;
   // The button says what is wrong without opening the list: failing first, then orphaned.
   const summary =
     failing > 0
@@ -96,9 +104,17 @@ export const WatchersPopover = ({ watchers }: { readonly watchers: Array<AssetWa
         // Watchers with the same trigger class and arguments share one trigger.
         key: `${watcher.trigger_id}-${watcher.name}`,
         label: (
-          <HStack as="span">
+          <HStack as="span" gap={2}>
+            {assetId === undefined ? undefined : (
+              <TogglePauseWatcher
+                assetId={assetId}
+                isPaused={watcher.is_paused}
+                triggerId={watcher.trigger_id}
+                watcherName={watcher.name}
+              />
+            )}
             <RouterLink to={`/triggers/${watcher.trigger_id}`}>{watcher.name}</RouterLink>
-            <TriggerStatusBadge status={watcher.status} />
+            <TriggerStatusBadge isWatcherStatus status={watcher.is_paused ? "paused" : watcher.status} />
             <Time datetime={watcher.created_date} />
           </HStack>
         ),
