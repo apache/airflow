@@ -48,7 +48,7 @@ import structlog
 import time_machine
 from pydantic import BaseModel, field_serializer
 from pydantic_core import PydanticSerializationError
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.exc import OperationalError
 from statsd import StatsClient
 from uuid6 import uuid7
@@ -114,7 +114,7 @@ from airflow.dag_processing.requested_work import RequestedWorkSource
 from airflow.exceptions import AirflowConfigException
 from airflow.jobs.job import Job, JobState
 from airflow.models import DagModel, DbCallbackRequest
-from airflow.models.asset import TaskOutletAssetReference
+from airflow.models.asset import DagScheduleAssetReference, TaskOutletAssetReference
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DagPriorityParsingRequest
 from airflow.models.dagbundle import DagBundleModel
@@ -122,7 +122,7 @@ from airflow.models.dagcode import DagCode
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.team import Team
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG as SdkDAG, BaseOperator, Connection, SecretCache
+from airflow.sdk import DAG as SdkDAG, Asset, BaseOperator, Connection, SecretCache
 from airflow.sdk.execution_time import task_runner
 from airflow.sdk.importers import DagDefinition, DagImporterRegistry, DagImportError, DagSourceCode
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
@@ -4770,6 +4770,56 @@ class TestDagFileProcessorManager:
         # and the DAG from test_dag2.py is deactivated
         assert session.get(DagModel, "test_dag2").is_stale is True
 
+    @staticmethod
+    def _sync_dags_with_asset_references(dag_maker) -> DagFileInfo:
+        """Sync ``kept_dag`` and ``deleted_dag`` with asset references, and return the file of ``kept_dag``."""
+        for dag_id in ("kept_dag", "deleted_dag"):
+            with dag_maker(dag_id, schedule=[Asset(f"s3://bucket/{dag_id}/in")]) as dag:
+                dag.relative_fileloc = f"{dag_id}.py"
+                EmptyOperator(task_id="task", outlets=[Asset(f"s3://bucket/{dag_id}/out")])
+        dag_maker.sync_dagbag_to_db()
+        return DagFileInfo(
+            bundle_name="dag_maker", rel_path=Path("kept_dag.py"), bundle_path=TEST_DAGS_FOLDER
+        )
+
+    def test_deactivate_deleted_dags_removes_asset_references_of_the_deleted_dag(self, dag_maker, session):
+        """The asset references of a Dag go away in the same pass that finds its file deleted."""
+        kept_file = self._sync_dags_with_asset_references(dag_maker)
+
+        manager = DagFileProcessorManager(max_runs=1)
+        manager._file_stats[kept_file] = DagFileStat(last_finish_time=timezone.utcnow())
+        manager.deactivate_deleted_dags("dag_maker", {kept_file})
+
+        session.expire_all()
+        assert session.get(DagModel, "deleted_dag").is_stale is True
+        assert set(session.scalars(select(DagScheduleAssetReference.dag_id))) == {"kept_dag"}
+        assert set(session.scalars(select(TaskOutletAssetReference.dag_id))) == {"kept_dag"}
+
+    @pytest.mark.parametrize("already_stale", [False, True], ids=["just-moved", "stale-from-earlier-pass"])
+    @pytest.mark.parametrize("new_file_stat", [None, DagFileStat()], ids=["never-queued", "not-finished"])
+    def test_deactivate_deleted_dags_keeps_asset_references_while_new_files_are_unparsed(
+        self, dag_maker, session, new_file_stat, already_stale
+    ):
+        """A Dag that only moved to a file that is not parsed yet keeps its asset references for now."""
+        kept_file = self._sync_dags_with_asset_references(dag_maker)
+        moved_file = DagFileInfo(
+            bundle_name="dag_maker", rel_path=Path("subdir/deleted_dag.py"), bundle_path=TEST_DAGS_FOLDER
+        )
+        if already_stale:
+            session.execute(update(DagModel).where(DagModel.dag_id == "deleted_dag").values(is_stale=True))
+            session.commit()
+
+        manager = DagFileProcessorManager(max_runs=1)
+        manager._file_stats[kept_file] = DagFileStat(last_finish_time=timezone.utcnow())
+        if new_file_stat is not None:
+            manager._file_stats[moved_file] = new_file_stat
+        manager.deactivate_deleted_dags("dag_maker", {kept_file, moved_file})
+
+        session.expire_all()
+        assert session.get(DagModel, "deleted_dag").is_stale is True
+        assert set(session.scalars(select(DagScheduleAssetReference.dag_id))) == {"kept_dag", "deleted_dag"}
+        assert set(session.scalars(select(TaskOutletAssetReference.dag_id))) == {"kept_dag", "deleted_dag"}
+
     @pytest.mark.parametrize("failed_source", ["archive.zip", "archive.zip/nested"])
     def test_failed_discovery_preserves_dags_and_import_errors(
         self, session, testing_dag_bundle, failed_source
@@ -4965,6 +5015,9 @@ class TestDagFileProcessorManager:
         dag_maker.sync_dagbag_to_db()
 
         manager = DagFileProcessorManager(max_runs=1)
+        # The listed files are parsed, so the cleanup does not wait for a later pass.
+        for file in active_files:
+            manager._file_stats[file] = DagFileStat(last_finish_time=timezone.utcnow())
         manager.deactivate_deleted_dags("dag_maker", set(active_files))
 
         if should_call_cleanup:
