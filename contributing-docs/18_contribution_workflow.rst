@@ -144,7 +144,27 @@ Set up your checkout and fork once:
 1. Name your remotes as described in `Git remote naming conventions <10_working_with_git.rst>`__:
    ``upstream`` for ``apache/airflow`` and ``origin`` for your fork.
 
-2. If fork CI applies to you, enable the ``Tests (AMD)`` workflow in your fork: today that means
+2. To activate fork CI in your fork with the commands below, install the GitHub CLI (``gh``),
+   version 2.70.0 or newer. Check what you have with ``gh --version``; ``breeze ci audit`` reports
+   an older version as a failure. On Ubuntu, Debian and WSL the distribution package is usually
+   too old, so add GitHub's official apt repository first:
+
+   .. code-block:: bash
+
+      sudo mkdir -p -m 755 /etc/apt/keyrings
+      curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null
+      sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+      sudo apt update
+      sudo apt install gh
+      gh auth login
+
+   For other systems, follow the `GitHub CLI installation guide <https://github.com/cli/cli#installation>`__.
+   After installing, log in with ``gh auth login``.
+
+3. If fork CI applies to you, enable the ``Tests (AMD)`` workflow in your fork: today that means
    you joined the pilot or a maintainer labelled your pull request ``use fork ci``; once fork CI is
    switched on for everyone, it means you are not a committer, a collaborator or a member of an
    exempted organisation. GitHub disables workflows in new forks. Sync your fork's ``main`` with
@@ -174,8 +194,8 @@ Set up your checkout and fork once:
    ``breeze ci audit --fix`` disables the workflows in your fork that only run on a schedule or
    after another workflow. Fork CI does not need them.
 
-3. Check everything at once. ``breeze ci audit`` prints one row per check and the command that fixes
-   anything missing; ``--fix`` runs those commands after asking:
+4. Check everything at once. ``breeze ci audit`` prints one row per
+   check and the command that fixes anything missing; ``--fix`` runs those commands after asking:
 
    .. code-block:: bash
 
