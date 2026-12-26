@@ -496,6 +496,11 @@ describe("public API", () => {
       scope.switch("s", async () => picked, undefined, { returnsDagResult: true });
     };
     expect(rejectedResults).toBeTypeOf("function");
+    const rejectedGateResult = (group: TaskGroupRef) => {
+      // @ts-expect-error nor does a loop's gate
+      group.loop({ maxIterations: 2, returnsDagResult: true });
+    };
+    expect(rejectedGateResult).toBeTypeOf("function");
     // setup and teardown return what task does, on a Dag and on a group.
     const declareRoleIn = (scope: Dag | TaskGroupRef) => scope.setup("s", async () => 1);
     expectTypeOf(declareRoleIn).returns.toEqualTypeOf<TaskRef<number>>();

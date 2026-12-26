@@ -176,7 +176,7 @@ export interface TaskSpec extends Omit<
   /**
    * Make the task's return value part of the Dag run's result, as Python's `@result` does. Maps to
    * the schema key `returns_dag_result` (schema default `false`). A task, a setup or a teardown can
-   * set it; a condition from `if` and a switch from `switch` cannot.
+   * set it; a condition from `if`, a switch from `switch` and the gate of a `loop` cannot.
    */
   readonly returnsDagResult?: boolean;
   /**

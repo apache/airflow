@@ -34,6 +34,7 @@ export {
 export type {
   ArgNameMap,
   DagSpec,
+  DeciderOptions,
   LoopContext,
   LoopDecision,
   LoopOptions,
