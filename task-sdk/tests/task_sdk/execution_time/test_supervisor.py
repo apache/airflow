@@ -6266,6 +6266,27 @@ def test_process_log_messages_from_subprocess(monkeypatch, caplog):
 
 
 @pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"target": "prod"}, {"target": "prod"}),
+        ({"msg": "prod"}, {"msg": "prod"}),
+        ({"self": "prod"}, {"_self": "prod"}),
+        ({"self": "prod", "_self": "other"}, {"__self": "prod", "_self": "other"}),
+    ],
+)
+def test_process_log_messages_reserved_kwarg_names_are_forwarded(fields, expected, caplog):
+    """A field that collides with a logger parameter must not stop the supervisor's log reader."""
+    gen = process_log_messages_from_subprocess(loggers=(structlog.get_logger(),))
+    next(gen)
+
+    gen.send(msgspec.json.encode({"level": "info", "event": "deploying", **fields}) + b"\n")
+    gen.send(b'{"level": "info", "event": "done"}\n')
+
+    assert caplog.messages == ["deploying", "done"]
+    assert {"event": "deploying", **expected} in caplog
+
+
+@pytest.mark.parametrize(
     "bad_timestamp",
     [
         pytest.param(1697190085, id="epoch-number"),
