@@ -48,9 +48,7 @@ def set_runs_in_flight(dag_id: str) -> None:
     if not database:
         raise RuntimeError("[database] sql_alchemy_conn names no database")
     run_psql(
-        # create_runs spaces the logical dates one second apart from now. The scheduler does not examine a
-        # run whose logical date is in the future, and such a run keeps its turn: a day back, every run is
-        # examined.
+        # A base checkout from before future logical dates were allowed skips runs dated in the future.
         f"UPDATE dag_run SET state = 'running', start_date = now(), "
         f"logical_date = logical_date - interval '1 day' WHERE dag_id = '{dag_id}'; "
         f"UPDATE task_instance SET state = 'deferred' WHERE dag_id = '{dag_id}';",
