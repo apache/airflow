@@ -68,6 +68,7 @@ from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert as SDKDeadlineAlert, DeadlineReference
 from airflow.sdk.serde import serialize
 from airflow.serialization.encoders import encode_deadline_reference
+from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.state.metastore import MetastoreBackend
 from airflow.timetables.interval import CronDataIntervalTimetable
 from airflow.timetables.simple import PartitionedAssetTimetable, PartitionedAtRuntime
@@ -79,6 +80,7 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 from tests_common.test_utils.api_fastapi import _check_dag_run_note, _check_last_log
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.db import (
     clear_db_assets,
     clear_db_connections,
@@ -4844,6 +4846,61 @@ class TestTriggerDagRun:
         )
         assert response.status_code == 400
         assert f"DAG with dag_id: '{dag_id}' does not support bundle versioning" in response.json()["detail"]
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_trigger_and_get_dag_run_after_code_only_bundle_update(self, test_client, session, dag_maker):
+        """After a code-only bundle update, historical runs keep reporting their commit and
+        triggering a new run at the earlier commit still succeeds.
+        """
+        dag_id = "test_code_only_bundle_update_dag"
+        bundle_name = "dag_maker"
+
+        with dag_maker(
+            dag_id=dag_id,
+            bundle_name=bundle_name,
+            bundle_version="commit_A",
+            session=session,
+        ) as dag1:
+            EmptyOperator(task_id="task_1")
+        sync_dag_to_db(dag1, bundle_name=bundle_name, bundle_version="commit_A")
+
+        first_response = test_client.post(
+            f"/dags/{dag_id}/dagRuns",
+            json={"logical_date": "2024-01-01T00:00:00Z", "bundle_version": "commit_A"},
+        )
+        assert first_response.status_code == 200
+        run_id_a = first_response.json()["dag_run_id"]
+
+        did_write = SerializedDagModel.write_dag(
+            LazyDeserializedDAG.from_dag(dag1),
+            bundle_name=bundle_name,
+            bundle_version="commit_B",
+            session=session,
+        )
+        assert did_write is True
+        session.commit()
+
+        retrigger_response = test_client.post(
+            f"/dags/{dag_id}/dagRuns",
+            json={"logical_date": "2024-01-02T00:00:00Z", "bundle_version": "commit_A"},
+        )
+        assert retrigger_response.status_code == 200
+        assert retrigger_response.json()["dag_versions"][0]["bundle_version"] == "commit_A"
+
+        get_response = test_client.get(f"/dags/{dag_id}/dagRuns/{run_id_a}")
+        assert get_response.status_code == 200
+        body = get_response.json()
+        assert body["bundle_version"] == "commit_A"
+        assert body["dag_versions"][0]["bundle_version"] == "commit_A"
+        assert body["dag_versions"][0]["bundle_url"] is not None
+        assert "commit_A" in body["dag_versions"][0]["bundle_url"]
+
+        latest_response = test_client.post(
+            f"/dags/{dag_id}/dagRuns",
+            json={"logical_date": "2024-01-03T00:00:00Z"},
+        )
+        assert latest_response.status_code == 200
+        assert latest_response.json()["dag_versions"][0]["bundle_version"] == "commit_B"
 
     def test_trigger_dag_run_bundle_version_validates_against_old_param_schema(
         self, test_client, session, dag_maker
