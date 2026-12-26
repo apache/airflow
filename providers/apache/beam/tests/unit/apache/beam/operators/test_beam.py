@@ -100,6 +100,26 @@ class TestBeamBasePipelineOperator:
         assert op.pipeline_options == pipeline_options
         assert op.dataflow_config == {}
 
+    @pytest.mark.parametrize(
+        ("format_pipeline_options", "worker_option"),
+        [(False, "maxNumWorkers"), (True, "max_num_workers")],
+        ids=["java", "python-and-go"],
+    )
+    def test_dataflow_max_num_workers(self, format_pipeline_options, worker_option):
+        op = BeamBasePipelineOperator(
+            task_id=TASK_ID,
+            runner="DataflowRunner",
+            dataflow_config={"project_id": TEST_PROJECT, "max_num_workers": 4},
+        )
+        op._cast_dataflow_config()
+
+        _, _, options, _, _ = op._init_pipeline_options(format_pipeline_options=format_pipeline_options)
+        assert options[worker_option] == 4
+
+        op.pipeline_options[worker_option] = 2
+        _, _, options, _, _ = op._init_pipeline_options(format_pipeline_options=format_pipeline_options)
+        assert options[worker_option] == 2
+
     def test_async_execute_should_throw_exception(self):
         """Tests that an AirflowException is raised in case of error event"""
         op = BeamBasePipelineOperator(**self.default_op_kwargs)
