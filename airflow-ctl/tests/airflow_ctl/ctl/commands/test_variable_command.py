@@ -118,6 +118,49 @@ class TestCliVariableCommands:
         assert entity.value.root == falsy_value
         assert entity.description == "test falsy value"
 
+    @pytest.mark.parametrize(
+        ("file_entry", "expected_fields"),
+        [
+            pytest.param("plain", {}, id="plain-value"),
+            pytest.param({"value": "plain"}, {}, id="value-without-description"),
+            pytest.param(
+                {"value": "plain", "description": "described"},
+                {"description": "described"},
+                id="description-supplied",
+            ),
+            pytest.param(
+                {"value": "plain", "description": None}, {"description": None}, id="explicit-null-description"
+            ),
+        ],
+    )
+    def test_import_sends_description_only_when_supplied(
+        self, tmp_path, monkeypatch, file_entry, expected_fields
+    ):
+        """An omitted description stays unset so an overwrite keeps the stored one; an explicit null is kept."""
+        captured_variables = None
+
+        def bulk(variables):
+            nonlocal captured_variables
+            captured_variables = variables
+            return self.bulk_response_success
+
+        api_client = SimpleNamespace(variables=SimpleNamespace(bulk=bulk))
+
+        monkeypatch.chdir(tmp_path)
+        variable_file = tmp_path / self.export_file_name
+        variable_file.write_text(json.dumps({self.key: file_entry}))
+        variable_command.import_(
+            self.parser.parse_args(["variables", "import", variable_file.as_posix()]),
+            api_client=api_client,
+        )
+
+        entity = captured_variables.actions[0].entities[0]
+        assert entity.model_dump(mode="json", exclude_unset=True) == {
+            "key": self.key,
+            "value": "plain",
+            **expected_fields,
+        }
+
     def test_import_rejects_non_object_json(self, tmp_path, monkeypatch, capsys):
         monkeypatch.chdir(tmp_path)
         expected_json_path = tmp_path / self.export_file_name
