@@ -22,14 +22,17 @@ import functools
 import inspect
 import textwrap
 import zipfile
+from collections.abc import Mapping
 from types import SimpleNamespace
+from typing import Any
+from unittest import mock
 
 import pendulum
 import pytest
 from dateutil.relativedelta import relativedelta
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG, Asset, BaseOperator, TaskGroup, XComArg
+from airflow.sdk import DAG, Asset, BaseOperator, Context, TaskGroup, XComArg
 from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, ListOfDictsExpandInput
 from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions._internal.types import NOTSET
@@ -1009,6 +1012,74 @@ def test_import_expand_kwargs_literal_rows(mock_bundle):
     assert xcom_row._litkeys == {"payload"}
     assert "payload" in t.template_fields
     assert t.upstream_task_ids == {"up"}
+
+
+def _resolve(task: MappedOperator, map_index: int) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    return task.expand_input.resolve({"ti": SimpleNamespace(map_index=map_index)})
+
+
+def _render(task: MappedOperator, op: BaseOperator, resolved: dict[str, Any], context: Context) -> None:
+    task._render_unmapped_template_fields(
+        op, resolved_kwargs=resolved, context=context, jinja_env=task.get_template_env()
+    )
+
+
+def test_import_expand_kwargs_upstream_rows_resolve_unwrapped(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, uses: {OP}, with: {{$expand: {{$x: up}}}}}}
+        """,
+    )
+    rows = [{"payload": "{{ ds }}", "note": "n"}]
+    with mock.patch.object(PlainXComArg, "resolve", autospec=True, return_value=rows):
+        mapping, resolved = _resolve(t, 0)
+    assert mapping == rows[0]  # Not wrapped, so the operator is constructed with the value.
+    assert "payload" in resolved  # And rendering leaves it alone.
+    assert "note" not in resolved  # Not a template field, so never rendered.
+
+
+def test_import_mapped_instance_reads_no_file_by_suffix(mock_bundle):
+    t = _import_mapped(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{payload: {{$t: q.sql}}, note: {{$expand: [1, 2]}}}}}}"
+    )
+    mapping, resolved = _resolve(t, 0)
+    op = t.unmap(mapping)  # The instance that renders.
+    assert op.template_ext == ()
+    assert op.template_fields == ("payload",)
+    # With the class's template_ext, this would look for a template file named q.sql.
+    _render(t, op, resolved, {})
+    assert op.payload == "q.sql"
+
+
+class _CheckedOperator(BaseOperator):
+    """An operator that checks a templated argument's type when constructed."""
+
+    template_fields = ("when",)
+
+    def __init__(self, *, when: str, **kwargs):
+        if not isinstance(when, str):
+            raise TypeError(f"expected str, got {type(when).__name__}")
+        super().__init__(**kwargs)
+        self.when = when
+
+    def execute(self, context):
+        pass
+
+
+OP_CHECKED = f"{__name__}.{_CheckedOperator.__name__}"
+
+
+def test_import_expand_kwargs_literal_row_reaches_constructor_unwrapped(mock_bundle):
+    t = _import_mapped(
+        mock_bundle, f"- {{id: t, uses: {OP_CHECKED}, with: {{$expand: [{{when: '{{{{ ds }}}}'}}]}}}}"
+    )
+    mapping, resolved = _resolve(t, 0)
+    op = t.unmap(mapping)  # Constructed before anything renders.
+    assert op.when == "{{ ds }}"
+    _render(t, op, resolved, {"ds": "2024-01-01"})
+    assert op.when == "{{ ds }}"
 
 
 def test_import_expand_kwargs_literal_rows_coerce(mock_bundle):
