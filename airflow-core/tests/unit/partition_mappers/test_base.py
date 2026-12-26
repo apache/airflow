@@ -270,3 +270,32 @@ class TestRollupMapperMaxDownstreamKeys:
         mapper = RollupMapper(upstream_mapper=StartOfDayMapper(), window=DayWindow())
         encoded_var = encode_partition_mapper(mapper)[Encoding.VAR]
         assert "max_downstream_keys" not in encoded_var
+
+
+class TestRollupMapperBackwardWindow:
+    """Verify RollupMapper.to_downstream satisfies the inverse invariant for BACKWARD windows."""
+
+    @pytest.mark.parametrize(
+        ("mapper_cls_name", "window_cls_name", "downstream_key"),
+        [
+            ("StartOfHourMapper", "HourWindow", "2024-03-13T10"),
+            ("StartOfDayMapper", "DayWindow", "2024-03-13"),
+            ("StartOfWeekMapper", "WeekWindow", "2024-03-11 (W11)"),
+            ("StartOfMonthMapper", "MonthWindow", "2024-03"),
+            ("StartOfQuarterMapper", "QuarterWindow", "2024-Q2"),
+            ("StartOfYearMapper", "YearWindow", "2025"),
+        ],
+    )
+    def test_backward_window_roundtrip_invariant(
+        self, mapper_cls_name: str, window_cls_name: str, downstream_key: str
+    ):
+        from airflow.partition_mappers import temporal, window as window_mod
+
+        upstream_mapper = getattr(temporal, mapper_cls_name)()
+        window = getattr(window_mod, window_cls_name)(direction=window_mod.Window.Direction.BACKWARD)
+        rollup = RollupMapper(upstream_mapper=upstream_mapper, window=window)
+
+        expected_upstream = rollup.to_upstream(downstream_key)
+        assert expected_upstream
+        for upstream_key in expected_upstream:
+            assert rollup.to_downstream(upstream_key) == downstream_key
