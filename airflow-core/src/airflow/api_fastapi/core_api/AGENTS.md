@@ -3,6 +3,8 @@
 
 # Core API — Agent Instructions
 
+To add or change a route, a datamodel, a query parameter or a dependency, use the [core API route skill](../../../../../.agents/skills/airflow-core-api-routes/SKILL.md).
+
 ## Runtime verification
 
 When you verify a change against a running Airflow, start it with the
