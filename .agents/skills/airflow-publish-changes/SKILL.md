@@ -111,9 +111,11 @@ code review checklist in [`.github/instructions/code-review.instructions.md`](..
 4. Run regular (fast) static checks (`prek run --from-ref <target_branch> --stage pre-commit`)
    and fix any failures. This includes mypy checks for non-provider projects (airflow-core, task-sdk, airflow-ctl, dev, scripts, devel-common).
 5. Run manual (slower) checks
-   (`prek run --from-ref <target_branch> --stage manual --skip compile-ui-assets-dev --skip view-skill-eval --skip run-skill-eval-codex`)
-   and fix any failures. The skipped hooks start long-running local servers or provision the
-   opt-in Codex environment rather than run checks that complete.
+   (`prek run --from-ref <target_branch> --stage manual --skip compile-ui-assets-dev --skip view-skill-eval --skip run-skill-eval --skip run-skill-eval-codex`)
+   and fix any failures. The skipped hooks start long-running local servers, provision the
+   opt-in Codex environment or run agent evals that use your Claude or Codex usage, rather
+   than run checks that complete.
+   The `check-eval-hash` commit check says when an eval run is due.
 6. Run relevant individual tests and confirm they pass.
 7. If the diff touches a performance-sensitive component (Task SDK comms, supervisor and task runner;
    Execution API; logging and secret masking; serialization; scheduler and triggerer loops; Dag
