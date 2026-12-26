@@ -93,13 +93,12 @@ class OracleToGCSOperator(BaseSQLToGCSOperator):
         return cursor
 
     def field_to_bigquery(self, field) -> dict[str, str]:
-        field_type = self.type_map.get(field[1], "STRING")
-
-        field_mode = "NULLABLE" if not field[6] or field_type == "TIMESTAMP" else "REQUIRED"
         return {
             "name": field[0],
-            "type": field_type,
-            "mode": field_mode,
+            "type": self.type_map.get(field[1], "STRING"),
+            # Not derived from ``null_ok``: Oracle documents the attribute behind it (``OCI_ATTR_IS_NULL``)
+            # as incorrect for CUBE and ROLLUP, so a REQUIRED column could still contain nulls.
+            "mode": "NULLABLE",
         }
 
     def convert_type(self, value, schema_type, **kwargs):
