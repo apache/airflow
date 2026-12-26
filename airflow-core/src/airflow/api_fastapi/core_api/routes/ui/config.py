@@ -41,6 +41,7 @@ API_CONFIG_KEYS = [
     "default_match_anywhere",
     "auto_refresh_interval",
     "require_confirmation_dag_change",
+    "default_keep_task_state",
 ]
 
 
