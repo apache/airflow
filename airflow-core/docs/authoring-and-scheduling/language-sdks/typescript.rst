@@ -544,6 +544,100 @@ not rendered.
 The task runs on Node.js like the Dag's other tasks, and inherits the Dag's ``queue``. With ``deferrable``, it
 waits in the triggerer, which needs the standard provider installed.
 
+.. _typescript-sdk/retry-policies:
+
+Retry policies
+~~~~~~~~~~~~~~
+
+A retry policy looks at the error a task failed with and decides what happens next, as Python's ``retry_policy``
+does. Set ``retryPolicy`` on a task, or on the Dag for every task that sets none of its own:
+
+.. code-block:: typescript
+
+    import { Dag, FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "@apache-airflow/ts-sdk";
+
+    const dag = new Dag("orders_sync", {
+      queue: "typescript",
+      retryPolicy: RetryPolicy.rules(
+        RetryRule.on(AuthError, RetryDecision.fail("bad credentials")),
+        RetryRule.on([TimeoutError, ConnectionResetError], RetryDecision.retry({ delay: 30 })),
+        RetryRule.on(ClusterBusyError, RetryDecision.reschedule({ delay: 300, maxReschedules: 12 })),
+      ),
+    });
+
+    dag.task(
+      "fetch_orders",
+      async () => {
+        if (!process.env.REGION) throw new FailTaskError("REGION is not set");
+        return api.orders();
+      },
+      undefined,
+      {
+        retries: 5,
+        retryPolicy: (error) =>
+          error instanceof RateLimitError
+            ? RetryDecision.retry({ delay: error.retryAfter, reason: "rate limited" })
+            : RetryDecision.default(),
+      },
+    );
+
+    dag.task("audit", auditLedger, undefined, { retries: 2, retryPolicy: RetryPolicy.none() });
+
+A task's own policy replaces the Dag's, and the two never merge. ``RetryPolicy.none()``, which only a task takes,
+opts a task out of the Dag's policy, as ``retry_policy=None`` does in Python. A task of ``dag.if``, ``dag.switch``,
+``dag.setup``, ``dag.teardown`` and the gate of a loop take ``retryPolicy`` as any task does. A policy returns a
+decision, which ``RetryDecision`` builds, with delays and timeouts in seconds:
+
+* ``RetryDecision.retry({ delay, reason })`` runs the task again if it has a retry left, after ``delay`` or else the
+  task's ``retryDelay``. It never adds to ``retries``, so a task without a retry left fails.
+* ``RetryDecision.fail(reason)`` fails the task without using its retries.
+* ``RetryDecision.reschedule({ delay, reason, maxReschedules, rescheduleTimeout })`` sets the task to
+  ``up_for_reschedule`` and runs it again without using a retry, until the try was rescheduled ``maxReschedules``
+  times or ``rescheduleTimeout`` has passed since its first reschedule. It needs at least one of the two. Past a
+  bound, the task's retries apply.
+* ``RetryDecision.default()`` leaves the task to its ``retries``.
+
+A builder throws for what Python's decision rejects, such as a negative delay or a reschedule without a bound. A task
+that sets no ``retries`` has none and one that sets no ``retryDelay`` waits 300 seconds, as Airflow reads such a task,
+whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
+
+The reason of a retry or a fail becomes the task instance's retry reason, and so does a reschedule past its bound,
+with a reason that names the bound, such as ``Reschedule limit reached (max_reschedules=12)``. The reason of
+``default`` and of a reschedule within its bounds only goes to the task log. The error itself only goes to the task
+log too, so a task that fails without a decision has no retry reason.
+
+A ``retryPolicy`` is one of these:
+
+* A function that takes the error and a ``RetryContext``. The error is whatever the task threw, typed ``unknown``
+  since JavaScript can throw any value. The context has ``tryNumber``, 1 for the first try, ``maxTries`` and ``ti``,
+  the task's context as ``getContext()`` returns it. The function may be async.
+* ``RetryPolicy.rules(...)``, built from ``RetryRule`` values. ``RetryRule.on(ErrorClass, decision)`` takes a class or
+  an array of classes and matches an error with ``instanceof``. With ``{ matchSubclasses: false }`` it matches only an
+  error built by the class itself. ``RetryRule.otherwise(decision)`` matches any thrown value, so put it last. The
+  first matching rule decides, and an error that matches none gets ``default``. A rule's decision with no reason
+  gets ``Matched rule for <ErrorType>``.
+* ``RetryPolicy.chain(...)``, which asks functions, rule policies and chains in order. The first decision other than
+  ``default`` wins, with a reason that names the policy, such as ``RetryRules: bad credentials (after
+  RetryPolicyFunc: no decision)``, as Python's ``ChainRetryPolicy`` does.
+
+``instanceof`` does not match an error from another realm, or one made by a second copy of the same package, so a rule
+cannot match such an error. Use a function that checks ``error.name`` for one.
+
+A policy is asked about an error of the task's handler, of reading its arguments, of a ``triggerDagRun`` or
+human-in-the-loop task, and of the ``until`` handler of a loop's gate, and about a task that ran past its
+``executionTimeout``. It is not asked when Airflow stops the task, and such a task takes its ``retries``. Nor is it
+asked when the gate of a loop fails on its own, which is never retried. A policy that throws, or returns something
+that is not a decision, counts as ``default``, and a chain asks its next policy.
+
+A policy runs once the task's handler has returned or thrown. After an ``executionTimeout``, it runs when the handler
+finishes or Airflow's SIGTERM arrives, and the runtime exits 30 seconds after the SIGTERM, sooner when
+:ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` is shorter, so keep it quick. A handler
+that has not finished then is left running beside its policy.
+
+Throw ``FailTaskError``, or a subclass of it, to fail a task without asking its policy and without using its retries,
+as ``AirflowFailException`` does in Python. A stub TaskHandler of a Python Dag takes no policy: ``@task.stub`` has no
+``retry_policy``, and the ``TaskHandler`` constructor throws when it gets a fourth argument.
+
 A complete example
 ~~~~~~~~~~~~~~~~~~
 
@@ -714,15 +808,16 @@ after Airflow has recorded the task's result.
 A value the handler returns becomes the task's ``return_value`` XCom, as with Python's ``@task``, and is what a
 downstream task receives. A handler that returns nothing (``undefined``) pushes nothing; returning ``null``
 stores a null XCom. A task that sets ``doXcomPush: false`` pushes no ``return_value``. An uncaught exception or
-a rejected promise fails the task, and retries it if the task has retries.
+a rejected promise fails the task, and retries it if the task has retries, unless its retry policy decides otherwise
+(see :ref:`typescript-sdk/retry-policies`).
 
 When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTimeoutError`` as its ``reason``. The
 handler then has until Airflow sends SIGTERM,
 :ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the timeout, to finish. When it
 finishes, or at the SIGTERM, the task fails with the timeout, even if the handler returned a value, and retries if it
-has retries. The process then exits, so any work still running stops with it. A handler that never yields to the
-event loop, such as one stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
-``[core] killed_task_cleanup_time`` after the SIGTERM.
+has retries or as its retry policy decides. The process then exits, so any work still running stops with it. A
+handler that never yields to the event loop, such as one stuck in a synchronous loop, cannot see the signal or the
+SIGTERM; Airflow kills its process ``[core] killed_task_cleanup_time`` after the SIGTERM.
 
 The ``TaskClient``
 ~~~~~~~~~~~~~~~~~~

@@ -47,6 +47,7 @@ import {
   getDagTaskGroups,
   getDagTaskInputs,
   getDagTaskRecords,
+  getEffectiveRetryPolicy,
   isTaskRef,
   UPSTREAM_JOIN_SUFFIX,
   type Dag,
@@ -209,6 +210,7 @@ export function serializeDag(
         inputs.get(taskId),
         dag.spec.queue,
         dag.spec.params,
+        getEffectiveRetryPolicy(dag, taskId) !== undefined,
       );
     }),
     dag_dependencies: dagDependencies,
@@ -248,6 +250,7 @@ function serializeTask(
   inputs: RecordedInputs | undefined,
   dagQueue: string | undefined,
   dagParams: Params | undefined,
+  hasRetryPolicy: boolean,
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
@@ -291,6 +294,9 @@ function serializeTask(
   applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);
   const params = serializeTaskParams(dagParams, record.spec.params);
   if (params.length > 0) data["params"] = params;
+  // A policy is code, so Airflow gets only this flag. Python writes it on every task, and core reads a
+  // task without it as having no policy.
+  if (hasRetryPolicy) data["has_retry_policy"] = true;
   if (downstream?.size) {
     data["downstream_task_ids"] = [...downstream].sort();
   }

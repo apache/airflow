@@ -39,6 +39,9 @@ import {
 import {
   Dag,
   Label,
+  RetryDecision,
+  RetryPolicy,
+  RetryRule,
   type DagSpec,
   type LoopRef,
   type Param,
@@ -60,6 +63,8 @@ interface TaskCase {
   /** Not built by this serializer, which does not support them; named to reject them. */
   readonly branch?: unknown;
   readonly trigger_dag_run?: unknown;
+  /** `true` for a task that has a retry policy, and `null` for one that opts out of its Dag's. */
+  readonly retry_policy?: true | null;
   readonly spec?: Readonly<Record<string, unknown>>;
 }
 
@@ -71,6 +76,8 @@ interface GroupCase {
 
 interface DagCase {
   readonly dag_id: string;
+  /** `true` for a Dag-level retry policy, which every task that sets none of its own has. */
+  readonly retry_policy?: true;
   readonly spec?: Readonly<Record<string, unknown>>;
   readonly groups?: readonly (string | GroupCase)[];
   readonly tasks: readonly TaskCase[];
@@ -173,11 +180,14 @@ function isOutsideRead(
   return loopId !== undefined && loopId !== enclosingLoopOf(consumer, loopGroupIds);
 }
 
+// compare.py compares only the has_retry_policy flag, so any policy will do.
+const ANY_RETRY_POLICY = RetryPolicy.rules(RetryRule.otherwise(RetryDecision.default()));
+
 function buildDag(dagCase: DagCase): Dag {
-  const dag = new Dag(
-    dagCase.dag_id,
-    toAuthoringSpec(dagCase.spec ?? {}, DAG_NAMES, dagCase.dag_id) as DagSpec,
-  );
+  const dag = new Dag(dagCase.dag_id, {
+    ...(toAuthoringSpec(dagCase.spec ?? {}, DAG_NAMES, dagCase.dag_id) as DagSpec),
+    ...(dagCase.retry_policy === true && { retryPolicy: ANY_RETRY_POLICY }),
+  });
   const loopGroupIds = new Set((dagCase.loops ?? []).map((loop) => loop.group));
   // A group id is fully qualified, so its parent is whatever comes before the last dot.
   const groups = new Map<string, TaskGroupRef>();
@@ -201,7 +211,12 @@ function buildDag(dagCase: DagCase): Dag {
     const { on_failure_fail_dagrun: failDagrun, ...taskSpec } = task.spec ?? {};
     if (failDagrun !== undefined && task.is_teardown !== true)
       throw new Error(`${label}: only a teardown sets on_failure_fail_dagrun`);
-    const spec = toAuthoringSpec(taskSpec, TASK_NAMES, label) as TaskSpec;
+    const spec = {
+      ...(toAuthoringSpec(taskSpec, TASK_NAMES, label) as TaskSpec),
+      ...(task.retry_policy !== undefined && {
+        retryPolicy: task.retry_policy === null ? RetryPolicy.none() : ANY_RETRY_POLICY,
+      }),
+    } as TaskSpec;
     const scope = task.group === undefined ? dag : groups.get(task.group)!;
     const handler = async (_inputs: Record<string, TaskRef>) => undefined;
     if (task.is_setup === true) return scope.setup(task.task_id, handler, inputs, spec);

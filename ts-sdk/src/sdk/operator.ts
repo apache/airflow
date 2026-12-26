@@ -28,6 +28,7 @@ import type { LogChannel } from "../coordinator/log-channel.js";
 import type {
   RuntimeAwaitInputTask,
   RuntimeDeferTask,
+  RuntimeRescheduleTask,
   RuntimeRetryTask,
   RuntimeSucceedTask,
   RuntimeTaskState,
@@ -45,7 +46,8 @@ export type OperatorOutcome =
   | RuntimeRetryTask
   | RuntimeTaskState
   | RuntimeDeferTask
-  | RuntimeAwaitInputTask;
+  | RuntimeAwaitInputTask
+  | RuntimeRescheduleTask;
 
 /** What a loop's gate sends core when it ends. */
 export interface OperatorEndOptions {
@@ -69,18 +71,22 @@ export interface OperatorContext {
    */
   succeed(value?: JsonValue, options?: OperatorEndOptions): Promise<RuntimeSucceedTask>;
   /**
-   * Fail, or hand the task back for retry when it has retries left and `retry` is not false. A
+   * Fail with `error`, a message or the value an operator caught. The task's retry policy decides
+   * whether it fails, retries or is rescheduled, and a task with none retries while it has retries
+   * left. With `retry` set to false the policy is not asked and the task does not retry. A
    * `loopDecision` goes with the failure. Its log record is "Task failed" unless `logEvent` names
-   * another, and `logFields` join it.
+   * another, and `logFields` join it. A string is a message, unless `caught` says `error` is a value
+   * the operator caught, which the policy then gets as it was thrown.
    */
   fail(
-    message: string,
+    error: unknown,
     options?: OperatorEndOptions & {
       readonly retry?: false;
+      readonly caught?: true;
       readonly logEvent?: string;
       readonly logFields?: Readonly<Record<string, unknown>>;
     },
-  ): RuntimeRetryTask | RuntimeTaskState;
+  ): Promise<RuntimeRetryTask | RuntimeTaskState | RuntimeRescheduleTask>;
   /** Skip `taskIds`, as `SkipMixin.skip` does. */
   skip(taskIds: readonly string[]): Promise<void>;
   /** Park in `awaiting_input`. The next run calls `executeComplete`. `timeout` is in seconds. */
