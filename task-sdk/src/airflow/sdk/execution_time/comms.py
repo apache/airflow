@@ -83,6 +83,9 @@ from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
     AssetStateStoreResponse,
     BundleInfo,
+    BundleManifestPutResponse,
+    BundleManifestResponse,
+    BundleRefResponse,
     ConnectionResponse,
     DagResponse,
     DagRun,
@@ -773,6 +776,26 @@ class VariableResult(VariableResponse):
         return cls(**variable_response.model_dump(exclude_defaults=True), type="VariableResult")
 
 
+class BundleManifestResult(BundleManifestResponse):
+    type: Literal["BundleManifestResult"] = "BundleManifestResult"
+
+    @classmethod
+    def from_bundle_manifest_response(cls, resp: BundleManifestResponse) -> BundleManifestResult:
+        return cls(**resp.model_dump(exclude_defaults=True), type="BundleManifestResult")
+
+
+class BundleManifestPutResult(BundleManifestPutResponse):
+    """Answer to PutBundleManifest, which only the Dag processor manager sends."""
+
+    type: Literal["BundleManifestPutResult"] = "BundleManifestPutResult"
+
+
+class BundleRefResult(BundleRefResponse):
+    """Answer to GetBundleRef and PutBundleRef, which only the Dag processor manager sends."""
+
+    type: Literal["BundleRefResult"] = "BundleRefResult"
+
+
 class TaskStateStoreResult(TaskStateStoreResponse):
     """Response to GetTaskStateStore; wraps the generated API response for supervisor to worker comms."""
 
@@ -1008,6 +1031,7 @@ ToTask = Annotated[
     | AssetsByAliasResult
     | AssetEventsResult
     | AssetStateStoreResult
+    | BundleManifestResult
     | ConnectionResult
     | DagRunResult
     | DagRunStateResult
@@ -1259,6 +1283,37 @@ class GetConnection(BaseModel):
     type: Literal["GetConnection"] = "GetConnection"
 
 
+class GetBundleManifest(BaseModel):
+    bundle_name: str
+    version: str
+    type: Literal["GetBundleManifest"] = "GetBundleManifest"
+
+
+class PutBundleManifest(BaseModel):
+    """Publish a bundle version's manifest. Only the Dag processor manager sends this."""
+
+    bundle_name: str
+    version: str
+    manifest: dict[str, Any]
+    type: Literal["PutBundleManifest"] = "PutBundleManifest"
+
+
+class GetBundleRef(BaseModel):
+    """Read a bundle's release reference. Only the Dag processor manager sends this."""
+
+    bundle_name: str
+    type: Literal["GetBundleRef"] = "GetBundleRef"
+
+
+class PutBundleRef(BaseModel):
+    """Replace a bundle's release reference. Only the Dag processor manager sends this."""
+
+    bundle_name: str
+    payload: dict[str, Any]
+    expected_revision: int | None
+    type: Literal["PutBundleRef"] = "PutBundleRef"
+
+
 class GetVariable(BaseModel):
     key: str
     type: Literal["GetVariable"] = "GetVariable"
@@ -1492,6 +1547,7 @@ ToSupervisor = Annotated[
     | GetAssetEventByAssetAlias
     | GetAssetStateStoreByName
     | GetAssetStateStoreByUri
+    | GetBundleManifest
     | GetConnection
     | GetDagRun
     | GetDagRunState

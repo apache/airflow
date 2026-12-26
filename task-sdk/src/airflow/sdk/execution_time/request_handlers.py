@@ -34,6 +34,7 @@ from uuid import UUID
 
 from airflow.sdk.api.datamodels._generated import (
     AssetStateStoreResponse,
+    BundleManifestResponse,
     ConnectionResponse,
     DagRunStateResponse,
     TaskStatesResponse,
@@ -44,6 +45,7 @@ from airflow.sdk.api.datamodels._generated import (
 )
 from airflow.sdk.execution_time.comms import (
     AssetStateStoreResult,
+    BundleManifestResult,
     ClearAssetStateStoreByName,
     ClearAssetStateStoreByUri,
     ConnectionResult,
@@ -54,6 +56,7 @@ from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     GetAssetStateStoreByName,
     GetAssetStateStoreByUri,
+    GetBundleManifest,
     GetConnection,
     GetDagRunState,
     GetDRCount,
@@ -101,6 +104,16 @@ def handle_get_connection(client: Client, msg: GetConnection) -> tuple[BaseModel
             mask_secret(conn.extra)
         return ConnectionResult.from_conn_response(conn), {"exclude_unset": True, "by_alias": True}
     return conn, {}
+
+
+def handle_get_bundle_manifest(
+    client: Client, msg: GetBundleManifest
+) -> tuple[BaseModel | None, dict[str, bool]]:
+    """Fetch the manifest of a published bundle version."""
+    manifest = client.bundles.get_manifest(msg.bundle_name, msg.version)
+    if isinstance(manifest, BundleManifestResponse):
+        return BundleManifestResult.from_bundle_manifest_response(manifest), {}
+    return manifest, {}
 
 
 def handle_get_variable(client: Client, msg: GetVariable) -> tuple[BaseModel | None, dict[str, bool]]:

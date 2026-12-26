@@ -26,6 +26,8 @@ New bodies in this version:
   the manager for permission and waits for the answer, so requests that never started can be retried safely.
 - ``DagCallbacksNotFound``: a parse process reports that its import found nothing to run
   for one callback request of its batch.
+- ``GetBundleManifest`` and ``BundleManifestResult``: a task or callback asks its supervisor for the
+  manifest of its pinned Dag bundle version.
 - ``ResolveArgBindings``: a Dag definition's runtime sends its serialized Dag to have the arguments of
   a mapped task resolved.
 - ``ArgBindingsResult``: the supervisor's reply to ``ResolveArgBindings``, with the resolved arguments.
@@ -207,6 +209,28 @@ class AddRegionToGetXCom(VersionChange):
         schema(GetXCom).field("region_id").didnt_exist,
         schema(GetXCom).field("region_index").didnt_exist,
     )
+
+
+class AddBundleManifestErrorTypes(VersionChange):
+    """Report a missing bundle manifest, or a bundle reference that was replaced, under their own error types."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        enum(ErrorType).didnt_have(
+            "BUNDLE_MANIFEST_NOT_FOUND", "BUNDLE_REF_NOT_FOUND", "BUNDLE_REF_CONFLICT"
+        ),
+    )
+
+    @convert_response_to_previous_version_for(ErrorResponse)  # type: ignore[arg-type]
+    def report_as_a_generic_error(response: ResponseInfo = None) -> None:  # type: ignore[assignment]
+        """Report the failure as a generic one to a runtime whose version has no type for it."""
+        if response.body.get("error") in {
+            ErrorType.BUNDLE_MANIFEST_NOT_FOUND.value,
+            ErrorType.BUNDLE_REF_NOT_FOUND.value,
+            ErrorType.BUNDLE_REF_CONFLICT.value,
+        }:
+            response.body["error"] = ErrorType.GENERIC_ERROR.value
 
 
 class TaskArgBinding(RootModel[XComArgBinding | LiteralArgBinding]):

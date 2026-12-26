@@ -53,10 +53,12 @@ from airflow.sdk.execution_time.callback_supervisor import (
 )
 from airflow.sdk.execution_time.comms import (
     BundleInfo,
+    BundleManifestResult,
     CommsDecoder,
     ConnectionResult,
     DagRunResult,
     ErrorResponse,
+    GetBundleManifest,
     GetConnection,
     GetDagRun,
     GetVariable,
@@ -355,6 +357,15 @@ class TestCallbackHandleRequest:
                 ),  # type: ignore[call-arg]
             ),
             mask_secret_args=("secret",),
+        ),
+        RequestCase(
+            message=GetBundleManifest(bundle_name="test_bundle", version="sha256-abc"),
+            test_id="get_bundle_manifest",
+            client_mock=ClientMock(
+                method_path="bundles.get_manifest",
+                args=("test_bundle", "sha256-abc"),
+                response=BundleManifestResult(manifest={"version": "sha256-abc", "files": []}),
+            ),
         ),
         RequestCase(
             message=GetVariable(key="test_key"),

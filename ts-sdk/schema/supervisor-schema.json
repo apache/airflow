@@ -546,6 +546,27 @@
       "title": "BundleInfo",
       "type": "object"
     },
+    "BundleManifestResult": {
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {
+          "additionalProperties": true,
+          "title": "Manifest",
+          "type": "object"
+        },
+        "type": {
+          "const": "BundleManifestResult",
+          "default": "BundleManifestResult",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "manifest"
+      ],
+      "title": "BundleManifestResult",
+      "type": "object"
+    },
     "BundleParseContext": {
       "description": "The accepted settings that the files of a Dag bundle are parsed with.",
       "properties": {
@@ -2078,6 +2099,9 @@
         "ASSET_NOT_FOUND",
         "TASK_STORE_NOT_FOUND",
         "ASSET_STORE_NOT_FOUND",
+        "BUNDLE_MANIFEST_NOT_FOUND",
+        "BUNDLE_REF_NOT_FOUND",
+        "BUNDLE_REF_CONFLICT",
         "DAGRUN_ALREADY_EXISTS",
         "PERMISSION_DENIED",
         "GENERIC_ERROR",
@@ -2445,6 +2469,30 @@
         "alias_name"
       ],
       "title": "GetAssetsByAlias",
+      "type": "object"
+    },
+    "GetBundleManifest": {
+      "properties": {
+        "bundle_name": {
+          "title": "Bundle Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        },
+        "type": {
+          "const": "GetBundleManifest",
+          "default": "GetBundleManifest",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bundle_name",
+        "version"
+      ],
+      "title": "GetBundleManifest",
       "type": "object"
     },
     "GetConnection": {

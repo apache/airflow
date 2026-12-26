@@ -105,6 +105,7 @@ from airflow.sdk.execution_time.comms import (
     GetAssetsByAlias,
     GetAssetStateStoreByName,
     GetAssetStateStoreByUri,
+    GetBundleManifest,
     GetConnection,
     GetDag,
     GetDagRun,
@@ -158,6 +159,7 @@ from airflow.sdk.execution_time.coordinator import TaskLaunchError, get_coordina
 from airflow.sdk.execution_time.request_handlers import (
     handle_delete_variable,
     handle_delete_xcom,
+    handle_get_bundle_manifest,
     handle_get_connection,
     handle_get_dag_run_state,
     handle_get_dr_count,
@@ -831,6 +833,7 @@ class WatchedSubprocess:
         [
             _register_client_handler(DeleteVariable, handle_delete_variable),
             _register_client_handler(DeleteXCom, handle_delete_xcom),
+            _register_client_handler(GetBundleManifest, handle_get_bundle_manifest),
             _register_client_handler(GetConnection, handle_get_connection),
             _register_client_handler(GetDagRunState, handle_get_dag_run_state),
             _register_client_handler(GetDRCount, handle_get_dr_count),
@@ -2493,6 +2496,7 @@ class ActivitySubprocess(WatchedSubprocess):
         **WatchedSubprocess._get_shared_request_handlers(
             DeleteVariable,
             DeleteXCom,
+            GetBundleManifest,
             GetConnection,
             GetDRCount,
             GetDagRunState,

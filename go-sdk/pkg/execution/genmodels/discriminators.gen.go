@@ -31,6 +31,7 @@ const (
 	TypeAssetStateStoreResult       = "AssetStateStoreResult"
 	TypeAssetsByAliasResult         = "AssetsByAliasResult"
 	TypeAwaitInputTask              = "AwaitInputTask"
+	TypeBundleManifestResult        = "BundleManifestResult"
 	TypeClearAssetStateStoreByName  = "ClearAssetStateStoreByName"
 	TypeClearAssetStateStoreByURI   = "ClearAssetStateStoreByUri"
 	TypeClearTaskStateStore         = "ClearTaskStateStore"
@@ -60,6 +61,7 @@ const (
 	TypeGetAssetStateStoreByName    = "GetAssetStateStoreByName"
 	TypeGetAssetStateStoreByURI     = "GetAssetStateStoreByUri"
 	TypeGetAssetsByAlias            = "GetAssetsByAlias"
+	TypeGetBundleManifest           = "GetBundleManifest"
 	TypeGetConnection               = "GetConnection"
 	TypeGetDRCount                  = "GetDRCount"
 	TypeGetDag                      = "GetDag"
@@ -150,6 +152,9 @@ func EnsureType(m any) any {
 	case AwaitInputTask:
 		b.Type = TypeAwaitInputTask
 		return b
+	case BundleManifestResult:
+		b.Type = TypeBundleManifestResult
+		return b
 	case ClearAssetStateStoreByName:
 		b.Type = TypeClearAssetStateStoreByName
 		return b
@@ -236,6 +241,9 @@ func EnsureType(m any) any {
 		return b
 	case GetAssetsByAlias:
 		b.Type = TypeGetAssetsByAlias
+		return b
+	case GetBundleManifest:
+		b.Type = TypeGetBundleManifest
 		return b
 	case GetConnection:
 		b.Type = TypeGetConnection
