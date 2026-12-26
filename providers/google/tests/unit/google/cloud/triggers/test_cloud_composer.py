@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest import mock
 
@@ -26,6 +26,7 @@ import pytest
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.google.cloud.hooks.cloud_composer import CloudComposerAsyncHook
 from airflow.providers.google.cloud.triggers.cloud_composer import (
     CloudComposerAirflowCLICommandTrigger,
     CloudComposerDAGRunTrigger,
@@ -242,6 +243,53 @@ class TestCloudComposerDAGRunTrigger:
             },
         )
         assert actual_data == expected_data
+
+    @pytest.mark.asyncio
+    @mock.patch(
+        "airflow.providers.google.cloud.triggers.cloud_composer.CloudComposerAsyncHook", autospec=True
+    )
+    async def test_run_requests_the_dag_run(self, mock_hook, dag_run_trigger):
+        mock_hook.return_value.get_environment = mock.AsyncMock(spec=CloudComposerAsyncHook.get_environment)
+        mock_hook.return_value.get_dag_run.return_value = {
+            "dag_run_id": TEST_COMPOSER_DAG_RUN_ID,
+            "state": "success",
+        }
+
+        assert await dag_run_trigger.run().asend(None) == TriggerEvent({"status": "success"})
+        mock_hook.return_value.get_dag_runs.assert_not_called()
+
+    @pytest.mark.asyncio
+    @mock.patch(
+        "airflow.providers.google.cloud.triggers.cloud_composer.CloudComposerAsyncHook", autospec=True
+    )
+    async def test_run_unknown_dag_fails(self, mock_hook, dag_run_trigger):
+        mock_hook.return_value.get_environment = mock.AsyncMock(spec=CloudComposerAsyncHook.get_environment)
+        mock_hook.return_value.get_dag_run.return_value = None
+        mock_hook.return_value.get_dag_runs.side_effect = AirflowException("Not Found")
+
+        assert await dag_run_trigger.run().asend(None) == TriggerEvent(
+            {"status": "error", "message": "Not Found"}
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch(
+        "airflow.providers.google.cloud.triggers.cloud_composer.CloudComposerAsyncHook", autospec=True
+    )
+    async def test_run_requests_only_dag_runs_in_execution_range(self, mock_hook, dag_run_trigger):
+        mock_hook.return_value.get_environment = mock.AsyncMock(spec=CloudComposerAsyncHook.get_environment)
+        dag_run_trigger.composer_dag_run_id = None
+        dag_run_trigger.start_date = datetime(2024, 3, 22, 11, tzinfo=UTC)
+        dag_run_trigger.end_date = datetime(2024, 3, 22, 12, tzinfo=UTC)
+        mock_hook.return_value.get_dag_runs.return_value = {
+            "dag_runs": [{"logical_date": "2024-03-22T11:30:00Z", "state": "success"}],
+            "total_entries": 1,
+        }
+
+        assert await dag_run_trigger.run().asend(None) == TriggerEvent({"status": "success"})
+        assert mock_hook.return_value.get_dag_runs.call_args.kwargs["query_parameters"] == {
+            "logical_date_gte": "2024-03-22T11:00:00+00:00",
+            "logical_date_lte": "2024-03-22T12:00:00+00:00",
+        }
 
 
 class TestCloudComposerExternalTaskTrigger:

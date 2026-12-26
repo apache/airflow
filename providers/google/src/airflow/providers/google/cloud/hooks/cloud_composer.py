@@ -21,8 +21,9 @@ import asyncio
 import json
 import time
 from collections.abc import MutableSequence, Sequence
-from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode, urljoin
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, NoReturn
+from urllib.parse import quote, urlencode, urljoin
 
 from aiohttp import ClientSession, ClientTimeout
 from google.api_core.gapic_v1.method import DEFAULT, _MethodDefault
@@ -56,6 +57,23 @@ if TYPE_CHECKING:
     from google.protobuf.field_mask_pb2 import FieldMask
 
 from airflow.providers.google.common.hooks.operation_helpers import OperationHelper
+
+
+def get_logical_date_filter(
+    start_date: datetime, end_date: datetime, composer_airflow_version: int
+) -> dict[str, str]:
+    """
+    Return the Airflow REST API query parameters that select Dag runs by logical date.
+
+    :param start_date: The earliest logical date, inclusive.
+    :param end_date: The latest logical date, inclusive.
+    :param composer_airflow_version: The version of Apache Airflow.
+    """
+    date_key = "execution_date" if composer_airflow_version < 3 else "logical_date"
+    return {
+        f"{date_key}_gte": datetime.fromtimestamp(start_date.timestamp(), tz=UTC).isoformat(),
+        f"{date_key}_lte": datetime.fromtimestamp(end_date.timestamp(), tz=UTC).isoformat(),
+    }
 
 
 class CloudComposerHook(GoogleBaseHook, OperationHelper):
@@ -481,22 +499,27 @@ class CloudComposerHook(GoogleBaseHook, OperationHelper):
 
         return response.json()
 
-    def get_dag_runs(
+    def get_dag_run(
         self,
         composer_airflow_uri: str,
         composer_dag_id: str,
+        composer_dag_run_id: str,
         composer_airflow_version: int,
         timeout: float | None = None,
-    ) -> dict:
+    ) -> dict | None:
         """
-        Get the list of dag runs for provided Dag.
+        Get a dag run by its ID, or ``None`` if it does not exist.
 
         :param composer_airflow_uri: The URI of the Apache Airflow Web UI hosted within Composer environment.
         :param composer_dag_id: The ID of Dag.
+        :param composer_dag_run_id: The ID of the Dag run.
         :param composer_airflow_version: The version of Apache Airflow.
         :param timeout: The timeout for this request.
         """
-        resource_path = f"/api/{self.get_airflow_rest_api_version(composer_airflow_version)}/dags/{composer_dag_id}/dagRuns"
+        resource_path = (
+            f"/api/{self.get_airflow_rest_api_version(composer_airflow_version)}"
+            f"/dags/{composer_dag_id}/dagRuns/{quote(composer_dag_run_id, safe='')}"
+        )
         response = self.make_composer_airflow_api_request(
             method="GET",
             airflow_uri=composer_airflow_uri,
@@ -504,9 +527,13 @@ class CloudComposerHook(GoogleBaseHook, OperationHelper):
             timeout=timeout,
         )
 
+        if response.status_code == 404:
+            return None
+
         if response.status_code != 200:
             self.log.error(
-                "Failed to get Dag runs for dag_id=%s from %s (status=%s): %s",
+                "Failed to get Dag run %s for dag_id=%s from %s (status=%s): %s",
+                composer_dag_run_id,
                 composer_dag_id,
                 composer_airflow_uri,
                 response.status_code,
@@ -515,6 +542,53 @@ class CloudComposerHook(GoogleBaseHook, OperationHelper):
             response.raise_for_status()
 
         return response.json()
+
+    def get_dag_runs(
+        self,
+        composer_airflow_uri: str,
+        composer_dag_id: str,
+        composer_airflow_version: int,
+        query_parameters: dict | None = None,
+        timeout: float | None = None,
+    ) -> dict:
+        """
+        Get the list of dag runs for provided Dag.
+
+        The Airflow REST API returns the runs in pages, oldest first. This method requests all the pages.
+
+        :param composer_airflow_uri: The URI of the Apache Airflow Web UI hosted within Composer environment.
+        :param composer_dag_id: The ID of Dag.
+        :param composer_airflow_version: The version of Apache Airflow.
+        :param query_parameters: Query parameters for this request.
+        :param timeout: The timeout for each request.
+        """
+        resource_path = f"/api/{self.get_airflow_rest_api_version(composer_airflow_version)}/dags/{composer_dag_id}/dagRuns"
+        query_parameters = dict(query_parameters or {})
+        dag_runs: list[dict] = []
+        while True:
+            query_string = f"?{urlencode(query_parameters)}" if query_parameters else ""
+            response = self.make_composer_airflow_api_request(
+                method="GET",
+                airflow_uri=composer_airflow_uri,
+                path=f"{resource_path}{query_string}",
+                timeout=timeout,
+            )
+
+            if response.status_code != 200:
+                self.log.error(
+                    "Failed to get Dag runs for dag_id=%s from %s (status=%s): %s",
+                    composer_dag_id,
+                    composer_airflow_uri,
+                    response.status_code,
+                    response.text,
+                )
+                response.raise_for_status()
+
+            response_body = response.json()
+            dag_runs.extend(response_body["dag_runs"])
+            if not response_body["dag_runs"] or len(dag_runs) >= response_body["total_entries"]:
+                return {**response_body, "dag_runs": dag_runs}
+            query_parameters["offset"] = len(dag_runs)
 
     def get_task_instances(
         self,
@@ -874,22 +948,41 @@ class CloudComposerAsyncHook(GoogleBaseAsyncHook):
             self.log.info("Sleeping for %s seconds.", poll_interval)
             await asyncio.sleep(poll_interval)
 
-    async def get_dag_runs(
+    def _raise_dag_runs_error(
+        self, composer_dag_id: str, composer_airflow_uri: str, status_code: int, response_body: dict
+    ) -> NoReturn:
+        # Airflow 2 describes the error in "title", Airflow 3 in "detail".
+        message = str(response_body.get("title") or response_body.get("detail"))
+        self.log.error(
+            "Failed to get Dag runs for dag_id=%s from %s (status=%s): %s",
+            composer_dag_id,
+            composer_airflow_uri,
+            status_code,
+            message,
+        )
+        raise AirflowException(message)
+
+    async def get_dag_run(
         self,
         composer_airflow_uri: str,
         composer_dag_id: str,
+        composer_dag_run_id: str,
         composer_airflow_version: int,
         timeout: float | None = None,
-    ) -> dict:
+    ) -> dict | None:
         """
-        Get the list of dag runs for provided Dag.
+        Get a dag run by its ID, or ``None`` if it does not exist.
 
         :param composer_airflow_uri: The URI of the Apache Airflow Web UI hosted within Composer environment.
         :param composer_dag_id: The ID of Dag.
+        :param composer_dag_run_id: The ID of the Dag run.
         :param composer_airflow_version: The version of Apache Airflow.
         :param timeout: The timeout for this request.
         """
-        resource_path = f"/api/{self.sync_hook_class.get_airflow_rest_api_version(composer_airflow_version)}/dags/{composer_dag_id}/dagRuns"
+        resource_path = (
+            f"/api/{self.sync_hook_class.get_airflow_rest_api_version(composer_airflow_version)}"
+            f"/dags/{composer_dag_id}/dagRuns/{quote(composer_dag_run_id, safe='')}"
+        )
         response_body, response_status_code = await self.make_composer_airflow_api_request(
             method="GET",
             airflow_uri=composer_airflow_uri,
@@ -897,17 +990,56 @@ class CloudComposerAsyncHook(GoogleBaseAsyncHook):
             timeout=timeout,
         )
 
+        if response_status_code == 404:
+            return None
+
         if response_status_code != 200:
-            self.log.error(
-                "Failed to get Dag runs for dag_id=%s from %s (status=%s): %s",
-                composer_dag_id,
-                composer_airflow_uri,
-                response_status_code,
-                response_body["title"],
+            self._raise_dag_runs_error(
+                composer_dag_id, composer_airflow_uri, response_status_code, response_body
             )
-            raise AirflowException(response_body["title"])
 
         return response_body
+
+    async def get_dag_runs(
+        self,
+        composer_airflow_uri: str,
+        composer_dag_id: str,
+        composer_airflow_version: int,
+        query_parameters: dict | None = None,
+        timeout: float | None = None,
+    ) -> dict:
+        """
+        Get the list of dag runs for provided Dag.
+
+        The Airflow REST API returns the runs in pages, oldest first. This method requests all the pages.
+
+        :param composer_airflow_uri: The URI of the Apache Airflow Web UI hosted within Composer environment.
+        :param composer_dag_id: The ID of Dag.
+        :param composer_airflow_version: The version of Apache Airflow.
+        :param query_parameters: Query parameters for this request.
+        :param timeout: The timeout for each request.
+        """
+        resource_path = f"/api/{self.sync_hook_class.get_airflow_rest_api_version(composer_airflow_version)}/dags/{composer_dag_id}/dagRuns"
+        query_parameters = dict(query_parameters or {})
+        dag_runs: list[dict] = []
+        while True:
+            query_string = f"?{urlencode(query_parameters)}" if query_parameters else ""
+            response_body, response_status_code = await self.make_composer_airflow_api_request(
+                method="GET",
+                airflow_uri=composer_airflow_uri,
+                path=f"{resource_path}{query_string}",
+                timeout=timeout,
+            )
+
+            if response_status_code != 200:
+                self._raise_dag_runs_error(
+                    composer_dag_id, composer_airflow_uri, response_status_code, response_body
+                )
+
+            dag_runs.extend(response_body["dag_runs"])
+            if not response_body["dag_runs"] or len(dag_runs) >= response_body["total_entries"]:
+                return {**response_body, "dag_runs": dag_runs}
+            query_parameters["offset"] = len(dag_runs)
 
     async def get_task_instances(
         self,
