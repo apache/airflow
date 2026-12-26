@@ -20,11 +20,15 @@ from __future__ import annotations
 
 #
 #
+import re
 from functools import partial
 
 from docutils import nodes, utils
+from sphinx import addnodes
 from sphinx.ext.autodoc.importer import import_module
 from sphinx.ext.autodoc.mock import mock
+
+CONFIG_REFERENCE_RE = re.compile(r"^\[(?P<section>[^\]]+)\]\s+(?P<option>[A-Za-z0-9_.-]+)$")
 
 
 class RoleException(Exception):
@@ -106,10 +110,57 @@ def template_field_role(
     return [node], []
 
 
+def config_option_role(
+    app,
+    typ,
+    rawtext,
+    text,
+    lineno,
+    inliner,
+    options=None,
+    content=None,
+):
+    """
+    A role that links a configuration option to its entry in the configuration reference.
+
+    Sample usage::
+
+    :config:`[core] executor`
+
+    The section and option must match the labels generated for the configuration reference.
+    """
+    if options is None:
+        options = {}
+    if content is None:
+        content = []
+    text = utils.unescape(text).strip()
+
+    match = CONFIG_REFERENCE_RE.fullmatch(text)
+    if match is None:
+        msg = inliner.reporter.error(
+            f'invalid configuration reference "{text}"; expected "[section] option"',
+            line=lineno,
+        )
+        return [inliner.problematic(rawtext, rawtext, msg)], [msg]
+
+    node = addnodes.pending_xref(
+        rawtext,
+        refdomain="std",
+        reftype="ref",
+        reftarget=f"config:{match.group('section')}__{match.group('option')}",
+        refexplicit=True,
+        refwarn=True,
+    )
+    node += nodes.literal(text, text)
+
+    return [node], []
+
+
 def setup(app):
     """Sets the extension up"""
     from docutils.parsers.rst import roles
 
     roles.register_local_role("template-fields", partial(template_field_role, app))
+    roles.register_local_role("config", partial(config_option_role, app))
 
     return {"version": "builtin", "parallel_read_safe": True, "parallel_write_safe": True}
