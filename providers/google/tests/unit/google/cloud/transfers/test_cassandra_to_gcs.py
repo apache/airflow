@@ -17,6 +17,8 @@
 # under the License.
 from __future__ import annotations
 
+import json
+from decimal import Decimal
 from unittest import mock
 from unittest.mock import call
 
@@ -24,6 +26,9 @@ import pytest
 from _pytest.outcomes import importorskip
 
 cassandra = importorskip("cassandra")
+
+from cassandra.cqltypes import UTF8Type  # noqa: E402
+from cassandra.util import OrderedMapSerializedKey, SortedSet  # noqa: E402
 
 TMP_FILE_NAME = "temp-file"
 TEST_BUCKET = "test-bucket"
@@ -131,8 +136,6 @@ class TestCassandraToGCS:
         encoded_b = b64encode(byte_str).decode("ascii")
         assert op.convert_value(byte_str) == encoded_b
 
-        from decimal import Decimal
-
         decimal = Decimal(1.0)
         assert op.convert_value(decimal) == float(decimal)
 
@@ -151,3 +154,26 @@ class TestCassandraToGCS:
             "field_1": "2018-01-02",
             "field_2": "2018-01-03",
         }
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param(Decimal(0), 0.0, id="zero-decimal"),
+            pytest.param(b"", "", id="empty-bytes"),
+            pytest.param(SortedSet(), [], id="empty-set"),
+            pytest.param(OrderedMapSerializedKey(UTF8Type, 4), [], id="empty-map"),
+        ],
+    )
+    def test_convert_value_falsy(self, value, expected):
+        """Falsy values must be converted too, or the row can't be serialized to JSON."""
+        try:
+            from airflow.providers.google.cloud.transfers.cassandra_to_gcs import CassandraToGCSOperator
+        except cassandra.DependencyException:
+            pytest.skip("cassandra-driver not installed with libev support. Skipping test.")
+
+        op = CassandraToGCSOperator(task_id=TASK_ID, bucket=TEST_BUCKET, cql=CQL, filename=FILENAME)
+        converted = op.convert_value(value)
+
+        assert type(converted) is type(expected)
+        assert converted == expected
+        assert json.dumps(converted) == json.dumps(expected)
