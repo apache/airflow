@@ -46,6 +46,7 @@ from airflow_breeze.utils.docker_command_utils import (
     fix_ownership_using_docker,
     get_images_to_pull,
     is_docker_restricted,
+    load_image_file,
     parse_docker_size,
     prepare_docker_build_command,
     pull_images_with_retries,
@@ -1622,3 +1623,55 @@ def test_report_unused_ci_images_stays_silent(
 
     assert mock_run_command.call_count == docker_calls
     mock_console_print.assert_not_called()
+
+
+LOADED_IMAGE_NAME = "ghcr.io/apache/airflow/main/ci/python3.11"
+
+
+@pytest.mark.parametrize(
+    ("load_output", "expected_tag_source"),
+    [
+        pytest.param(
+            "Loaded image: ghcr.io/contributor/airflow/main/ci/python3.11:latest\n",
+            "ghcr.io/contributor/airflow/main/ci/python3.11:latest",
+            id="fork-ci-image-is-tagged",
+        ),
+        pytest.param(f"Loaded image: {LOADED_IMAGE_NAME}:latest\n", None, id="expected-name-with-tag"),
+        pytest.param(f"Loaded image: {LOADED_IMAGE_NAME}\n", None, id="expected-name"),
+        pytest.param("Loaded image ID: sha256:abc\n", None, id="no-name"),
+    ],
+)
+@mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_load_image_file_tags_an_image_saved_under_another_name(
+    mock_run_command, mock_console_print, load_output, expected_tag_source
+):
+    mock_run_command.return_value = subprocess.CompletedProcess([], 0, stdout=load_output, stderr="")
+
+    load_image_file(Path("/files/ci-image.tar"), LOADED_IMAGE_NAME)
+
+    expected_calls = [
+        call(
+            ["docker", "image", "load", "-i", "/files/ci-image.tar"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    ]
+    if expected_tag_source:
+        expected_calls.append(call(["docker", "tag", expected_tag_source, LOADED_IMAGE_NAME], check=False))
+    assert mock_run_command.call_args_list == expected_calls
+
+
+@mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_load_image_file_refuses_a_file_with_several_other_images(mock_run_command, mock_console_print):
+    mock_run_command.return_value = subprocess.CompletedProcess(
+        [], 0, stdout="Loaded image: first:latest\nLoaded image: second:latest\n", stderr=""
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        load_image_file(Path("/files/ci-image.tar"), LOADED_IMAGE_NAME)
+
+    assert exit_info.value.code == 1
+    assert mock_run_command.call_count == 1
