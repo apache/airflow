@@ -36,6 +36,7 @@ pytest.importorskip("anthropic")
 pytest.importorskip("openai")
 pytest.importorskip("google.genai")
 
+from anthropic import AsyncAnthropic
 from anthropic._decoders.jsonl import AsyncJSONLDecoder
 from anthropic.resources.beta.messages.batches import AsyncBatches as AnthropicBatches
 from anthropic.types.beta.messages import BetaMessageBatchIndividualResponse
@@ -664,7 +665,10 @@ class TestRealModelEncoding:
     """One real model object per provider, so the library validates what the adapter hands it."""
 
     def test_anthropic_requests_carry_the_settings_the_system_prompt_and_raw_fields(self):
-        adapter = AnthropicBatchAdapter(model_id=CLAUDE, model_factory=lambda _id: _claude())
+        # anthropic 2 defaults to an API version that rejects temperature, so pydantic-ai drops it there.
+        client = AsyncAnthropic(api_key="sk-ant-test", default_headers={"anthropic-version": "2023-06-01"})
+        model = AnthropicModel("claude-sonnet-4-5", provider=AnthropicProvider(anthropic_client=client))
+        adapter = AnthropicBatchAdapter(model_id=CLAUDE, model_factory=lambda _id: model)
 
         (encoded,) = _real_encode(
             adapter,
