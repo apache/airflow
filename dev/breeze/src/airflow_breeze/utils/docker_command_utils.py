@@ -1094,9 +1094,23 @@ def report_unused_ci_images(airflow_image_name: str, docker_host: str | None = N
 # because the docker socket to use is created in the .docker/ directory in the user's home directory
 # and it does not require the user to belong to the "docker" group.
 # The "rancher-desktop" context is the preferred context for the Rancher dockerd (moby) Container Engine.
+# Colima creates its own "colima" context.
 # The "default" context is the traditional one that requires "/var/run/docker.sock" to be writeable by the
 # user running the docker command.
-PREFERRED_CONTEXTS = ["orbstack", "desktop-linux", "rancher-desktop", "default"]
+PREFERRED_CONTEXTS = ["orbstack", "desktop-linux", "rancher-desktop", "colima", "default"]
+
+
+def _is_context_reachable(endpoint: str) -> bool:
+    """Check that a Unix socket accepts connections; other endpoints are not probed."""
+    if not endpoint.startswith("unix://"):
+        return True
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(1)
+        try:
+            sock.connect(endpoint.removeprefix("unix://"))
+        except OSError:
+            return False
+    return True
 
 
 def autodetect_docker_context():
@@ -1131,6 +1145,9 @@ def autodetect_docker_context():
             continue
         # On Windows, some contexts are used for WSL2. We don't want to use those.
         if context["DockerEndpoint"] == "npipe:////./pipe/dockerDesktopLinuxEngine":
+            continue
+        # A context can outlive its engine.
+        if not _is_context_reachable(context["DockerEndpoint"]):
             continue
         console_print(f"[info]Using {preferred_context_name!r} as context.[/]")
         return preferred_context_name
