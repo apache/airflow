@@ -58,6 +58,26 @@ const dagWithVersion = {
   latest_dag_version: storedVersion,
 } as unknown as DAGDetailsResponse;
 
+describe("Dag header description", () => {
+  it("keeps a long Dag name in the heading and shows its description after the stats", () => {
+    const name = "nightly_inventory_reconciliation_for_all_regional_distribution_centers";
+    const description =
+      "Reconciles inventory across all regional distribution centers after the nightly warehouse imports, " +
+      "checks for discrepancies, and publishes a summary for the morning operations team.";
+
+    render(<Header dag={{ ...dagWithVersion, dag_display_name: name, description }} />, { wrapper: Wrapper });
+
+    const header = within(screen.getByTestId("header-card"));
+    const heading = header.getByRole("heading", { name });
+    const details = header.getByText(description);
+
+    expect(heading).toBeVisible();
+    expect(details).toBeVisible();
+    expect(header.getByText("Latest Dag Version")).toAppearBefore(details);
+    expect(heading).toAppearBefore(details);
+  });
+});
+
 describe("Dag header bundle version", () => {
   it.each([false, true])(
     "shows the stored bundle version and matching link when is_stale is %s",
