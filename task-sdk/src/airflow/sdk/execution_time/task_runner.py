@@ -2786,17 +2786,18 @@ def _handle_current_task_success(
     end_date = datetime.now(tz=UTC)
     ti.end_date = end_date
 
+    # Before the success metrics: a refused outlet event fails the task.
+    task_outlets = list(_build_asset_profiles(ti.task.outlets))
+    outlet_events = list(_serialize_outlet_events(context["outlet_events"]))
+    for event in outlet_events:
+        _check_outlet_event_extra_depth(event)
+
     # Record operator and task instance success metrics
     operator = ti.task.__class__.__name__
     stats_tags = ti.stats_tags
 
     stats.incr("operator_successes", tags={**stats_tags, "operator_name": operator})
     stats.incr("ti_successes", tags=stats_tags)
-
-    task_outlets = list(_build_asset_profiles(ti.task.outlets))
-    outlet_events = list(_serialize_outlet_events(context["outlet_events"]))
-    for event in outlet_events:
-        _check_outlet_event_extra_depth(event)
 
     msg = SucceedTask(
         end_date=end_date,

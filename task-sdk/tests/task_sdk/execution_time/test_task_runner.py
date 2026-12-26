@@ -2923,7 +2923,11 @@ def _build_self_containing_extra() -> dict:
 def test_run_fails_a_task_whose_outlet_event_extra_nests_too_deep(
     create_runtime_ti, mock_supervisor_comms, build_extra, succeeds
 ):
-    """The task fails with the reason instead of storing an event the tasks it triggers cannot read."""
+    """
+    The task fails with the reason instead of sending an event the tasks it triggers cannot read.
+
+    It is not counted as a success too.
+    """
     asset = Asset(name="deep", uri="s3://bucket/deep")
 
     class DeepExtraOperator(BaseOperator):
@@ -2931,8 +2935,9 @@ def test_run_fails_a_task_whose_outlet_event_extra_nests_too_deep(
             context["outlet_events"][asset].extra = build_extra()
 
     ti = create_runtime_ti(task=DeepExtraOperator(task_id="t", outlets=[asset]))
-    with mock.patch(
-        "airflow.sdk.execution_time.task_runner._validate_task_inlets_and_outlets", autospec=True
+    with (
+        mock.patch("airflow.sdk.execution_time.task_runner._validate_task_inlets_and_outlets", autospec=True),
+        mock.patch("airflow.sdk.execution_time.task_runner.stats", autospec=True) as stats,
     ):
         state, msg, error = run(
             ti,
@@ -2940,6 +2945,8 @@ def test_run_fails_a_task_whose_outlet_event_extra_nests_too_deep(
             log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger),
         )
 
+    counted = {c.args[0] for c in stats.incr.call_args_list}
+    assert bool({"operator_successes", "ti_successes"} & counted) is succeeds
     if succeeds:
         assert (state, error) == (TaskInstanceState.SUCCESS, None)
         assert isinstance(msg, SucceedTask)
