@@ -90,6 +90,9 @@ class _TriggerTimetable(Timetable):
         if restriction.catchup:
             if last_automated_data_interval is not None:
                 next_start_time = self._get_next(last_automated_data_interval.end)
+                if restriction.earliest is not None:
+                    # start_date may have been moved past the last run since it was created.
+                    next_start_time = max(next_start_time, self._align_to_next(restriction.earliest))
             elif restriction.earliest is None:
                 next_start_time = self._calc_first_run()
             else:
@@ -556,6 +559,9 @@ class CronPartitionTimetable(CronTriggerTimetable):
         if restriction.catchup:
             if last_dagrun_info is not None:
                 next_start_time = self._get_next(last_dagrun_info.run_after)
+                if restriction.earliest is not None:
+                    # start_date may have been moved past the last run since it was created.
+                    next_start_time = max(next_start_time, self._align_to_next(restriction.earliest))
             elif restriction.earliest is None:
                 next_start_time = self._calc_first_run()
             else:
