@@ -101,12 +101,10 @@ class BackfillResponse(BaseModel):
         if isinstance(data, cls) or (info.context or {}).get("unmasked") or not response.dag_run_conf:
             return response
         dag = data.get("dag") if isinstance(data, dict) else getattr(data, "dag", None)
-        if dag is None:
-            raise ValueError(
-                "BackfillResponse needs the Dag to redact password-format conf values; "
-                "set backfill.dag before building the response."
-            )
-        response._password_keys = password_conf_keys(dag)
+        # Fail closed when the Dag can't be loaded: mask every key in dag_run_conf.
+        response._password_keys = (
+            frozenset(response.dag_run_conf) if dag is None else password_conf_keys(dag)
+        )
         return response
 
     @field_serializer("dag_run_conf")
