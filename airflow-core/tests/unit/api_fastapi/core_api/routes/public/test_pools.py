@@ -1644,6 +1644,88 @@ class TestBulkPools(TestPoolsEndpoint):
         assert response.status_code == 422
         assert session.scalar(select(func.count()).select_from(Pool)) == n_pools
 
+    @pytest.mark.parametrize(
+        "entities",
+        [
+            pytest.param(
+                [{"name": Pool.DEFAULT_POOL_NAME, "slots": 64, "description": "changed"}],
+                id="description",
+            ),
+            pytest.param(
+                [{"name": Pool.DEFAULT_POOL_NAME, "slots": 64, "team_name": "test"}],
+                id="team_name",
+            ),
+            pytest.param(
+                [
+                    {"name": POOL2_NAME, "slots": 64},
+                    {"name": Pool.DEFAULT_POOL_NAME, "slots": 64, "description": "changed"},
+                ],
+                id="with_other_pool",
+            ),
+        ],
+    )
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_bulk_create_overwrite_rejects_restricted_default_pool_change(
+        self, test_client, session, entities
+    ):
+        self.create_pools()
+        names = [entity["name"] for entity in entities]
+
+        def get_pools():
+            session.expire_all()
+            pools = session.scalars(select(Pool).where(Pool.pool.in_(names)))
+            return {pool.pool: (pool.slots, pool.description, pool.team_name) for pool in pools}
+
+        before = get_pools()
+
+        response = test_client.patch(
+            "/pools",
+            json={
+                "actions": [{"action": "create", "action_on_existence": "overwrite", "entities": entities}]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["create"] == {
+            "success": [],
+            "errors": [
+                {
+                    "error": "Only slots and included_deferred can be modified on Default Pool",
+                    "status_code": 400,
+                }
+            ],
+        }
+        assert get_pools() == before
+
+    def test_bulk_create_overwrite_accepts_default_pool_with_stored_values(self, test_client, session):
+        default_pool = session.scalar(select(Pool).where(Pool.pool == Pool.DEFAULT_POOL_NAME))
+
+        response = test_client.patch(
+            "/pools",
+            json={
+                "actions": [
+                    {
+                        "action": "create",
+                        "action_on_existence": "overwrite",
+                        "entities": [
+                            {
+                                "name": Pool.DEFAULT_POOL_NAME,
+                                "slots": 64,
+                                "description": default_pool.description,
+                                "include_deferred": True,
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["create"] == {"success": [Pool.DEFAULT_POOL_NAME], "errors": []}
+        session.expire_all()
+        default_pool = session.scalar(select(Pool).where(Pool.pool == Pool.DEFAULT_POOL_NAME))
+        assert (default_pool.slots, default_pool.include_deferred) == (64, True)
+
     @conf_vars({("core", "multi_team"): "True"})
     def test_bulk_create_overwrite_preserves_unset_team_name(self, test_client, session):
         """A bulk create+overwrite that omits ``team_name`` must NOT reset an existing pool's
