@@ -20,7 +20,7 @@ from __future__ import annotations
 import copy
 import math
 import random
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -55,6 +55,15 @@ if TYPE_CHECKING:
 # requests-only extra options with no aiohttp equivalent; aiohttp's request methods raise
 # TypeError on unexpected kwargs, so HttpAsyncHook must strip these before the request call.
 _AIOHTTP_UNSUPPORTED_EXTRA_OPTIONS = {"stream", "cert", "trust_env"}
+
+
+def _merge_headers(base: Mapping[str, Any] | None, override: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Merge header dicts case-insensitively so keys in ``override`` replace matching keys in ``base``."""
+    override_names = {str(name).lower() for name in override or ()}
+    return {
+        **{k: v for k, v in (base or {}).items() if str(k).lower() not in override_names},
+        **(override or {}),
+    }
 
 
 def _url_from_endpoint(base_url: str | None, endpoint: str | None) -> str:
@@ -671,15 +680,16 @@ class AsyncHttpSession(LoggingMixin):
             For example, ``run(json=obj)`` is passed as
             ``aiohttp.ClientSession().get(json=obj)``.
         """
-        caller_names = {str(name).lower() for name in headers or {}}
-        merged_headers = {
-            **{k: v for k, v in (self.headers or {}).items() if str(k).lower() not in caller_names},
-            **(headers or {}),
-        }
+        extra_options = {**(self.extra_options or {}), **(extra_options or {})}
+        extra_headers = extra_options.pop("headers", None)
+        caller_headers = _merge_headers(
+            extra_headers if isinstance(extra_headers, Mapping) else None, headers
+        )
+        caller_names = {str(name).lower() for name in caller_headers}
+        merged_headers = _merge_headers(self.headers, caller_headers)
         connection_header_names = {
             name for name in self.config.connection_headers if name.lower() not in caller_names
         }
-        extra_options = {**(self.extra_options or {}), **(extra_options or {})}
         if self._hook._srv_lookup_enabled:
             base_urls = await self._hook._get_srv_base_urls_async()
         else:
@@ -780,15 +790,25 @@ class AsyncHttpSession(LoggingMixin):
                 _build_connection_header_middleware(connection_header_names),
                 *other_middlewares,
             )
-        return await self._request(
-            url,
-            params=data if self.method == "GET" else None,
-            data=data if self.method in {"POST", "PUT", "PATCH", "DELETE"} else None,
-            json=json,
-            headers=headers,
-            auth=self.auth,
-            **extra_options,
+        extra_headers = extra_options.pop("headers", None)
+        merged_headers = _merge_headers(
+            extra_headers if isinstance(extra_headers, Mapping) else None, headers
         )
+        # Populate defaults only when extra_options did not supply them to avoid duplicate kwargs.
+        explicit_kwargs: dict[str, Any] = {
+            "params": data if self.method == "GET" else None,
+            "data": data if self.method in {"POST", "PUT", "PATCH", "DELETE"} else None,
+            "json": json,
+            "headers": merged_headers,
+            "auth": self.auth,
+        }
+        for key, value in explicit_kwargs.items():
+            if value is not None:
+                extra_options[key] = value
+            else:
+                extra_options.setdefault(key, None)
+
+        return await self._request(url, **extra_options)
 
 
 class HttpAsyncHook(BaseHook):
