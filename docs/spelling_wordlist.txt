@@ -221,6 +221,7 @@ Boto
 boto
 botocore
 bq
+breakpoint
 Broadcom
 bteq
 bugfix

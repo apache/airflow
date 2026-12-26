@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -80,7 +81,12 @@ from airflow.sdk.api.datamodels._generated import (
     VariableResponse,
 )
 from airflow.sdk.definitions._internal.loop import create_loop
-from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType, TaskAlreadyRunningError
+from airflow.sdk.exceptions import (
+    AirflowRuntimeError,
+    ErrorType,
+    TaskAlreadyRunningError,
+    TaskDeferralTimeout,
+)
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
     AssetEventsResult,
@@ -195,6 +201,7 @@ from airflow.sdk.execution_time.supervisor import (
     supervise_task,
 )
 from airflow.sdk.execution_time.task_runner import run
+from airflow.triggers.base import BaseTrigger
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.xcom_backends import SerializeValueOnlyXCom
@@ -5316,6 +5323,68 @@ def test_terminal_message_parameter_coverage(test_method, excluded_message_types
     assert set(states) == set(get_args(TaskState.model_fields["state"].annotation))
 
 
+@pytest.mark.parametrize("expires", [False, True])
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+@mock.patch.object(InProcessTestSupervisor, "_api_client", autospec=True)
+def test_in_process_trigger_timeout_closes_generator_and_cleans_up(api_client, expires, cleanup_fails):
+    trigger = mock.create_autospec(BaseTrigger, instance=True)
+    closed = []
+
+    async def run():
+        try:
+            if expires:
+                await asyncio.Event().wait()
+            yield mock.sentinel.event
+        finally:
+            closed.append(True)
+
+    trigger.run.side_effect = run
+    if cleanup_fails:
+        trigger.cleanup.side_effect = RuntimeError("cleanup failed")
+    ti = mock.Mock(spec=["id"], id=uuid7())
+
+    if expires:
+        with pytest.raises(TaskDeferralTimeout):
+            InProcessTestSupervisor.run_trigger_in_process(trigger=trigger, ti=ti, timeout=0.01)
+    else:
+        assert InProcessTestSupervisor.run_trigger_in_process(trigger=trigger, ti=ti) is mock.sentinel.event
+
+    assert closed == [True]
+    trigger.cleanup.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize("timeout", [None, 10])
+@mock.patch.object(InProcessTestSupervisor, "_api_client", autospec=True)
+def test_in_process_trigger_preserves_its_own_timeout_error(api_client, timeout):
+    trigger = mock.create_autospec(BaseTrigger, instance=True)
+
+    async def run():
+        raise TimeoutError("Remote request timed out")
+        yield
+
+    trigger.run.side_effect = run
+
+    with pytest.raises(TimeoutError, match="Remote request timed out"):
+        InProcessTestSupervisor.run_trigger_in_process(
+            trigger=trigger, ti=mock.Mock(spec=["id"], id=uuid7()), timeout=timeout
+        )
+
+    trigger.cleanup.assert_awaited_once_with()
+
+
+@mock.patch.object(InProcessTestSupervisor, "_api_client", autospec=True)
+def test_in_process_trigger_does_not_run_after_its_deadline(api_client):
+    trigger = mock.create_autospec(BaseTrigger, instance=True)
+
+    with pytest.raises(TaskDeferralTimeout):
+        InProcessTestSupervisor.run_trigger_in_process(
+            trigger=trigger, ti=mock.Mock(spec=["id"], id=uuid7()), timeout=0
+        )
+
+    trigger.run.assert_not_called()
+    trigger.cleanup.assert_awaited_once_with()
+
+
 class TestSetSupervisorComms:
     class DummyComms:
         pass
@@ -5382,6 +5451,42 @@ class TestInProcessTestSupervisor:
             InProcessTestSupervisor.start(what=ti, task=task, client=client)
 
         client.task_instances.start.assert_not_called()
+
+    def test_runs_like_a_worker_started_the_task(self, make_ti_context, mocker, cap_structlog):
+        client = mocker.Mock(spec=sdk_client.Client)
+        client.task_instances = mocker.create_autospec(sdk_client.TaskInstanceOperations, instance=True)
+        client.task_instances.start.return_value = make_ti_context()
+        seen_context = {}
+
+        class RecordingOperator(BaseOperator):
+            def execute(self, context):
+                seen_context.update(structlog.contextvars.get_contextvars())
+
+        with DAG(dag_id="test_dag"):
+            task = RecordingOperator(task_id="noop")
+        ti = TaskInstance(
+            id=uuid7(),
+            dag_version_id=uuid7(),
+            dag_id="test_dag",
+            task_id=task.task_id,
+            run_id="test_run",
+            try_number=1,
+            queue="default",
+        )
+
+        InProcessTestSupervisor.start(what=ti, task=task, client=client)
+
+        groups = [entry["event"] for entry in cap_structlog.entries if entry["event"].startswith("::")]
+        assert groups[:2] == ["::group::Pre Execute", "::endgroup::"]
+        assert seen_context == {
+            "ti_id": str(ti.id),
+            "dag_id": "test_dag",
+            "task_id": "noop",
+            "run_id": "test_run",
+            "try_number": 1,
+            "map_index": -1,
+        }
+        assert "ti_id" not in structlog.contextvars.get_contextvars()
 
     @pytest.mark.parametrize("callback_error", [None, RuntimeError])
     def test_retry_callback_finishes_before_retry_report(self, make_ti_context, mocker, callback_error):
