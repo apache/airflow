@@ -2318,6 +2318,26 @@ def test_lang_sdk_conformance_sdks(files: tuple[str, ...], expected_sdks: list[s
 
 
 @pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(("go-sdk/AGENTS.md",), "true", id="go-sdk-agents-md"),
+        pytest.param(("java-sdk/AGENTS.md",), "true", id="java-sdk-agents-md"),
+        pytest.param(("ts-sdk/AGENTS.md",), "true", id="ts-sdk-agents-md"),
+        pytest.param(("go-sdk/README.md",), "false", id="sdk-readme"),
+    ],
+)
+def test_lang_sdk_agents_md_runs_scripts_tests(files: tuple[str, ...], expected: str):
+    stderr = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=tuple(),
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(stderr))["run-scripts-tests"] == expected
+
+
+@pytest.mark.parametrize(
     ("pr_labels", "docker_cache", "use_pinned_os_deps_images"),
     [
         pytest.param((), "registry", "true", id="default"),
