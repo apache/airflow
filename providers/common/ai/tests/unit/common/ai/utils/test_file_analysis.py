@@ -377,6 +377,53 @@ class TestBuildFileAnalysisRequest:
         assert request.text_truncated is True
         assert "text_context_truncated=True" in request.user_content
 
+    @pytest.mark.parametrize(
+        ("filename", "content"),
+        [
+            pytest.param("app.log", "x" * 10_001, id="text"),
+            pytest.param("data.json", json.dumps(["x" * 10_001]), id="json"),
+            pytest.param("data.csv", "name\n" + "x" * 10_001 + "\n", id="csv"),
+        ],
+    )
+    def test_per_file_truncation_is_marked(self, tmp_path, filename, content):
+        path = tmp_path / filename
+        path.write_text(content, encoding="utf-8")
+
+        request = build_file_analysis_request(
+            file_path=str(path),
+            file_conn_id=None,
+            prompt="Analyze",
+            multi_modal=False,
+            max_files=1,
+            max_file_size_bytes=65_536,
+            max_total_size_bytes=65_536,
+            max_text_chars=100_000,
+            sample_rows=10,
+        )
+
+        assert request.text_truncated is True
+        assert "content_truncated=True" in request.user_content
+        assert "text_context_truncated=True" in request.user_content
+
+    def test_file_at_per_file_limit_is_not_marked_truncated(self, tmp_path):
+        path = tmp_path / "app.log"
+        path.write_text("x" * 10_000, encoding="utf-8")
+
+        request = build_file_analysis_request(
+            file_path=str(path),
+            file_conn_id=None,
+            prompt="Analyze",
+            multi_modal=False,
+            max_files=1,
+            max_file_size_bytes=65_536,
+            max_total_size_bytes=65_536,
+            max_text_chars=100_000,
+            sample_rows=10,
+        )
+
+        assert request.text_truncated is False
+        assert "truncated=True" not in request.user_content
+
     def test_csv_sample_rows_is_configurable(self, tmp_path):
         path = tmp_path / "metrics.csv"
         path.write_text("name,value\nalpha,1\nbeta,2\ngamma,3\n", encoding="utf-8")
