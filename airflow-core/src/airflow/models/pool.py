@@ -67,6 +67,7 @@ class PoolStats(TypedDict):
 
     total: int | float  # Note: float("inf") is used to mark infinite slots
     running: int
+    restarting: int
     deferred: int
     queued: int
     open: int | float  # Note: float("inf") is used to mark infinite slots
@@ -222,7 +223,7 @@ class Pool(Base):
                 continue
             total_slots = float("inf") if total_slots_in == -1 else total_slots_in
             pools[pool_name] = PoolStats(
-                total=total_slots, running=0, queued=0, open=0, deferred=0, scheduled=0
+                total=total_slots, running=0, restarting=0, queued=0, open=0, deferred=0, scheduled=0
             )
             pool_includes_deferred[pool_name] = include_deferred
 
@@ -263,6 +264,8 @@ class Pool(Base):
             # TypedDict key must be a string literal, so we use if-statements to set value
             if state == TaskInstanceState.RUNNING:
                 stats_dict["running"] = count
+            elif state == TaskInstanceState.RESTARTING:
+                stats_dict["restarting"] = count
             elif state == TaskInstanceState.QUEUED:
                 stats_dict["queued"] = count
             elif state == TaskInstanceState.DEFERRED:
@@ -274,7 +277,9 @@ class Pool(Base):
 
         # calculate open metric
         for pool_name, stats_dict in pools.items():
-            stats_dict["open"] = stats_dict["total"] - stats_dict["running"] - stats_dict["queued"]
+            stats_dict["open"] = (
+                stats_dict["total"] - stats_dict["running"] - stats_dict["queued"] - stats_dict["restarting"]
+            )
             if pool_includes_deferred[pool_name]:
                 stats_dict["open"] -= stats_dict["deferred"]
 
@@ -298,7 +303,7 @@ class Pool(Base):
     @provide_session
     def occupied_slots(self, *, session: Session = NEW_SESSION) -> int:
         """
-        Get the number of slots used by running/queued tasks at the moment.
+        Get the number of slots used by running, restarting, queued, and optionally deferred tasks at the moment.
 
         :param session: SQLAlchemy ORM Session
         :return: the used number of slots
