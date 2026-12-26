@@ -27,7 +27,10 @@ company's chunks in its own task so a failed retrieval retries alone, and writes
 report. On Airflow 3.1+, a human edits the
 question on the way in and approves the report on the way out.
 
-Two variants build the same graph: LlamaIndex operators, or LangChain with FAISS.
+There are two variants: LlamaIndex operators with one pgvector table, or LangChain with FAISS.
+Both split the question, retrieve per company and write a report. Only the LlamaIndex variant
+searches one fiscal year's filing, cites sources, and checks the report's findings against the
+passages they cite.
 
 What this demonstrates
 ----------------------
@@ -35,12 +38,30 @@ What this demonstrates
 * :doc:`../operators/document_loader` -- one mapped task per filing parses its HTML. A
   filing saved by an earlier run is not downloaded again, and one that cannot be parsed is
   skipped and listed in the ``skipped_files`` XCom.
+* ``filings_10k.py``, a module without Dags, holds what the LlamaIndex variant shares with any
+  other Dag that uses its table: the pgvector
+  store, the filing ID, and the checks on the report (``check_report``).
 * :doc:`../operators/llamaindex_embedding` and
   :doc:`../operators/llamaindex_retrieval` -- add every filing's chunks to one Postgres table
   with pgvector on a schedule, replacing a filing's chunks when it is indexed again, and
-  retrieve per sub-question on demand, filtered to the sub-question's company.
+  retrieve per sub-question on demand, filtered to the sub-question's company, and to one fiscal
+  year when the question names it. Retrieval merges vector search with keyword search, so a
+  passage that names a product or a line item is found even when vector search ranks it low.
 * :doc:`../operators/llm` -- ``@task.llm`` with structured output for decomposition, and
   ``LLMOperator`` bounded by ``UsageLimits`` for synthesis.
+* In the LlamaIndex variant, findings checked against the filings in plain Python: each retrieved passage gets a source
+  label, and each finding and key risk in the report lists the labels it rests on and quotes
+  one of those passages word for word. It is published only when the passages it cites were
+  retrieved, are from its company, and hold its quote and every figure it states, apart from
+  years; otherwise it is held back and listed for the reviewer with the reason. A finding that
+  quotes "rose 14%" but says 18% is held back, and so is a rounded or converted figure, which is
+  why the synthesis prompt asks for figures exactly as the passages write them. "$96 billion"
+  doesn't match "$96 million", and 18% doesn't match "18 countries", but a figure from a table can
+  only be matched by its number, since a table gives its unit once, in a heading. The check
+  compares figures and quotes, not meaning, so the reviewer still reads each finding against its
+  quote.
+  ``MIN_SOURCES_PER_FINDING`` sets how many passages each needs, and ``MIN_QUOTE_WORDS`` how long its quote must be. The executive summary and the
+  recommendations are not checked, and the report says so.
 * :doc:`apache-airflow:authoring-and-scheduling/dynamic-task-mapping` -- the model decides
   how many sub-questions there are; the Dag maps over them at runtime.
 * :doc:`apache-airflow-providers-standard:operators/hitl` -- ``HITLEntryOperator`` on the
@@ -91,15 +112,24 @@ question and tickers, and at ``review_report``. Answer both from Required Action
 (see the note on :doc:`index`). The analysis Dag's params aren't used on 3.1+. On earlier
 versions its question and tickers come from its params (``--conf '{"question": "..."}'``
 with ``airflow dags test``), and the run finishes without the review step. The
-``synthesize_report`` XCom holds the ``AnalysisReport``.
+``synthesize_report`` XCom holds the ``AnalysisReport``, and ``format_report``'s the text the
+reviewer sees. In the LlamaIndex variant that is the findings and key risks their sources support, each with its quote, the
+sources by company, fiscal year and item, and what was held back. ``format_report``'s
+``checked_findings`` XCom has one row for each finding and key risk: its ticker, text, quote,
+sources, status (``published`` or ``held_back``) and the reason it was held back.
 
 The LlamaIndex Dags share the ``data_filings_10k`` table. Each chunk carries its filing's ticker,
 and the analysis Dag searches only the sub-question's company, so index a ticker before
 analyzing it. List one ticker per company: GOOG and GOOGL, for example, share one 10-K, and the
 index Dag fails when both are listed. Every chunk of a filing also carries a ``document_id`` made from the filer's CIK,
 the form type and the fiscal period end, such as ``0000320193/10-K/2025-09-27``: indexing the
-filing again replaces its chunks, and the next year's filing is added beside it. The LangChain
-variant keeps one FAISS index per ticker under ``INDEX_BASE_DIR``.
+filing again replaces its chunks, and the next year's filing is added beside it. The index Dag
+fetches each company's latest 10-K; set its ``filings_per_company`` param to fetch more, such as
+3 for the latest three fiscal years, so a question about an earlier year has a filing to search
+from the first run. Each filing is checked on its own: when one year's is held back, the table
+keeps that year's chunks from an earlier run, if there are any, and no other year stands in for it.
+The LangChain variant keeps one FAISS index per ticker under
+``INDEX_BASE_DIR``, from each company's latest 10-K.
 
 Filings are saved under the index Dag's ``filings_path`` param, one file per filing at
 ``<CIK>/<accession number>/<document>``. The default is a local folder; when tasks run on more than one machine, use object storage, such as
@@ -123,11 +153,11 @@ earlier version, and nothing in them says so.
 The indexing Dag
 ----------------
 
-Both Dags open the pgvector table with ``filings_store``. The operators call it when a task
-runs, so the connection isn't read each time the Dag file is parsed. ``filing_id`` gives each
-filing its ``document_id``:
+Both Dags open the pgvector table with ``filings_store``, from ``filings_10k.py``. The
+operators call it when a task runs, so the connection isn't read each time the Dag file is
+parsed. ``filing_id`` gives each filing its ``document_id``:
 
-.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_10k.py
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/filings_10k.py
     :language: python
     :start-after: [START 10k_filings_store]
     :end-before: [END 10k_filings_store]
@@ -161,7 +191,8 @@ The Dag itself:
 
 Decomposition is the step to notice: the model returns a list and the Dag maps retrieval
 over it, so the model decides at runtime how many tasks run, each with its own log and
-retries.
+retries. The model also sets a sub-question's ``fiscal_year`` when the question names one,
+which limits its retrieval to that year's filing.
 
 Adapting it
 -----------
@@ -200,7 +231,9 @@ Adapting it
   the spec names.
 * To copy an example into your own Dags folder, copy ``filings_10k.spec.yaml`` next to it: the
   Dag reads the spec from its own folder. ``document_spec.py`` and ``sec_edgar.py`` are
-  imported from the provider, so copy them only to change them.
+  imported from the provider, so copy them only to change them. The LlamaIndex Dags also import
+  ``filings_10k.py``, which holds the table's name, the connection ID, ``MIN_SOURCES_PER_FINDING``
+  and ``MIN_QUOTE_WORDS``: to change one, copy that file too and import your copy in the Dag file.
 * Tighten ``UsageLimits`` on ``synthesize_report`` to cap spend per run.
 * The LangChain build is ``example_langchain_10k.py`` (Dag ids ``example_langchain_10k_index``
   and ``example_langchain_10k_analysis``); it adds a ``langchain_default`` connection for

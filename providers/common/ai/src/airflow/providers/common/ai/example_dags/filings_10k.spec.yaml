@@ -22,7 +22,7 @@
 document_type: form_10k
 version: "0.2"  # quoted, so YAML keeps it a string
 
-# Where the 10-K examples fetch filings from: the latest filing of these forms on SEC EDGAR, with
+# Where the 10-K examples fetch filings from: the latest filings of these forms on SEC EDGAR, with
 # EDGAR's fields filling the metadata below. What to fetch is kept apart from what to accept
 # (vocabularies), so changing one cannot change the other. The checks don't read this section.
 source:
