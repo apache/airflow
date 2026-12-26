@@ -94,7 +94,7 @@ def _quote_identifier_part(part: str) -> str:
 
 
 _NAME_PART = r'"(?:[^"]|"")+"|[^".()]+'
-_COLUMN = r'"(?:[^"]|"")+"|[^",()]+'
+_COLUMN = r'"(?:[^"]|"")+"|[^",()\s](?:[^",()]*[^",()\s])?'
 _TABLE_WITH_COLUMNS_RE = re.compile(
     rf"(?P<table>(?:{_NAME_PART})(?:\.(?:{_NAME_PART}))*?)\s*"
     rf"\((?P<columns>\s*(?:{_COLUMN})\s*(?:,\s*(?:{_COLUMN})\s*)*)\)\s*"
