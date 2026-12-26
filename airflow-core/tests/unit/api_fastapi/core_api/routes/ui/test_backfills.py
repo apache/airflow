@@ -151,6 +151,10 @@ class TestGetBackfillProgress(TestBackfillEndpoint):
         assert response.status_code == 404
         assert response.json()["detail"] == "Backfill not found"
 
+        response = test_client.get("/backfills", params={"max_active_runs_lte": 0})
+        assert response.status_code == 200
+        assert response.json()["backfills"] == []
+
     def test_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get("/backfills/1/progress")
         assert response.status_code == 401
