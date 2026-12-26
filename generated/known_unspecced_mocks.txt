@@ -89,7 +89,7 @@ airflow-core/tests/unit/dag_processing/fake_lang_sdk.py::1
 airflow-core/tests/unit/dag_processing/test_collection.py::14
 airflow-core/tests/unit/dag_processing/test_dagbag.py::35
 airflow-core/tests/unit/dag_processing/test_lang_sdk_processor.py::11
-airflow-core/tests/unit/dag_processing/test_manager.py::181
+airflow-core/tests/unit/dag_processing/test_manager.py::183
 airflow-core/tests/unit/dag_processing/test_processor.py::25
 airflow-core/tests/unit/executors/test_base_executor.py::18
 airflow-core/tests/unit/executors/test_executor_loader.py::16
