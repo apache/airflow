@@ -70,6 +70,10 @@ class TestCliBackfill:
         clear_db_dags()
         clear_db_backfills()
 
+    @pytest.fixture(autouse=True)
+    def _mock_user(self, mocker):
+        mocker.patch("airflow.cli.commands.backfill_command.getuser", autospec=True, return_value="test_user")
+
     def setup_method(self):
         clear_db_runs()  # clean-up all dag run before start each test
         clear_db_dags()
@@ -116,7 +120,7 @@ class TestCliBackfill:
             reverse=False,
             dag_run_conf=None,
             reprocess_behavior=expected_repro,
-            triggering_user_name="root",
+            triggering_user_name="test_user",
             run_on_latest_version=True,
         )
 
@@ -144,7 +148,7 @@ class TestCliBackfill:
             dag_run_conf=None,
             reprocess_behavior=None,
             run_on_latest_version=True,
-            triggering_user_name="root",
+            triggering_user_name="test_user",
         )
 
     @mock.patch("airflow.cli.commands.backfill_command._do_dry_run")
@@ -205,7 +209,7 @@ class TestCliBackfill:
             reverse=False,
             dag_run_conf={"example_key": "example_value"},
             reprocess_behavior=None,
-            triggering_user_name="root",
+            triggering_user_name="test_user",
             run_on_latest_version=True,
         )
 
@@ -252,9 +256,8 @@ class TestCliBackfill:
         with pytest.raises(SystemExit):
             self.parser.parse_args(args)
 
-    @mock.patch("airflow.cli.commands.backfill_command.getuser", return_value="test_user")
     @mock.patch("airflow.cli.commands.backfill_command._create_backfill")
-    def test_backfill_with_empty_dag_run_conf(self, mock_create, mock_getuser):
+    def test_backfill_with_empty_dag_run_conf(self, mock_create):
         """Test that empty dag_run_conf ({}) is parsed as an empty dict, not None."""
         args = [
             "backfill",
