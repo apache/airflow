@@ -102,6 +102,12 @@ class TestCliPools:
                 self.parser.parse_args(["pools", "import", str(invalid_pool_import_file_path)])
             )
 
+    def test_pool_import_requires_json_object(self, tmp_path):
+        path = tmp_path / "pools.json"
+        path.write_text("[]")
+        with pytest.raises(SystemExit, match="JSON object"):
+            pool_command.pool_import(self.parser.parse_args(["pools", "import", str(path)]))
+
     def test_pool_import_invalid_pools(self, tmp_path):
         invalid_pool_import_file_path = tmp_path / "pools_import_invalid.json"
         pool_config_input = {"foo": {"description": "foo_test", "include_deferred": False}}
