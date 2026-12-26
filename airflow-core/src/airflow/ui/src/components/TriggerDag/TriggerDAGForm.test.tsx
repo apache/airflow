@@ -28,6 +28,7 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import TriggerDAGForm from "./TriggerDAGForm";
 import { dagParams, togglePauseMock, useDagParamsMock } from "./TriggerDAGForm.test.setup";
+import type { DagRunTriggerParams } from "./types";
 
 describe("TriggerDAGForm", () => {
   beforeEach(() => {
@@ -291,6 +292,62 @@ describe("TriggerDAGForm", () => {
 
       expect(configJson.value).toContain('"From recent"');
     });
+  });
+
+  it.each([
+    { expected: "four", source: "Recent configurations" },
+    { expected: "five", source: "Configuration JSON" },
+  ])("shows the multi-select value submitted after changing $source", async ({ expected, source }) => {
+    useDagParamsMock.mockReturnValue({
+      paramsDict: {
+        multi_select: {
+          description: null,
+          schema: { examples: ["one", "two", "three", "four", "five"], type: "array" },
+          value: ["two", "three"],
+        },
+      },
+    });
+    const onSubmitTrigger = vi.fn<(params: DagRunTriggerParams) => void>();
+
+    render(
+      <TriggerDAGForm
+        dagId="example_params_ui_tutorial"
+        hasSchedule={false}
+        isPartitioned={false}
+        isPaused={false}
+        onSubmitTrigger={onSubmitTrigger}
+        open
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(await screen.findByText("two")).toBeVisible();
+    expect(screen.getByText("three")).toBeVisible();
+    if (source === "Recent configurations") {
+      fireEvent.click(within(screen.getByTestId("recent-config-select")).getByRole("combobox"));
+      fireEvent.click(await screen.findByText("only_four"));
+    } else {
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "flexibleForm.placeholderMulti" }), {
+        key: "ArrowDown",
+      });
+      fireEvent.click(screen.getByText("four"));
+      fireEvent.click(screen.getByLabelText("Remove two"));
+      fireEvent.click(screen.getByLabelText("Remove three"));
+      expect(screen.getByText("four")).toBeVisible();
+
+      const editor = screen.getByLabelText("Configuration JSON");
+
+      fireEvent.change(editor, { target: { value: JSON.stringify({ multi_select: [expected] }) } });
+      fireEvent.blur(editor);
+      expect(screen.queryByText("four")).not.toBeInTheDocument();
+    }
+
+    expect(await screen.findByText(expected)).toBeVisible();
+    expect(screen.queryByText("two")).not.toBeInTheDocument();
+    expect(screen.queryByText("three")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("trigger-dag-submit"));
+    await waitFor(() => expect(onSubmitTrigger).toHaveBeenCalledOnce());
+    expect(JSON.parse(onSubmitTrigger.mock.calls[0]?.[0].conf ?? "{}")).toEqual({ multi_select: [expected] });
   });
 
   it("keeps user-entered run id and note when a recent configuration is selected", async () => {
