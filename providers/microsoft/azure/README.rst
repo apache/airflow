@@ -76,7 +76,7 @@ PIP package                                 Version required
 ``azure-kusto-data``                        ``>=4.1.0,!=5.0.0``
 ``azure-mgmt-datafactory``                  ``>=10.0.0``
 ``azure-mgmt-containerregistry``            ``>=15.0.0``
-``azure-mgmt-compute``                      ``>=38.0.0``
+``azure-mgmt-compute``                      ``>=38.1.0``
 ``azure-mgmt-containerinstance``            ``>=11.0.0``
 ``msgraph-core``                            ``>=1.3.3``
 ``msgraphfs``                               ``>=0.3.0``
