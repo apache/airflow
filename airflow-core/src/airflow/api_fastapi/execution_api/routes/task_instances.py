@@ -78,7 +78,7 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
 from airflow.api_fastapi.execution_api.datamodels.token import ExecutionToken, TIToken
 from airflow.api_fastapi.execution_api.deps import DepContainer
 from airflow.api_fastapi.execution_api.security import (
-    CurrentExecutionToken,
+    CallerToken,
     CurrentTIToken,
     DagInGrantedBundle,
     ExecutionAPIRoute,
@@ -470,7 +470,7 @@ def ti_run(
 
     # JWTReissueMiddleware also writes Refreshed-API-Token but skips workload tokens, so we set it here for the workload→execution swap.
     if token.claims.scope == "workload":
-        issue_execution_token(services, response, sub=str(task_instance_id))
+        issue_execution_token(services, response, sub=str(task_instance_id), sub_type="task_instance")
 
     if emit_queued_duration:
         # Emitted last so a 5xx cannot double-count the wait: the SDK retries those, and the
@@ -1744,7 +1744,7 @@ def get_previous_task_instance(
     logical_date: Annotated[UtcDateTime | None, Query()] = None,
     map_index: Annotated[int, Query()] = -1,
     state: Annotated[TaskInstanceState | None, Query()] = None,
-    token: ExecutionToken = CurrentExecutionToken,
+    token: ExecutionToken = CallerToken,
 ) -> PreviousTIResponse | None:
     """
     Get the previous task instance matching the given criteria.
@@ -1787,7 +1787,11 @@ def get_previous_task_instance(
         if ti.region_id == SENTINEL_REGION_ID:
             break
         if iterations is None:
-            requester = session.get(TI, token.id) if token.claims.scope == "execution" else None
+            requester = (
+                session.get(TI, token.id)
+                if token.claims.scope == "execution" and token.sub_type != "callback"
+                else None
+            )
             iterations = (
                 resolver.loop_iterations(requester)
                 if requester is not None and (requester.dag_id, requester.task_id) == (dag_id, task_id)

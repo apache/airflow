@@ -24,6 +24,7 @@ from pydantic import ConfigDict, Field
 
 from airflow.api_fastapi.core_api.base import BaseModel
 
+ExecutionSubject = Literal["task_instance", "callback"]
 TaskTokenScope = Literal["execution", "workload", "callback"]
 DagProcessorSessionScope = Literal["dag_processor_session"]
 DagProcessorScope = Literal["dag_processor"]
@@ -46,6 +47,8 @@ class TIClaims(_JWTClaims):
     """Claims for task execution, workload exchange, or callback execution."""
 
     scope: TaskTokenScope = "execution"
+    # Pre-discriminator execution tokens can identify either resource.
+    sub_type: ExecutionSubject | None = None
     # Trusted in-process callers construct task identities without a JWT or expiry.
     exp: float | None = None
 
@@ -91,6 +94,12 @@ class ExecutionToken(BaseModel):
 
     id: UUID
     claims: ExecutionClaims
+
+    @property
+    def sub_type(self) -> ExecutionSubject | None:
+        if isinstance(self.claims, TIClaims) and self.claims.scope == "execution":
+            return self.claims.sub_type
+        return None
 
 
 class TIToken(ExecutionToken):

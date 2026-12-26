@@ -555,11 +555,17 @@ def two_run_loop_tis(dag_maker, session):
     return passes
 
 
-@pytest.mark.parametrize("requester_pass", [0, 1])
-def test_previous_ti_for_loop_task_uses_requester_pass(client, two_run_loop_tis, requester_pass):
+@pytest.mark.parametrize(
+    ("requester_pass", "sub_type", "expected"), [(0, None, 0), (1, "task_instance", 1), (0, "callback", 1)]
+)
+def test_previous_ti_for_loop_task_uses_requester_pass(
+    client, two_run_loop_tis, requester_pass, sub_type, expected
+):
     requester = two_run_loop_tis["current"][requester_pass]
     exec_app = client.app.routes[-1].app
-    exec_app.dependency_overrides[require_auth] = lambda: TIToken(id=requester.id, claims=TIClaims())
+    exec_app.dependency_overrides[require_auth] = lambda: TIToken(
+        id=requester.id, claims=TIClaims(sub_type=sub_type)
+    )
 
     response = client.get(
         f"/execution/task-instances/previous/{requester.dag_id}/{requester.task_id}",
@@ -568,7 +574,7 @@ def test_previous_ti_for_loop_task_uses_requester_pass(client, two_run_loop_tis,
 
     assert response.status_code == 200
     assert response.json()["run_id"] == "old"
-    assert response.json()["region_index"] == requester_pass
+    assert response.json()["region_index"] == expected
 
 
 def test_parsing_token_reads_latest_loop_pass_without_task_identity(client, session, two_run_loop_tis):
@@ -1139,6 +1145,7 @@ class TestTIRunState:
         extras = mock_gen.generate.call_args.kwargs["extras"]
         assert extras["scope"] == "execution"
         assert extras["sub"] == str(ti.id)
+        assert extras["sub_type"] == "task_instance"
 
     def test_ti_run_returns_arg_bindings_for_stub_task(self, client, dag_maker):
         """A stub task's TaskFlow arg spec is extracted from the serialized Dag and returned."""

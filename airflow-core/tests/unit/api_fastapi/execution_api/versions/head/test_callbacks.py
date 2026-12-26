@@ -66,6 +66,7 @@ class TestRunCallback:
         payload = jwt.decode(response.headers["Refreshed-API-Token"], options={"verify_signature": False})
         assert payload["scope"] == "execution"
         assert payload["sub"] == str(queued_callback.id)
+        assert payload["sub_type"] == "callback"
 
         session.expire_all()
         session.refresh(queued_callback)
