@@ -70,6 +70,18 @@ def test_reads_the_graph_only_through_the_callback():
     assert detect_cycle(by_id, lambda node_id: by_id[node_id]["downstream_task_ids"]) == "b"
 
 
+def test_reads_each_nodes_downstream_edges_once():
+    graph = {"a": ["b", "c", "d"], "b": [], "c": [], "d": []}
+    requested = []
+
+    def downstream_of(node_id):
+        requested.append(node_id)
+        return graph[node_id]
+
+    assert detect_cycle(graph, downstream_of) is None
+    assert requested == ["a", "b", "c", "d"]
+
+
 @pytest.mark.parametrize("cyclic", [False, True])
 def test_handles_a_graph_deeper_than_the_recursion_limit(cyclic):
     depth = sys.getrecursionlimit() * 2
