@@ -1063,7 +1063,7 @@ class TestIntervalCheckOperator:
             ),
         ],
     )
-    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook")
+    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook", autospec=True)
     def test_execute_negative_metrics(
         self, mock_get_db_hook, ratio_formula, threshold, current, reference, expected_ratio, expectation
     ):
@@ -1077,7 +1077,7 @@ class TestIntervalCheckOperator:
         )
 
         with expectation:
-            operator.execute(context=MagicMock())
+            operator.execute(context={})
         assert operator.check_results[0].actual == expected_ratio
         assert ("opposite signs" in operator.check_results[0].description) == (expected_ratio == "inf")
 
