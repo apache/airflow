@@ -173,7 +173,7 @@ class DataflowConfiguration:
         self.max_num_workers = max_num_workers
 
 
-class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
+class DataflowTemplatedJobStartOperator(ResumableJobMixin, GoogleCloudBaseOperator):
     """
     Start a Dataflow job with a classic template; the parameters of the operation will be passed to the job.
 
@@ -304,8 +304,14 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
     :param cancel_on_kill: If True (default), cancel the Dataflow job when the task is killed,
         both while the operator is running and, for a deferred task, while it waits in the
         triggerer (Airflow 3.3+).
+    :param durable: In synchronous mode, when ``True`` (the default), the launched Dataflow job id is
+        persisted to task state before polling begins. On retry, the operator uses the saved id to
+        reconnect to the existing job rather than launching a duplicate.
+        Set to ``False`` to always launch fresh on retry.
+        Requires Airflow 3.3+; no-op on earlier versions.
     """
 
+    external_id_key = "dataflow_job_id"
     template_fields: Sequence[str] = (
         "template",
         "job_name",
@@ -341,8 +347,13 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         expected_terminal_state: str | None = None,
         cancel_on_kill: bool = True,
+        durable: bool | None = None,
         **kwargs,
     ) -> None:
+        # Named here (not left to **kwargs) so default_args reaches it on every
+        # supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         super().__init__(**kwargs)
 
         self.template = template
@@ -391,15 +402,6 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
         return hook
 
     def execute(self, context: Context):
-        def set_current_job(current_job):
-            self.job = current_job
-            DataflowJobLink.persist(
-                context=context,
-                project_id=self.project_id,
-                region=self.location,
-                job_id=self.job.get("id"),
-            )
-
         options = self.dataflow_default_options
         options.update(self.options)
 
@@ -407,18 +409,15 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
             self.location = DEFAULT_DATAFLOW_LOCATION
 
         if not self.deferrable:
-            self.job = self.hook.start_template_dataflow(
-                job_name=self.job_name,
-                variables=options,
-                parameters=self.parameters,
-                dataflow_template=self.template,
-                on_new_job_callback=set_current_job,
-                project_id=self.project_id,
-                location=self.location,
-                environment=self.environment,
-                append_job_name=self.append_job_name,
-            )
-            job_id = self.hook.extract_job_id(self.job)
+            # A reconnect returns what poll_until_complete returns, so read the job from self.job instead.
+            self.execute_resumable(context)
+            job = cast("dict", self.job)
+            if job["currentState"] not in DataflowJobStatus.TERMINAL_STATES:
+                # The job outlives the task (wait_until_finished=False). Forget it, so a later clear
+                # launches again instead of reattaching and succeeding with nothing launched.
+                if (store := context.get("task_state_store")) is not None:
+                    store.delete(self.external_id_key)
+            job_id = self.hook.extract_job_id(job)
             context["task_instance"].xcom_push(key="job_id", value=job_id)
             return job_id
 
@@ -449,6 +448,61 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
             ),
             method_name=GOOGLE_DEFAULT_DEFERRABLE_METHOD_NAME,
         )
+
+    def _set_current_job(self, job: dict, context: Context) -> None:
+        self.job = job
+        DataflowJobLink.persist(
+            context=context, project_id=self.project_id, region=self.location, job_id=job.get("id")
+        )
+
+    def submit_job(self, context: Context) -> JsonValue:
+        job = self.hook.launch_job_with_template(
+            job_name=self.job_name,
+            variables={**self.dataflow_default_options, **self.options},
+            parameters=self.parameters,
+            dataflow_template=self.template,
+            project_id=self.project_id,
+            append_job_name=self.append_job_name,
+            location=self.location,
+            environment=self.environment,
+        )
+        self._set_current_job(job, context)
+        return self.hook.extract_job_id(job)
+
+    def get_job_status(self, external_id: JsonValue, context: Context) -> str:
+        """Query the job state; a missing job degrades to a not_found sentinel."""
+        try:
+            job = self.hook.get_job(
+                job_id=str(external_id), project_id=self.project_id, location=self.location
+            )
+        except HttpError as err:
+            if err.resp.status == 404:
+                return "not_found"
+            raise
+        self._set_current_job(job, context)
+        return job["currentState"]
+
+    def is_job_active(self, status: str) -> bool:
+        return status in (
+            DataflowJobStatus.JOB_STATE_RUNNING,
+            DataflowJobStatus.JOB_STATE_PENDING,
+            DataflowJobStatus.JOB_STATE_QUEUED,
+            DataflowJobStatus.JOB_STATE_STOPPED,
+        )
+
+    def is_job_succeeded(self, status: str) -> bool:
+        return status == DataflowJobStatus.JOB_STATE_DONE
+
+    def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
+        job_id = str(external_id)
+        # The job is looked up by id; the name is only used to find a job when no id is given.
+        self.hook.wait_for_done(
+            job_name="", location=self.location, project_id=self.project_id, job_id=job_id
+        )
+        self.job = self.hook.get_job(job_id=job_id, project_id=self.project_id, location=self.location)
+
+    def get_job_result(self, external_id: JsonValue, context: Context) -> dict[str, str] | None:
+        return self.job
 
     def execute_complete(self, context: Context, event: dict[str, Any]) -> str:
         """Execute after trigger finishes its work."""

@@ -315,7 +315,7 @@ Also for this action you can use the operator in the deferrable mode:
 Durable execution
 '''''''''''''''''
 
-By default, in synchronous mode ``DataflowStartFlexTemplateOperator`` is *durable*: the launched job id is
+By default, in synchronous mode ``DataflowTemplatedJobStartOperator`` and ``DataflowStartFlexTemplateOperator`` are *durable*: the launched job id is
 persisted to :doc:`task state store <apache-airflow:core-concepts/task-state-store>` before polling begins.
 If the task is retried, the operator checks the prior job's state:
 

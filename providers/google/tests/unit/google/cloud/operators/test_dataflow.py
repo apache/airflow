@@ -140,6 +140,9 @@ def _build_flex_template_context(operator, task_store):
     }
 
 
+TEMPLATED_DONE_JOB = {"id": JOB_ID, "name": "job", "currentState": DataflowJobStatus.JOB_STATE_DONE}
+
+
 class TestDataflowTemplatedJobStartOperator:
     @pytest.fixture
     def sync_operator(self):
@@ -175,12 +178,18 @@ class TestDataflowTemplatedJobStartOperator:
             cancel_timeout=CANCEL_TIMEOUT,
         )
 
-    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook")
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook", autospec=True)
     def test_execute(self, hook_mock, sync_operator):
-        start_template_hook = hook_mock.return_value.start_template_dataflow
-        mock_context = {"task_instance": mock.MagicMock()}
-        sync_operator.execute(mock_context)
-        assert hook_mock.called
+        hook = hook_mock.return_value
+        hook.launch_job_with_template.return_value = TEMPLATED_DONE_JOB
+        hook.get_job.return_value = TEMPLATED_DONE_JOB
+        hook.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set", "delete"])
+        task_store.get.return_value = None
+
+        result = sync_operator.execute(_build_flex_template_context(sync_operator, task_store))
+
+        assert result == JOB_ID
         expected_options = {
             "project": "test",
             "stagingLocation": "gs://test/staging",
@@ -188,17 +197,113 @@ class TestDataflowTemplatedJobStartOperator:
             "zone": "us-central1-f",
             "EXTRA_OPTION": "TEST_A",
         }
-        start_template_hook.assert_called_once_with(
+        hook.launch_job_with_template.assert_called_once_with(
             job_name=JOB_NAME,
             variables=expected_options,
             parameters=PARAMETERS,
             dataflow_template=TEMPLATE,
-            on_new_job_callback=mock.ANY,
             project_id=TEST_PROJECT,
+            append_job_name=True,
             location=TEST_LOCATION,
             environment={"maxWorkers": 2},
-            append_job_name=True,
         )
+        hook.wait_for_done.assert_called_once_with(
+            job_name="", location=TEST_LOCATION, project_id=TEST_PROJECT, job_id=JOB_ID
+        )
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @pytest.mark.parametrize(
+        ("stored_state", "launches", "waits"),
+        [
+            pytest.param(DataflowJobStatus.JOB_STATE_RUNNING, 0, 1, id="reconnect"),
+            pytest.param(DataflowJobStatus.JOB_STATE_STOPPED, 0, 1, id="reconnect_not_started"),
+            pytest.param(DataflowJobStatus.JOB_STATE_DONE, 0, 0, id="already_done"),
+            pytest.param(DataflowJobStatus.JOB_STATE_FAILED, 1, 1, id="start_over_failed"),
+            pytest.param(DataflowJobStatus.JOB_STATE_CANCELLED, 1, 1, id="start_over_cancelled"),
+            pytest.param("not_found", 1, 1, id="start_over_not_found"),
+        ],
+    )
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook", autospec=True)
+    def test_durable_retry(self, mock_hook, sync_operator, stored_state, launches, waits):
+        hook = mock_hook.return_value
+        stored_job = {"id": JOB_ID, "name": "job", "currentState": stored_state}
+        new_job = {"id": "new-job-id", "name": "job", "currentState": DataflowJobStatus.JOB_STATE_DONE}
+        if stored_state == "not_found":
+            hook.get_job.side_effect = [HttpError(httplib2.Response({"status": 404}), b""), new_job]
+        else:
+            # The first read is the retry's status check; after wait_for_done the stored job is finished.
+            stored_reads = iter([stored_job])
+            done_job = {**stored_job, "currentState": DataflowJobStatus.JOB_STATE_DONE}
+            hook.get_job.side_effect = lambda job_id, **_: (
+                next(stored_reads, done_job) if job_id == JOB_ID else new_job
+            )
+        hook.launch_job_with_template.return_value = new_job
+        hook.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = JOB_ID
+        context = _build_flex_template_context(sync_operator, task_store)
+
+        result = sync_operator.execute(context)
+
+        assert hook.launch_job_with_template.call_count == launches
+        assert hook.wait_for_done.call_count == waits
+        expected_id = "new-job-id" if launches else JOB_ID
+        assert result == expected_id
+        context["task_instance"].xcom_push.assert_called_once_with(key="job_id", value=expected_id)
+        expected_writes = [mock.call("dataflow_job_id", "new-job-id")] if launches else []
+        assert get_non_reserved_task_state_writes(task_store) == expected_writes
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook", autospec=True)
+    def test_not_durable_launches_new_job_despite_stored_id(self, mock_hook):
+        hook = mock_hook.return_value
+        new_job = {"id": "new-job-id", "name": "job", "currentState": DataflowJobStatus.JOB_STATE_DONE}
+        hook.launch_job_with_template.return_value = new_job
+        hook.get_job.return_value = new_job
+        hook.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = JOB_ID
+        operator = DataflowTemplatedJobStartOperator(
+            task_id=TASK_ID,
+            template=TEMPLATE,
+            project_id=TEST_PROJECT,
+            location=TEST_LOCATION,
+            durable=False,
+        )
+
+        result = operator.execute(_build_flex_template_context(operator, task_store))
+
+        assert result == "new-job-id"
+        hook.launch_job_with_template.assert_called_once()
+        task_store.get.assert_not_called()
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @pytest.mark.parametrize(
+        ("final_state", "forgets_id"),
+        [
+            pytest.param(DataflowJobStatus.JOB_STATE_RUNNING, True, id="still_running"),
+            pytest.param(DataflowJobStatus.JOB_STATE_DONE, False, id="done"),
+        ],
+    )
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook", autospec=True)
+    def test_forgets_job_id_when_job_outlives_task(self, mock_hook, sync_operator, final_state, forgets_id):
+        hook = mock_hook.return_value
+        job = {"id": JOB_ID, "name": "job", "currentState": final_state}
+        hook.launch_job_with_template.return_value = job
+        hook.get_job.return_value = job
+        hook.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set", "delete"])
+        task_store.get.return_value = None
+
+        sync_operator.execute(_build_flex_template_context(sync_operator, task_store))
+
+        assert task_store.delete.call_args_list == ([mock.call("dataflow_job_id")] if forgets_id else [])
 
     @mock.patch(f"{DATAFLOW_PATH}.DataflowTemplatedJobStartOperator.defer")
     @mock.patch(f"{DATAFLOW_PATH}.DataflowHook")
@@ -271,8 +376,14 @@ class TestDataflowTemplatedJobStartOperator:
             DataflowTemplatedJobStartOperator(**init_kwargs)
 
     @pytest.mark.db_test
-    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.start_template_dataflow")
-    def test_start_with_custom_region(self, dataflow_mock):
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.wait_for_done", autospec=True)
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.get_job", autospec=True, return_value=TEMPLATED_DONE_JOB)
+    @mock.patch(
+        f"{DATAFLOW_PATH}.DataflowHook.launch_job_with_template",
+        autospec=True,
+        return_value=TEMPLATED_DONE_JOB,
+    )
+    def test_start_with_custom_region(self, dataflow_mock, get_job_mock, wait_for_done_mock):
         init_kwargs = {
             "task_id": TASK_ID,
             "template": TEMPLATE,
@@ -284,16 +395,21 @@ class TestDataflowTemplatedJobStartOperator:
             "cancel_timeout": CANCEL_TIMEOUT,
         }
         operator = DataflowTemplatedJobStartOperator(**init_kwargs)
-        mock_context = {"task_instance": mock.MagicMock()}
-        operator.execute(mock_context)
+        operator.execute(_build_flex_template_context(operator, None))
         assert dataflow_mock.called
         _, kwargs = dataflow_mock.call_args_list[0]
         assert kwargs["variables"]["region"] == TEST_REGION
         assert kwargs["location"] == DEFAULT_DATAFLOW_LOCATION
 
     @pytest.mark.db_test
-    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.start_template_dataflow")
-    def test_start_with_location(self, dataflow_mock):
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.wait_for_done", autospec=True)
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.get_job", autospec=True, return_value=TEMPLATED_DONE_JOB)
+    @mock.patch(
+        f"{DATAFLOW_PATH}.DataflowHook.launch_job_with_template",
+        autospec=True,
+        return_value=TEMPLATED_DONE_JOB,
+    )
+    def test_start_with_location(self, dataflow_mock, get_job_mock, wait_for_done_mock):
         init_kwargs = {
             "task_id": TASK_ID,
             "template": TEMPLATE,
@@ -303,8 +419,7 @@ class TestDataflowTemplatedJobStartOperator:
             "cancel_timeout": CANCEL_TIMEOUT,
         }
         operator = DataflowTemplatedJobStartOperator(**init_kwargs)
-        mock_context = {"task_instance": mock.MagicMock()}
-        operator.execute(mock_context)
+        operator.execute(_build_flex_template_context(operator, None))
         assert dataflow_mock.called
         _, kwargs = dataflow_mock.call_args_list[0]
         assert not kwargs["variables"]
