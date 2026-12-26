@@ -152,7 +152,9 @@ class TestNamedHivePartitionSensor:
 class TestPartitions(TestHiveEnvironment):
     def test_succeeds_on_one_partition(self):
         mock_hive_metastore_hook = MockHiveMetastoreHook()
-        mock_hive_metastore_hook.check_for_named_partition = mock.MagicMock(return_value=True)
+        mock_hive_metastore_hook.check_for_named_partition = mock.create_autospec(
+            mock_hive_metastore_hook.check_for_named_partition, return_value=True
+        )
 
         op = NamedHivePartitionSensor(
             task_id="hive_partition_check",
@@ -169,7 +171,9 @@ class TestPartitions(TestHiveEnvironment):
 
     def test_succeeds_on_multiple_partitions(self):
         mock_hive_metastore_hook = MockHiveMetastoreHook()
-        mock_hive_metastore_hook.check_for_named_partition = mock.MagicMock(return_value=True)
+        mock_hive_metastore_hook.check_for_named_partition = mock.create_autospec(
+            mock_hive_metastore_hook.check_for_named_partition, return_value=True
+        )
 
         op = NamedHivePartitionSensor(
             task_id="hive_partition_check",
@@ -198,7 +202,9 @@ class TestPartitions(TestHiveEnvironment):
 
     def test_times_out_on_nonexistent_partition(self):
         mock_hive_metastore_hook = MockHiveMetastoreHook()
-        mock_hive_metastore_hook.check_for_named_partition = mock.MagicMock(return_value=False)
+        mock_hive_metastore_hook.check_for_named_partition = mock.create_autospec(
+            mock_hive_metastore_hook.check_for_named_partition, return_value=False
+        )
 
         op = NamedHivePartitionSensor(
             task_id="hive_partition_check",

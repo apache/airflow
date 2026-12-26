@@ -396,10 +396,11 @@ that has an ``arr`` column but no ``revenue`` column:
 
     {"error": "The query tool failed: Statement type 'Delete' is not allowed. Allowed types: Select, Union, Intersect, Except, Describe, Show\nUse the list_tables and get_schema tools to inspect the database, then fix the query and try again."}
 
-A toolset's tool may fail this way once in a row by default; pass ``max_retries`` to the
-toolset to allow more. The count starts over after a call that succeeds and on every run
-of the agent, except that a retry of a durable run counts the failures it replays as well
-(see :ref:`howto/frameworks:openai-agents-durable`). A tool still failing after that raises
+A toolset's tool may fail this way once in a row by default, or twice for
+``SandboxToolset``; pass ``max_retries`` to the toolset to change the limit. The count
+starts over after a call that succeeds and on every run of the agent, except that a retry
+of a durable run counts the failures it replays as well (see
+:ref:`howto/frameworks:openai-agents-durable`). A tool still failing after that raises
 :class:`~airflow.providers.common.ai.tools.ToolCallError` out of ``Runner.run`` and
 ``Runner.run_sync``, so the task fails and Airflow's own retry takes over. Catch it as
 ``ToolCallError``; the traceback names a private subclass of it. For the same query sent
@@ -695,7 +696,7 @@ or add the standard provider's ``ApprovalOperator`` as the next task.
 
 When the model asks to call ``issue_refund``, the task stops in the ``awaiting_input``
 state without holding a worker slot, and Required Actions shows a request titled
-``support wants to call issue_refund``. Its body names the agent and the tool, with the
+``support wants to call issue_refund (request 1)``. Its body names the agent and the tool, with the
 tool's description, and lists the call's arguments after Airflow's secret masker has
 masked them. The reviewer chooses **Approve** or **Reject**, and can fill in a reason.
 
@@ -728,6 +729,34 @@ therefore wait up to three times ``tool_approval_timeout``. In the example above
         on_tool_approval_timeout="deny",
         tool_approval_assigned_users=[{"id": "finance-lead", "name": "Finance lead"}],
     )
+
+Airflow sends no notification when the task pauses. Pass ``tool_approval_notifiers`` a
+notifier, or a list of them, to tell the reviewer. Each one is called once for every request,
+and resuming with an answer sends nothing:
+
+.. code-block:: python
+
+    from airflow.providers.slack.notifications.slack import SlackNotifier
+
+    result = await run_durably(
+        agent,
+        ticket,
+        run_config=RunConfig(tracing_disabled=True),
+        tool_approval_notifiers=SlackNotifier(
+            slack_conn_id="slack_default",
+            channel="#approvals",
+            text="{{ task.subject }}\nDecide at {{ ti.log_url }}",
+        ),
+    )
+
+``{{ task.subject }}`` is the request's title, such as
+``support wants to call issue_refund (request 1)``, and ``{{ task.body }}`` is its body, with the
+arguments masked. The number counts the requests this try of the task has asked, so two messages
+from one try about the same agent and tool can be told apart. As on ``AgentOperator``, a template
+that cannot render fails the task before the request is written, a notifier that fails or hangs is
+only logged, and a notifier must implement ``notify()``; see :ref:`howto/tool_approval_notify`.
+Templates are compiled when ``run_durably`` is called, so task code before it has already run. A
+retry that asks about a call again, such as one that was rejected, notifies again.
 
 Things to know:
 

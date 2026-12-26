@@ -323,7 +323,7 @@ class TestS3KeySensor:
             deferrable=True,
         )
         # check_fn only takes the files, so it must not be passed the context
-        context = {"ti": mock.MagicMock(), "ds": "2026-01-01"}
+        context = {"ti": mock.sentinel.ti, "ds": "2026-01-01"}
         assert (
             sensor.execute_complete(context=context, event={"status": "running", "files": [{"Size": 10}]})
             is None
@@ -569,7 +569,7 @@ class TestS3KeysUnchangedSensor:
 
     def test_poke_succeeds_on_upload_complete(self, time_machine):
         time_machine.move_to(DEFAULT_DATE)
-        self.sensor.hook = mock.MagicMock()
+        self.sensor.hook = mock.MagicMock(spec=S3Hook)
         self.sensor.hook.list_keys.return_value = {"a"}
         assert not self.sensor.poke(dict())
         time_machine.shift(10)

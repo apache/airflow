@@ -43,6 +43,7 @@ from airflow.providers.amazon.aws.triggers.emr import (
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 
 class TestEmrAddStepsTrigger:
@@ -190,7 +191,7 @@ class TestEmrContainerTrigger:
             cancel_on_kill=True,
         )
         mock_hook = mock.MagicMock(spec=EmrContainerHook)
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             await trigger.on_kill()
         mock_hook.stop_query.assert_called_once_with("test_job")
 
@@ -206,7 +207,7 @@ class TestEmrContainerTrigger:
             cancel_on_kill=False,
         )
         mock_hook = mock.MagicMock(spec=EmrContainerHook)
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             await trigger.on_kill()
         mock_hook.stop_query.assert_not_called()
 
@@ -223,7 +224,7 @@ class TestEmrContainerTrigger:
         )
         mock_hook = mock.MagicMock(spec=EmrContainerHook)
         mock_hook.stop_query.side_effect = Exception("AWS API error")
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             await trigger.on_kill()
         mock_hook.stop_query.assert_called_once_with("test_job")
 
@@ -482,17 +483,11 @@ class TestEmrServerlessStartJobTrigger:
             cancel_on_kill=True,
         )
 
-        mock_hook = mock.MagicMock()
-        mock_hook.get_waiter.return_value = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=EmrServerlessHook)
+        mock_hook.conn = mock.MagicMock(spec=get_client_class("emr-serverless"))
         mock_hook.conn.cancel_job_run.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
 
-        mock_client = mock.MagicMock()
-        mock_async_cm = mock.MagicMock()
-        mock_async_cm.__aenter__ = mock.AsyncMock(return_value=mock_client)
-        mock_async_cm.__aexit__ = mock.AsyncMock(return_value=None)
-        mock_hook.get_async_conn = mock.AsyncMock(return_value=mock_async_cm)
-
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             with pytest.raises(asyncio.CancelledError):
                 async for _ in trigger.run():
                     pass
@@ -523,16 +518,10 @@ class TestEmrServerlessStartJobTrigger:
             cancel_on_kill=True,
         )
 
-        mock_hook = mock.MagicMock()
-        mock_hook.get_waiter.return_value = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=EmrServerlessHook)
+        mock_hook.conn = mock.MagicMock(spec=get_client_class("emr-serverless"))
 
-        mock_client = mock.MagicMock()
-        mock_async_cm = mock.MagicMock()
-        mock_async_cm.__aenter__ = mock.AsyncMock(return_value=mock_client)
-        mock_async_cm.__aexit__ = mock.AsyncMock(return_value=None)
-        mock_hook.get_async_conn = mock.AsyncMock(return_value=mock_async_cm)
-
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             with pytest.raises(asyncio.CancelledError):
                 async for _ in trigger.run():
                     pass
@@ -563,16 +552,10 @@ class TestEmrServerlessStartJobTrigger:
             cancel_on_kill=False,  # Disabled
         )
 
-        mock_hook = mock.MagicMock()
-        mock_hook.get_waiter.return_value = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=EmrServerlessHook)
+        mock_hook.conn = mock.MagicMock(spec=get_client_class("emr-serverless"))
 
-        mock_client = mock.MagicMock()
-        mock_async_cm = mock.MagicMock()
-        mock_async_cm.__aenter__ = mock.AsyncMock(return_value=mock_client)
-        mock_async_cm.__aexit__ = mock.AsyncMock(return_value=None)
-        mock_hook.get_async_conn = mock.AsyncMock(return_value=mock_async_cm)
-
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             with pytest.raises(asyncio.CancelledError):
                 async for _ in trigger.run():
                     pass
@@ -591,10 +574,11 @@ class TestEmrServerlessStartJobTrigger:
             cancel_on_kill=True,
         )
 
-        mock_hook = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=EmrServerlessHook)
+        mock_hook.conn = mock.MagicMock(spec=get_client_class("emr-serverless"))
         mock_hook.conn.cancel_job_run.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
 
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             await trigger.on_kill()
 
         mock_hook.conn.cancel_job_run.assert_called_once_with(applicationId="test_app", jobRunId="test_job")
@@ -611,9 +595,10 @@ class TestEmrServerlessStartJobTrigger:
             cancel_on_kill=False,
         )
 
-        mock_hook = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=EmrServerlessHook)
+        mock_hook.conn = mock.MagicMock(spec=get_client_class("emr-serverless"))
 
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             await trigger.on_kill()
 
         mock_hook.conn.cancel_job_run.assert_not_called()
@@ -630,9 +615,10 @@ class TestEmrServerlessStartJobTrigger:
             cancel_on_kill=True,
         )
 
-        mock_hook = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=EmrServerlessHook)
+        mock_hook.conn = mock.MagicMock(spec=get_client_class("emr-serverless"))
 
-        with mock.patch.object(trigger, "hook", return_value=mock_hook):
+        with mock.patch.object(trigger, "hook", return_value=mock_hook, autospec=True):
             await trigger.on_kill()
 
         mock_hook.conn.cancel_job_run.assert_not_called()

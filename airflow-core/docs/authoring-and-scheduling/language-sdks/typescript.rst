@@ -254,6 +254,54 @@ Every task of the Dag runs on the Node.js coordinator, so it needs a queue that
 :ref:`queue_to_coordinator <typescript-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and
 each task inherits it. A task's own ``queue`` wins over the Dag's. A ``queue`` that is set cannot be blank.
 
+Dag and task params
+~~~~~~~~~~~~~~~~~~~
+
+``params`` on a Dag declares the values a run may set through its ``conf``, as :doc:`Params
+</core-concepts/params>` do in Python. Each param is an object with a ``value``, its default, and an optional
+``description`` and ``schema``. The ``schema`` is a JSON Schema, such as ``{ type: "integer", minimum: 1 }``.
+A Dag param with no default is ``{ required: true }``: a run that does not supply it in ``conf`` is rejected.
+A ``value`` of ``null`` is a default like any other, so the run passes when the schema allows null.
+
+.. code-block:: typescript
+
+    const dag = new Dag("report", {
+      params: {
+        region: { value: "us", schema: { enum: ["us", "eu"] } },
+        days: { value: 7, description: "Days to report", schema: { type: "integer", minimum: 1 } },
+        owner: { required: true, schema: { type: "string" } },
+      },
+    });
+
+    dag.task("report", report, undefined, { params: { dryRun: { value: false } } });
+
+Airflow builds the trigger form from the Dag's params and validates the ``conf`` of each run against them, so a
+run with ``region: "asia"`` or without ``owner`` is refused with a ``400``. A task's own ``params`` are added
+on top of the Dag's, and a task's param replaces a Dag param of the same name for that task. Airflow checks the
+``conf`` against the Dag's params only, so a run that leaves out a ``required: true`` param of a task is still
+created. The worker then fails that task before it starts, with ``Invalid params``.
+
+A param is a ``value`` or ``required: true``, never both and never neither, and the ``value`` and the
+``schema`` have to be JSON. Neither can hold ``undefined``, such as an optional ``minimum`` that was not set,
+which Airflow would read as ``null``: leave the key out instead. A ``schema`` cannot have a ``default``,
+``description`` or ``source`` key, which Airflow reads as the param's own, or a ``self`` key, which makes the
+Dag fail to load. A param name cannot be empty, which Python allows.
+
+The trigger form lists the params in the order of the object's keys. JavaScript puts the keys that look like
+an array index, such as ``"10"``, first and in numeric order, so such params come before the others whatever
+order they are written in.
+
+A Dag with a ``schedule`` cannot have a param with no default, as in Python: ``new Dag`` throws. That covers
+``"@once"``, ``"@continuous"`` and a cron expression. Only a Dag with no schedule can have a
+``required: true`` param, because the scheduler creates runs without a ``conf``.
+
+The SDK does not check a default against its schema when the Dag is defined, because it has no JSON Schema
+validator. Airflow validates the Dag's params when it creates a run. For a default that does not match its
+schema, the scheduler logs "Failed creating DagRun" and creates no run, and a manual trigger that does not give
+a valid value is refused with a 400. For a task's param, the run is created, and unless its ``conf`` gives a
+valid value, the worker fails the task before it starts, with ``Invalid params``. Check the defaults against
+their schemas yourself.
+
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -901,6 +949,11 @@ runtime install of ``@apache-airflow/ts-sdk`` does not need it.
 The bundle's code is minified, with license banners of bundled dependencies kept. The Airflow UI's **Code**
 view shows the file each Dag is declared in, as you wrote it.
 
+The bundle also carries a source map, so a stack trace in a task log or in the Dag processor log points at the
+file and line you wrote rather than at the minified code. A frame names the file relative to the directory you
+ran ``airflow-ts-pack`` from, such as ``ts-project:src/main.ts:6:10``, wherever the bundle is deployed. Run
+``node --enable-source-maps`` to get the same when you run a bundle yourself.
+
 Deploying
 ---------
 
@@ -1006,6 +1059,9 @@ Limitations
 * **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables and dynamic task
   mapping have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
   :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A task cannot read its params.** The worker sends a task's resolved params to the runtime, but the SDK does
+  not pass them to the task. Read what the task needs from ``conf`` instead. ``conf`` holds only the values the
+  run was triggered with, so a run created without one, such as a scheduled run, has no defaults there.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in TypeScript.** ``airflow dags test``, ``tasks test`` and

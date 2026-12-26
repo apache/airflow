@@ -17,11 +17,16 @@
 from __future__ import annotations
 
 import json
+from subprocess import CompletedProcess
+from types import SimpleNamespace
 from unittest import mock
 
+import boto3
 import pytest
 
 from airflow.providers.amazon.aws.executors.aws_lambda.docker import app
+
+from unit.amazon.aws.utils.boto_specs import get_client_class, get_resource_class
 
 
 class TestGetQueueUrl:
@@ -52,9 +57,9 @@ class TestGetQueueUrl:
 
 
 class TestGetSqsClient:
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.boto3.client")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.boto3.client", autospec=True)
     def test_creates_boto3_sqs_client(self, mock_boto3_client):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=get_client_class("sqs"))
         mock_boto3_client.return_value = mock_client
 
         client = app.get_sqs_client()
@@ -65,25 +70,24 @@ class TestGetSqsClient:
 
 class TestFetchDagsFromS3:
     @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.mkdtemp", autospec=True)
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.boto3.resource")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.boto3.resource", autospec=True)
     def test_downloads_dags_and_skips_directories(
         self, mock_boto3_resource, mock_mkdtemp, monkeypatch, tmp_path
     ):
         mock_mkdtemp.return_value = str(tmp_path)
         monkeypatch.setenv("AIRFLOW__CORE__DAGS_FOLDER", "/initial/dags/folder")
 
-        mock_s3 = mock.MagicMock()
-        mock_bucket = mock.MagicMock()
+        mock_s3 = mock.MagicMock(spec=get_resource_class("s3"))
+        mock_bucket = mock.MagicMock(
+            spec=type(boto3.Session(region_name="us-east-1").resource("s3").Bucket("test-bucket"))
+        )
         mock_boto3_resource.return_value = mock_s3
         mock_s3.Bucket.return_value = mock_bucket
 
-        obj_file = mock.MagicMock()
-        obj_file.key = "dags/my_dag.py"
-
-        obj_dir = mock.MagicMock()
-        obj_dir.key = "dags/subdir/"
-
-        mock_bucket.objects.filter.return_value = [obj_file, obj_dir]
+        mock_bucket.objects.filter.return_value = [
+            SimpleNamespace(key="dags/my_dag.py"),
+            SimpleNamespace(key="dags/subdir/"),
+        ]
 
         app.fetch_dags_from_s3("s3://test-bucket/dags/")
 
@@ -101,13 +105,12 @@ class TestRunAndReport:
     def test_successful_execution_sends_return_code_zero(
         self, mock_subprocess_run, mock_get_queue_url, mock_get_sqs_client
     ):
-        mock_proc = mock.MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.stdout = b"Task completed successfully"
-        mock_subprocess_run.return_value = mock_proc
+        mock_subprocess_run.return_value = CompletedProcess(
+            args=["airflow", "tasks", "run"], returncode=0, stdout=b"Task completed successfully"
+        )
 
         mock_get_queue_url.return_value = "https://sqs.us-east-1.amazonaws.com/123/queue"
-        mock_sqs = mock.MagicMock()
+        mock_sqs = mock.MagicMock(spec=get_client_class("sqs"))
         mock_get_sqs_client.return_value = mock_sqs
 
         app.run_and_report(["airflow", "tasks", "run"], "test_task_key")
@@ -131,7 +134,7 @@ class TestRunAndReport:
     ):
         mock_subprocess_run.side_effect = OSError("Command not found")
         mock_get_queue_url.return_value = "https://sqs.us-east-1.amazonaws.com/123/queue"
-        mock_sqs = mock.MagicMock()
+        mock_sqs = mock.MagicMock(spec=get_client_class("sqs"))
         mock_get_sqs_client.return_value = mock_sqs
 
         app.run_and_report("echo test", "task_fail_key")
@@ -153,13 +156,12 @@ class TestRunAndReport:
     def test_sqs_send_failure_handled_gracefully(
         self, mock_subprocess_run, mock_get_queue_url, mock_get_sqs_client
     ):
-        mock_proc = mock.MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.stdout = b"Done"
-        mock_subprocess_run.return_value = mock_proc
+        mock_subprocess_run.return_value = CompletedProcess(
+            args=["airflow", "version"], returncode=0, stdout=b"Done"
+        )
 
         mock_get_queue_url.return_value = "https://sqs.us-east-1.amazonaws.com/123/queue"
-        mock_sqs = mock.MagicMock()
+        mock_sqs = mock.MagicMock(spec=get_client_class("sqs"))
         mock_sqs.send_message.side_effect = RuntimeError("SQS unavailable")
         mock_get_sqs_client.return_value = mock_sqs
 

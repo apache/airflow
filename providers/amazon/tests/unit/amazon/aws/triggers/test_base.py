@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -39,7 +39,7 @@ class TestImplem(AwsBaseWaiterTrigger):
         super().__init__(**kwargs)
 
     def hook(self) -> AwsGenericHook:
-        return AsyncMock()
+        return MagicMock(spec=AwsGenericHook)
 
 
 class TestAwsBaseWaiterTrigger:
@@ -185,7 +185,7 @@ class TestAwsBaseWaiterTriggerSubclassValidation:
 
         class Intermediate(AwsBaseWaiterTrigger):
             def hook(self) -> AwsGenericHook:
-                return AsyncMock()
+                return MagicMock(spec=AwsGenericHook)
 
         class Leaf(Intermediate):
             pass

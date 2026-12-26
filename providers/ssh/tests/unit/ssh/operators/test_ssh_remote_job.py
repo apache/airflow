@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from unittest import mock
 
+import paramiko
 import pytest
 
 from airflow.exceptions import TaskDeferred
@@ -28,22 +29,28 @@ from airflow.providers.ssh.operators.ssh_remote_job import SSHRemoteJobOperator
 from airflow.providers.ssh.triggers.ssh_remote_job import SSHRemoteJobTrigger
 
 
+def _make_ti(dag_id="d", task_id="t", run_id="r", try_number=1):
+    return mock.MagicMock(
+        spec=["dag_id", "task_id", "run_id", "try_number", "xcom_push"],
+        dag_id=dag_id,
+        task_id=task_id,
+        run_id=run_id,
+        try_number=try_number,
+    )
+
+
 class TestSSHRemoteJobOperator:
     @pytest.fixture(autouse=True)
     def mock_ssh_hook(self):
         """Mock the SSHHook to avoid connection lookup."""
-        with mock.patch.object(
-            SSHRemoteJobOperator, "ssh_hook", new_callable=mock.PropertyMock
-        ) as mock_hook_prop:
-            mock_hook = mock.create_autospec(SSHHook, instance=True)
-            mock_hook.remote_host = "test.host.com"
-            mock_ssh_client = mock.MagicMock()
-            mock_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
-            mock_hook.get_conn.return_value.__exit__.return_value = None
-            mock_hook.exec_ssh_client_command.return_value = (0, b"", b"")
-            mock_hook_prop.return_value = mock_hook
-            self.mock_hook = mock_hook
-            self.mock_hook_prop = mock_hook_prop
+        mock_hook = mock.create_autospec(SSHHook, instance=True)
+        mock_hook.remote_host = "test.host.com"
+        mock_ssh_client = mock.MagicMock(spec=paramiko.SSHClient)
+        mock_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
+        mock_hook.get_conn.return_value.__exit__.return_value = None
+        mock_hook.exec_ssh_client_command.return_value = (0, b"", b"")
+        self.mock_hook = mock_hook
+        with mock.patch.object(SSHRemoteJobOperator, "ssh_hook", new=mock_hook):
             yield
 
     def test_init_default_values(self):
@@ -110,11 +117,7 @@ class TestSSHRemoteJobOperator:
             remote_os="posix",
         )
 
-        mock_ti = mock.MagicMock()
-        mock_ti.dag_id = "test_dag"
-        mock_ti.task_id = "test_task"
-        mock_ti.run_id = "run1"
-        mock_ti.try_number = 1
+        mock_ti = _make_ti(dag_id="test_dag", task_id="test_task", run_id="run1")
         context = {"ti": mock_ti}
 
         with pytest.raises(TaskDeferred) as exc_info:
@@ -135,8 +138,7 @@ class TestSSHRemoteJobOperator:
             command_timeout=12.5,
             max_reconnect_attempts=9,
         )
-        mock_ti = mock.MagicMock()
-        mock_ti.dag_id, mock_ti.task_id, mock_ti.run_id, mock_ti.try_number = "d", "t", "r", 1
+        mock_ti = _make_ti()
 
         with pytest.raises(TaskDeferred) as exc_info:
             op.execute({"ti": mock_ti})
@@ -183,8 +185,7 @@ class TestSSHRemoteJobOperator:
             command="/path/to/script.sh",
             remote_os="posix",
         )
-        mock_ti = mock.MagicMock()
-        mock_ti.dag_id, mock_ti.task_id, mock_ti.run_id, mock_ti.try_number = "d", "t", "r", 1
+        mock_ti = _make_ti()
 
         with pytest.raises(OSError, match="Error reading SSH protocol banner"):
             op.execute({"ti": mock_ti})
@@ -254,15 +255,14 @@ class TestSSHRemoteJobOperator:
         )
         op.remote_base_dir = "/opt/custom-airflow-jobs"  # post-templating value
 
-        mock_ti = mock.MagicMock()
-        mock_ti.dag_id, mock_ti.task_id, mock_ti.run_id, mock_ti.try_number = "d", "t", "r", 1
+        mock_ti = _make_ti()
 
         with pytest.raises(TaskDeferred):
             op.execute({"ti": mock_ti})
 
         assert op._paths.job_dir.startswith("/opt/custom-airflow-jobs")
 
-    @mock.patch.object(SSHRemoteJobOperator, "defer")
+    @mock.patch.object(SSHRemoteJobOperator, "defer", autospec=True)
     def test_execute_complete_re_defers_if_not_done(self, mock_defer):
         """Test that execute_complete re-defers if job is not done."""
         op = SSHRemoteJobOperator(
@@ -427,7 +427,7 @@ class TestSSHRemoteJobOperator:
         # Don't set _job_id, _paths, _detected_os
 
         # Mock task_instance with XCom data
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=["xcom_pull"])
         mock_ti.xcom_pull.return_value = {
             "job_id": "test_job_123",
             "pid_file": "/tmp/airflow-ssh-jobs/test_job_123/pid",
@@ -470,11 +470,7 @@ class TestSSHRemoteJobOperator:
             remote_os="auto",
         )
 
-        mock_ti = mock.MagicMock()
-        mock_ti.dag_id = "test_dag"
-        mock_ti.task_id = "test_task"
-        mock_ti.run_id = "run1"
-        mock_ti.try_number = 1
+        mock_ti = _make_ti(dag_id="test_dag", task_id="test_task", run_id="run1")
 
         with pytest.raises(TaskDeferred):
             op.execute({"ti": mock_ti})
@@ -498,7 +494,9 @@ class TestSSHRemoteJobOperator:
             cleanup_retries=3,
         )
 
-        with mock.patch("airflow.providers.ssh.operators.ssh_remote_job.time.sleep") as mock_sleep:
+        with mock.patch(
+            "airflow.providers.ssh.operators.ssh_remote_job.time.sleep", autospec=True
+        ) as mock_sleep:
             op._cleanup_remote_job("/tmp/airflow-ssh-jobs/test_job_123", "posix")
 
         assert self.mock_hook.exec_ssh_client_command.call_count == 2
@@ -515,7 +513,7 @@ class TestSSHRemoteJobOperator:
             cleanup_retries=3,
         )
 
-        with mock.patch("airflow.providers.ssh.operators.ssh_remote_job.time.sleep"):
+        with mock.patch("airflow.providers.ssh.operators.ssh_remote_job.time.sleep", autospec=True):
             # Must not raise even though all attempts fail.
             op._cleanup_remote_job("/tmp/airflow-ssh-jobs/test_job_123", "posix")
 

@@ -5996,6 +5996,12 @@
           "default": null,
           "title": "TaskParams"
         },
+        "returns_dag_result": {
+          "default": false,
+          "description": "Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.",
+          "title": "Returns Dag Result",
+          "type": "boolean"
+        },
         "multi_team": {
           "default": false,
           "title": "Multi Team",

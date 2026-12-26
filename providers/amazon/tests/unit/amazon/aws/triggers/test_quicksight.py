@@ -50,8 +50,8 @@ class TestQuickSightIngestionCompletedTrigger:
     @mock.patch.object(QuickSightHook, "get_waiter", autospec=True)
     @mock.patch.object(QuickSightHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = QuickSightIngestionCompletedTrigger(
             data_set_id=DATA_SET_ID, ingestion_id=INGESTION_ID, aws_account_id=AWS_ACCOUNT_ID
         )

@@ -40,6 +40,7 @@ from aiohttp import ClientResponseError, RequestInfo
 from yarl import URL
 
 from airflow.cli import cli_parser
+from airflow.executors.executor_utils import ExecutorName
 from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.edge3.cli import edge_command
 from airflow.providers.edge3.cli.dataclasses import Job
@@ -163,12 +164,10 @@ class TestEdgeWorker:
             self.parser = cli_parser.get_parser()
         else:
             with patch(
-                "airflow.executors.executor_loader.ExecutorLoader.get_executor_names",
+                "airflow.executors.executor_loader.ExecutorLoader.get_executor_names", autospec=True
             ) as mock_get_executor_names:
                 mock_get_executor_names.return_value = [
-                    mock.MagicMock(
-                        name="EdgeExecutor", module_path="airflow.providers.edge3.executors.EdgeExecutor"
-                    )
+                    ExecutorName("airflow.providers.edge3.executors.EdgeExecutor")
                 ]
                 importlib.reload(cli_parser)
                 self.parser = cli_parser.get_parser()
@@ -303,7 +302,7 @@ class TestEdgeWorker:
     ):
         if not has_fork:
             monkeypatch.delattr(os, "fork", raising=False)
-        worker_with_job.conf = mock.MagicMock()
+        worker_with_job.conf = mock.MagicMock(spec=worker_with_job.conf)
         worker_with_job.conf.getboolean.return_value = use_new_interpreter
         edge_job = worker_with_job.jobs[0].edge_job
         workload = edge_job.command
@@ -315,10 +314,16 @@ class TestEdgeWorker:
 
         with (
             patch.object(
-                worker_with_job, "_launch_job_subprocess", return_value=(subprocess_process, stderr_file_path)
+                worker_with_job,
+                "_launch_job_subprocess",
+                return_value=(subprocess_process, stderr_file_path),
+                autospec=True,
             ) as mock_launch_subprocess,
             patch.object(
-                worker_with_job, "_launch_job_fork", return_value=(fork_process, error_file_path)
+                worker_with_job,
+                "_launch_job_fork",
+                return_value=(fork_process, error_file_path),
+                autospec=True,
             ) as mock_launch_fork,
         ):
             job = worker_with_job._launch_job(edge_job, workload, logfile)
@@ -340,7 +345,7 @@ class TestEdgeWorker:
             mock_launch_fork.assert_called_once_with(workload)
             mock_launch_subprocess.assert_not_called()
 
-    @patch("airflow.providers.edge3.cli.worker.subprocess.Popen")
+    @patch("airflow.providers.edge3.cli.worker.subprocess.Popen", autospec=True)
     def test_launch_job_subprocess_uses_fresh_interpreter_and_spools_stderr(
         self,
         mock_popen,
@@ -375,7 +380,7 @@ class TestEdgeWorker:
             if stderr_file_path:
                 stderr_file_path.unlink(missing_ok=True)
 
-    @patch("airflow.sdk.execution_time.supervisor.supervise")
+    @patch("airflow.sdk.execution_time.supervisor.supervise", autospec=True)
     @pytest.mark.skipif(AIRFLOW_V_3_3_PLUS, reason="Test is for Airflow < 3.3.0 where supervise was used")
     @pytest.mark.asyncio
     async def test_supervise_launch_pre_3_3(
@@ -388,14 +393,14 @@ class TestEdgeWorker:
         worker_with_job.__dict__["_execution_api_server_url"] = "https://mock-server/execution"
         edge_job = worker_with_job.jobs.pop().edge_job
         error_file_path = tmp_path / "fork-error.log"
-        with mock.patch("os.setpgrp"), pytest.raises(SystemExit) as exc_info:
+        with mock.patch("os.setpgrp", autospec=True), pytest.raises(SystemExit) as exc_info:
             worker_with_job._run_job_via_supervisor(edge_job.command, error_file_path)
 
         # The child process must exit 0 on success so the parent's Job.is_success check passes.
         assert exc_info.value.code == 0
         assert not error_file_path.exists()  # no error written on success
 
-    @patch("airflow.executors.base_executor.BaseExecutor.run_workload")
+    @patch("airflow.executors.base_executor.BaseExecutor.run_workload", autospec=True)
     @pytest.mark.skipif(
         not AIRFLOW_V_3_3_PLUS, reason="Test is for Airflow >= 3.3.0 where BaseExecutor.run_workload is used"
     )
@@ -410,14 +415,14 @@ class TestEdgeWorker:
         worker_with_job.__dict__["_execution_api_server_url"] = "https://mock-server/execution"
         edge_job = worker_with_job.jobs.pop().edge_job
         error_file_path = tmp_path / "fork-error.log"
-        with mock.patch("os.setpgrp"), pytest.raises(SystemExit) as exc_info:
+        with mock.patch("os.setpgrp", autospec=True), pytest.raises(SystemExit) as exc_info:
             worker_with_job._run_job_via_supervisor(edge_job.command, error_file_path)
 
         # The child process must exit 0 on success so the parent's Job.is_success check passes.
         assert exc_info.value.code == 0
         assert not error_file_path.exists()  # no error written on success
 
-    @patch("airflow.sdk.execution_time.supervisor.supervise")
+    @patch("airflow.sdk.execution_time.supervisor.supervise", autospec=True)
     @pytest.mark.skipif(AIRFLOW_V_3_3_PLUS, reason="Test is for Airflow < 3.3.0 where supervise was used")
     @pytest.mark.asyncio
     async def test_supervise_launch_fail_pre_3_3(
@@ -430,14 +435,14 @@ class TestEdgeWorker:
         worker_with_job.__dict__["_execution_api_server_url"] = "https://mock-server/execution"
         edge_job = worker_with_job.jobs.pop().edge_job
         error_file_path = tmp_path / "fork-error.log"
-        with mock.patch("os.setpgrp"), pytest.raises(SystemExit) as exc_info:
+        with mock.patch("os.setpgrp", autospec=True), pytest.raises(SystemExit) as exc_info:
             worker_with_job._run_job_via_supervisor(edge_job.command, error_file_path)
 
         assert exc_info.value.code == 1
         assert error_file_path.exists()
         assert "Supervise failed" in error_file_path.read_text()
 
-    @patch("airflow.executors.base_executor.BaseExecutor.run_workload")
+    @patch("airflow.executors.base_executor.BaseExecutor.run_workload", autospec=True)
     @pytest.mark.skipif(
         not AIRFLOW_V_3_3_PLUS, reason="Test is for Airflow >= 3.3.0 where BaseExecutor.run_workload is used"
     )
@@ -452,14 +457,14 @@ class TestEdgeWorker:
         worker_with_job.__dict__["_execution_api_server_url"] = "https://mock-server/execution"
         edge_job = worker_with_job.jobs.pop().edge_job
         error_file_path = tmp_path / "fork-error.log"
-        with mock.patch("os.setpgrp"), pytest.raises(SystemExit) as exc_info:
+        with mock.patch("os.setpgrp", autospec=True), pytest.raises(SystemExit) as exc_info:
             worker_with_job._run_job_via_supervisor(edge_job.command, error_file_path)
 
         assert exc_info.value.code == 1
         assert error_file_path.exists()
         assert "Supervise failed" in error_file_path.read_text()
 
-    @patch("airflow.executors.base_executor.BaseExecutor.run_workload")
+    @patch("airflow.executors.base_executor.BaseExecutor.run_workload", autospec=True)
     @pytest.mark.skipif(not hasattr(os, "fork"), reason="Requires the fork start method")
     @pytest.mark.skipif(
         not AIRFLOW_V_3_3_PLUS, reason="Test is for Airflow >= 3.3.0 where BaseExecutor.run_workload is used"
@@ -523,8 +528,8 @@ class TestEdgeWorker:
             supports_task_instance_uuid=True,
         )
 
-    @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job", autospec=True)
     @pytest.mark.asyncio
     async def test_fetch_and_run_job_no_job(
         self,
@@ -540,11 +545,11 @@ class TestEdgeWorker:
         assert len(worker_with_job.jobs) == 1  # no new job added
         mock_launch_job.assert_not_called()
 
-    @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job", autospec=True)
     @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks")
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @patch.object(Job, "is_running", property(lambda _: False))
     @patch.object(Job, "is_success", property(lambda _: True))
     @pytest.mark.asyncio
@@ -582,7 +587,7 @@ class TestEdgeWorker:
         fetch_args = mock_jobs_fetch.call_args
         assert fetch_args.args[3] is None  # team_name should be None
         mock_launch_job.assert_called_once_with(
-            edge_job, edge_job.command, Path(worker_with_job.base_log_folder, "mock.log")
+            mock.ANY, edge_job, edge_job.command, Path(worker_with_job.base_log_folder, "mock.log")
         )
         assert mock_jobs_set_state.call_args_list == [
             call(edge_job.key, TaskInstanceState.RUNNING, task_instance_id=task_instance_id),
@@ -680,10 +685,10 @@ class TestEdgeWorker:
             edge_job.key, TaskInstanceState.FAILED, task_instance_id=None
         )
 
-    @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
     @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks")
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @pytest.mark.asyncio
     async def test_fetch_and_run_job_fork_failure_pushes_error_to_logs(
         self,
@@ -714,7 +719,7 @@ class TestEdgeWorker:
         )
         launched_job = Job(edge_job, process, tmp_path / "mock.log", stderr_file_path=error_file_path)
 
-        with patch.object(worker_with_job, "_launch_job", return_value=launched_job):
+        with patch.object(worker_with_job, "_launch_job", return_value=launched_job, autospec=True):
             await worker_with_job.fetch_and_run_job()
 
         mock_jobs_fetch.assert_called_once()
@@ -727,11 +732,11 @@ class TestEdgeWorker:
         assert "RuntimeError: supervisor crashed" in log_chunk_data
         assert not error_file_path.exists()
 
-    @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job")
-    @patch("airflow.providers.edge3.cli.worker.jobs_set_state")
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks")
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @patch.object(Job, "is_running", property(lambda _: False))
     @patch.object(Job, "is_success", property(lambda _: False))
     @pytest.mark.asyncio
@@ -763,17 +768,17 @@ class TestEdgeWorker:
 
         mock_jobs_fetch.assert_called_once()
         mock_launch_job.assert_called_once_with(
-            edge_job, edge_job.command, Path(worker_with_job.base_log_folder, "mock.log")
+            mock.ANY, edge_job, edge_job.command, Path(worker_with_job.base_log_folder, "mock.log")
         )
         assert mock_jobs_set_state.call_count == 2
         mock_push_log_chunks.assert_called_once()
         assert len(worker_with_job.jobs) == 1  # no new job added (was removed at the end...)
         mock_logs_push.assert_called_once()
 
-    @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
-    @patch("airflow.providers.edge3.cli.worker.jobs_set_state")
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks")
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @pytest.mark.asyncio
     async def test_fetch_and_run_job_subprocess_failure_pushes_stderr_to_logs(
         self,
@@ -800,7 +805,7 @@ class TestEdgeWorker:
         stderr_file_path.write_text("ModuleNotFoundError: No module named 'common'\n")
         launched_job = Job(edge_job, process, tmp_path / "mock.log", stderr_file_path=stderr_file_path)
 
-        with patch.object(worker_with_job, "_launch_job", return_value=launched_job):
+        with patch.object(worker_with_job, "_launch_job", return_value=launched_job, autospec=True):
             await worker_with_job.fetch_and_run_job()
 
         mock_jobs_fetch.assert_called_once()
@@ -811,8 +816,12 @@ class TestEdgeWorker:
         assert "ModuleNotFoundError: No module named 'common'" in log_chunk_data
         assert not stderr_file_path.exists()
 
-    @patch("airflow.providers.edge3.cli.worker.jobs_set_state", side_effect=RuntimeError("set state failed"))
-    @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
+    @patch(
+        "airflow.providers.edge3.cli.worker.jobs_set_state",
+        side_effect=RuntimeError("set state failed"),
+        autospec=True,
+    )
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
     @pytest.mark.asyncio
     async def test_fetch_and_run_job_cleans_up_when_mark_running_fails(
         self,
@@ -841,7 +850,7 @@ class TestEdgeWorker:
         )
 
         with (
-            patch.object(worker_with_job, "_launch_job", return_value=launched_job),
+            patch.object(worker_with_job, "_launch_job", return_value=launched_job, autospec=True),
             pytest.raises(RuntimeError, match="set state failed"),
         ):
             await worker_with_job.fetch_and_run_job()
@@ -893,7 +902,7 @@ class TestEdgeWorker:
         logfile.write_text("some log content")
         launched_job = Job(edge_job, _MockProcess(returncode=returncode), logfile)
 
-        with patch.object(worker_with_job, "_launch_job", return_value=launched_job):
+        with patch.object(worker_with_job, "_launch_job", return_value=launched_job, autospec=True):
             await worker_with_job.fetch_and_run_job()
 
         assert mock_logs_push.call_count == expected_pushes
@@ -904,7 +913,7 @@ class TestEdgeWorker:
         assert launched_job not in worker_with_job.jobs
 
     @time_machine.travel(datetime.now(), tick=False)
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @pytest.mark.asyncio
     async def test_push_logs_in_chunks(self, mock_logs_push, worker_with_job: EdgeWorker):
         job = EdgeWorker.jobs[0]
@@ -922,7 +931,7 @@ class TestEdgeWorker:
         )
 
     @time_machine.travel(datetime.now(), tick=False)
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @pytest.mark.asyncio
     async def test_check_running_jobs_log_push_increment(self, mock_logs_push, worker_with_job: EdgeWorker):
         job = EdgeWorker.jobs[0]
@@ -941,7 +950,7 @@ class TestEdgeWorker:
         )
 
     @time_machine.travel(datetime.now(), tick=False)
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @pytest.mark.asyncio
     async def test_check_running_jobs_log_push_chunks(self, mock_logs_push, worker_with_job: EdgeWorker):
         worker_with_job.push_log_chunk_size = 4
@@ -979,9 +988,9 @@ class TestEdgeWorker:
             task_instance_id=job.edge_job.task_instance_id,
         )
 
-    @patch("airflow.providers.edge3.cli.worker.logger")
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
-    @patch("airflow.providers.edge3.cli.worker.aio_open", side_effect=FileNotFoundError)
+    @patch("airflow.providers.edge3.cli.worker.logger", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.aio_open", side_effect=FileNotFoundError, autospec=True)
     @pytest.mark.asyncio
     async def test_push_logs_in_chunks_swallow_file_not_found_during_read(
         self,
@@ -1013,7 +1022,7 @@ class TestEdgeWorker:
             pytest.param(True, True, True, EdgeWorkerState.TERMINATING, id="maintenance_shut_down"),
         ],
     )
-    @patch("airflow.providers.edge3.cli.worker.worker_set_state")
+    @patch("airflow.providers.edge3.cli.worker.worker_set_state", autospec=True)
     async def test_heartbeat(
         self, mock_set_state, drain, maintenance_mode, jobs, expected_state, worker_with_job: EdgeWorker
     ):
@@ -1033,7 +1042,7 @@ class TestEdgeWorker:
         assert "queue1" in (queue_list)
         assert "queue2" in (queue_list)
 
-    @patch("airflow.providers.edge3.cli.worker.worker_set_state")
+    @patch("airflow.providers.edge3.cli.worker.worker_set_state", autospec=True)
     async def test_heartbeat_adopts_remote_concurrency(self, mock_set_state, worker_with_job: EdgeWorker):
         EdgeWorker.jobs = []
         EdgeWorker.drain = False
@@ -1045,7 +1054,7 @@ class TestEdgeWorker:
             await worker_with_job.heartbeat()
         assert worker_with_job.concurrency == 32
 
-    @patch("airflow.providers.edge3.cli.worker.worker_set_state")
+    @patch("airflow.providers.edge3.cli.worker.worker_set_state", autospec=True)
     async def test_heartbeat_no_concurrency_override_keeps_startup_value(
         self, mock_set_state, worker_with_job: EdgeWorker
     ):
@@ -1060,14 +1069,14 @@ class TestEdgeWorker:
             await worker_with_job.heartbeat()
         assert worker_with_job.concurrency == original_concurrency
 
-    @patch("airflow.providers.edge3.cli.worker.worker_set_state")
+    @patch("airflow.providers.edge3.cli.worker.worker_set_state", autospec=True)
     async def test_version_mismatch(self, mock_set_state, worker_with_job):
         mock_set_state.side_effect = EdgeWorkerVersionException("")
         await worker_with_job.heartbeat()
         assert worker_with_job.drain
 
-    @patch("airflow.providers.edge3.cli.worker.os.kill")
-    @patch("airflow.providers.edge3.cli.worker.time.monotonic")
+    @patch("airflow.providers.edge3.cli.worker.os.kill", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.time.monotonic", autospec=True)
     async def test_enforce_drain_timeout_disabled(
         self, mock_monotonic, mock_kill, worker_with_job: EdgeWorker
     ):
@@ -1078,22 +1087,22 @@ class TestEdgeWorker:
         assert await worker_with_job._enforce_drain_timeout() is False
         mock_kill.assert_not_called()
 
-    @patch("airflow.providers.edge3.cli.worker.os.kill")
-    @patch("airflow.providers.edge3.cli.worker.time.monotonic")
+    @patch("airflow.providers.edge3.cli.worker.os.kill", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.time.monotonic", autospec=True)
     async def test_enforce_drain_timeout_within_deadline(
         self, mock_monotonic, mock_kill, worker_with_job: EdgeWorker
     ):
         worker_with_job.drain_timeout_sec = 60
         worker_with_job.drain = True
         worker_with_job.drain_started_at = 100.0
-        worker_with_job.jobs[0].process = mock.MagicMock(pid=4242)
+        worker_with_job.jobs[0].process = mock.MagicMock(spec=Process, pid=4242)
         mock_monotonic.return_value = 120.0  # 20s < 60s
         assert await worker_with_job._enforce_drain_timeout() is False
         mock_kill.assert_not_called()
 
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
-    @patch("airflow.providers.edge3.cli.worker.os.kill")
-    @patch("airflow.providers.edge3.cli.worker.time.monotonic")
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.os.kill", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.time.monotonic", autospec=True)
     async def test_enforce_drain_timeout_sigterm_on_deadline(
         self, mock_monotonic, mock_kill, mock_logs_push, worker_with_job: EdgeWorker
     ):
@@ -1101,7 +1110,7 @@ class TestEdgeWorker:
         worker_with_job.drain_kill_grace_sec = 30
         worker_with_job.drain = True
         worker_with_job.drain_started_at = 100.0
-        worker_with_job.jobs[0].process = mock.MagicMock(pid=4242)
+        worker_with_job.jobs[0].process = mock.MagicMock(spec=Process, pid=4242)
         mock_monotonic.return_value = 170.0  # 70s >= 60s, first trigger
         assert await worker_with_job._enforce_drain_timeout() is False
         mock_kill.assert_called_once_with(4242, signal.SIGTERM)
@@ -1110,9 +1119,9 @@ class TestEdgeWorker:
         mock_logs_push.assert_called_once()
         assert "SIGTERM" in mock_logs_push.call_args.kwargs["log_chunk_data"]
 
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
-    @patch("airflow.providers.edge3.cli.worker.os.kill")
-    @patch("airflow.providers.edge3.cli.worker.time.monotonic")
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.os.kill", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.time.monotonic", autospec=True)
     async def test_enforce_drain_timeout_sigkill_after_grace(
         self, mock_monotonic, mock_kill, mock_logs_push, worker_with_job: EdgeWorker
     ):
@@ -1122,7 +1131,7 @@ class TestEdgeWorker:
         worker_with_job.drain_started_at = 100.0
         worker_with_job.drain_timed_out = True
         worker_with_job.drain_kill_deadline = 200.0
-        worker_with_job.jobs[0].process = mock.MagicMock(pid=4242)
+        worker_with_job.jobs[0].process = mock.MagicMock(spec=Process, pid=4242)
         mock_monotonic.return_value = 210.0  # past kill deadline
         assert await worker_with_job._enforce_drain_timeout() is True
         mock_kill.assert_called_once_with(4242, signal.SIGKILL)
@@ -1136,7 +1145,7 @@ class TestEdgeWorker:
             pytest.param(405, id="HTTP 405 Method Not Allowed"),
         ],
     )
-    @patch("airflow.providers.edge3.cli.worker.worker_register")
+    @patch("airflow.providers.edge3.cli.worker.worker_register", autospec=True)
     async def test_start_missing_apiserver(
         self, mock_register_worker, http_error, worker_with_job: EdgeWorker
     ):
@@ -1149,7 +1158,7 @@ class TestEdgeWorker:
         with pytest.raises(SystemExit, match=r"API endpoint is not ready"):
             await worker_with_job.start()
 
-    @patch("airflow.providers.edge3.cli.worker.worker_register")
+    @patch("airflow.providers.edge3.cli.worker.worker_register", autospec=True)
     async def test_start_server_error(self, mock_register_worker, worker_with_job: EdgeWorker):
         mock_register_worker.side_effect = ClientResponseError(
             request_info=RequestInfo(url=URL("mock.com"), method="GET", headers=None),  # type:ignore[arg-type]
@@ -1160,13 +1169,13 @@ class TestEdgeWorker:
         with pytest.raises(SystemExit, match=r"Something other"):
             await worker_with_job.start()
 
-    @patch("airflow.providers.edge3.cli.worker.worker_register")
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker.loop")
-    @patch("airflow.providers.edge3.cli.worker.worker_set_state")
+    @patch("airflow.providers.edge3.cli.worker.worker_register", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker.loop", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.worker_set_state", autospec=True)
     async def test_start_and_run_one(
         self, mock_set_state, mock_loop, mock_register, worker_with_job: EdgeWorker
     ):
-        def stop_running():
+        def stop_running(_):
             worker_with_job.drain = True
             worker_with_job.jobs = []
 
@@ -1299,12 +1308,11 @@ class TestEdgeWorker:
         args = self.parser.parse_args(["edge", "list-workers", "--output", "json"])
         with contextlib.redirect_stdout(StringIO()) as temp_stdout:
             with (
-                patch(
-                    "airflow.providers.edge3.cli.edge_command._check_valid_db_connection",
-                ),
+                patch("airflow.providers.edge3.cli.edge_command._check_valid_db_connection", autospec=True),
                 patch(
                     "airflow.providers.edge3.models.edge_worker.get_registered_edge_hosts",
                     return_value=[mock_edgeworker],
+                    autospec=True,
                 ),
             ):
                 edge_command.list_edge_workers(args)
@@ -1332,12 +1340,11 @@ class TestEdgeWorker:
         )
         with contextlib.redirect_stdout(StringIO()):
             with (
-                patch(
-                    "airflow.providers.edge3.cli.edge_command._check_valid_db_connection",
-                ),
+                patch("airflow.providers.edge3.cli.edge_command._check_valid_db_connection", autospec=True),
                 patch(
                     "airflow.providers.edge3.models.edge_worker.get_registered_edge_hosts",
                     return_value=[mock_edgeworker],
+                    autospec=True,
                 ) as mock_get_hosts,
             ):
                 edge_command.list_edge_workers(args)
@@ -1348,12 +1355,11 @@ class TestEdgeWorker:
         args = self.parser.parse_args(["edge", "list-workers", "--output", "json", "--queues", "gpu,default"])
         with contextlib.redirect_stdout(StringIO()):
             with (
-                patch(
-                    "airflow.providers.edge3.cli.edge_command._check_valid_db_connection",
-                ),
+                patch("airflow.providers.edge3.cli.edge_command._check_valid_db_connection", autospec=True),
                 patch(
                     "airflow.providers.edge3.models.edge_worker.get_registered_edge_hosts",
                     return_value=[mock_edgeworker],
+                    autospec=True,
                 ) as mock_get_hosts,
             ):
                 edge_command.list_edge_workers(args)
@@ -1388,8 +1394,7 @@ class TestSignalHandling:
     def _make_job(tmp_path: Path) -> Job:
         logfile = tmp_path / "job.log"
         logfile.touch()
-        proc = mock.Mock()
-        proc.pid = 12345
+        proc = mock.Mock(spec=Process, pid=12345)
         return Job(
             edge_job=EdgeJobFetched(
                 dag_id="test",
@@ -1445,16 +1450,18 @@ class TestSignalHandling:
         """Reset must run first: before ``os.setpgrp`` and before ``supervise``."""
         worker = EdgeWorker(str(tmp_path / "mock.pid"), "mock", None, 8)
         worker.__dict__["_execution_api_server_url"] = "https://mock-server/execution"
-        order = mock.MagicMock()
+        order = []
         with (
             mock.patch(
                 "airflow.providers.edge3.cli.worker._reset_parent_signal_state",
-                side_effect=lambda: order("reset"),
+                side_effect=lambda: order.append("reset"),
+                autospec=True,
             ),
-            mock.patch("os.setpgrp", side_effect=lambda: order("setpgrp")),
+            mock.patch("os.setpgrp", side_effect=lambda: order.append("setpgrp"), autospec=True),
             mock.patch(
                 "airflow.executors.base_executor.BaseExecutor.run_workload",
-                side_effect=lambda **_: (order("supervise"), 0)[1],
+                side_effect=lambda **_: (order.append("supervise"), 0)[1],
+                autospec=True,
             ),
         ):
             with pytest.raises(SystemExit) as exc_info:
@@ -1463,10 +1470,10 @@ class TestSignalHandling:
                     error_file_path=tmp_path / "fork-error.log",
                 )
         assert exc_info.value.code == 0
-        assert [c.args[0] for c in order.call_args_list] == ["reset", "setpgrp", "supervise"]
+        assert order == ["reset", "setpgrp", "supervise"]
 
     def test_shutdown_handler_is_idempotent(self, worker_with_one_job):
-        with mock.patch("os.kill") as m_kill:
+        with mock.patch("os.kill", autospec=True) as m_kill:
             worker_with_one_job.shutdown_handler()
             worker_with_one_job.shutdown_handler()
             worker_with_one_job.shutdown_handler()
@@ -1474,12 +1481,12 @@ class TestSignalHandling:
         assert worker_with_one_job.drain is True
 
     def test_shutdown_handler_does_not_call_setpgid(self, worker_with_one_job):
-        with mock.patch("os.setpgid") as m_setpgid, mock.patch("os.kill"):
+        with mock.patch("os.setpgid", autospec=True) as m_setpgid, mock.patch("os.kill", autospec=True):
             worker_with_one_job.shutdown_handler()
         m_setpgid.assert_not_called()
 
     def test_shutdown_handler_tolerates_dead_child(self, worker_with_one_job):
-        with mock.patch("os.kill", side_effect=ProcessLookupError):
+        with mock.patch("os.kill", side_effect=ProcessLookupError, autospec=True):
             worker_with_one_job.shutdown_handler()
         assert worker_with_one_job.drain is True
 

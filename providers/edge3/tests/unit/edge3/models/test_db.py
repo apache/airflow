@@ -92,7 +92,7 @@ class TestEdgeDBManager:
             ): "airflow.providers.edge3.models.db.EdgeDBManager"
         }
     )
-    @mock.patch("airflow.providers.edge3.models.db.EdgeDBManager")
+    @mock.patch("airflow.providers.edge3.models.db.EdgeDBManager", autospec=True)
     def test_rundbmanager_calls_edge_dbmanager_methods(self, mock_edge_db_manager, session):
         """Test that RunDBManager properly calls EdgeDBManager methods."""
         mock_edge_db_manager.supports_table_dropping = True
@@ -108,8 +108,9 @@ class TestEdgeDBManager:
         edge_db_manager.upgradedb.assert_called_once()
 
         # drop_tables
-        connection = mock.MagicMock()
-        ext_db.drop_tables(session, connection)
+        connection = mock.MagicMock(spec=sa.engine.Connection)
+        with mock.patch("airflow.utils.db_manager.inspect", autospec=True):
+            ext_db.drop_tables(session, connection)
         mock_edge_db_manager.return_value.drop_tables.assert_called_once_with(connection)
 
     def test_drop_tables_only_drops_edge_tables(self, session):
@@ -122,26 +123,30 @@ class TestEdgeDBManager:
         manager = EdgeDBManager(session)
 
         # Mock connection and inspector
-        mock_connection = mock.MagicMock()
-        mock_inspector = mock.MagicMock()
+        mock_connection = mock.MagicMock(spec=sa.engine.Connection)
+        mock_inspector = mock.MagicMock(spec=sa.engine.Inspector)
 
         # Setup mock inspector to report all tables exist
         mock_inspector.has_table.return_value = True
 
         # Mock inspect to return our mock inspector
-        with mock.patch("airflow.providers.edge3.models.db.inspect", return_value=mock_inspector):
+        with mock.patch(
+            "airflow.providers.edge3.models.db.inspect", return_value=mock_inspector, autospec=True
+        ):
             # Mock the migration context
-            mock_version_table = mock.MagicMock()
+            mock_version_table = mock.MagicMock(spec=sa.Table)
             mock_version_table.name = "alembic_version_edge3"
-            mock_migration_ctx = mock.MagicMock()
+            mock_migration_ctx = mock.MagicMock(spec=MigrationContext)
             mock_migration_ctx._version = mock_version_table
 
-            with mock.patch.object(manager, "_get_migration_ctx", return_value=mock_migration_ctx):
+            with mock.patch.object(
+                manager, "_get_migration_ctx", return_value=mock_migration_ctx, autospec=True
+            ):
                 # Mock the drop methods on the actual table objects
                 with (
-                    mock.patch.object(EdgeWorkerModel.__table__, "drop") as mock_worker_drop,
-                    mock.patch.object(EdgeJobModel.__table__, "drop") as mock_job_drop,
-                    mock.patch.object(EdgeLogsModel.__table__, "drop") as mock_logs_drop,
+                    mock.patch.object(EdgeWorkerModel.__table__, "drop", autospec=True) as mock_worker_drop,
+                    mock.patch.object(EdgeJobModel.__table__, "drop", autospec=True) as mock_job_drop,
+                    mock.patch.object(EdgeLogsModel.__table__, "drop", autospec=True) as mock_logs_drop,
                 ):
                     # Call drop_tables
                     manager.drop_tables(mock_connection)
@@ -161,14 +166,14 @@ class TestEdgeDBManager:
                     ]
                     mock_inspector.has_table.assert_has_calls(expected_calls, any_order=True)
 
-    @mock.patch("airflow.utils.db_manager.command")
+    @mock.patch("airflow.utils.db_manager.command", spec=command)
     def test_create_db_from_orm(self, mock_command, session):
         """Test that create_db_from_orm creates tables and stamps migration."""
         from airflow.providers.edge3.models.db import EdgeDBManager
 
         manager = EdgeDBManager(session)
 
-        with mock.patch.object(manager.metadata, "create_all") as mock_create_all:
+        with mock.patch.object(manager.metadata, "create_all", autospec=True) as mock_create_all:
             manager.create_db_from_orm()
 
             mock_create_all.assert_called_once()
@@ -180,16 +185,19 @@ class TestEdgeDBManager:
     @mock.patch.object(
         __import__("airflow.providers.edge3.models.db", fromlist=["EdgeDBManager"]).EdgeDBManager,
         "upgradedb",
+        autospec=True,
     )
     @mock.patch.object(
         __import__("airflow.providers.edge3.models.db", fromlist=["EdgeDBManager"]).EdgeDBManager,
         "create_db_from_orm",
+        autospec=True,
     )
     @mock.patch.object(
         __import__("airflow.providers.edge3.models.db", fromlist=["EdgeDBManager"]).EdgeDBManager,
         "get_current_revision",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.edge3.models.db.inspect")
+    @mock.patch("airflow.providers.edge3.models.db.inspect", autospec=True)
     def test_initdb_new_db(self, mock_inspect, mock_get_rev, mock_create, mock_upgrade, session):
         """Test that initdb calls create_db_from_orm for new databases."""
         from airflow.providers.edge3.models.db import EdgeDBManager
@@ -206,14 +214,17 @@ class TestEdgeDBManager:
     @mock.patch.object(
         __import__("airflow.providers.edge3.models.db", fromlist=["EdgeDBManager"]).EdgeDBManager,
         "upgradedb",
+        autospec=True,
     )
     @mock.patch.object(
         __import__("airflow.providers.edge3.models.db", fromlist=["EdgeDBManager"]).EdgeDBManager,
         "create_db_from_orm",
+        autospec=True,
     )
     @mock.patch.object(
         __import__("airflow.providers.edge3.models.db", fromlist=["EdgeDBManager"]).EdgeDBManager,
         "get_current_revision",
+        autospec=True,
     )
     def test_initdb_existing_db(self, mock_get_rev, mock_create, mock_upgrade, session):
         """Test that initdb calls upgradedb for existing databases."""
@@ -437,21 +448,25 @@ class TestEdgeDBManager:
         manager = EdgeDBManager(session)
 
         # Mock connection and inspector
-        mock_connection = mock.MagicMock()
-        mock_inspector = mock.MagicMock()
+        mock_connection = mock.MagicMock(spec=sa.engine.Connection)
+        mock_inspector = mock.MagicMock(spec=sa.engine.Inspector)
 
         # Setup mock inspector to report no tables exist
         mock_inspector.has_table.return_value = False
 
         # Mock inspect to return our mock inspector
-        with mock.patch("airflow.providers.edge3.models.db.inspect", return_value=mock_inspector):
+        with mock.patch(
+            "airflow.providers.edge3.models.db.inspect", return_value=mock_inspector, autospec=True
+        ):
             # Mock the migration context
-            mock_version_table = mock.MagicMock()
+            mock_version_table = mock.MagicMock(spec=sa.Table)
             mock_version_table.name = "alembic_version_edge3"
-            mock_migration_ctx = mock.MagicMock()
+            mock_migration_ctx = mock.MagicMock(spec=MigrationContext)
             mock_migration_ctx._version = mock_version_table
 
-            with mock.patch.object(manager, "_get_migration_ctx", return_value=mock_migration_ctx):
+            with mock.patch.object(
+                manager, "_get_migration_ctx", return_value=mock_migration_ctx, autospec=True
+            ):
                 # Call drop_tables - should not raise an exception
                 manager.drop_tables(mock_connection)
 
@@ -466,7 +481,7 @@ class TestCheckDbManagerConfig:
 
     pytestmark: list = []  # no db_test needed — purely config-based
 
-    @mock.patch("airflow.providers_manager.ProvidersManager")
+    @mock.patch("airflow.providers_manager.ProvidersManager", autospec=True)
     def test_warns_when_not_configured(self, mock_pm):
         """Warning is emitted when EdgeDBManager is absent from external_db_managers and not discovered."""
         mock_pm.return_value.db_managers = []
@@ -476,7 +491,7 @@ class TestCheckDbManagerConfig:
             with pytest.warns(UserWarning, match="EdgeDBManager is not configured"):
                 check_db_manager_config()
 
-    @mock.patch("airflow.providers_manager.ProvidersManager")
+    @mock.patch("airflow.providers_manager.ProvidersManager", autospec=True)
     def test_warns_when_other_manager_configured(self, mock_pm):
         """Warning is emitted when a different manager is configured but not EdgeDBManager."""
         mock_pm.return_value.db_managers = []
@@ -486,7 +501,7 @@ class TestCheckDbManagerConfig:
             with pytest.warns(UserWarning, match="EdgeDBManager is not configured"):
                 check_db_manager_config()
 
-    @mock.patch("airflow.providers_manager.ProvidersManager")
+    @mock.patch("airflow.providers_manager.ProvidersManager", autospec=True)
     def test_no_warn_when_configured(self, mock_pm):
         """No warning when EdgeDBManager is properly configured."""
         mock_pm.return_value.db_managers = []
@@ -501,7 +516,7 @@ class TestCheckDbManagerConfig:
                 warnings.simplefilter("error")
                 check_db_manager_config()  # must not raise
 
-    @mock.patch("airflow.providers_manager.ProvidersManager")
+    @mock.patch("airflow.providers_manager.ProvidersManager", autospec=True)
     def test_no_warn_when_configured_among_multiple(self, mock_pm):
         """No warning when EdgeDBManager appears alongside other managers."""
         mock_pm.return_value.db_managers = []
@@ -518,7 +533,7 @@ class TestCheckDbManagerConfig:
                 warnings.simplefilter("error")
                 check_db_manager_config()  # must not raise
 
-    @mock.patch("airflow.providers_manager.ProvidersManager")
+    @mock.patch("airflow.providers_manager.ProvidersManager", autospec=True)
     def test_no_warn_when_discovered(self, mock_pm):
         """No warning when EdgeDBManager is auto-discovered via ProvidersManager."""
         mock_pm.return_value.db_managers = ["airflow.providers.edge3.models.db.EdgeDBManager"]

@@ -316,6 +316,10 @@ export type Description2 = string | null;
  * via the `definition` "TaskParamSource".
  */
 export type TaskParamSource = "dag" | "task";
+/**
+ * Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.
+ */
+export type ReturnsDagResult = boolean;
 export type MultiTeam = boolean;
 export type Type17 = "TaskCallbackRequest";
 export type Filepath2 = string;
@@ -1224,6 +1228,7 @@ export interface TIRunContext {
   needs_mapped_length?: NeedsMappedLength;
   execution_timeout?: ExecutionTimeout;
   params?: TaskParams;
+  returns_dag_result?: ReturnsDagResult;
   multi_team?: MultiTeam;
 }
 /**

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import sys
 from unittest import mock
 
@@ -68,7 +69,7 @@ def no_duckdb_connection():
 
 def secret_statement(hook) -> str:
     """Run configure_secrets against a fake connection and return the statement it issued."""
-    conn = mock.MagicMock()
+    conn = mock.MagicMock(spec=duckdb.DuckDBPyConnection)
     hook.configure_secrets(conn)
     if not conn.execute.call_args_list:
         return ""
@@ -96,12 +97,7 @@ class TestAwsDuckDBHookConnectionType:
         """
         connection = Connection(conn_id="aws_duck", conn_type=AwsDuckDBHook.conn_type)
         operator = DuckDBExecuteQueryOperator(task_id="t", sql="SELECT 1", conn_id="aws_duck")
-        with (
-            mock.patch(GET_CONNECTION, return_value=connection, autospec=True),
-            mock.patch(
-                "airflow.providers.common.compat.sdk.BaseHook.get_connection", return_value=connection
-            ),
-        ):
+        with mock.patch(GET_CONNECTION, return_value=connection, autospec=True):
             hook = operator.get_db_hook()
 
         assert isinstance(hook, AwsDuckDBHook)
@@ -174,7 +170,7 @@ class TestAwsDuckDBHookCredentials:
         conn = Connection(conn_id="aws_default", conn_type="aws", **aws_conn) if aws_conn else None
         aws_base_hook.conn_config = AwsConnectionWrapper(conn)
         hook = AwsDuckDBHook(**hook_kwargs)
-        with mock.patch.object(AwsDuckDBHook, "log") as mock_log:
+        with mock.patch.object(AwsDuckDBHook, "log", spec=logging.Logger) as mock_log:
             statement = secret_statement(hook)
             secret_statement(hook)  # As a second get_conn() would: the warning is once per hook.
         assert mock_log.warning.call_args_list == ([mock.call(mock.ANY, "aws_default")] if warns else [])
@@ -242,10 +238,10 @@ class TestAwsDuckDBHookCredentials:
         A chain that finds nothing is not a misconfiguration, so it must not stop the connection
         opening. Explicit keys failing is a misconfiguration and must.
         """
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=duckdb.DuckDBPyConnection)
         conn.execute.side_effect = duckdb.Error("Secret Validation Failure")
         hook = AwsDuckDBHook(credential_strategy=strategy)
-        with mock.patch.object(AwsDuckDBHook, "log") as mock_log:
+        with mock.patch.object(AwsDuckDBHook, "log", spec=logging.Logger) as mock_log:
             if tolerated:
                 hook.configure_secrets(conn)
                 mock_log.warning.assert_called_once()
@@ -316,7 +312,7 @@ class TestAwsDuckDBHookConnectionOverrides:
         connection = self.duckdb_connection(credential_strategy="credential_chain")
         with (
             mock.patch(GET_CONNECTION, return_value=connection, autospec=True),
-            mock.patch.object(AwsDuckDBHook, "log") as log,
+            mock.patch.object(AwsDuckDBHook, "log", spec=logging.Logger) as log,
         ):
             secret_statement(AwsDuckDBHook())
         log.warning.assert_not_called()
@@ -406,7 +402,7 @@ class TestAwsDuckDBHookIdentityLookup:
         aws_base_hook.config = Config(user_agent_extra="from-connection")
         mock_sts_hook.return_value.get_conn.return_value.get_caller_identity.return_value = {"Arn": ARN}
 
-        with mock.patch.object(AwsDuckDBHook, "log") as mock_log:
+        with mock.patch.object(AwsDuckDBHook, "log", spec=logging.Logger) as mock_log:
             AwsDuckDBHook(**hook_kwargs).configure_secrets(mock.MagicMock(spec=duckdb.DuckDBPyConnection))
 
         mock_sts_hook.assert_called_once_with(

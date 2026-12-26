@@ -19,12 +19,13 @@ from __future__ import annotations
 import re
 from typing import Any
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
 
 from airflow.models import DAG, DagRun, TaskInstance
+from airflow.providers.amazon.aws.hooks.sagemaker import SageMakerHook
 from airflow.providers.amazon.aws.operators.sagemaker import (
     SageMakerBaseOperator,
     SageMakerCreateExperimentOperator,
@@ -37,6 +38,7 @@ from tests_common.test_utils.compat import timezone
 from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.taskinstance import create_task_instance, render_template_fields
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 CONFIG: dict = {
@@ -88,7 +90,7 @@ class TestSageMakerBaseOperator:
         assert not exists
 
     def test_job_renamed(self):
-        describe_mock = MagicMock()
+        describe_mock = mock.create_autospec(SageMakerHook(aws_conn_id=None).describe_training_job)
         # scenario : name exists, new proposed name exists as well, second proposal is ok
         describe_mock.side_effect = [None, None, self.ERROR_WHEN_RESOURCE_NOT_FOUND]
 
@@ -103,7 +105,7 @@ class TestSageMakerBaseOperator:
         autospec=True,
     )
     def test_job_name_length(self, _):
-        describe_mock = MagicMock()
+        describe_mock = mock.create_autospec(SageMakerHook(aws_conn_id=None).describe_training_job)
         # scenario: The name is longer than 63 characters so we need the function to truncate the name and add a timestamp
         describe_mock.side_effect = [None, None, self.ERROR_WHEN_RESOURCE_NOT_FOUND]
         name = self.sagemaker._get_unique_job_name(
@@ -117,7 +119,7 @@ class TestSageMakerBaseOperator:
         autospec=True,
     )
     def test_truncated_job_name(self, _):
-        describe_mock = MagicMock()
+        describe_mock = mock.create_autospec(SageMakerHook(aws_conn_id=None).describe_training_job)
 
         describe_mock.side_effect = [None, None, self.ERROR_WHEN_RESOURCE_NOT_FOUND]
 
@@ -164,14 +166,19 @@ class TestSageMakerBaseOperator:
             "existing_name",
             fail_if_exists=False,
             describe_func=None,
-            check_exists_func=MagicMock(side_effect=[True, False]),
+            check_exists_func=mock.create_autospec(
+                self.sagemaker._check_if_job_exists, side_effect=[True, False]
+            ),
             resource_type="model",
         )
 
         assert new_name == "existing_name-1234567890"
 
     def test_get_unique_name_checks_only_once_when_resource_does_not_exist(self):
-        describe_func = MagicMock(side_effect=ClientError({"Error": {"Code": "ValidationException"}}, "op"))
+        describe_func = mock.create_autospec(
+            SageMakerHook(aws_conn_id=None).describe_training_job,
+            side_effect=ClientError({"Error": {"Code": "ValidationException"}}, "op"),
+        )
         new_name = "new_name"
 
         name = self.sagemaker._get_unique_name(
@@ -190,12 +197,18 @@ class TestSageMakerBaseOperator:
         assert exists
 
     def test_check_if_resource_exists_returns_false_when_validation_exception_is_raised(self):
-        describe_func = MagicMock(side_effect=ClientError({"Error": {"Code": "ValidationException"}}, "op"))
+        describe_func = mock.create_autospec(
+            SageMakerHook(aws_conn_id=None).describe_training_job,
+            side_effect=ClientError({"Error": {"Code": "ValidationException"}}, "op"),
+        )
         exists = self.sagemaker._check_if_resource_exists("job_123", "job", describe_func)
         assert not exists
 
     def test_check_if_resource_exists_raises_when_it_is_not_validation_exception(self):
-        describe_func = MagicMock(side_effect=ValueError("different exception"))
+        describe_func = mock.create_autospec(
+            SageMakerHook(aws_conn_id=None).describe_training_job,
+            side_effect=ValueError("different exception"),
+        )
 
         with pytest.raises(ValueError, match="different exception") as context:
             self.sagemaker._check_if_resource_exists("job_123", "job", describe_func)
@@ -207,12 +220,12 @@ class TestSageMakerBaseOperator:
 class TestSageMakerExperimentOperator:
     @patch(
         "airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.conn",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("sagemaker"),
     )
     def test_create_experiment(
         self, conn_mock, session, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
     ):
-        conn_mock().create_experiment.return_value = {"ExperimentArn": "abcdef"}
+        conn_mock.create_experiment.return_value = {"ExperimentArn": "abcdef"}
 
         # putting a DAG around the operator so that jinja template gets rendered
         logical_date = timezone.datetime(2020, 1, 1)
@@ -253,7 +266,7 @@ class TestSageMakerExperimentOperator:
         ret = rendered.execute(None)
 
         assert ret == "abcdef"
-        conn_mock().create_experiment.assert_called_once_with(
+        conn_mock.create_experiment.assert_called_once_with(
             ExperimentName="the name",
             Description="the desc",
             Tags=[{"Key": "jinja", "Value": "tid"}],

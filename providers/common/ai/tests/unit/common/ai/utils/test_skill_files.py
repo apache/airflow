@@ -506,6 +506,31 @@ class TestRunSkillScript:
             "print('started')\n"
         )
 
+    @pytest.fixture
+    def script_deadlines(self, monkeypatch):
+        """
+        Make the script timeout come shortly after the script exits, however long it took to start.
+
+        Returns the script timeouts, so that a test can check that they expired.
+        """
+        deadlines: list[asyncio.Timeout] = []
+        real_timeout = asyncio.timeout
+        real_wait_for_exit = skill_files._wait_for_exit
+
+        def record_timeout(delay):
+            timeout = real_timeout(delay)
+            if delay == skill_files._SCRIPT_TIMEOUT_SECONDS:
+                deadlines.append(timeout)
+            return timeout
+
+        async def wait_for_exit(process):
+            await real_wait_for_exit(process)
+            deadlines[-1].reschedule(asyncio.get_running_loop().time() + 0.2)
+
+        monkeypatch.setattr(skill_files.asyncio, "timeout", record_timeout)
+        monkeypatch.setattr(skill_files, "_wait_for_exit", wait_for_exit)
+        return deadlines
+
     @pytest.mark.asyncio
     async def test_runs_a_python_script_in_the_skill_directory(self, skill_dir):
         self.write_script(
@@ -981,7 +1006,12 @@ class TestRunSkillScript:
     @pytest.mark.asyncio
     async def test_long_output_is_truncated(self, skill_dir, monkeypatch):
         monkeypatch.setattr(skill_files, "_MAX_SCRIPT_OUTPUT_BYTES", 10)
-        self.write_script(skill_dir, "scripts/long.py", "print('x' * 100)\n")
+        # The script must still be running when the output cap is hit, so it is reported as killed.
+        # If CI fails here with "[output truncated at 10 bytes]" (no "and the script was killed"),
+        # send a PR to make the sleep a bit longer.
+        self.write_script(
+            skill_dir, "scripts/long.py", "import time\nprint('x' * 100, flush=True)\ntime.sleep(1)\n"
+        )
 
         output = await call(
             make_toolset(skill_dir), "run_skill_script", skill_name="demo", script="scripts/long.py"
@@ -1167,10 +1197,9 @@ class TestRunSkillScript:
     @pytest.mark.skipif(sys.platform == "win32", reason="needs process groups")
     @pytest.mark.asyncio
     async def test_a_script_that_exited_before_the_timeout_is_not_reported_as_timed_out(
-        self, skill_dir, monkeypatch
+        self, skill_dir, monkeypatch, script_deadlines
     ):
         """The timeout comes while the output of a background child is still being read."""
-        monkeypatch.setattr(skill_files, "_SCRIPT_TIMEOUT_SECONDS", 0.5)
         monkeypatch.setattr(skill_files, "_OUTPUT_DRAIN_GRACE_SECONDS", 10)
         self.write_script(skill_dir, "scripts/spawn.sh", "echo started\nsleep 30 &\nexit 3\n")
 
@@ -1179,12 +1208,14 @@ class TestRunSkillScript:
         )
 
         assert output == "started\n\nScript exited with code 3"
+        assert [deadline.expired() for deadline in script_deadlines] == [True]
 
     @pytest.mark.skipif(sys.platform == "win32", reason="needs process groups")
     @pytest.mark.asyncio
-    async def test_a_timeout_during_the_grace_period_reaps_the_script_once(self, skill_dir, monkeypatch):
-        monkeypatch.setattr(skill_files, "_SCRIPT_TIMEOUT_SECONDS", 0.6)
-        monkeypatch.setattr(skill_files, "_OUTPUT_DRAIN_GRACE_SECONDS", 0.2)
+    async def test_a_timeout_during_the_grace_period_reaps_the_script_once(
+        self, skill_dir, monkeypatch, script_deadlines
+    ):
+        monkeypatch.setattr(skill_files, "_OUTPUT_DRAIN_GRACE_SECONDS", 10)
         monkeypatch.setattr(skill_files, "_REAP_TIMEOUT_SECONDS", 1.0)
         self.write_script(skill_dir, "scripts/spawn.py", self.build_escaping_script(skill_dir, delay=5))
         real_reap = skill_files._reap_process
@@ -1195,6 +1226,7 @@ class TestRunSkillScript:
             )
 
         assert output == "started"
+        assert [deadline.expired() for deadline in script_deadlines] == [True]
         reap.assert_called_once()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="needs process groups")

@@ -27,6 +27,7 @@ from moto import mock_aws
 from airflow.providers.amazon.aws.hooks.glue_databrew import GlueDataBrewHook
 from airflow.providers.amazon.aws.operators.glue_databrew import GlueDataBrewStartJobOperator
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -64,36 +65,36 @@ class TestGlueDataBrewOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(GlueDataBrewHook, "conn")
+    @mock.patch.object(GlueDataBrewHook, "conn", spec=get_client_class("databrew"))
     @mock.patch.object(GlueDataBrewHook, "get_waiter", autospec=True)
     def test_start_job_wait_for_completion(self, mock_hook_get_waiter, mock_conn):
         TEST_RUN_ID = "12345"
         operator = GlueDataBrewStartJobOperator(
             task_id="task_test", job_name=JOB_NAME, wait_for_completion=True, aws_conn_id="aws_default"
         )
-        mock_conn.start_job_run(mock.MagicMock(), return_value=TEST_RUN_ID)
+        mock_conn.start_job_run.return_value = {"RunId": TEST_RUN_ID}
         operator.execute(None)
         mock_hook_get_waiter.assert_called_once_with(ANY, "job_complete")
 
-    @mock.patch.object(GlueDataBrewHook, "conn")
+    @mock.patch.object(GlueDataBrewHook, "conn", spec=get_client_class("databrew"))
     @mock.patch.object(GlueDataBrewHook, "get_waiter", autospec=True)
     def test_start_job_no_wait(self, mock_hook_get_waiter, mock_conn):
         TEST_RUN_ID = "12345"
         operator = GlueDataBrewStartJobOperator(
             task_id="task_test", job_name=JOB_NAME, wait_for_completion=False, aws_conn_id="aws_default"
         )
-        mock_conn.start_job_run(mock.MagicMock(), return_value=TEST_RUN_ID)
+        mock_conn.start_job_run.return_value = {"RunId": TEST_RUN_ID}
         operator.execute(None)
         mock_hook_get_waiter.assert_not_called()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(GlueDataBrewHook, "conn")
+    @mock.patch.object(GlueDataBrewHook, "conn", spec=get_client_class("databrew"))
     @mock.patch.object(GlueDataBrewHook, "get_waiter", autospec=True)
     def test_start_job_deferrable(self, mock_hook_get_waiter, mock_conn, wait_for_completion):
         operator = GlueDataBrewStartJobOperator(
             task_id="task_test", job_name=JOB_NAME, wait_for_completion=wait_for_completion, deferrable=True
         )
-        operator.defer = mock.MagicMock()
+        operator.defer = mock.create_autospec(operator.defer)
 
         with expect_deferral_warning(deferrable=True, wait_for_completion=wait_for_completion):
             operator.execute(None)

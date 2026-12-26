@@ -75,6 +75,7 @@ def check_mapped_tasks(data: dict[str, Any], dag: SerializedDAG) -> None:
         _check_group_trigger_rule(op)
         _check_not_mapped_in_mapped_group(task, op)
         _check_param_sources(task, op, group_inputs)
+        _check_group_map_reads(task, op, group_inputs)
         if (foreign := _read_foreign_task(task, op, dag)) is None:
             continue
         _check_partial_overlap(task, foreign)
@@ -154,6 +155,30 @@ def _check_param_sources(
         if group_id not in enclosing or group_id not in group_inputs:
             raise build_group_arg_outside_error(reader)
         check_group_arg_key(reader, group_id, group_arg["key"], group_inputs[group_id])
+
+
+def _check_group_map_reads(
+    task: dict[str, Any], op: SerializedOperator, group_inputs: Mapping[str, ExpandValue]
+) -> None:
+    """
+    Raise ``ValueError`` for a task that reads a mapped task group, but not every argument ``map()`` builds.
+
+    Python resolves every argument of the group first, so a ``map()`` callable that skips an instance skips
+    the task. A runtime runs only the ``map()`` callables of the arguments the task reads.
+    """
+    read: dict[str, set[str]] = {}
+    for entry in task.get("_arg_bindings") or ():
+        if (group_arg := entry.get("group_arg")) is not None:
+            read.setdefault(group_arg["group_id"], set()).add(group_arg["key"])
+    for group_id, keys in read.items():
+        if not isinstance(expand := group_inputs.get(group_id), Mapping):
+            continue
+        for key, node in expand.items():
+            if isinstance(node, Map) and key not in keys:
+                raise ValueError(
+                    f"Task {op.task_id!r} must also read {key!r} of the mapped task group {group_id!r}, "
+                    "because map() builds it and may skip an instance"
+                )
 
 
 def _check_param_bindings(task: dict[str, Any], foreign: ForeignTask) -> None:

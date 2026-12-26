@@ -330,7 +330,9 @@ class TestS3RemoteLogIO:
     def test_stream_does_not_fetch_the_object_until_it_is_consumed(self):
         self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"Log line\n")
 
-        with mock.patch.object(S3Hook, "get_key", wraps=self.subject.hook.get_key) as get_key:
+        with mock.patch.object(
+            self.subject.hook, "get_key", autospec=True, side_effect=self.subject.hook.get_key
+        ) as get_key:
             _, log_streams = self.subject.stream("1.log", self.ti)
             get_key.assert_not_called()
 
@@ -571,8 +573,10 @@ class TestS3TaskHandler:
     def test_read_when_s3_log_missing(self):
         ti = copy.copy(self.ti)
         ti.state = TaskInstanceState.SUCCESS
-        self.s3_task_handler._read_from_logs_server = mock.Mock(return_value=([], []))
-        log, metadata = self.s3_task_handler.read(ti)
+        with mock.patch.object(
+            self.s3_task_handler, "_read_from_logs_server", autospec=True, return_value=([], [])
+        ):
+            log, metadata = self.s3_task_handler.read(ti)
         if AIRFLOW_V_3_0_PLUS:
             log = list(log)
             assert len(log) == 2

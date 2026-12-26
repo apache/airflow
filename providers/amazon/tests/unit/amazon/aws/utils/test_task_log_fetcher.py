@@ -20,13 +20,14 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 from unittest import mock
-from unittest.mock import PropertyMock
 
 import pytest
 from botocore.exceptions import ClientError
 
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.utils.task_log_fetcher import AwsTaskLogFetcher, _parse_log_level
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 
 class TestAwsTaskLogFetcher:
@@ -127,9 +128,9 @@ class TestAwsTaskLogFetcher:
         with pytest.raises(ConnectionError, match="Fake: Failed to connect"):
             next(self.log_fetcher._get_log_events())
 
-    @mock.patch.object(AwsLogsHook, "conn", new_callable=PropertyMock)
+    @mock.patch.object(AwsLogsHook, "conn", spec=get_client_class("logs"))
     def test_get_log_events_updates_token(self, logs_conn_mock):
-        logs_conn_mock().get_log_events.return_value = {
+        logs_conn_mock.get_log_events.return_value = {
             "events": ["my_event"],
             "nextForwardToken": "my_next_token",
         }
@@ -139,7 +140,7 @@ class TestAwsTaskLogFetcher:
 
         assert token.value == "my_next_token"
         # 2 calls expected, it's only on the second one that the stop condition old_token == next_token is met
-        assert logs_conn_mock().get_log_events.call_count == 2
+        assert logs_conn_mock.get_log_events.call_count == 2
 
     def test_event_to_str(self):
         events = [
@@ -155,11 +156,11 @@ class TestAwsTaskLogFetcher:
             ]
         )
 
-    @mock.patch.object(AwsLogsHook, "conn")
+    @mock.patch.object(AwsLogsHook, "conn", spec=get_client_class("logs"))
     def test_get_last_log_message_with_no_log_events(self, mock_conn):
         assert self.log_fetcher.get_last_log_message() is None
 
-    @mock.patch.object(AwsLogsHook, "conn")
+    @mock.patch.object(AwsLogsHook, "conn", spec=get_client_class("logs"))
     def test_get_last_log_message_with_log_events(self, log_conn_mock):
         log_conn_mock.get_log_events.return_value = {
             "events": [
@@ -168,7 +169,7 @@ class TestAwsTaskLogFetcher:
         }
         assert self.log_fetcher.get_last_log_message() == "Last"
 
-    @mock.patch.object(AwsLogsHook, "conn")
+    @mock.patch.object(AwsLogsHook, "conn", spec=get_client_class("logs"))
     def test_get_last_log_messages_with_log_events(self, log_conn_mock):
         log_conn_mock.get_log_events.return_value = {
             "events": [
@@ -179,11 +180,11 @@ class TestAwsTaskLogFetcher:
         }
         assert self.log_fetcher.get_last_log_messages(2) == ["First", "Second", "Third"]
 
-    @mock.patch.object(AwsLogsHook, "conn")
+    @mock.patch.object(AwsLogsHook, "conn", spec=get_client_class("logs"))
     def test_get_last_log_messages_with_no_log_events(self, mock_conn):
         assert self.log_fetcher.get_last_log_messages(2) == []
 
-    @mock.patch.object(AwsLogsHook, "conn")
+    @mock.patch.object(AwsLogsHook, "conn", spec=get_client_class("logs"))
     def test_get_last_log_messages_with_missing_log_stream(self, log_conn_mock):
         log_conn_mock.get_log_events.side_effect = ClientError(
             {"Error": {"Code": "ResourceNotFoundException"}}, "GetLogEvents"
