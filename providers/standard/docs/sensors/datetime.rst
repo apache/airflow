@@ -39,9 +39,12 @@ To run the sensor in deferrable mode, set ``deferrable=True``. See :ref:`deferri
 TimeSensor
 ==========
 
-Use the :class:`~airflow.providers.standard.sensors.time_sensor.TimeSensor` to end sensing after time specified. ``TimeSensor`` can be run in deferrable mode, if a Triggerer is available.
+Use the :class:`~airflow.providers.standard.sensors.time.TimeSensor` to end sensing after the specified time. ``TimeSensor`` can be run in deferrable mode, if a Triggerer is available.
 
-Time will be evaluated against ``data_interval_end`` if present for the Dag run, otherwise ``run_after`` will be used.
+``target_time`` accepts either:
+
+- a ``datetime.time`` to wait until that specific time of day (evaluated using the Dag's timezone), or
+- a ``datetime.timedelta`` to wait for a relative duration from when the sensor is initialized (``now + target_time``), unlike :class:`~airflow.providers.standard.sensors.time_delta.TimeDeltaSensor`, which measures the delta from ``data_interval_end`` or ``run_after``.
 
 .. exampleinclude:: /../src/airflow/providers/standard/example_dags/example_sensors.py
     :language: python
