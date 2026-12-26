@@ -1894,6 +1894,17 @@ class TestStringifiedDAGs:
         assert "body.first" in str(restored.get_task("report").op_args[0])
         assert "body.__loop_gate" not in str(restored.get_task("report").op_args[0])
 
+    def test_partial_subset_with_task_id_iterator(self):
+        with DAG("test_dag", schedule=None) as dag:
+            BaseOperator(task_id="other")
+            BaseOperator(task_id="first")
+            BaseOperator(task_id="second")
+
+        serialized_dag = DagSerialization.from_dict(DagSerialization.to_dict(dag))
+        subset = serialized_dag.partial_subset(iter(["second", "first"]))
+
+        assert subset.task_ids == ["first", "second"]
+
     def test_task_group_serialization(self):
         """
         Test TaskGroup serialization/deserialization.

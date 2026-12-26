@@ -308,6 +308,16 @@ class TestDag:
         with pytest.raises(ValueError, match="start_date is required when catchup=True"):
             DAG(dag_id="dag_with_non_none_schedule_and_empty_start_date", schedule="@hourly", catchup=True)
 
+    def test_partial_subset_with_task_id_iterator(self):
+        with DAG("test_dag", schedule=None) as dag:
+            BaseOperator(task_id="other")
+            BaseOperator(task_id="first")
+            BaseOperator(task_id="second")
+
+        subset = dag.partial_subset(iter(["second", "first"]))
+
+        assert subset.task_ids == ["first", "second"]
+
     def test_partial_subset_updates_all_references_while_deepcopy(self):
         with DAG("test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
             op1 = BaseOperator(task_id="t1")

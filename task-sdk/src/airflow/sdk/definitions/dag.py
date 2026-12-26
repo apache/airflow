@@ -943,13 +943,9 @@ class DAG:
         depth: int | None = None,
     ):
         """
-        Return a subset of the current dag based on regex matching one or more tasks.
+        Return a deep copy of the Dag containing the matched tasks and their requested neighbours.
 
-        Returns a subset of the current dag as a deep copy of the current dag
-        based on a regex that should match one or many tasks, and includes
-        upstream and downstream neighbours based on the flag passed.
-
-        :param task_ids: Either a list of task_ids, or a string task_id
+        :param task_ids: An iterable of exact task IDs or a substring to match against task IDs.
         :param include_downstream: Include all downstream tasks of matched
             tasks, in addition to matched tasks.
         :param include_upstream: Include all upstream tasks of matched tasks,
@@ -972,7 +968,8 @@ class DAG:
         if isinstance(task_ids, str):
             matched_tasks = [t for t in self.tasks if task_ids in t.task_id]
         else:
-            matched_tasks = [t for t in self.tasks if t.task_id in task_ids]
+            selected_ids = set(task_ids)
+            matched_tasks = [t for t in self.tasks if t.task_id in selected_ids]
 
         also_include_ids: set[str] = set()
         for t in matched_tasks:

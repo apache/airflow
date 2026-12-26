@@ -360,7 +360,8 @@ class SerializedDAG:
         if isinstance(task_ids, str):
             matched_tasks = [t for t in self.tasks if task_ids in t.task_id]
         else:
-            matched_tasks = [t for t in self.tasks if t.task_id in task_ids]
+            selected_ids = set(task_ids)
+            matched_tasks = [t for t in self.tasks if t.task_id in selected_ids]
 
         also_include_ids: set[str] = set()
         for t in matched_tasks:
