@@ -28,7 +28,8 @@ SPARK_CONTEXT_KEYS = ["spark", "sc"]
 
 
 class PySparkOperator(PythonOperator):
-    """Submit the run of a pyspark job to an external spark-connect service or directly run the pyspark job in a standalone mode.
+    """
+    Submit the run of a pyspark job to an external spark-connect service or directly run the pyspark job in a standalone mode.
 
     :param python_callable: A reference to a callable object to run. It receives the Spark session
         as the ``spark`` keyword argument.
