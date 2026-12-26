@@ -101,6 +101,12 @@ async def _collect(stream, *, n: int, timeout: float = 1.0) -> list:
     return out
 
 
+async def _wait_for_stops(manager: SharedStreamManager) -> None:
+    """Wait until every group whose last subscriber left has stopped and closed its producer."""
+    if manager._stopping:
+        await asyncio.wait(list(manager._stopping), timeout=5.0)
+
+
 @pytest.mark.asyncio
 async def test_single_subscriber_receives_broadcast_events():
     cls = _make_trigger_class(
@@ -347,7 +353,7 @@ async def test_late_subscriber_during_poll_failure_window_does_not_attach_to_dea
 
 @pytest.mark.asyncio
 async def test_resubscribe_during_last_unsubscribe_creates_fresh_group():
-    """If the last subscriber leaves and the manager is mid-``await group.stop()``, a concurrent
+    """If the last subscriber leaves and its group is still stopping, a concurrent
     subscribe for the same key must build a new group instead of attaching to the dying one.
     """
     invocations: list[int] = []
@@ -370,11 +376,10 @@ async def test_resubscribe_during_last_unsubscribe_creates_fresh_group():
     )
 
     unsub_task = asyncio.create_task(manager.unsubscribe(1, key))
-    # One tick: unsubscribe runs synchronously through the pop-from-_groups step, then yields at
-    # `await group.stop()`. After this yield returns to us, _groups is already cleared.
+    # One tick: unsubscribe evicts the group from _groups and leaves it stopping in its own task.
     await asyncio.sleep(0)
     assert key not in manager._groups, (
-        "manager.unsubscribe must evict the group from _groups before awaiting stop(), so a "
+        "manager.unsubscribe must evict the group from _groups before the group has stopped, so a "
         "racing subscribe sees no group and creates a fresh one"
     )
 
@@ -500,6 +505,7 @@ async def test_concurrent_unsubscribes_tear_down_group_cleanly():
     await asyncio.gather(*(manager.unsubscribe(i, key) for i in range(n_subscribers)))
 
     assert manager._groups == {}, "every subscriber gone means the group is gone"
+    await _wait_for_stops(manager)
     assert poll_task.done(), "the poll task must exit when the last subscriber leaves"
     assert poll_task.cancelled()
 
@@ -2177,11 +2183,11 @@ async def test_stop_drains_all_lanes():
     # window closes on unsubscribe), then stop the group before the pump has
     # a chance to dispatch them.
     manager.confirm_persisted(seqs.values())
-    stop_task = asyncio.create_task(manager.unsubscribe(1, key))
+    await manager.unsubscribe(1, key)
     for _ in range(5):
         await asyncio.sleep(0)
     release.set()
-    await asyncio.wait_for(stop_task, timeout=1.0)
+    await _wait_for_stops(manager)
 
     # Drain-on-stop: a single harvesting pass would miss a2 and b2, which
     # only become dispatchable after the first pass already visited their lanes.
@@ -2538,6 +2544,7 @@ async def test_aclose_called_once_on_stop_path():
     assert len(events) == 1
 
     await manager.unsubscribe(1, key)  # last subscriber → group stop
+    await _wait_for_stops(manager)
     assert cls.aclose_calls == 1
 
 
@@ -3128,6 +3135,7 @@ async def test_group_stop_abandons_unconfirmed_advance():
     # the group stops and the advance is abandoned — the broker redelivers.
     await manager.unsubscribe(1, key)
     assert manager._groups == {}
+    await _wait_for_stops(manager)
     assert cls.advanced == [], "an unconfirmed advance must be abandoned at group stop"
     assert cls.aclose_calls == 1
 
@@ -3498,3 +3506,207 @@ async def test_trickle_resolution_yields_singleton_batches():
     finally:
         await _cancel_quietly(next_task)
         await manager.unsubscribe(1, key)
+
+
+class _GatedProducer(SharedStreamProducer):
+    """Producer whose broker advance or close blocks until the test opens the gate."""
+
+    def __init__(self, *, block_on: str):
+        self.block_on = block_on
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+        self.advanced: list[str] = []
+        self.advance_done = asyncio.Event()
+        self.closed = False
+        self.cancelled = False
+
+    async def _wait_at(self, step: str) -> None:
+        if step != self.block_on:
+            return
+        self.started.set()
+        try:
+            await self.gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+    async def open_stream(self):
+        yield {"msg": "first"}, "receipt-1"
+        await asyncio.Event().wait()
+
+    async def advance(self, batch):
+        await self._wait_at("advance")
+        self.advanced.extend(item.broker_payload for item in batch)
+        self.advance_done.set()
+
+    async def aclose(self):
+        await self._wait_at("aclose")
+        self.closed = True
+
+
+def _make_gated_trigger(producer: _GatedProducer) -> _ProgrammableSharedStreamTrigger:
+    class _GatedTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return producer
+
+    return _GatedTrigger()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block_on", ["advance", "aclose"])
+async def test_repeated_cancel_of_last_subscriber_does_not_reach_the_producer(block_on):
+    """
+    A leaving subscriber is cancelled again if it takes too long; the broker commit or close must survive it.
+    """
+    producer = _GatedProducer(block_on=block_on)
+    trigger = _make_gated_trigger(producer)
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    left = asyncio.Event()
+
+    async def subscriber():
+        stream = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+        try:
+            async for _ in stream:
+                pass
+        finally:
+            await manager.unsubscribe(1, key)
+            left.set()
+
+    task = asyncio.create_task(subscriber())
+    ready_to_leave = producer.started if block_on == "advance" else producer.advance_done
+    await asyncio.wait_for(ready_to_leave.wait(), timeout=1.0)
+
+    task.cancel()
+    await asyncio.wait_for(producer.started.wait(), timeout=1.0)
+    task.cancel()
+    await asyncio.wait([task], timeout=1.0)
+    assert left.is_set(), "the subscriber must leave without waiting for the producer"
+    assert not producer.cancelled
+
+    producer.gate.set()
+    await _wait_for_stops(manager)
+    assert producer.advanced == ["receipt-1"]
+    assert producer.closed
+    assert not manager._stopping
+
+
+@pytest.mark.asyncio
+async def test_stop_all_waits_for_the_advance_of_a_group_that_is_already_stopping():
+    """Shutting down right after the last subscriber left must not cut its broker commit short."""
+    producer = _GatedProducer(block_on="advance")
+    trigger = _make_gated_trigger(producer)
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+
+    stream = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+    async with _consume_in_background(stream):
+        await asyncio.wait_for(producer.started.wait(), timeout=1.0)
+    await asyncio.wait_for(manager.unsubscribe(1, key), timeout=1.0)
+
+    stop_all = asyncio.create_task(manager.stop_all())
+    await asyncio.sleep(0.05)
+    assert not stop_all.done()
+
+    producer.gate.set()
+    await asyncio.wait_for(stop_all, timeout=1.0)
+    assert producer.advanced == ["receipt-1"]
+
+
+@pytest.mark.asyncio
+async def test_stop_all_does_not_wait_for_the_close_of_a_group_that_is_already_stopping():
+    """A producer that hangs in aclose() after its subscribers left must not hold up the shutdown."""
+    producer = _GatedProducer(block_on="aclose")
+    trigger = _make_gated_trigger(producer)
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+
+    stream = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+    async with _consume_in_background(stream) as collector:
+        await collector.wait_for(1)
+    await asyncio.wait_for(manager.unsubscribe(1, key), timeout=1.0)
+    await asyncio.wait_for(producer.started.wait(), timeout=1.0)
+
+    await asyncio.wait_for(manager.stop_all(), timeout=1.0)
+    assert not producer.closed
+
+    producer.gate.set()
+    await _wait_for_stops(manager)
+    assert producer.closed
+
+
+def test_close_cut_short_by_loop_shutdown_is_logged():
+    """The event loop cancels what still runs when it shuts down; an unfinished close must leave a line."""
+    logger = MagicMock(spec=structlog.stdlib.BoundLogger)
+
+    async def drive():
+        producer = _GatedProducer(block_on="aclose")
+        trigger = _make_gated_trigger(producer)
+        key = trigger.shared_stream_key()
+        manager = SharedStreamManager(log=logger)
+        stream = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+        async with _consume_in_background(stream) as collector:
+            await collector.wait_for(1)
+        await asyncio.wait_for(manager.unsubscribe(1, key), timeout=1.0)
+        await asyncio.wait_for(producer.started.wait(), timeout=1.0)
+        return producer, key
+
+    producer, key = asyncio.run(drive())
+
+    assert producer.cancelled
+    logger.warning.assert_called_once_with("Producer aclose was cancelled before it finished", key=key)
+
+
+@pytest.mark.asyncio
+async def test_no_event_is_polled_after_the_last_subscriber_left():
+    """
+    An event broadcast to nobody is committed at once, so the poll must stop in the same step as the leave.
+    """
+    advanced: list[str] = []
+    more = asyncio.Event()
+
+    class _Producer(SharedStreamProducer):
+        async def open_stream(self):
+            yield {"msg": "seen"}, "seen"
+            await more.wait()
+            yield {"msg": "unseen"}, "unseen"
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            advanced.extend(item.broker_payload for item in batch)
+
+    class _Trigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _Producer()
+
+    trigger = _Trigger()
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    stream = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+    async with _consume_in_background(stream) as collector:
+        await collector.wait_for(1)
+        # No yield in between: the poll is due to wake up with the next event when the subscriber leaves.
+        more.set()
+        await manager.unsubscribe(1, key)
+        await _wait_for_stops(manager)
+
+    assert "unseen" not in advanced
+
+
+@pytest.mark.asyncio
+async def test_unexpected_stop_failure_is_logged():
+    """Nobody awaits a stop that runs on its own, so its failure has to be logged there."""
+    logger = MagicMock(spec=structlog.stdlib.BoundLogger)
+    trigger = _make_trigger_class(_events_then_block([]))()
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager(log=logger)
+    manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+
+    with mock.patch.object(_SharedStreamGroup, "stop", autospec=True, side_effect=RuntimeError("boom")):
+        await manager.unsubscribe(1, key)
+        await _wait_for_stops(manager)
+
+    logger.exception.assert_called_once_with("Failed to stop shared stream group", key=key)
+    assert not manager._stopping

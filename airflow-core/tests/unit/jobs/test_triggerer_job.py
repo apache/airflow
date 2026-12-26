@@ -7541,6 +7541,83 @@ async def test_shared_stream_group_tasks_do_not_inherit_the_subscribing_trigger_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("slow_step", ["advance", "aclose"])
+async def test_redelivered_cancel_spares_the_shared_stream_producer(triggerer_clock, slow_step):
+    """A paused watcher finishes at once, and a repeated cancel does not abort the broker commit or close."""
+    step_started = asyncio.Event()
+    gate = asyncio.Event()
+    finished_steps = {"advance": asyncio.Event(), "aclose": asyncio.Event()}
+    cleaned_up = asyncio.Event()
+
+    async def run_step(name: str) -> None:
+        if name == slow_step:
+            step_started.set()
+            await gate.wait()
+        finished_steps[name].set()
+
+    class _Producer(SharedStreamProducer):
+        async def open_stream(self):
+            yield {"skip": True}, "receipt-1"
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            await run_step("advance")
+
+        async def aclose(self):
+            await run_step("aclose")
+
+    class _Watcher(BaseEventTrigger):
+        def serialize(self):
+            return (f"{type(self).__module__}.{type(self).__qualname__}", {})
+
+        def shared_stream_key(self):
+            return "key"
+
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _Producer()
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                if not raw["skip"]:
+                    yield TriggerEvent(raw)
+
+        async def cleanup(self):
+            cleaned_up.set()
+
+        async def run(self):  # pragma: no cover - replaced by filter_shared_stream
+            yield TriggerEvent({})
+
+    triggerer_clock.return_value = 100.0
+    trigger_runner = TriggerRunner(clock=triggerer_clock)
+    trigger_runner.triggers = {
+        5: {"task": MagicMock(spec=asyncio.Task), "is_watcher": True, "name": "t", "events": 0}
+    }
+    task = asyncio.create_task(trigger_runner.run_trigger(5, _Watcher()))
+    trigger_runner.triggers[5]["task"] = task
+    # The event has to be resolved before the pause; for a slow close that means its advance is done.
+    ready_to_pause = step_started if slow_step == "advance" else finished_steps["advance"]
+    await asyncio.wait_for(ready_to_pause.wait(), timeout=5)
+
+    trigger_runner.to_pause.append(5)
+    await trigger_runner.cancel_triggers()
+    await asyncio.wait_for(step_started.wait(), timeout=5)
+    await asyncio.wait([task], timeout=1)
+    finished_before_redelivery = cleaned_up.is_set() and task.done()
+
+    triggerer_clock.return_value = 100.0 + _CANCEL_REDELIVERY_DELAY
+    trigger_runner.to_pause.append(5)
+    await trigger_runner.cancel_triggers()
+    await asyncio.wait([task], timeout=1)
+    gate.set()
+    async with asyncio.timeout(5):
+        await finished_steps["advance"].wait()
+        await finished_steps["aclose"].wait()
+
+    assert finished_before_redelivery
+
+
+@pytest.mark.asyncio
 async def test_trigger_event_payload_not_logged_at_info(cap_structlog):
     """Ensure the full event payload is not logged at INFO level."""
     runner = TriggerRunner()

@@ -67,7 +67,9 @@ never-committed offset; lanes do not wait for one another, but at any
 moment at most one ``advance`` call is awaited globally. The default lane
 assignment (every event in the same lane) preserves the original single
 global order. When the poll ends, the manager awaits ``producer.aclose()``
-once, best-effort.
+once, best-effort. A subscriber that leaves never waits for a running
+``advance`` or ``aclose``: when the last one is gone the group stops in a task
+of its own, so cancelling the subscriber again cannot abort either call.
 
 **Subscriber reject**: instead of yielding a trigger event, a subscriber's
 filter can call :func:`reject_shared_stream_event` to terminally refuse the
@@ -168,8 +170,8 @@ maintained synchronously:
   key from ``_groups`` and broadcasts a terminal sentinel to current
   subscribers — all without yielding, so no other coroutine can interleave.
 * When the last subscriber leaves, :meth:`SharedStreamManager.unsubscribe`
-  evicts the key from ``_groups`` *before* awaiting ``group.stop()``, so a
-  new subscriber arriving while we wait for cancellation creates a fresh
+  evicts the key from ``_groups`` and cancels the poll in one synchronous
+  step, so a new subscriber arriving while the group stops creates a fresh
   group.
 * :meth:`SharedStreamManager.stop_all` clears ``_groups`` in one synchronous
   step before awaiting any stop, applying the same rule to shutdown.
@@ -577,6 +579,7 @@ class _SharedStreamGroup:
         # Set to True by _fail_group; guards against double-broadcast when both
         # the pump's advance failure and _poll's finally reach the terminal path.
         self._terminated: bool = False
+        self._stop_requested: bool = False
 
     def start(self) -> None:
         """Start the underlying poll loop. Call exactly once per group."""
@@ -833,6 +836,9 @@ class _SharedStreamGroup:
                     await producer.aclose()
                 except Exception as exc:
                     self.log.warning("Producer aclose failed", key=self.key, exc_info=exc)
+                except asyncio.CancelledError:
+                    self.log.warning("Producer aclose was cancelled before it finished", key=self.key)
+                    raise
 
     def _resolve_subscriber(
         self,
@@ -1188,20 +1194,35 @@ class _SharedStreamGroup:
     def is_empty(self) -> bool:
         return not self._subscribers
 
-    async def stop(self) -> None:
+    def request_stop(self) -> None:
         """
         Cancel the poll and ack-timeout tasks if still running.
+
+        Synchronous, so that no event is polled once the last subscriber has
+        left: with nobody to resolve it, such an event would be committed at
+        once. Only the first call cancels: a second cancel would land in the
+        poll's ``finally`` and abort the advance or the close it waits for.
+        """
+        if self._stop_requested:
+            return
+        self._stop_requested = True
+        for task in (self._ack_timeout_task, self._poll_task):
+            if task is not None and not task.done():
+                task.cancel()
+
+    async def stop(self) -> None:
+        """
+        Request the stop and wait for it to finish.
 
         The poll's ``finally`` drains the advance pump (in-flight and
         already-resolved advances complete; unresolved events are abandoned
         to broker redelivery) and closes the producer.
         """
+        self.request_stop()
         if self._ack_timeout_task is not None and not self._ack_timeout_task.done():
-            self._ack_timeout_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._ack_timeout_task
         if self._poll_task is not None and not self._poll_task.done():
-            self._poll_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._poll_task
         # Defensive: if the poll never reached its finally, make sure the
@@ -1252,6 +1273,9 @@ class SharedStreamManager:
         self._cohort_grace_period = cohort_grace_period
         self._now = _now
         self._groups: dict[Hashable, _SharedStreamGroup] = {}
+        # Groups already evicted from _groups, by the task that stops them. The event loop keeps only
+        # weak references to tasks, so this also keeps the stop from being garbage collected midway.
+        self._stopping: dict[asyncio.Task[None], _SharedStreamGroup] = {}
         # Allocator for trigger-event persist-confirmation seqs; unique per
         # manager (= per runner process), shared across groups. Gaps are fine.
         self._seq_counter: Iterator[int] = itertools.count()
@@ -1334,10 +1358,13 @@ class SharedStreamManager:
         Remove a subscriber.
 
         When the last subscriber for ``key`` leaves, the key is evicted from
-        ``_groups`` synchronously and the underlying poll task is cancelled.
-        Eviction happens *before* awaiting ``stop()`` so that a new subscriber
-        arriving while we wait for cancellation builds a fresh group rather
-        than attaching to the dying one.
+        ``_groups`` and the underlying poll task is cancelled, both before this
+        yields, so a subscriber arriving while the group stops builds a fresh
+        group rather than attaching to the dying one.
+
+        Returns without waiting for the group to stop. The caller is a trigger
+        that is leaving, and the triggerer cancels it again if it takes too
+        long; that cancel must not abort a broker advance or close.
         """
         group = self._groups.get(key)
         if group is None:
@@ -1345,15 +1372,44 @@ class SharedStreamManager:
         group.unsubscribe(trigger_id)
         if group.is_empty():
             del self._groups[key]
+            self._stop_in_background(group)
+
+    def _stop_in_background(self, group: _SharedStreamGroup) -> asyncio.Task[None]:
+        """Stop a group already evicted from ``_groups`` in a task of its own."""
+        group.request_stop()
+        task = asyncio.create_task(self._stop_group(group), name=f"shared-stream-stop[{group.key!r}]")
+        self._stopping[task] = group
+        task.add_done_callback(self._stopping.pop)
+        return task
+
+    async def _stop_group(self, group: _SharedStreamGroup) -> None:
+        try:
             await group.stop()
-            self.log.debug("Shared stream group stopped", key=key)
+        except Exception:
+            self.log.exception("Failed to stop shared stream group", key=group.key)
+        else:
+            self.log.debug("Shared stream group stopped", key=group.key)
 
     async def stop_all(self) -> None:
-        """Cancel every active group; used during triggerer shutdown."""
+        """
+        Cancel every active group and wait for it to stop; used during triggerer shutdown.
+
+        A group whose last subscriber left earlier may still be stopping. Its
+        broker advances are waited for too, so that a commit is not cut short,
+        but not its producer's close: that is best-effort, and one that hangs
+        must not hold up the shutdown.
+        """
+        waiting_for: list[asyncio.Task[None]] = [
+            group._pump_task
+            for group in self._stopping.values()
+            if group._pump_task is not None and not group._pump_task.done()
+        ]
         groups = list(self._groups.values())
         self._groups.clear()
-        for group in groups:
-            await group.stop()
+        waiting_for.extend(self._stop_in_background(group) for group in groups)
+        if waiting_for:
+            # Unlike awaiting the tasks, wait() does not pass a cancel of the caller on to them.
+            await asyncio.wait(waiting_for)
 
     def _handle_poll_terminate(self, group: _SharedStreamGroup) -> None:
         """
