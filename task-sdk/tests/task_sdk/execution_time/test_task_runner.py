@@ -322,6 +322,59 @@ def test_parse(test_dags_dir: Path, make_ti_context, coordinates, map_index):
     assert ti.map_index == map_index
 
 
+def test_parse_does_not_validate_task_executors(tmp_path: Path, make_ti_context):
+    """
+    A worker must load a task whose executor is not configured in the worker itself.
+
+    The Dag processor already validates executors. A worker, a KubernetesExecutor pod for example,
+    usually only has its own executor configured, so repeating the check there drops the whole Dag
+    and the task can never start.
+    """
+    dag_path = tmp_path.joinpath("executor_dag.py")
+    dag_code = """
+    from airflow.sdk import DAG, BaseOperator
+
+    with DAG("executor_dag"):
+        BaseOperator(task_id="a", executor="executor.not.configured.in.Worker")
+    """
+    dag_path.write_text(textwrap.dedent(dag_code))
+
+    what = StartupDetails(
+        ti=TaskInstance(
+            id=uuid7(),
+            task_id="a",
+            dag_id="executor_dag",
+            run_id="c",
+            try_number=1,
+            dag_version_id=uuid7(),
+            queue="default",
+        ),
+        dag_rel_path="executor_dag.py",
+        bundle_info=BundleInfo(name="my-bundle", version=None),
+        ti_context=make_ti_context(),
+        start_date=timezone.utcnow(),
+        sentry_integration="",
+    )
+
+    with patch.dict(
+        os.environ,
+        {
+            "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
+                [
+                    {
+                        "name": "my-bundle",
+                        "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                        "kwargs": {"path": str(tmp_path), "refresh_interval": 1},
+                    }
+                ]
+            ),
+        },
+    ):
+        ti = parse(what, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+    assert ti.task.executor == "executor.not.configured.in.Worker"
+
+
 @mock.patch("airflow.sdk.execution_time.task_runner.check_xcom_backend_supports_loops", autospec=True)
 @mock.patch("airflow.dag_processing.dagbag.BundleDagBag")
 def test_parse_dag_bag(mock_dagbag, mock_check_xcom_backend, test_dags_dir: Path, make_ti_context):
@@ -380,6 +433,7 @@ def test_parse_dag_bag(mock_dagbag, mock_check_xcom_backend, test_dags_dir: Path
         bundle_path=test_dags_dir,
         bundle_name="my-bundle",
         importer_registry=mock.ANY,
+        validate_executors=False,
     )
 
 
@@ -471,6 +525,7 @@ class TestLoadDagTask:
             bundle_path=Path("/bundles/my-bundle"),
             bundle_name="my-bundle",
             importer_registry=mock.ANY,
+            validate_executors=False,
         )
 
     @mock.patch(

@@ -1971,6 +1971,9 @@ def parse_bundle_dag_file(
         bundle_path=bundle_path,
         bundle_name=bundle_name,
         importer_registry=importer_registry,
+        # The Dag processor has already validated executors; a worker is not required to have
+        # every executor of the deployment configured, only the one it runs with.
+        validate_executors=False,
     )
 
 
