@@ -647,7 +647,7 @@ class BaseDatabricksHook(BaseHook):
         """
         Check if an OAuth token is valid and hasn't expired yet.
 
-        :param sp_token: dict with properties of OAuth token
+        :param token: dict with properties of OAuth token
         :param time_key: name of the key that holds the time of expiration
         :return: true if token is valid, false otherwise
         """
