@@ -1074,18 +1074,19 @@ automatic refresh, and are intentionally not subject to revocation. This is a de
 in :doc:`/security/jwt_token_authentication`, not a missing security control.
 
 Deployment Managers should read the two properties together rather than separately. Refresh re-issues
-a token from its own claims, so a holder who keeps presenting a token keeps extending it: the nominal
-lifetime bounds only a holder who *stops* using it. Combined with the absence of revocation, this means a token
-that leaks — through a log, a process listing, or a compromised worker — remains usable for as long as
-its holder continues to present it, and cannot be withdrawn. The ten-minute figure is not a bound on
-exposure after a leak.
+a token from its own claims, so while the task or callback it names is in progress, a holder who keeps
+presenting a token keeps extending it: the nominal lifetime bounds only a holder who *stops* using it.
+Combined with the absence of revocation, this means a token that leaks — through a log, a process
+listing, or a compromised worker — remains usable for as long as that work is in progress and its holder
+continues to present it, and cannot be withdrawn. The ten-minute figure is not a bound on exposure after
+a leak.
 
-Refresh is also not tied to the task's lifecycle: the reissue path validates the token's signature and
-expiry but does not consult the database, so a token naming a task instance that has finished, or whose
-row has been archived, still refreshes. Reports of this specific behaviour are treated as hardening
-opportunities rather than vulnerabilities, and contributions binding reissue to task state are welcome
-through the normal process. Deployments requiring a hard bound on credential lifetime should rely on
-network isolation of workers rather than on token expiry.
+Refresh is tied to the lifecycle of that work: the reissue path validates the token's signature and
+expiry and also consults the database, so a token naming a task instance that has finished, or whose
+row has been archived, is no longer refreshed. It is still accepted until it expires, within one validity
+period. Reports of this specific behaviour describe this documented design rather than a vulnerability.
+Deployments requiring a hard bound on credential lifetime should rely on network isolation of workers
+rather than on token expiry.
 
 Core API session authorization is resolved at token issue
 ..........................................................

@@ -22,7 +22,9 @@ Token types (``TokenType``):
 
 ``"execution"``
     Default scope, accepted by all endpoints. Short-lived, automatically
-    refreshed by ``JWTReissueMiddleware``.
+    refreshed by ``JWTReissueMiddleware`` while the task attempt it was issued
+    for is running or restarting, or the callback it was issued for is
+    unfinished (``is_execution_token_renewable``).
 
 ``"workload"``
     Restricted scope, only accepted on routes that opt in via
@@ -124,12 +126,13 @@ from airflow.api_fastapi.execution_api.datamodels.token import (
 )
 from airflow.api_fastapi.execution_api.deps import DepContainer
 from airflow.jobs.job import Job
-from airflow.models.callback import Callback
+from airflow.models.callback import TERMINAL_STATES, Callback
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.utils.session import create_session_async
+from airflow.utils.state import TaskInstanceState
 
 log = structlog.get_logger(logger_name=__name__)
 
@@ -372,6 +375,30 @@ async def _require_live_attempt(token: ExecutionToken, *, allow_callback: bool) 
             ),
         },
     )
+
+
+async def is_execution_token_renewable(token: ExecutionToken) -> bool:
+    """
+    Return whether the work an ``execution`` token was issued for is still in progress.
+
+    ``JWTReissueMiddleware`` renews a token only while this is true. Otherwise the request is still
+    served, and the token expires on its own. This only reads the database.
+    """
+    # A triggerer that connects over HTTP uses this ID for its asset watchers. It names no task attempt or
+    # callback, so there is no state to check.
+    if token.id == ASSET_WATCHER_ID:
+        return True
+    async with create_session_async() as session:
+        # Archived attempts are hidden from this query, so the token of an earlier try finds no state.
+        attempt_state = await session.scalar(select(TaskInstance.state).where(TaskInstance.id == token.id))
+        if attempt_state is not None:
+            # A restarting attempt was cleared while it was running. Its supervisor still needs the token for
+            # API calls from the task's on_kill, and to report that the task process has stopped. An attempt
+            # in another unfinished state, such as deferred, waits without a worker, and the worker that
+            # runs it next gets a token of its own.
+            return attempt_state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING)
+        callback_state = await session.scalar(select(Callback.state).where(Callback.id == token.id))
+    return callback_state is not None and callback_state not in TERMINAL_STATES
 
 
 async def _require_open_dag_processor_job(
