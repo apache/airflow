@@ -17,6 +17,9 @@
 from __future__ import annotations
 
 import re
+import runpy
+import sys
+import types
 import warnings
 import weakref
 from datetime import UTC, datetime, timedelta
@@ -40,11 +43,15 @@ from airflow.sdk import (
 )
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.sdk.definitions._internal.contextmanager import DagContext
+from airflow.sdk.definitions._internal.local_run_args import RUN_OPTION_DEFAULTS
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.param import DagParam, ParamsDict
 from airflow.sdk.exceptions import (
     AirflowDagCycleException,
     DuplicateTaskIdFound,
+    LocalRunDagFileError,
+    LocalRunUsageError,
     RemovedInAirflow4Warning,
     TaskGroupCycleDeprecationWarning,
 )
@@ -1481,3 +1488,165 @@ class TestDagGetItem:
         dag = DAG("test_dag", schedule=None, start_date=DEFAULT_DATE)
         with pytest.raises(KeyError):
             dag["nonexistent"]
+
+
+class TestDagRunMethod:
+    def test_integer_one_is_not_the_default_retries_flag(self):
+        with pytest.raises(TypeError, match="retries takes True"):
+            DAG("local_dag", schedule=None, start_date=DEFAULT_DATE).run(retries=1)
+
+    @pytest.mark.parametrize(
+        ("debug", "keep_history", "retries"),
+        [(False, True, True), (True, True, True), (False, False, True), (False, True, False)],
+    )
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_hands_its_file_and_id_to_the_launcher(self, mock_run_dag_file, debug, keep_history, retries):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+
+        returned = dag.run(
+            run_conf={"n": 1},
+            debug=debug,
+            keep_history=keep_history,
+            retries=retries,
+        )
+
+        assert returned is mock_run_dag_file.return_value
+        mock_run_dag_file.assert_called_once_with(
+            dag.fileloc,
+            dag_id="local_dag",
+            run_conf={"n": 1},
+            debug=debug,
+            keep_history=keep_history,
+            retries=retries,
+        )
+
+    @pytest.mark.parametrize(
+        ("command_line", "keywords", "expected"),
+        [
+            pytest.param(
+                ["--conf", '{"n": 1}', "--no-history"],
+                {},
+                {"run_conf": {"n": 1}, "keep_history": False},
+                id="command-line",
+            ),
+            pytest.param(
+                ["--no-retries"],
+                {"run_conf": {"n": 1}, "debug": True},
+                {"retries": False, "run_conf": {"n": 1}, "debug": True},
+                id="both",
+            ),
+            pytest.param(
+                ["--conf", '{"n": 1}', "--no-retries"],
+                {"run_conf": {"n": 1}, "retries": False},
+                {"run_conf": {"n": 1}, "retries": False},
+                id="same-both-ways",
+            ),
+        ],
+    )
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_takes_options_from_its_scripts_command_line(
+        self, mock_run_dag_file, monkeypatch, command_line, keywords, expected
+    ):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+        monkeypatch.setattr(sys, "argv", [dag.fileloc, *command_line])
+
+        dag.run(**keywords)
+
+        mock_run_dag_file.assert_called_once_with(
+            dag.fileloc, dag_id="local_dag", **(RUN_OPTION_DEFAULTS | expected)
+        )
+
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_runs_the_script_that_binds_a_dag_built_in_another_module(
+        self, mock_run_dag_file, monkeypatch, tmp_path
+    ):
+        # The Dag was constructed here, as a Dag factory's would be, and the script is what imports it.
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+        script = types.ModuleType("__main__")
+        script.__file__ = str(tmp_path / "pipeline.py")
+        script.workflow = dag
+        monkeypatch.setitem(sys.modules, "__main__", script)
+        monkeypatch.setattr(sys, "argv", [script.__file__, "--no-retries"])
+
+        dag.run()
+
+        mock_run_dag_file.assert_called_once_with(
+            script.__file__, dag_id="local_dag", **(RUN_OPTION_DEFAULTS | {"retries": False})
+        )
+
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_ignores_the_command_line_of_another_script(self, mock_run_dag_file, monkeypatch, tmp_path):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+        monkeypatch.setattr(sys, "argv", [str(tmp_path / "other.py"), "--task", "total", "--not-a-run-flag"])
+
+        dag.run()
+
+        mock_run_dag_file.assert_called_once_with(dag.fileloc, dag_id="local_dag", **RUN_OPTION_DEFAULTS)
+
+    @pytest.mark.parametrize(
+        ("command_line", "keywords", "match"),
+        [
+            pytest.param(
+                ["--conf", '{"n": 1}'],
+                {"run_conf": {"n": 2}},
+                r"--conf on the command line gives \{'n': 1\}, but run\(\) gives run_conf=\{'n': 2\}\. "
+                r"Give each in one place\.",
+                id="differs",
+            ),
+            pytest.param(
+                ["--conf", "{not json"],
+                {},
+                "--conf is not valid JSON",
+                id="malformed",
+            ),
+        ],
+    )
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_refuses_options_it_cannot_combine(
+        self, mock_run_dag_file, monkeypatch, command_line, keywords, match
+    ):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+        monkeypatch.setattr(sys, "argv", [dag.fileloc, *command_line])
+
+        with pytest.raises(LocalRunUsageError, match=match):
+            dag.run(**keywords)
+
+        mock_run_dag_file.assert_not_called()
+
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_exits_on_a_flag_airflow_run_does_not_take(self, mock_run_dag_file, monkeypatch, capsys):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+        monkeypatch.setattr(sys, "argv", [dag.fileloc, "--dag-id", "local_dag"])
+
+        with pytest.raises(SystemExit) as ctx:
+            dag.run()
+
+        assert ctx.value.code == 2
+        assert "unrecognized arguments: --dag-id" in capsys.readouterr().err
+        mock_run_dag_file.assert_not_called()
+
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_refuses_while_a_dag_file_is_being_imported(self, mock_run_dag_file):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+
+        with (
+            mock.patch.object(DagContext, "current_autoregister_module_name", "unusual_prefix_pipeline"),
+            pytest.raises(
+                LocalRunDagFileError, match=r"Call local_dag\.run\(\) under `if __name__ == \"__main__\":`"
+            ),
+        ):
+            dag.run()
+
+        mock_run_dag_file.assert_not_called()
+
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_refuses_an_unguarded_call_without_starting_a_run(self, mock_run_dag_file, tmp_path):
+        path = tmp_path / "pipeline.py"
+        path.write_text(
+            "from airflow.sdk import DAG\n\nworkflow = DAG('local_dag', schedule=None)\nworkflow.run()\n"
+        )
+
+        with pytest.raises(LocalRunDagFileError, match=r"Call local_dag\.run\(\) under `if __name__"):
+            runpy.run_path(str(path), run_name="__main__")
+
+        mock_run_dag_file.assert_not_called()
