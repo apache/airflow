@@ -27,6 +27,12 @@
 Changelog
 ---------
 
+.. warning::
+    ``SFTPToGCSOperator`` with a wildcard in ``source_path`` now puts exactly one slash between
+    ``destination_path`` and the file's path. ``/data/*.csv`` to ``backup/`` now creates ``backup/report.csv``
+    instead of ``backup//report.csv``, and ``/*.csv`` to ``backup`` creates ``backup/report.csv`` instead of
+    ``backupreport.csv``. Objects uploaded earlier are not renamed. Adjust tasks that read the old names.
+
 23.3.0
 ......
 

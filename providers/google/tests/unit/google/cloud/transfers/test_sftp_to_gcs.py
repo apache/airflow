@@ -409,8 +409,59 @@ class TestSFTPToGCSOperator:
         )
 
     @pytest.mark.parametrize(
+        ("source_path", "source_files", "destination_path", "expected_objects"),
+        [
+            pytest.param(
+                "/*.csv",
+                ["/report.csv", "/sub_dir/report.csv"],
+                "backup",
+                ["backup/report.csv", "backup/sub_dir/report.csv"],
+                id="source_in_sftp_root",
+            ),
+            pytest.param(
+                "/data/*.csv",
+                ["/data/report.csv", "/data/data/report.csv"],
+                "backup/",
+                ["backup/report.csv", "backup/data/report.csv"],
+                id="destination_with_trailing_slash",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.google.cloud.transfers.sftp_to_gcs.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.transfers.sftp_to_gcs.SFTPHook", autospec=True)
+    def test_execute_wildcard_joins_destination_path_with_one_slash(
+        self, sftp_hook, gcs_hook, source_path, source_files, destination_path, expected_objects
+    ):
+        sftp_hook.return_value.get_tree_map.return_value = (source_files, [], [])
+
+        SFTPToGCSOperator(
+            task_id=TASK_ID,
+            source_path=source_path,
+            destination_bucket=TEST_BUCKET,
+            destination_path=destination_path,
+        ).execute({})
+
+        uploads = gcs_hook.return_value.upload.call_args_list
+        assert [upload.kwargs["object_name"] for upload in uploads] == expected_objects
+
+    @mock.patch("airflow.providers.google.cloud.transfers.sftp_to_gcs.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.transfers.sftp_to_gcs.SFTPHook", autospec=True)
+    def test_execute_single_file_without_directory_and_destination_path(self, sftp_hook, gcs_hook):
+        task = SFTPToGCSOperator(task_id=TASK_ID, source_path="report.csv", destination_bucket=TEST_BUCKET)
+        task.execute({})
+
+        gcs_hook.return_value.upload.assert_called_once_with(
+            bucket_name=TEST_BUCKET,
+            object_name="report.csv",
+            filename=mock.ANY,
+            mime_type=DEFAULT_MIME_TYPE,
+            gzip=False,
+        )
+
+    @pytest.mark.parametrize(
         ("source_object", "destination_path", "expected_source", "expected_destination"),
         [
+            ("test_object.txt", None, "test_object.txt", "test_object.txt"),
             ("folder/test_object.txt", "dest/dir", "folder/test_object.txt", "dest"),
             ("folder/test_object.txt", "dest/dir/", "folder/test_object.txt", "dest/dir"),
             ("folder/test_object.txt", "/", "folder/test_object.txt", "/"),
