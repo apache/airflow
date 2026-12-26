@@ -3435,6 +3435,31 @@ class TestClearDagRunOnlyNew:
             f"Expected 0 new tasks but got {body['total_entries']}: {body['task_instances']}"
         )
 
+    def test_only_new_dry_run_includes_removed_task(self, test_client, session, dag_two_versions):
+        """A task whose TI is REMOVED must be included in the only_new dry-run preview."""
+        dag_id = dag_two_versions["dag_id"]
+        run_id = dag_two_versions["run_id"]
+
+        ti_a = session.scalar(
+            select(TaskInstance).where(
+                TaskInstance.dag_id == dag_id,
+                TaskInstance.run_id == run_id,
+                TaskInstance.task_id == "task_a",
+            )
+        )
+        assert ti_a is not None
+        ti_a.state = TaskInstanceState.REMOVED
+        session.commit()
+
+        response = test_client.post(
+            f"/dags/{dag_id}/dagRuns/{run_id}/clear",
+            json={"dry_run": True, "only_new": True},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_entries"] == 2
+        assert [ti["task_id"] for ti in body["task_instances"]] == ["task_a", "task_b"]
+
 
 PARTITION_DAG_ID = "partition_test_dag"
 

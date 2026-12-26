@@ -2003,6 +2003,172 @@ class TestClearTasks:
 
         assert count == 0
 
+    @pytest.mark.parametrize("created_version_mode", ["latest", "none"])
+    def test_clear_only_new_uses_existing_task_instances(self, created_version_mode, dag_maker, session):
+        """only_new should detect tasks without a TI even if created_dag_version_id is latest or None."""
+        dag_id = f"test_clear_only_new_existing_tis_{created_version_mode}"
+        with dag_maker(
+            dag_id,
+            bundle_version="v1",
+        ) as dag:
+            task0 = EmptyOperator(task_id="0")
+            task1 = EmptyOperator(task_id="1")
+        dr = dag_maker.create_dagrun(
+            state=State.RUNNING,
+            run_type=DagRunType.SCHEDULED,
+        )
+
+        ti0, ti1 = sorted(dr.task_instances, key=lambda ti: ti.task_id)
+        ti0.refresh_from_task(dag.get_task("0"))
+        ti1.refresh_from_task(dag.get_task("1"))
+        run_task_instance(ti0, task0)
+        run_task_instance(ti1, task1)
+        dr.state = DagRunState.SUCCESS
+        session.merge(dr)
+        session.flush()
+
+        with dag_maker(
+            dag_id,
+            bundle_version="v2",
+        ) as dag:
+            EmptyOperator(task_id="0")
+            EmptyOperator(task_id="1")
+            EmptyOperator(task_id="2")
+
+        new_dag_version = DagVersion.get_latest_version(dag.dag_id)
+
+        dr.created_dag_version_id = new_dag_version.id if created_version_mode == "latest" else None
+        session.merge(dr)
+        session.flush()
+
+        dry_run_new = dag.clear(
+            run_id=dr.run_id,
+            only_new=True,
+            dry_run=True,
+            session=session,
+        )
+        assert dry_run_new == {"2"}
+
+        count = dag.clear(
+            run_id=dr.run_id,
+            only_new=True,
+            session=session,
+        )
+        assert count == 1
+        session.flush()
+
+        run_id = dr.run_id
+        new_dag_version_id = new_dag_version.id
+        session.expire_all()
+        updated_dr = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+        assert updated_dr is not None
+        assert updated_dr.created_dag_version_id == new_dag_version_id
+        tis_by_id = {ti.task_id: ti for ti in updated_dr.task_instances}
+        assert set(tis_by_id) == {"0", "1", "2"}
+        assert tis_by_id["0"].state == TaskInstanceState.SUCCESS
+        assert tis_by_id["1"].state == TaskInstanceState.SUCCESS
+        assert tis_by_id["2"].state is None
+        assert tis_by_id["2"].dag_version_id == new_dag_version_id
+
+    def test_clear_only_new_restores_removed_task(self, dag_maker, session):
+        """only_new should restore a task whose previous TI was marked REMOVED."""
+        dag_id = "test_clear_only_new_restores_removed_task"
+        with dag_maker(
+            dag_id,
+            bundle_version="v1",
+        ) as dag:
+            task0 = EmptyOperator(task_id="0")
+            task1 = EmptyOperator(task_id="1")
+        dr = dag_maker.create_dagrun(
+            state=State.RUNNING,
+            run_type=DagRunType.SCHEDULED,
+        )
+
+        ti0, ti1 = sorted(dr.task_instances, key=lambda ti: ti.task_id)
+        ti0.refresh_from_task(dag.get_task("0"))
+        ti1.refresh_from_task(dag.get_task("1"))
+        run_task_instance(ti0, task0)
+        run_task_instance(ti1, task1)
+        dr.state = DagRunState.SUCCESS
+        session.merge(dr)
+        session.flush()
+
+        # v2 drops task "1"; clearing on latest version marks task "1" as REMOVED.
+        with dag_maker(
+            dag_id,
+            bundle_version="v2",
+        ) as dag:
+            EmptyOperator(task_id="0")
+
+        run_id = dr.run_id
+        dag.clear(
+            run_id=run_id,
+            run_on_latest_version=True,
+            session=session,
+        )
+        session.flush()
+
+        session.expire_all()
+        dr_v2 = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+        assert dr_v2 is not None
+        tis_v2 = {ti.task_id: ti for ti in dr_v2.task_instances}
+        assert tis_v2["0"].state is None
+        assert tis_v2["1"].state == TaskInstanceState.REMOVED
+
+        # v3 adds task "1" back (with distinct content so serialization does not reuse v1's hash).
+        with dag_maker(
+            dag_id,
+            bundle_version="v3",
+        ) as dag:
+            EmptyOperator(task_id="0")
+            EmptyOperator(task_id="1", doc="v3")
+
+        v3_dag_version = DagVersion.get_latest_version(dag.dag_id)
+
+        # Task "0" has state=None and must not be treated as new, while REMOVED task "1" must be.
+        dry_run_while_unfinished = dag.clear(
+            run_id=run_id,
+            only_new=True,
+            dry_run=True,
+            session=session,
+        )
+        assert dry_run_while_unfinished == {"1"}
+
+        dr_v2 = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+        assert dr_v2 is not None
+        tis_v2 = {ti.task_id: ti for ti in dr_v2.task_instances}
+        tis_v2["0"].state = TaskInstanceState.SUCCESS
+        dr_v2.state = DagRunState.SUCCESS
+        session.flush()
+
+        dry_run_new = dag.clear(
+            run_id=run_id,
+            only_new=True,
+            dry_run=True,
+            session=session,
+        )
+        assert dry_run_new == {"1"}
+
+        count = dag.clear(
+            run_id=run_id,
+            only_new=True,
+            session=session,
+        )
+        assert count == 1
+        session.flush()
+
+        v3_dag_version_id = v3_dag_version.id
+        session.expire_all()
+        updated_dr = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+        assert updated_dr is not None
+        assert updated_dr.state == DagRunState.QUEUED
+        assert updated_dr.created_dag_version_id == v3_dag_version_id
+        tis_by_id = {ti.task_id: ti for ti in updated_dr.task_instances}
+        assert set(tis_by_id) == {"0", "1"}
+        assert tis_by_id["0"].state == TaskInstanceState.SUCCESS
+        assert tis_by_id["1"].state is None
+        assert tis_by_id["1"].dag_version_id == v3_dag_version_id
+
     def test_clear_normal_task_includes_setup_and_teardown(self, dag_maker):
         with dag_maker("test_clear_normal_task_includes_setup_and_teardown") as dag:
             setup_t = EmptyOperator(task_id="setup_t").as_setup()
