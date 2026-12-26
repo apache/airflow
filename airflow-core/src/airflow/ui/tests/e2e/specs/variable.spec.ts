@@ -163,7 +163,11 @@ test.describe("Variables Page", () => {
     await expect.poll(rowDistance).toBe(0);
   });
 
-  test("verify importing variables using Import Variables button", async ({ page, variablePage }) => {
+  test("verify importing variables using Import Variables button", async ({
+    authenticatedRequest,
+    page,
+    variablePage,
+  }) => {
     const uniqueId = uniqueRunId("import");
 
     // Pre-register before UI interactions so afterAll cleans up even on test failure.
@@ -206,6 +210,11 @@ test.describe("Variables Page", () => {
       if (!variable) {
         throw new Error(`Missing import payload for key: ${key}`);
       }
+
+      const response = await authenticatedRequest.get(`/api/v2/variables/${key}`);
+
+      expect(response.ok()).toBe(true);
+      expect(await response.json()).toMatchObject(variable);
 
       createdVariables.push({
         description: variable.description,
