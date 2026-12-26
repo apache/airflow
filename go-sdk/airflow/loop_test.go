@@ -110,7 +110,7 @@ func TestLoopNumbersAGateWhoseNameIsTaken(t *testing.T) {
 	refine := dag.TaskGroup("refine")
 	first := refine.Task(loopImprove, TaskSpec{TaskID: "loopConverged"})
 	second := refine.Task(loopEvaluate, TaskSpec{TaskID: "loopConverged__1"}, Inputs(first))
-	spec := &TaskSpec{Retries: 2}
+	spec := &TaskSpec{Retries: ptr(2)}
 	loop := refine.Loop(4, Until(loopConverged, spec, Inputs(second)))
 	assert.Equal(t, "refine.loopConverged__2", loop.gate.taskID)
 	assert.Empty(t, spec.TaskID, "Loop does not change the caller's TaskSpec")

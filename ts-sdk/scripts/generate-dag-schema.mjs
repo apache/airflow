@@ -474,9 +474,8 @@ export interface SchemaField {
   /** The key this field takes in the serialized Dag. */
   readonly key: string;
   readonly type: SchemaFieldType;
-  /** The schema's default, absent when it declares none. A value equal to it
-   *  can be omitted, as Python's BaseSerialization omits what the scheduler
-   *  re-derives. */
+  /** The schema's default, absent when it declares none. A value the author
+   *  set is written even when it equals this default. */
   readonly default?: string | number | boolean;
   /** Set when the serializer derives \`key\` from this field rather than
    *  writing the value straight through. */

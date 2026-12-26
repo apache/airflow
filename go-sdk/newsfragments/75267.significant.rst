@@ -1,0 +1,11 @@
+``TaskSpec.Retries`` and ``TaskSpec.ExecutionTimeout`` are now pointers
+
+Leave one unset and the task gets Airflow's ``[core] default_task_retries`` or
+``[core] default_task_execution_timeout``. Set it to ``0`` for no retries or no timeout. Code that sets
+either field now passes a pointer:
+
+.. code-block:: go
+
+    retries := 2
+    timeout := 10 * time.Minute
+    dag.Task(load, airflow.TaskSpec{Retries: &retries, ExecutionTimeout: &timeout})
