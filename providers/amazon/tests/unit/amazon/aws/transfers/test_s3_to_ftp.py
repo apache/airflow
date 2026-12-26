@@ -107,6 +107,61 @@ class TestS3ToFTPOperator:
         ]
         mock_log_warning.assert_called_once_with(mock.ANY, len(skipped), "pre_", skipped, "")
 
+    @mock.patch.object(S3ToFTPOperator, "_download_from_s3", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.FTPHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.S3Hook", autospec=True)
+    def test_execute_string_names_the_single_listed_file(
+        self, mock_s3_hook_class, mock_ftp_hook_class, mock_download_from_s3
+    ):
+        operator = S3ToFTPOperator(
+            task_id=TASK_ID,
+            s3_bucket=BUCKET,
+            s3_key="source/",
+            ftp_path="/destination/",
+            s3_filenames=["a.csv"],
+            ftp_filenames="new.csv",
+        )
+
+        operator.execute(None)
+
+        mock_download_from_s3.assert_called_once_with(
+            ANY,
+            mock_s3_hook_class.return_value,
+            mock_ftp_hook_class.return_value,
+            "source/a.csv",
+            "/destination/new.csv",
+        )
+
+    @pytest.mark.parametrize(
+        "ftp_filenames",
+        [
+            pytest.param("new.csv", id="string"),
+            pytest.param(["x.csv"], id="shorter-list"),
+            pytest.param(["x.csv", "y.csv", "z.csv"], id="longer-list"),
+        ],
+    )
+    @mock.patch.object(S3ToFTPOperator, "_download_from_s3", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.FTPHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.S3Hook", autospec=True)
+    def test_execute_rejects_mismatched_filenames_before_any_transfer(
+        self, mock_s3_hook_class, mock_ftp_hook_class, mock_download_from_s3, ftp_filenames
+    ):
+        operator = S3ToFTPOperator(
+            task_id=TASK_ID,
+            s3_bucket=BUCKET,
+            s3_key="source/",
+            ftp_path="/destination/",
+            s3_filenames=["a.csv", "b.csv"],
+            ftp_filenames=ftp_filenames,
+        )
+
+        with pytest.raises(
+            ValueError, match="ftp_filenames must have one name for each file in s3_filenames"
+        ):
+            operator.execute(None)
+
+        mock_download_from_s3.assert_not_called()
+
 
 class TestS3ToFTPOperatorInit:
     """Unit tests for S3ToFTPOperator.__init__ that do not require an FTP server."""

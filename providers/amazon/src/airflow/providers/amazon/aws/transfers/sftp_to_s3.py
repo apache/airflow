@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
+from airflow.providers.amazon.aws.utils import pair_transfer_filenames
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.ssh.hooks.ssh import SSHHook
 
@@ -65,8 +66,10 @@ class SFTPToS3Operator(BaseOperator):
     :param s3_key: The targeted s3 key. For a single file it must include the file
         path. For multiple files it must end with ``"/"``.
     :param s3_filenames: Only used if you want to move multiple files and name them
-        differently from the originals on the SFTP server. It can be a list of
-        filenames or a string prefix that replaces the sftp prefix.
+        differently from the originals on the SFTP server. It can be a list with one
+        filename for each entry of an ``sftp_filenames`` list, or a string prefix that
+        replaces the sftp prefix. If ``sftp_filenames`` is a list with a single file,
+        it can also be the new name of that file.
     :param use_temp_file: If True, copies file first to local,
         if False streams file from SFTP to S3.
     :param fail_on_file_not_exist: If True, operator fails when file does not exist,
@@ -217,7 +220,12 @@ class SFTPToS3Operator(BaseOperator):
                     )
             else:
                 if self.s3_filenames:
-                    for sftp_file, s3_file in zip(self.sftp_filenames, self.s3_filenames):
+                    for sftp_file, s3_file in pair_transfer_filenames(
+                        self.sftp_filenames,
+                        self.s3_filenames,
+                        source_name="sftp_filenames",
+                        destination_name="s3_filenames",
+                    ):
                         self._upload_to_s3(
                             sftp_client,
                             s3_hook,

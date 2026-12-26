@@ -32,7 +32,7 @@ from airflow.utils.helpers import prune_dict
 from airflow.version import version
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from airflow.sdk.types import Logger
 
@@ -161,6 +161,33 @@ def validate_destination_path(destination: str, base_path: str, *, base_name: st
             f"Refusing to upload S3 object to {destination!r}: resolved path "
             f"escapes configured {base_name} {base_path!r}."
         )
+
+
+def pair_transfer_filenames(
+    source_filenames: Iterable[str],
+    destination_filenames: str | Iterable[str],
+    *,
+    source_name: str,
+    destination_name: str,
+) -> list[tuple[str, str]]:
+    """
+    Pair each listed source file with its destination name.
+
+    A string ``destination_filenames`` is the name of one file. ``source_name`` and
+    ``destination_name`` are the operator argument names used in the error message.
+
+    :raises ValueError: If there is not exactly one destination name for each source file.
+    """
+    sources = list(source_filenames)
+    destinations = (
+        [destination_filenames] if isinstance(destination_filenames, str) else list(destination_filenames)
+    )
+    if len(sources) != len(destinations):
+        raise ValueError(
+            f"{destination_name} must have one name for each file in {source_name}: "
+            f"got {len(destinations)} name(s) for {len(sources)} file(s)."
+        )
+    return list(zip(sources, destinations))
 
 
 class _StringCompareEnum(Enum):

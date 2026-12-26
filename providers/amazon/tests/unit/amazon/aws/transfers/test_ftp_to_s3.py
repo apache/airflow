@@ -238,6 +238,47 @@ class TestFTPToS3Operator:
             mock.ANY, 2, "data", ["/srv/data/report.csv", "/srv/data/summary.csv"], ""
         )
 
+    @mock.patch.object(FTPToS3Operator, "_FTPToS3Operator__upload_to_s3_from_ftp", autospec=True)
+    def test_execute_string_names_the_single_listed_file(self, mock_upload_to_s3):
+        operator = FTPToS3Operator(
+            task_id=TASK_ID,
+            s3_bucket=BUCKET,
+            s3_key=S3_KEY_MULTIPLE,
+            ftp_path=FTP_PATH_MULTIPLE,
+            ftp_filenames=["a.csv"],
+            s3_filenames="new.csv",
+        )
+
+        operator.execute(None)
+
+        mock_upload_to_s3.assert_called_once_with(ANY, "/tmp/a.csv", "test/new.csv")
+
+    @pytest.mark.parametrize(
+        "s3_filenames",
+        [
+            pytest.param("new.csv", id="string"),
+            pytest.param(["x.csv"], id="shorter-list"),
+            pytest.param(["x.csv", "y.csv", "z.csv"], id="longer-list"),
+        ],
+    )
+    @mock.patch.object(FTPToS3Operator, "_FTPToS3Operator__upload_to_s3_from_ftp", autospec=True)
+    def test_execute_rejects_mismatched_filenames_before_any_transfer(self, mock_upload_to_s3, s3_filenames):
+        operator = FTPToS3Operator(
+            task_id=TASK_ID,
+            s3_bucket=BUCKET,
+            s3_key=S3_KEY_MULTIPLE,
+            ftp_path=FTP_PATH_MULTIPLE,
+            ftp_filenames=["a.csv", "b.csv"],
+            s3_filenames=s3_filenames,
+        )
+
+        with pytest.raises(
+            ValueError, match="s3_filenames must have one name for each file in ftp_filenames"
+        ):
+            operator.execute(None)
+
+        mock_upload_to_s3.assert_not_called()
+
 
 class TestFTPToS3OperatorInit:
     """Unit tests for FTPToS3Operator.__init__ that do not require an FTP server."""
