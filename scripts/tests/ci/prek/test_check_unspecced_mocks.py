@@ -218,8 +218,32 @@ class TestUnspeccedMockAllowlistManager:
                 id="class-spec-assigned-to-method",
             ),
             pytest.param(
+                "ti.xcom_push = mock.MagicMock(spec_set=TaskInstance)",
+                id="class-spec-set-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(spec=None, spec_set=TaskInstance)",
+                id="class-spec-set-after-empty-spec-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(TaskInstance)",
+                id="class-positional-spec-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(**{'spec': TaskInstance})",
+                id="class-unpacked-spec-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push: Callable = mock.MagicMock(spec=TaskInstance)",
+                id="class-spec-annotated-assignment",
+            ),
+            pytest.param(
                 "mock_hook.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)",
                 id="unbound-method-spec",
+            ),
+            pytest.param(
+                "mock_hook.close = other.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)",
+                id="chained-unbound-method-spec",
             ),
         ],
     )

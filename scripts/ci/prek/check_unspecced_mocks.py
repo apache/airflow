@@ -297,7 +297,21 @@ def _iter_unspecced_mock_calls(path: Path) -> Iterator[tuple[ast.Call, str]]:
 
 
 def _get_keyword_value(call: ast.Call, name: str) -> ast.expr | None:
-    return next((keyword.value for keyword in call.keywords if keyword.arg == name), None)
+    return next(
+        (value for keyword_name, value in _iter_keywords(call) if keyword_name == name),
+        None,
+    )
+
+
+def _get_mock_spec(call: ast.Call) -> ast.expr | None:
+    for candidate in (
+        _get_keyword_value(call, "spec"),
+        _get_keyword_value(call, "spec_set"),
+        call.args[0] if call.args else None,
+    ):
+        if candidate is not None and not _is_none_or_false(candidate):
+            return candidate
+    return None
 
 
 def _is_class_reference(value: ast.expr) -> bool:
@@ -333,21 +347,24 @@ def _iter_mismatched_mock_assignments(path: Path) -> Iterator[tuple[ast.Call, st
     source = path.read_text(encoding="utf-8", errors="replace")
     tree = ast.parse(source, str(path))
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not isinstance(node.value, ast.Call):
             continue
         name = _get_dotted_name(node.value.func)
         if name is None or name.split(".")[-1] not in _MOCK_CLASSES:
             continue
-        spec = _get_keyword_value(node.value, "spec")
+        spec = _get_mock_spec(node.value)
         if spec is None or not isinstance(spec, (ast.Name, ast.Attribute)):
             continue
-        for target in node.targets:
+        targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+        for target in targets:
             if not isinstance(target, ast.Attribute):
                 continue
             if _is_unbound_method_reference(spec, target.attr):
                 yield node.value, f"{name} (unbound method spec)"
+                break
             elif _is_class_reference(spec) and _is_likely_method_attribute(target.attr):
                 yield node.value, f"{name} (class spec assigned to method)"
+                break
 
 
 class UnspeccedMockAllowlistManager(AllowlistManager):
