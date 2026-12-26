@@ -365,6 +365,22 @@ class TemplateRef(_BuildsOwnFieldValue, _MarkerRef):
         return self.source
 
 
+class TemplateSource(str):
+    """The text of a ``$t`` in the arguments of an ``$import``."""
+
+
+class ImportTemplateRef(TemplateRef):
+    """
+    A ``$t`` in the arguments of an ``$import``.
+
+    Its text is a :class:`TemplateSource`, so the builder can tell it from a
+    plain value after the call, once the callee has passed it on.
+    """
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> str:
+        return TemplateSource(super().as_operator_argument(ctx, rendered=rendered))
+
+
 class FileRef(_BuildsOwnFieldValue, _MarkerRef):
     """
     A file input (AIP-80 FileTemplate).
@@ -503,7 +519,6 @@ class ImportRef(_BuildsOwnFieldValue, _MarkerRef):
 _IMPORT_ARGUMENT_ERRORS = {
     **{key: f"{key} cannot be passed to $import; the call runs when the Dag is parsed" for key in XCOM_KEYS},
     EXPAND_KEY: "$expand cannot be passed to $import; the call runs once, when the Dag is parsed",
-    **{key: f"{key} cannot be passed to $import" for key in TEMPLATE_KEYS},
 }
 
 
@@ -764,6 +779,7 @@ Value = Annotated[
 def _import_argument_discriminator(v: Any) -> str:
     """Route a value in the ``args`` or ``kwargs`` of an ``$import``."""
     if (tag := _value_discriminator(v)) in (
+        TemplateRef._marker_keys[0],
         FileRef._marker_keys[0],
         ConstRef._marker_keys[0],
         ImportRef._marker_keys[0],
@@ -778,6 +794,9 @@ class ImportArgumentLiteral(Literal):
     A literal value in the arguments of an ``$import``.
 
     A container may hold the markers allowed there.
+
+    ``$t`` is only valid if the call returns a templated object, which the
+    builder checks after the call.
     """
 
     # Narrows the item type, which mypy rejects since dict and list are
@@ -801,7 +820,8 @@ else:
     _MisplacedImportArgument = SkipJsonSchema[_MisplacedInImport]
 
 ImportArgumentValue = Annotated[
-    Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    Annotated[ImportTemplateRef, Tag(TemplateRef._marker_keys[0])]
+    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
     | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[ImportArgumentLiteral, Tag(_LITERAL_TAG)]

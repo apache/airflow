@@ -48,6 +48,12 @@ import structlog
 from airflow.sdk import DAG, BaseOperator, TaskGroup, XComArg, literal, task as task_decos
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
+from airflow.sdk.definitions._internal.templater import (
+    HasTemplateFields,
+    Templater,
+    iter_template_leaves,
+    map_template_leaves,
+)
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
 from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer, coerce_temporal
@@ -60,6 +66,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     ExpandRef,
     FileRef,
     ImportRef,
+    TemplateSource,
     TimetableSchedule,
     is_marker_key,
 )
@@ -272,6 +279,10 @@ class _Builder:
     """
 
     _definition: DagDefinition
+    # Ids of the strings the document passed to an $import in this build. An
+    # outer $import needs them to tell a nested call's plain arguments apart
+    # from strings that code built.
+    _literal_ids: set[int] = attrs.field(factory=set, init=False)
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
         # Validation rejects $x where there is no Dag (Dag-level values, and
@@ -327,7 +338,37 @@ class _Builder:
                 f"$import {ref.import_path!r}: the call created a task or task group; "
                 f"add a task to the Dag in 'tasks:' instead"
             )
+        self._mark_templated_object(
+            ref, result, {**{f"args[{i}]": arg for i, arg in enumerate(args)}, **kwargs}
+        )
         return result
+
+    def _mark_templated_object(self, ref: ImportRef, result: Any, arguments: dict[str, Any]) -> None:
+        """
+        Mark literal the strings the document gave in *result*'s template fields.
+
+        A string is one the document gave if it is the same object as one in
+        *arguments*, which are keyed by the name that an error reports, or in
+        the arguments of an earlier call. It renders if it is a
+        :class:`TemplateSource`. A result that does not render itself has no
+        template fields here.
+        """
+        self._literal_ids.update(
+            id(leaf)
+            for leaf in iter_template_leaves(arguments)
+            if isinstance(leaf, str) and not isinstance(leaf, TemplateSource)
+        )
+        reached = _TemplateMarker(self._literal_ids).mark(result)
+        for label, value in arguments.items():
+            if any(
+                isinstance(leaf, TemplateSource) and id(leaf) not in reached
+                for leaf in iter_template_leaves(value)
+            ):
+                raise YamlDagBuildError(
+                    f"$import {ref.import_path!r}: the $t value of {label!r} does not reach a templated "
+                    f"field of the result unchanged; remove $t, or if the callee builds a new string "
+                    f"from it, that string renders without $t"
+                )
 
     def _get_registered_node_ids(self) -> tuple[set[str], set[str]]:
         """
@@ -597,6 +638,52 @@ class _LiteralRowBuilder(_DagBoundBuilder):
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
         task = self._dag.get_task(ref.target)
         return LiteralKeysXComArg(task, ref.key, litkeys=self._litkeys)
+
+
+@attrs.define
+class _TemplateMarker:
+    """
+    Mark literal the strings in the template fields of an ``$import`` result.
+
+    Fields are visited as :meth:`Templater.render_template` does, nested objects
+    included. A string in *literal_ids* is wrapped, and a
+    :class:`TemplateSource` is turned back into a plain string. Both are
+    replaced on the object that holds them. Use a marker once: it remembers the
+    objects and sources it has seen.
+    """
+
+    literal_ids: set[int]
+    _reached: set[int] = attrs.field(factory=set, init=False)
+    _seen: set[int] = attrs.field(factory=set, init=False)
+
+    def mark(self, obj: Any) -> set[int]:
+        """Mark the fields of *obj*, and return the ids of the sources found."""
+        # Only an object that renders itself is marked as a result. A plain
+        # object is marked only when nested in one, which renders it.
+        if isinstance(obj, Templater):
+            self._mark_fields(obj)
+        return self._reached
+
+    def _mark_leaf(self, leaf: Any) -> Any:
+        match leaf:
+            case TemplateSource():
+                self._reached.add(id(leaf))
+                return str(leaf)
+            case str() if id(leaf) in self.literal_ids:
+                return literal(leaf)
+            case str():
+                return leaf
+        self._mark_fields(leaf)
+        return leaf
+
+    def _mark_fields(self, obj: Any) -> None:
+        # Airflow renders any nested object that has template fields.
+        if not isinstance(obj, HasTemplateFields) or isinstance(obj, type) or id(obj) in self._seen:
+            return
+        self._seen.add(id(obj))
+        for name in obj.template_fields:
+            if (value := getattr(obj, name, None)) is not None:
+                setattr(obj, name, map_template_leaves(value, self._mark_leaf))
 
 
 def _check_run_literal(task_id: str, name: str, value: _T) -> _T:

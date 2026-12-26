@@ -295,6 +295,9 @@
           "additionalProperties": {
             "oneOf": [
               {
+                "$ref": "#/$defs/ImportTemplateRef"
+              },
+              {
                 "$ref": "#/$defs/FileRef"
               },
               {
@@ -313,6 +316,9 @@
         {
           "items": {
             "oneOf": [
+              {
+                "$ref": "#/$defs/ImportTemplateRef"
+              },
               {
                 "$ref": "#/$defs/FileRef"
               },
@@ -365,6 +371,9 @@
               "items": {
                 "oneOf": [
                   {
+                    "$ref": "#/$defs/ImportTemplateRef"
+                  },
+                  {
                     "$ref": "#/$defs/FileRef"
                   },
                   {
@@ -392,6 +401,9 @@
               "additionalProperties": {
                 "oneOf": [
                   {
+                    "$ref": "#/$defs/ImportTemplateRef"
+                  },
+                  {
                     "$ref": "#/$defs/FileRef"
                   },
                   {
@@ -418,6 +430,48 @@
         "$import"
       ],
       "title": "ImportRef",
+      "type": "object"
+    },
+    "ImportTemplateRef": {
+      "additionalProperties": false,
+      "description": "A Jinja template, rendered when the task runs. This can be an inline string, or a file reference ($f) to load a template file.",
+      "oneOf": [
+        {
+          "required": [
+            "$t"
+          ]
+        },
+        {
+          "required": [
+            "$template"
+          ]
+        }
+      ],
+      "properties": {
+        "$t": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
+            }
+          ],
+          "title": "Jinja template"
+        },
+        "$template": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
+            }
+          ],
+          "title": "Jinja template"
+        }
+      },
+      "title": "ImportTemplateRef",
       "type": "object"
     },
     "KwargsListSource": {
