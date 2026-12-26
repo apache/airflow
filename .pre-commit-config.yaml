@@ -2025,6 +2025,7 @@ repos:
         # Only Edge Provider as starting point
         # Similar to this the pyroject.toml in [tool.ty.src] must be adjusted
         files: providers/edge3/src/.*\.py$
+        additional_dependencies: ['ty==1.5.0']
       - id: mypy-devel-common
         name: Run mypy for devel-common
         env:
