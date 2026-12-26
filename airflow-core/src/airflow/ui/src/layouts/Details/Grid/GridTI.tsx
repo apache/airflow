@@ -31,6 +31,7 @@ import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executi
 import { buildTaskInstanceUrl } from "src/utils/links";
 import { sortStateEntries } from "src/utils/stateUtils";
 
+import { IterationProgressPie } from "./IterationProgressPie";
 import { NOTE_GRADIENT, SELECTED_TASK_OUTLINE_COLOR, TASK_BAR_HEIGHT_PX } from "./constants";
 
 const BACK_CARD_OFFSET_PX = 2.5;
@@ -110,6 +111,8 @@ export const GridTI = ({
     : undefined;
   const badgeSize = `${isStacked ? TASK_BAR_HEIGHT_PX - 1 : TASK_BAR_HEIGHT_PX}px`;
   const stackPadding = isStacked ? `${BACK_CARD_OFFSET_PX}px` : undefined;
+  // Only while it runs: in any other state the progress is an earlier attempt's, and the icon tells more.
+  const iterationProgress = instance.state === "running" ? instance.iteration_progress : undefined;
 
   return (
     <Flex
@@ -166,6 +169,7 @@ export const GridTI = ({
               height={badgeSize}
               justifyContent="center"
               minH={0}
+              overflow="hidden"
               p={0}
               style={{
                 background: hasNote ? NOTE_GRADIENT : undefined,
@@ -174,7 +178,11 @@ export const GridTI = ({
               variant="solid"
               width={badgeSize}
             >
-              <StateIcon size={10} state={instance.state} />
+              {iterationProgress === undefined || iterationProgress === null ? (
+                <StateIcon size={10} state={instance.state} />
+              ) : (
+                <IterationProgressPie progress={iterationProgress} />
+              )}
             </Badge>
           </Link>
         </Box>

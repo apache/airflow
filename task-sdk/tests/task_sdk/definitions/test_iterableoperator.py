@@ -85,6 +85,7 @@ from airflow.sdk.definitions.iterableoperator import (
     IndexedTaskUnmapper,
     IterableOperator,
     IteratedTaskKilled,
+    IterationProgress,
     IterationRun,
     IterationState,
     KillGrace,
@@ -999,6 +1000,34 @@ class TestIterableOperator:
             with mock_context(task=iterable_op) as context:
                 with pytest.raises(RuntimeError, match="not available inside an iterated task"):
                     iterable_op.execute(context=context)
+
+    def test_execute_writes_its_progress_from_before_the_input_is_resolved_to_the_last_batch(self):
+        with DAG("test_dag") as dag:
+            expand_input = ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}, {"arg1": 3}])
+            iterable_op = create_iterable_operator(dag, expand_input, task_id="exec_progress")
+
+            with mock_context(task=iterable_op) as context:
+                store = context["task_state_store"]
+                written = []
+                original_aset, original_set = store.aset, store.set
+
+                async def recording_aset(key, value, **kwargs):
+                    if key == "_iterable_progress":
+                        written.append(value)
+                    await original_aset(key, value, **kwargs)
+
+                def recording_set(key, value, **kwargs):
+                    if key == "_iterable_progress":
+                        written.append(value)
+                    original_set(key, value, **kwargs)
+
+                store.aset, store.set = recording_aset, recording_set
+                list(iterable_op.execute(context=context))
+
+        none_done = {"succeeded": 0, "skipped": 0, "failed": 0}
+        assert written[0] == {"total": None, **none_done}
+        assert written[1] == {"total": 3, **none_done}
+        assert written[-1] == {"total": 3, **none_done, "succeeded": 3}
 
     def test_execute_marks_iteration_completed_once_every_index_succeeds(self):
         """
@@ -2458,7 +2487,8 @@ class TestIterableOperator:
                 failed: list[str] = []
 
                 async def aset_failing_once(key, value, **kwargs):
-                    if not failed:
+                    # The first batch: a progress write that fails is skipped and keeps nothing back.
+                    if not failed and key.startswith(CheckpointBatch.KEY_PREFIX):
                         failed.append(key)
                         raise RuntimeError("state store down")
                     await original_aset(key, value, **kwargs)
@@ -2764,7 +2794,10 @@ class TestIterableOperator:
                 store.aset, store.set = counting_aset, counting_set
                 iterable_op.execute(context=context)
 
-        assert writes == ["_iterable_batch_0", "_iterable_completed"]
+        assert [key for key in writes if key != IterationProgress.KEY] == [
+            "_iterable_batch_0",
+            "_iterable_completed",
+        ]
         assert store.checkpoint(0)["xcoms"] == {f"key{key}": key for key in range(5)}
 
     def test_an_async_indexed_tasks_extra_xcoms_are_pushed_again_on_retry(self):
@@ -6612,12 +6645,159 @@ class TestEarlierCheckpoints:
         assert asyncio.run(earlier.state_of(0)).result == "value 0"
 
 
+class TestIterationProgress:
+    """An iterated task keeps how far it got in one task state store key, for the UI to show."""
+
+    @staticmethod
+    def _progress(store) -> IterationProgress:
+        return IterationProgress(store, log=Mock(spec=logging.Logger))
+
+    @staticmethod
+    def _batch(number: int, statuses: dict[int, str], try_number: int = 1) -> CheckpointBatch:
+        return CheckpointBatch(
+            number,
+            {
+                index: IndexedTaskState(
+                    status=TaskInstanceState(status), fingerprint="digest", try_number=try_number
+                ).serialize()
+                for index, status in statuses.items()
+            },
+        )
+
+    def test_the_total_is_unknown_until_it_is_set(self):
+        store = MockTaskStateStoreAccessor()
+        progress = self._progress(store)
+
+        progress.write()
+        assert store["_iterable_progress"] == {
+            "total": None,
+            "succeeded": 0,
+            "skipped": 0,
+            "failed": 0,
+        }
+
+        progress.total = 4
+        progress.write()
+        assert store["_iterable_progress"]["total"] == 4
+
+    def test_the_outcomes_of_the_tracked_batches_are_counted_by_status(self):
+        store = MockTaskStateStoreAccessor()
+        progress = self._progress(store)
+        progress.total = 5
+
+        progress.track(self._batch(0, {0: "success", 1: "skipped", 2: "failed"}))
+        progress.track(self._batch(1, {3: "success", 4: "up_for_retry"}))
+        asyncio.run(progress.awrite())
+
+        assert store["_iterable_progress"] == {
+            "total": 5,
+            "succeeded": 2,
+            "skipped": 1,
+            "failed": 2,
+        }
+
+    def test_an_index_tracked_again_counts_once_with_its_latest_outcome(self):
+        progress = self._progress(MockTaskStateStoreAccessor())
+
+        progress.track(self._batch(0, {0: "up_for_retry", 1: "success"}))
+        progress.track(self._batch(1, {0: "success"}))
+
+        assert progress.to_value() == {
+            "total": None,
+            "succeeded": 2,
+            "skipped": 0,
+            "failed": 0,
+        }
+
+    def test_a_retry_resumes_from_the_successes_and_skips_but_not_the_failures(self):
+        store = MockTaskStateStoreAccessor()
+        store._data["_iterable_batch_0"] = self._batch(
+            0, {0: "success", 1: "skipped", 2: "failed"}
+        ).to_value()
+        earlier = EarlierCheckpoints()
+        earlier.read(store)
+        progress = self._progress(store)
+
+        progress.resume_from(earlier, since=0)
+
+        assert progress.to_value() == {
+            "total": None,
+            "succeeded": 1,
+            "skipped": 1,
+            "failed": 0,
+        }
+
+    def test_a_retry_after_a_clear_does_not_count_the_checkpoints_from_before_it(self):
+        """Indexes 0 and 2 succeeded before the clear at attempt 3 and run again; index 1 succeeded since."""
+        store = MockTaskStateStoreAccessor()
+        before_clear = self._batch(0, {0: "success", 1: "skipped"}, try_number=2)
+        # A success with a result is kept by batch number, not as an entry.
+        before_clear.outcomes[2] = IndexedTaskState(
+            status=TaskInstanceState.SUCCESS, result="value 2", fingerprint="digest", try_number=2
+        ).serialize()
+        store._data["_iterable_batch_0"] = before_clear.to_value()
+        store._data["_iterable_batch_1"] = self._batch(1, {1: "success"}, try_number=3).to_value()
+        earlier = EarlierCheckpoints()
+        earlier.read(store)
+        progress = self._progress(store)
+
+        progress.resume_from(earlier, since=3)
+
+        assert progress.to_value() == {
+            "total": None,
+            "succeeded": 1,
+            "skipped": 0,
+            "failed": 0,
+        }
+
+    def test_the_indexes_beyond_the_total_are_not_counted(self):
+        """A retry whose input got shorter resumes from checkpoints of indexes it no longer runs."""
+        store = MockTaskStateStoreAccessor()
+        store._data["_iterable_batch_0"] = self._batch(
+            0, {0: "success", 1: "skipped", 2: "success"}
+        ).to_value()
+        earlier = EarlierCheckpoints()
+        earlier.read(store)
+        progress = self._progress(store)
+        progress.resume_from(earlier, since=0)
+
+        progress.total = 2
+
+        assert progress.to_value() == {
+            "total": 2,
+            "succeeded": 1,
+            "skipped": 1,
+            "failed": 0,
+        }
+
+    @pytest.mark.parametrize("write", ["write", "awrite"])
+    def test_a_write_that_fails_is_logged_and_does_not_raise(self, write):
+        class RefusingStore(MockTaskStateStoreAccessor):
+            def set(self, key, value, **kwargs):
+                raise RuntimeError("store is away")
+
+            async def aset(self, key, value, **kwargs):
+                raise RuntimeError("store is away")
+
+        progress = self._progress(RefusingStore())
+
+        if write == "awrite":
+            asyncio.run(progress.awrite())
+        else:
+            progress.write()
+
+        progress._log.warning.assert_called_once_with("Could not write the iteration progress", exc_info=True)
+
+
 class TestCheckpointBatches:
     """The indexed tasks' outcomes are written a round of ``iteration_concurrency`` at a time, one key per round."""
 
     @staticmethod
     def _batches(store, round_size: int) -> CheckpointBatches:
-        return CheckpointBatches(store, round_size=round_size, log=Mock(spec=logging.Logger))
+        log = Mock(spec=logging.Logger)
+        # The progress goes to a store of its own, so that ``store`` holds the batches alone.
+        progress = IterationProgress(cast("TaskStateStoreAccessor", MockTaskStateStoreAccessor()), log=log)
+        return CheckpointBatches(store, round_size=round_size, log=log, progress=progress)
 
     @staticmethod
     def _state(status: str = "success", try_number: int = 1) -> IndexedTaskState:
@@ -7115,7 +7295,7 @@ class TestCheckpointBatches:
         with Checkpoints(context, round_size=4, log=Mock(spec=logging.Logger)) as checkpoints:
             asyncio.run(checkpoints.record(SimpleNamespace(index=0), self._state()))
 
-        assert written == ["_iterable_batch_0", "_iterable_completed"]
+        assert written == ["_iterable_batch_0", "_iterable_progress", "_iterable_completed"]
 
     def test_a_retry_writes_a_round_at_a_time_and_runs_only_what_failed(self):
         """
@@ -7151,7 +7331,12 @@ class TestCheckpointBatches:
                 context["ti"].try_number = 2
                 iterable_op.execute(context=context)
 
-        assert first_attempt_keys == ["_iterable_batch_0", "_iterable_batch_1", "_iterable_batch_2"]
+        assert first_attempt_keys == [
+            "_iterable_batch_0",
+            "_iterable_batch_1",
+            "_iterable_batch_2",
+            "_iterable_progress",
+        ]
         assert ran == [3]
         assert store._data["_iterable_batch_3"]["3"]["status"] == "success"
         assert store._data["_iterable_completed"]["completed"] is True
@@ -7281,7 +7466,8 @@ class TestIterateOverALoopTask:
         written = []
 
         def send(message):
-            if isinstance(message, SetTaskStateStore):
+            # The checkpoint batches: the progress is written next to them, under the same task instance.
+            if isinstance(message, SetTaskStateStore) and message.key.startswith(CheckpointBatch.KEY_PREFIX):
                 written.append(message.ti_id)
 
         mock_supervisor_comms.send.side_effect = send

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Generator, Iterable
 from itertools import chain
 from typing import TYPE_CHECKING, Annotated, Any
@@ -67,6 +68,7 @@ from airflow.api_fastapi.core_api.services.ui.grid import (
     _find_aggregates,
     _get_aggs_for_node,
     _merge_node_dicts,
+    load_iteration_progress,
     load_loop_run_inputs,
     loop_run_summaries,
     summarize_loop_run,
@@ -480,7 +482,22 @@ def _build_ti_summaries(
                 key = (ti.task_id, loop_id, family_id)
                 if iteration > latest_iteration.get(key, -1):
                     latest_iteration[key] = iteration
+    running_task_ids: set[str] = set()
+    # The instances of each task in the newest loop iterations, all of them in a run without loops.
+    instance_counts: Counter[str] = Counter()
+    # Only a Dag with loops has rows of superseded iterations, whose progress must not be added.
+    latest_pass: set[tuple[str, UUID, int]] | None = set() if loop_ids else None
     for ti, positions in positions_by_ti:
+        is_latest_pass = all(
+            iteration == latest_iteration[(ti.task_id, loop_id, family_id)]
+            for loop_id, (family_id, iteration) in positions.items()
+        )
+        if ti.state == TaskInstanceState.RUNNING:
+            running_task_ids.add(ti.task_id)
+        if is_latest_pass:
+            instance_counts[ti.task_id] += 1
+        if latest_pass is not None and is_latest_pass:
+            latest_pass.add((ti.task_id, ti.region_id, ti.region_index))
         summary = ti_details.get(ti.task_id)
         if summary is None:
             summary = ti_details[ti.task_id] = GridNodeAgg()
@@ -492,10 +509,7 @@ def _build_ti_summaries(
             has_note=bool(getattr(ti, "has_note", False)),
             loop_positions=positions,
             region=(ti.region_id, ti.region_index) if positions else None,
-            is_latest_pass=all(
-                iteration == latest_iteration[(ti.task_id, loop_id, family_id)]
-                for loop_id, (family_id, iteration) in positions.items()
-            ),
+            is_latest_pass=is_latest_pass,
             retry_at=getattr(ti, "retry_at", None),
             map_index=getattr(ti, "map_index", -1),
         )
@@ -529,6 +543,17 @@ def _build_ti_summaries(
     # If a group id and a task id collide, prefer the group record
     group_ids = {n.get("task_id") for n in nodes if n.get("type") == "group"}
     filtered = [n for n in nodes if not (n.get("type") == "task" and n.get("task_id") in group_ids)]
+    if progress_by_task := load_iteration_progress(
+        dag_id,
+        run_id,
+        running_task_ids,
+        latest_pass=latest_pass,
+        instance_counts=instance_counts,
+        session=session,
+    ):
+        for node in filtered:
+            if node.get("type") in {"task", "mapped_task"}:
+                node["iteration_progress"] = progress_by_task.get(node["task_id"])
     return {"run_id": run_id, "dag_id": dag_id, "task_instances": filtered}
 
 

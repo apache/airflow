@@ -3689,6 +3689,16 @@ export type HistoricalMetricDataResponse = {
 };
 
 /**
+ * How far the instances of a running iterated task got, added up.
+ */
+export type IterationProgressResponse = {
+    total: number | null;
+    succeeded: number;
+    skipped: number;
+    failed: number;
+};
+
+/**
  * Task Instance Summary model for the Grid UI.
  */
 export type LightGridTaskInstanceSummary = {
@@ -3707,6 +3717,7 @@ export type LightGridTaskInstanceSummary = {
     latest_region_index?: number | null;
     retry_at?: string | null;
     mapped_count?: number | null;
+    iteration_progress?: IterationProgressResponse | null;
 };
 
 /**
