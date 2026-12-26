@@ -38,3 +38,19 @@ def test_dir_exposes_lazy_imports():
     expected = set(airflow.__lazy_imports)
     missing = expected - set(dir(airflow))
     assert missing == set(), f"lazy imports missing from dir(): {sorted(missing)}"
+
+
+def test_lazy_imports_resolve():
+    """Every name in __lazy_imports must resolve cleanly so introspection tools
+    like inspect.getmembers(airflow) do not fail on stale entries."""
+    import inspect
+    import warnings
+
+    from airflow.utils.deprecation_tools import DeprecatedImportWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecatedImportWarning)
+        for name in airflow.__lazy_imports:
+            getattr(airflow, name)
+        members = dict(inspect.getmembers(airflow))
+        assert set(airflow.__lazy_imports) <= set(members)

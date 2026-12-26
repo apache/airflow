@@ -86,7 +86,6 @@ __lazy_imports: dict[str, tuple[str, str, bool]] = {
     "version": (".version", "", False),
     # Deprecated lazy imports
     "AirflowException": (".exceptions", "AirflowException", True),
-    "Trace": (".observability.trace", "Trace", True),
     "metrics": (".observability.metrics", "", True),
     "traces": ("._shared.observability.traces", "", True),
 }
