@@ -40,7 +40,7 @@ from airflow.sdk._shared.observability.metrics import stats
 from airflow.sdk._shared.secrets_backend.base import call_secrets_backend_method
 from airflow.sdk._shared.state import AssetScope
 from airflow.sdk.configuration import conf
-from airflow.sdk.definitions._internal.contextmanager import _CURRENT_CONTEXT, _INDEXED_CONTEXT
+from airflow.sdk.definitions._internal.contextmanager import _INDEXED_CONTEXT, _get_context_stack
 from airflow.sdk.definitions._internal.templater import Templater
 from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.asset import (
@@ -1862,11 +1862,12 @@ def set_current_context(context: Context) -> Generator[Context, None, None]:
 
     This method should be called once per Task execution, before calling operator.execute.
     """
-    _CURRENT_CONTEXT.append(context)
+    stack = _get_context_stack()
+    stack.append(context)
     try:
         yield context
     finally:
-        expected_state = _CURRENT_CONTEXT.pop()
+        expected_state = stack.pop()
         if expected_state != context:
             log.warning(
                 "Current context is not equal to the state at context stack.",
