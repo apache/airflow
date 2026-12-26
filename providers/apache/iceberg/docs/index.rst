@@ -34,6 +34,8 @@
     :caption: Guides
 
     Connection types <connections>
+    Hooks <hooks>
+    Triggers <triggers>
 
 .. toctree::
     :hidden:
