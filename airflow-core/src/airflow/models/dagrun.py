@@ -1100,8 +1100,17 @@ class DagRun(Base, LoggingMixin):
         """
         # The joined run comes back on every row. Its conf can be large, so it loads on first
         # access instead of being decoded once per task instance.
+        # DagUnpausedDep reads TI.dag_model for every scheduling decision; load it with the TIs to
+        # avoid one query per task instance.
         stmt = (
-            (select(*columns) if columns else select(TI).options(joinedload(TI.dag_run).defer(DagRun.conf)))
+            (
+                select(*columns)
+                if columns
+                else select(TI).options(
+                    joinedload(TI.dag_run).defer(DagRun.conf),
+                    joinedload(TI.dag_model, innerjoin=False),
+                )
+            )
             .where(TI.dag_id == dag_id, TI.run_id == run_id)
             .order_by(TI.task_id, TI.region_id, TI.region_index)
         )
