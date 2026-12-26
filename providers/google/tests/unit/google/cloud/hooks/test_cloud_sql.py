@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import platform
 import stat
@@ -1255,6 +1256,96 @@ class TestCloudSqlDatabaseHook:
             f"google_connection:test:instance?port={hook.sql_proxy_tcp_port}",
         ]
 
+    @pytest.mark.parametrize(
+        ("proxy_extras", "expected_impersonation_chain", "expected_warning_count"),
+        [
+            pytest.param(
+                {"sql_proxy_major_version": "2", "sql_proxy_version": "v2.14.0"},
+                IMPERSONATION_CHAIN,
+                0,
+                id="v2",
+            ),
+            pytest.param(
+                {},
+                None,
+                1,
+                id="v1_default",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.BaseHook.get_connection", autospec=True)
+    def test_cloudsql_database_hook_get_sqlproxy_runner_impersonation_chain(
+        self,
+        get_connection,
+        caplog,
+        proxy_extras,
+        expected_impersonation_chain,
+        expected_warning_count,
+    ):
+        if AIRFLOW_V_3_1_PLUS:
+            cloudsql_connection = Connection(
+                conn_id="cloudsql_connection", **_parse_from_uri("http://user:password@host:80/database")
+            )
+        else:
+            cloudsql_connection = Connection(uri="http://user:password@host:80/database")
+        extras = json.dumps(
+            {
+                "location": "test",
+                "instance": "instance",
+                "database_type": "postgres",
+                "use_proxy": "True",
+                **proxy_extras,
+            }
+        )
+        gcp_connection = Connection(conn_id="google_cloud_default", conn_type="google_cloud_platform")
+        gcp_extras = json.dumps({"impersonation_chain": "extra-sa@project.iam.gserviceaccount.com"})
+        if AIRFLOW_V_3_1_PLUS:
+            cloudsql_connection.extra = extras
+            gcp_connection.extra = gcp_extras
+        else:
+            cloudsql_connection.set_extra(extras)
+            gcp_connection.set_extra(gcp_extras)
+        connections = {
+            "cloudsql_connection": cloudsql_connection,
+            "google_cloud_default": gcp_connection,
+        }
+        get_connection.side_effect = lambda conn_id: connections[conn_id]
+
+        hook = CloudSQLDatabaseHook(
+            gcp_cloudsql_conn_id="cloudsql_connection",
+            default_gcp_project_id="google_connection",
+            impersonation_chain=IMPERSONATION_CHAIN,
+        )
+        hook.create_connection()
+
+        with caplog.at_level(logging.WARNING):
+            proxy_runner = hook.get_sqlproxy_runner()
+            assert proxy_runner.impersonation_chain == expected_impersonation_chain
+            warning_records = [
+                record
+                for record in caplog.records
+                if record.levelno == logging.WARNING
+                and "Cloud SQL Auth Proxy v1 does not support service account impersonation" in record.message
+            ]
+            assert len(warning_records) == expected_warning_count
+
+            credential_params = proxy_runner._get_credential_parameters()
+
+        warning_records = [
+            record
+            for record in caplog.records
+            if record.levelno == logging.WARNING
+            and "Cloud SQL Auth Proxy v1 does not support service account impersonation" in record.message
+        ]
+        assert len(warning_records) == expected_warning_count
+        if expected_impersonation_chain:
+            assert credential_params == [
+                "--impersonate-service-account",
+                ",".join(reversed(IMPERSONATION_CHAIN)),
+            ]
+        else:
+            assert credential_params == []
+
     @pytest.mark.parametrize("major_version", ["", "3", "v2", None])
     @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.BaseHook.get_connection", autospec=True)
     def test_cloudsql_database_hook_rejects_invalid_sql_proxy_major_version(
@@ -2226,6 +2317,236 @@ class TestCloudSqlProxyRunner:
         )
 
         assert runner._get_credential_parameters() == ["--credentials-file", "/tmp/key.json"]
+
+    @pytest.mark.parametrize(
+        ("extra_dict", "param_chain", "expected_params"),
+        [
+            pytest.param(
+                {},
+                "target@project.iam.gserviceaccount.com",
+                ["--impersonate-service-account", "target@project.iam.gserviceaccount.com"],
+                id="single_str",
+            ),
+            pytest.param(
+                {},
+                "delegate@project.iam.gserviceaccount.com, target@project.iam.gserviceaccount.com",
+                [
+                    "--impersonate-service-account",
+                    "target@project.iam.gserviceaccount.com,delegate@project.iam.gserviceaccount.com",
+                ],
+                id="comma_str",
+            ),
+            pytest.param(
+                {},
+                ["delegate@project.iam.gserviceaccount.com", "target@project.iam.gserviceaccount.com"],
+                [
+                    "--impersonate-service-account",
+                    "target@project.iam.gserviceaccount.com,delegate@project.iam.gserviceaccount.com",
+                ],
+                id="list_chain",
+            ),
+            pytest.param(
+                {},
+                (
+                    "delegate1@project.iam.gserviceaccount.com",
+                    "delegate2@project.iam.gserviceaccount.com",
+                    "target@project.iam.gserviceaccount.com",
+                ),
+                [
+                    "--impersonate-service-account",
+                    "target@project.iam.gserviceaccount.com,"
+                    "delegate2@project.iam.gserviceaccount.com,"
+                    "delegate1@project.iam.gserviceaccount.com",
+                ],
+                id="tuple_chain",
+            ),
+            pytest.param(
+                {"impersonation_chain": "target@project.iam.gserviceaccount.com"},
+                None,
+                ["--impersonate-service-account", "target@project.iam.gserviceaccount.com"],
+                id="single_extra",
+            ),
+            pytest.param(
+                {
+                    "impersonation_chain": (
+                        "delegate@project.iam.gserviceaccount.com,target@project.iam.gserviceaccount.com"
+                    )
+                },
+                None,
+                [
+                    "--impersonate-service-account",
+                    "target@project.iam.gserviceaccount.com,delegate@project.iam.gserviceaccount.com",
+                ],
+                id="chain_extra",
+            ),
+            pytest.param(
+                {
+                    "extra__google_cloud_platform__impersonation_chain": (
+                        "target@project.iam.gserviceaccount.com"
+                    )
+                },
+                None,
+                ["--impersonate-service-account", "target@project.iam.gserviceaccount.com"],
+                id="prefixed_extra",
+            ),
+            pytest.param(
+                {"impersonation_chain": ["delegate@project.iam.gserviceaccount.com", "target@p.iam"]},
+                None,
+                ["--impersonate-service-account", "target@p.iam,delegate@project.iam.gserviceaccount.com"],
+                id="list_extra",
+            ),
+            pytest.param(
+                {"impersonation_chain": "from-conn@project.iam.gserviceaccount.com"},
+                "override@project.iam.gserviceaccount.com",
+                ["--impersonate-service-account", "override@project.iam.gserviceaccount.com"],
+                id="param_overrides_extra",
+            ),
+            pytest.param({}, "", [], id="empty_str"),
+            pytest.param({}, "   ", [], id="whitespace_str"),
+            pytest.param({}, [], [], id="empty_list"),
+        ],
+    )
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.GoogleBaseHook.get_connection", autospec=True)
+    def test_cloud_sql_proxy_runner_v2_impersonation_chain(
+        self, get_connection, extra_dict, param_chain, expected_params
+    ):
+        connection = Connection(conn_id="google_conn", conn_type="google_cloud_platform")
+        if extra_dict:
+            if AIRFLOW_V_3_1_PLUS:
+                connection.extra = json.dumps(extra_dict)
+            else:
+                connection.set_extra(json.dumps(extra_dict))
+        get_connection.return_value = connection
+        runner = CloudSqlProxyRunner(
+            path_prefix="12345678",
+            instance_specification="project:us-east-1:instance",
+            gcp_conn_id="google_conn",
+            sql_proxy_version="v2.14.0",
+            sql_proxy_major_version=2,
+            impersonation_chain=param_chain,
+        )
+
+        assert runner._get_credential_parameters() == expected_params
+
+    @pytest.mark.parametrize(
+        ("extra_dict", "expected_cred_path_is_runner"),
+        [
+            ({"key_path": "/tmp/key.json"}, False),
+            ({"keyfile_dict": json.dumps({"type": "service_account", "private_key": "PRIVATE"})}, True),
+        ],
+        ids=["key_path", "keyfile_dict"],
+    )
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.GoogleBaseHook.get_connection", autospec=True)
+    def test_cloud_sql_proxy_runner_v2_impersonation_chain_with_credentials_file(
+        self, get_connection, extra_dict, expected_cred_path_is_runner, tmp_path
+    ):
+        connection = Connection(conn_id="google_conn", conn_type="google_cloud_platform")
+        if AIRFLOW_V_3_1_PLUS:
+            connection.extra = json.dumps(extra_dict)
+        else:
+            connection.set_extra(json.dumps(extra_dict))
+        get_connection.return_value = connection
+        runner = CloudSqlProxyRunner(
+            path_prefix=str(tmp_path / "12345678"),
+            instance_specification="project:us-east-1:instance",
+            gcp_conn_id="google_conn",
+            sql_proxy_version="v2.14.0",
+            sql_proxy_major_version=2,
+            impersonation_chain="target@project.iam.gserviceaccount.com",
+        )
+
+        expected_cred_path = runner.credentials_path if expected_cred_path_is_runner else "/tmp/key.json"
+        assert runner._get_credential_parameters() == [
+            "--credentials-file",
+            expected_cred_path,
+            "--impersonate-service-account",
+            "target@project.iam.gserviceaccount.com",
+        ]
+
+    def test_cloud_sql_proxy_runner_v1_rejects_explicit_impersonation_chain(self):
+        with pytest.raises(ValueError, match="only supported with Cloud SQL Auth Proxy v2"):
+            CloudSqlProxyRunner(
+                path_prefix="12345678",
+                instance_specification="project:us-east-1:instance",
+                impersonation_chain="target@project.iam.gserviceaccount.com",
+            )
+
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.GoogleBaseHook.get_connection", autospec=True)
+    def test_cloud_sql_proxy_runner_v1_ignores_connection_extra_impersonation_chain(
+        self, get_connection, caplog
+    ):
+        connection = Connection(conn_id="google_conn", conn_type="google_cloud_platform")
+        extra = json.dumps({"impersonation_chain": "target@project.iam.gserviceaccount.com"})
+        if AIRFLOW_V_3_1_PLUS:
+            connection.extra = extra
+        else:
+            connection.set_extra(extra)
+        get_connection.return_value = connection
+        runner = CloudSqlProxyRunner(
+            path_prefix="12345678",
+            instance_specification="project:us-east-1:instance",
+            gcp_conn_id="google_conn",
+        )
+
+        with caplog.at_level(logging.WARNING):
+            assert runner._get_credential_parameters() == []
+            assert runner._get_credential_parameters() == []
+
+        warning_records = [
+            record
+            for record in caplog.records
+            if record.levelno == logging.WARNING
+            and record.message
+            == (
+                "Cloud SQL Auth Proxy v1 does not support service account impersonation, "
+                "so impersonation_chain is ignored. Set sql_proxy_major_version to 2 to use it."
+            )
+        ]
+        assert len(warning_records) == 1
+
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.Popen", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.GoogleBaseHook.get_connection", autospec=True)
+    def test_cloud_sql_proxy_runner_v2_start_proxy_passes_impersonation_flag(
+        self, get_connection, mock_popen, tmp_path
+    ):
+        get_connection.return_value = Connection(conn_id="google_conn", conn_type="google_cloud_platform")
+        proxy_binary = tmp_path / "cloud-sql-proxy"
+        proxy_binary.touch()
+        process = mock_popen.return_value
+        process.pid = 1234
+        process.poll.return_value = None
+        process.stdout = mock.Mock(spec=["readline"])
+        process.stdout.readline.side_effect = [
+            b"The proxy has started successfully and is ready for new connections!\n",
+        ]
+        runner = CloudSqlProxyRunner(
+            path_prefix=str(tmp_path / "12345678"),
+            instance_specification="project:us-east-1:instance",
+            gcp_conn_id="google_conn",
+            sql_proxy_binary_path=str(proxy_binary),
+            sql_proxy_major_version=2,
+            impersonation_chain=[
+                "delegate@project.iam.gserviceaccount.com",
+                "target@project.iam.gserviceaccount.com",
+            ],
+        )
+
+        runner.start_proxy()
+
+        mock_popen.assert_called_once_with(
+            [
+                str(proxy_binary),
+                "--unix-socket",
+                str(tmp_path / "12345678"),
+                "--auto-ip",
+                "project:us-east-1:instance",
+                "--impersonate-service-account",
+                "target@project.iam.gserviceaccount.com,delegate@project.iam.gserviceaccount.com",
+            ],
+            stdin=PIPE,
+            stdout=PIPE,
+            stderr=STDOUT,
+        )
 
     @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.Popen", autospec=True)
     @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.GoogleBaseHook.get_connection", autospec=True)

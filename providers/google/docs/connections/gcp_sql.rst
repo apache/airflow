@@ -107,6 +107,18 @@ The two versions also differ in authentication:
 * v2 attributes its Cloud SQL Admin API calls to the quota project of its credentials. Credentials whose
   quota project is unrelated to the instance, which is common for local Application Default Credentials,
   make v2 fail with ``403 SERVICE_DISABLED`` naming that other project.
+* v2 supports service account impersonation via ``--impersonate-service-account`` (enabled by setting
+  ``"sql_proxy_major_version": 2`` in the Cloud SQL connection ``extra`` field, or passing
+  ``sql_proxy_major_version=2`` to
+  :class:`~airflow.providers.google.cloud.hooks.cloud_sql.CloudSqlProxyRunner`). Configure
+  ``impersonation_chain`` on :class:`~airflow.providers.google.cloud.operators.cloud_sql.CloudSQLExecuteQueryOperator`,
+  :class:`~airflow.providers.google.cloud.hooks.cloud_sql.CloudSQLDatabaseHook`,
+  :class:`~airflow.providers.google.cloud.hooks.cloud_sql.CloudSqlProxyRunner`, or in the Google Cloud
+  connection ``extra`` field. v1 does not support service account impersonation: when v1 is used,
+  ``impersonation_chain`` from the operator, hook, or Google Cloud connection ``extra`` is ignored with a
+  warning, while passing a non-empty ``impersonation_chain`` directly to
+  :class:`~airflow.providers.google.cloud.hooks.cloud_sql.CloudSqlProxyRunner` with v1 raises
+  ``ValueError``.
 
 Example "extras" field:
 
