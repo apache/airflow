@@ -453,7 +453,9 @@ async function handleTask(
   }
 
   const ctx = buildContext(details, timeout.signal, logs);
-  const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs);
+  const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs, {
+    returnsDagResult: details.ti_context.returns_dag_result === true,
+  });
   const loop = details.ti_context.loop;
   const scope: TaskScope = {
     ctx,

@@ -20,7 +20,10 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { ConnectionNotFoundError } from "../../src/sdk/client.js";
 import { NEVER_EXPIRE } from "../../src/sdk/client-types.js";
-import { createCoordinatorClient } from "../../src/coordinator/client.js";
+import {
+  createCoordinatorClient,
+  type CoordinatorClientOptions,
+} from "../../src/coordinator/client.js";
 import type { CommChannel } from "../../src/coordinator/comm-channel.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import type { GetXComOpts, SetXComOpts } from "../../src/sdk/client-types.js";
@@ -75,7 +78,11 @@ const XCOM_CALLS = [
 ] as const;
 
 /** Captures the request bodies sent, answering each one with `reply`. */
-function recordingClient(reply: unknown = null, ctx: TaskContext = FAKE_CTX) {
+function recordingClient(
+  reply: unknown = null,
+  ctx: TaskContext = FAKE_CTX,
+  options: CoordinatorClientOptions = {},
+) {
   const sent: Record<string, unknown>[] = [];
   const comm = fakeOf<CommChannel>({
     request: async (body: Record<string, unknown>) => {
@@ -83,7 +90,7 @@ function recordingClient(reply: unknown = null, ctx: TaskContext = FAKE_CTX) {
       return { id: 0, isResponse: true, body: reply };
     },
   });
-  return { client: createCoordinatorClient(comm, ctx, FAKE_TI_ID), sent };
+  return { client: createCoordinatorClient(comm, ctx, FAKE_TI_ID, null, options), sent };
 }
 
 describe("getVariable not-found contract", () => {
@@ -427,6 +434,59 @@ describe("setXCom map index default", () => {
       expect(sent[0]).toMatchObject({ map_index: expected });
     },
   );
+});
+
+describe("setXCom Dag result flag", () => {
+  const RESULT = { returnsDagResult: true };
+
+  it.each([
+    ["the running task", {}],
+    ["the running task named explicitly", { dagId: "d", taskId: "t", runId: "r" }],
+    ["the running task with null target ids", { dagId: null, taskId: null, runId: null }],
+  ] as [string, Omit<XComOpts, "key">][])(
+    "marks an XCom written for %s",
+    async (_label, target) => {
+      const { client: c, sent } = recordingClient(null, FAKE_CTX, RESULT);
+
+      await c.setXCom({ key: "return_value", value: 16, ...target });
+
+      expect(sent[0]).toMatchObject({ type: "SetXCom", dag_result: true });
+    },
+  );
+
+  it.each([
+    ["another task", { taskId: "extract" }],
+    ["another Dag", { dagId: "other_dag" }],
+    ["another run", { runId: "manual__1" }],
+  ] as [string, Omit<XComOpts, "key">][])(
+    "leaves an XCom written for %s unmarked",
+    async (_label, target) => {
+      const { client: c, sent } = recordingClient(null, FAKE_CTX, RESULT);
+
+      await c.setXCom({ key: "k", value: 1, ...target });
+
+      expect(sent[0]).not.toHaveProperty("dag_result");
+    },
+  );
+
+  it.each([
+    ["without options", {}],
+    ["with the flag false", { returnsDagResult: false }],
+  ])("sends no flag %s", async (_label, options) => {
+    const { client: c, sent } = recordingClient(null, FAKE_CTX, options);
+
+    await c.setXCom({ key: "return_value", value: 16 });
+
+    expect(sent[0]).not.toHaveProperty("dag_result");
+  });
+
+  it("marks an instance of a mapped task along with its map index", async () => {
+    const { client: c, sent } = recordingClient(null, MAPPED_CTX, RESULT);
+
+    await c.setXCom({ key: "return_value", value: 16 });
+
+    expect(sent[0]).toMatchObject({ dag_result: true, map_index: 3 });
+  });
 });
 
 describe("XCom key and map index guards", () => {

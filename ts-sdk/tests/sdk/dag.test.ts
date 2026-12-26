@@ -31,6 +31,7 @@ import {
   Label,
   TRIGGER_RULES,
   WEIGHT_RULES,
+  type TaskOptions,
   type TaskRef,
   type TriggerRule,
   type WeightRule,
@@ -1524,4 +1525,49 @@ describe("an operator that does not enforce executionTimeout", () => {
 
     expect(() => dag.task("wait", waiter(), undefined, { executionTimeout: 60 })).not.toThrow();
   });
+});
+
+describe.each([true, "yes"])("returnsDagResult %j on a deciding task", (value) => {
+  const spec = untyped<TaskOptions>({ returnsDagResult: value });
+
+  it.each([
+    [
+      "dag.if",
+      "Condition",
+      "pick",
+      (dag: Dag) => dag.if("pick", async () => true, undefined, spec),
+    ],
+    [
+      'taskGroup("g").if',
+      "Condition",
+      "g.pick",
+      (dag: Dag) => dag.taskGroup("g").if("pick", async () => true, undefined, spec),
+    ],
+    [
+      "dag.switch",
+      "Switch",
+      "pick",
+      (dag: Dag) => dag.switch("pick", async () => dag.task("a", async () => 1), undefined, spec),
+    ],
+    [
+      'taskGroup("g").switch',
+      "Switch",
+      "g.pick",
+      (dag: Dag) =>
+        dag
+          .taskGroup("g")
+          .switch("pick", async () => dag.task("a", async () => 1), undefined, spec),
+    ],
+  ])(
+    "is rejected by %s, as only a task, a setup or a teardown returns the Dag result",
+    (method, kind, taskId, declare) => {
+      const dag = new Dag("d");
+
+      expect(() => declare(dag)).toThrowError(
+        `${kind} "${taskId}" of Dag "d" sets returnsDagResult, which ${method} does not take: ` +
+          "only a task, a setup or a teardown can return the Dag result",
+      );
+      expect(dag.taskIds).toEqual([]);
+    },
+  );
 });

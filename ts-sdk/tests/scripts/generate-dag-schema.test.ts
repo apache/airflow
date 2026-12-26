@@ -406,6 +406,12 @@ describe("the field table", () => {
       type: "boolean",
       default: true,
     });
+    expect(TASK_SCHEMA_FIELDS.returnsDagResult).toEqual({
+      key: "returns_dag_result",
+      type: "boolean",
+      default: false,
+    });
+    expect(EXCLUDED_TASK_FIELDS).not.toHaveProperty("returns_dag_result");
     expect(DAG_SCHEMA_FIELDS.failFast).toEqual({
       key: "fail_fast",
       type: "boolean",

@@ -106,8 +106,6 @@ export const EXCLUDED_TASK_FIELDS = {
   is_teardown: "written by the serializer for a task declared with teardown()",
   on_failure_fail_dagrun:
     "only valid on a teardown, so it is an option of teardown() alone (TeardownOptions)",
-  returns_dag_result:
-    "the SDK does not send dag_result on the return-value XCom push, so the flag would do nothing",
 };
 
 /**

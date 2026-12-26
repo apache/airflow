@@ -272,11 +272,21 @@ function resolveDefaultExpiresAt(): string | null {
   return days === 0 ? null : toExpiresAt(days * SECONDS_PER_DAY);
 }
 
+/** What Airflow told the runtime about the task a client acts for. */
+export interface CoordinatorClientOptions {
+  /**
+   * Marks the XComs the task writes for itself as the Dag run's result. It comes from what Airflow
+   * sent when it started the task, so it holds for a stub TaskHandler, which has no Dag of its own.
+   */
+  readonly returnsDagResult?: boolean;
+}
+
 export function createCoordinatorClient(
   comm: CommChannel,
   ctx: TaskContext,
   tiId: string,
   logs: LogChannel | null = null,
+  { returnsDagResult = false }: CoordinatorClientOptions = {},
 ): CoordinatorClient {
   async function rpc<T>(
     op: string,
@@ -516,6 +526,7 @@ export function createCoordinatorClient(
           ? ((await materializeXComSequences(opts.value)) as JsonValue)
           : (opts.value as JsonValue),
         map_index: mapIndex === null || mapIndex < 0 ? null : mapIndex,
+        ...(returnsDagResult && targetsSelf && { dag_result: true }),
       };
       await rpc("SetXCom", null, msg, () => undefined, "throw");
     },

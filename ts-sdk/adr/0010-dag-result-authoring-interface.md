@@ -39,6 +39,10 @@ This ADR records the TypeScript spelling.
    spelling to `@result`.
 2. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`
    is true. `client.setXCom()` does not take the flag.
+3. **Only a task, a setup or a teardown takes the option.** `if` and `switch`, on a Dag and on a
+   task group, take `DeciderOptions`: the task options without `returnsDagResult`, and a loop's
+   `LoopOptions` leave it out for the gate. Declaring a condition, a switch or a gate with it from
+   plain JavaScript throws.
 
 ## Signature
 
@@ -56,6 +60,13 @@ export type TaskArgs<TArgs extends object | void> = [TArgs] extends [void]
   ? [inputs?: undefined, options?: TaskOptions]
   : [inputs: TaskInputs<TArgs>, options?: TaskOptions];
 
+// src/sdk/dag.ts, new
+export type DeciderOptions = Omit<TaskOptions, "returnsDagResult">;
+
+export type DeciderArgs<TArgs extends object | void> = [TArgs] extends [void]
+  ? [inputs?: undefined, options?: DeciderOptions]
+  : [inputs: TaskInputs<TArgs>, options?: DeciderOptions];
+
 export declare class Dag {
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
@@ -63,6 +74,17 @@ export declare class Dag {
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
   // ...the operator overloads and the handler-name overload
+  if<TArgs extends object | void = void>(
+    taskId: string,
+    handler: (args: TArgs) => boolean | Promise<boolean>,
+    ...args: DeciderArgs<NoInfer<TArgs>>
+  ): Condition;
+  switch<TArgs extends object | void = void>(
+    taskId: string,
+    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    ...args: DeciderArgs<NoInfer<TArgs>>
+  ): Branch;
+  // ...the handler-name overloads, and the same on TaskGroupRef
 }
 ```
 

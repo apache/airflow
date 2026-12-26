@@ -520,6 +520,52 @@ operator such as ``triggerDagRun(...)`` can be a setup or a teardown, as in Pyth
 switch from ``switch`` cannot. Mapped setup and teardown tasks are not supported.
 ``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
 
+.. _typescript-sdk/dag-result:
+
+Returning a result from the Dag
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``returnsDagResult`` on a task to make its return value the Dag run's result. The
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+for a Python :ref:`Dag result <dag-result>`:
+
+.. code-block:: typescript
+
+    const extract = dag.task("extract", async (): Promise<number[]> => [3, 5, 8]);
+
+    dag.task(
+      "total",
+      async ({ rows }: { rows: number[] }) => rows.reduce((a, b) => a + b, 0),
+      { rows: extract },
+      { returnsDagResult: true },
+    );
+
+.. code-block:: json
+
+    {"state": "success", "results": {"total": 16}}
+
+Any number of tasks can be a result. A task, a setup or a teardown can set ``returnsDagResult``; a condition from
+``if``, a switch from ``switch`` and the gate of a ``loop`` cannot, and declaring one with it throws. Only the
+return value is part of the result, so a value a task writes with ``getClient().setXCom`` under another key is not
+returned. A handler that returns ``undefined``, unless it writes ``return_value`` itself, and a task from
+``triggerDagRun`` add nothing to it. A handler that returns ``null`` is in the result as ``null``, where Python
+leaves out a task that returns ``None``.
+
+A result task cannot sit inside a task loop, and it cannot set ``doXcomPush`` to ``false``, because it would
+have nothing to return. The Dag fails to load in both cases.
+
+For a Python Dag, put ``@result`` above ``@task.stub``. The handler does not change; it returns the value as
+any task does.
+
+.. code-block:: python
+
+    from airflow.sdk import result, task
+
+
+    @result
+    @task.stub(queue="typescript")
+    def summarize(): ...
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 

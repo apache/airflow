@@ -29,6 +29,8 @@ import type {
   DagRun,
   DagRunType,
   DagSpec,
+  DeciderArgs,
+  DeciderOptions,
   GetXComOpts,
   JsonValue,
   LoopContext,
@@ -479,6 +481,26 @@ describe("public API", () => {
     expectTypeOf<TeardownArgs<void>>().toEqualTypeOf<
       [inputs?: undefined, options?: TeardownOptions]
     >();
+    // A condition or a switch takes a task's options without returnsDagResult.
+    expectTypeOf<DeciderOptions>().toEqualTypeOf<Omit<TaskOptions, "returnsDagResult">>();
+    expectTypeOf<DeciderArgs<void>>().toEqualTypeOf<
+      [inputs?: undefined, options?: DeciderOptions]
+    >();
+    const typedDeciders = new Dag("typed_deciders");
+    const picked = typedDeciders.task("a", async () => 1);
+    // Never called: it only has to type-check, and each line below is rejected.
+    const rejectedResults = (scope: Dag | TaskGroupRef) => {
+      // @ts-expect-error only a task, a setup or a teardown returns the Dag result
+      scope.if("c", async () => true, undefined, { returnsDagResult: true });
+      // @ts-expect-error nor does a switch
+      scope.switch("s", async () => picked, undefined, { returnsDagResult: true });
+    };
+    expect(rejectedResults).toBeTypeOf("function");
+    const rejectedGateResult = (group: TaskGroupRef) => {
+      // @ts-expect-error nor does a loop's gate
+      group.loop({ maxIterations: 2, returnsDagResult: true });
+    };
+    expect(rejectedGateResult).toBeTypeOf("function");
     // setup and teardown return what task does, on a Dag and on a group.
     const declareRoleIn = (scope: Dag | TaskGroupRef) => scope.setup("s", async () => 1);
     expectTypeOf(declareRoleIn).returns.toEqualTypeOf<TaskRef<number>>();
@@ -548,6 +570,7 @@ describe("public API", () => {
     // still a plain optional: `undefined` already means "unset".
     expectTypeOf<TaskSpec["retryDelay"]>().toEqualTypeOf<number | undefined>();
     expectTypeOf<TaskSpec["doXcomPush"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<TaskSpec["returnsDagResult"]>().toEqualTypeOf<boolean | undefined>();
     // Dag identity is positional, so the spec does not restate it. A task's is
     // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
