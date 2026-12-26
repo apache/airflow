@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import codecs
 import contextlib
 import inspect
 import os
@@ -35,10 +36,16 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 
 if TYPE_CHECKING:
     import logging
+    from collections.abc import Iterable
 
     from airflow.models.taskinstance import TaskInstance
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
-    from airflow.utils.log.file_task_handler import LogMessages, LogSourceInfo
+    from airflow.utils.log.file_task_handler import (
+        LogMessages,
+        LogSourceInfo,
+        RawLogStream,
+        StreamingLogResponse,
+    )
 
 
 @attrs.define
@@ -199,6 +206,51 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
                 self.log.exception("Could not read blob")
         return messages, logs
 
+    def stream(self, relative_path: str, ti: RuntimeTI | None) -> StreamingLogResponse:
+        messages: list[str] = []
+        prefix = os.path.join(self.remote_base, relative_path)
+        blob_names: list[str] = []
+        try:
+            if relative_path.endswith("/"):
+                # Every blob under the directory, such as the rotated/ parts of an asset watcher's log.
+                blob_names = self.hook.get_blobs_list_recursive(
+                    container_name=self.wasb_container, prefix=prefix
+                )
+            else:
+                blob_names = self.hook.get_blobs_list(container_name=self.wasb_container, prefix=prefix)
+        except HttpResponseError as e:
+            messages.append(f"tried listing blobs with prefix={prefix} and container={self.wasb_container}")
+            messages.append(f"could not list blobs {e}")
+            self.log.exception("can't list blobs")
+
+        if not blob_names:
+            return messages, []
+
+        names = sorted(blob_names)
+        uris = [self._build_log_source_url(name) for name in names]
+        if AIRFLOW_V_3_0_PLUS:
+            messages = uris
+        else:
+            messages.extend(["Found remote logs:", *[f"  * {uri}" for uri in uris]])
+
+        # The blobs are not downloaded here: each generator downloads its blob on first use.
+        return messages, [self._get_log_stream(name) for name in names]
+
+    def _get_log_stream(self, blob_name: str) -> RawLogStream:
+        r"""
+        Yield the lines of a remote blob without holding the whole blob in memory.
+
+        Lines are split exactly like :func:`~airflow.utils.log.file_task_handler._stream_lines_by_chunk`
+        does for local logs: on ``"\n"`` only, with the trailing newline stripped.
+        """
+        try:
+            downloader = self.hook.download(self.wasb_container, blob_name)
+            yield from _iter_log_lines(downloader.chunks())
+        except Exception as e:
+            # A line instead of an exception, so the other blobs of the same log are still read.
+            self.log.exception("Could not read blob")
+            yield f"Unable to read remote blob '{blob_name}' in container '{self.wasb_container}'\n{e}"
+
     def wasb_log_exists(self, remote_log_location: str) -> bool:
         """
         Check if remote_log_location exists in remote storage.
@@ -266,6 +318,19 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.exception("Could not write logs to %s", remote_log_location)
             return False
         return True
+
+
+def _iter_log_lines(chunks: Iterable[bytes]) -> RawLogStream:
+    """Yield lines from byte chunks, keeping multibyte characters intact across chunk boundaries."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    buffer = ""
+    for chunk in chunks:
+        buffer += decoder.decode(chunk)
+        *lines, buffer = buffer.split("\n")
+        yield from lines
+    buffer += decoder.decode(b"", final=True)
+    if buffer:
+        yield from buffer.split("\n")
 
 
 class WasbTaskHandler(FileTaskHandler, LoggingMixin):

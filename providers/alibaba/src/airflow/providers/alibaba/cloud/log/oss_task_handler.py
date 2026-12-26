@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import codecs
 import contextlib
 import inspect
 import os
@@ -24,6 +25,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import alibabacloud_oss_v2 as oss
 import attrs
 from alibabacloud_oss_v2 import exceptions as oss_exceptions
 
@@ -33,8 +35,21 @@ from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.logging_mixin import LoggingMixin
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
-    from airflow.utils.log.file_task_handler import LogMessages, LogSourceInfo
+    from airflow.utils.log.file_task_handler import (
+        LogMessages,
+        LogSourceInfo,
+        RawLogStream,
+        StreamingLogResponse,
+    )
+
+
+# Mirrors ``airflow.utils.log.file_task_handler.CHUNK_SIZE`` so that remote reads are chunked the
+# same way local log reads are. Not imported from core to avoid coupling the provider to a private
+# constant that older Airflow versions may not expose.
+CHUNK_SIZE = 1024 * 1024 * 5  # 5MB
 
 
 def _describe(error: oss_exceptions.BaseError) -> str:
@@ -142,6 +157,51 @@ class OSSRemoteLogIO(LoggingMixin):  # noqa: D101
             return [*messages, relative_path], None
         return [*messages, *paths], [self.oss_read(path, return_error=True) for path in paths]
 
+    def stream(self, relative_path: str, ti: RuntimeTI | None) -> StreamingLogResponse:
+        messages: list[str] = []
+        if relative_path.endswith("/"):
+            # Every object under the folder, such as an asset watcher's logs. One that can't be listed raises.
+            try:
+                paths = self.oss_list(relative_path)
+            except oss_exceptions.BaseError as e:
+                raise RuntimeError(f"Could not list OSS objects under {relative_path}: {_describe(e)}") from e
+        else:
+            # Every object the path is a prefix of, such as ``<task log>.trigger.<triggerer job id>.log``.
+            try:
+                paths = self.oss_list(relative_path)
+            except oss_exceptions.BaseError as e:
+                messages.append(f"Could not list OSS objects under {relative_path}: {_describe(e)}")
+                paths = [relative_path] if self.oss_log_exists(relative_path) else []
+        if not paths:
+            return [*messages, relative_path], []
+        # The objects are not read here: each generator reads its object on first use.
+        return [*messages, *paths], [self._get_log_stream(path) for path in paths]
+
+    def _get_log_stream(self, remote_log_location: str) -> RawLogStream:
+        r"""
+        Yield the lines of a remote object without holding the whole object in memory.
+
+        Lines are split exactly like :func:`~airflow.utils.log.file_task_handler._stream_lines_by_chunk`
+        does for local logs: on ``"\n"`` only, with the trailing newline stripped.
+        """
+        oss_remote_log_location = f"{self.base_folder}/{remote_log_location}"
+        body = None
+        try:
+            self.log.info("read remote log: %s", oss_remote_log_location)
+            result = self.hook._get_client().get_object(
+                oss.GetObjectRequest(bucket=self.bucket_name, key=oss_remote_log_location)
+            )
+            body = getattr(result, "body", result)
+            yield from _iter_log_lines(body.iter_bytes(block_size=CHUNK_SIZE))
+        except Exception:
+            # Surface the failure as a log line instead of raising, matching ``oss_read(..., return_error=True)``.
+            msg = f"Could not read logs from {oss_remote_log_location}"
+            self.log.exception(msg)
+            yield msg
+        finally:
+            if body is not None:
+                body.close()
+
     def oss_list(self, remote_log_prefix) -> list[str]:
         """Return the locations under the base folder that start with ``remote_log_prefix``, sorted."""
         keys = self.hook.list_keys(self.bucket_name, f"{self.base_folder}/{remote_log_prefix}")
@@ -206,6 +266,19 @@ class OSSRemoteLogIO(LoggingMixin):  # noqa: D101
             )
             return False
         return True
+
+
+def _iter_log_lines(chunks: Iterable[bytes]) -> RawLogStream:
+    """Yield lines from byte chunks, keeping multibyte characters intact across chunk boundaries."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    buffer = ""
+    for chunk in chunks:
+        buffer += decoder.decode(chunk)
+        *lines, buffer = buffer.split("\n")
+        yield from lines
+    buffer += decoder.decode(b"", final=True)
+    if buffer:
+        yield from buffer.split("\n")
 
 
 class OSSTaskHandler(FileTaskHandler, LoggingMixin):
