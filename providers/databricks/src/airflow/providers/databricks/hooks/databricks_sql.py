@@ -17,12 +17,12 @@
 from __future__ import annotations
 
 import logging
-import threading
 from collections import namedtuple
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from copy import copy
 from datetime import timedelta
+from time import monotonic, sleep
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -35,7 +35,8 @@ from databricks import sql
 from databricks.sql.types import Row
 
 from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
-from airflow.providers.common.sql.hooks.handlers import return_single_query_results
+from airflow.providers.common.sql.hooks.handlers import get_row_count, return_single_query_results
+from airflow.providers.common.sql.hooks.lineage import send_sql_hook_lineage
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.databricks.exceptions import DatabricksSqlExecutionError, DatabricksSqlExecutionTimeout
 from airflow.providers.databricks.hooks.databricks import LIST_SQL_ENDPOINTS_ENDPOINT
@@ -53,25 +54,6 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 log = logging.getLogger(__name__)
-
-
-def create_timeout_thread(
-    cur, execution_timeout: timedelta | None
-) -> tuple[threading.Timer | None, threading.Event | None]:
-    """Create a timeout timer that cancels the connection and sets a timeout flag."""
-    if not execution_timeout:
-        return None, None
-
-    timeout_event = threading.Event()
-
-    def _cancel():
-        timeout_event.set()
-        cur.connection.cancel()
-
-    timer = threading.Timer(execution_timeout.total_seconds(), _cancel)
-    timer.start()
-
-    return timer, timeout_event
 
 
 def _format_query_tag_value(value: str) -> str:
@@ -348,8 +330,11 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
         :param return_last: Whether to return result for only last statement or for all after split
         :return: return only result of the LAST SQL expression if handler was provided unless return_last
             is set to False.
-        :param execution_timeout: max time allowed for the execution of this task instance, if it goes beyond
-            it will raise and fail.
+        :param execution_timeout: Time budget per statement, including connection setup.
+            At the deadline, the hook checks the statement status before requesting cancellation.
+            This check can delay cancellation. If the connection opens at or after the deadline,
+            the hook raises ``DatabricksSqlExecutionTimeout`` without running the statement.
+            Fetching results with ``handler`` is not covered.
         """
         self.descriptions = []
         self.query_ids = []
@@ -369,33 +354,30 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
 
         conn = None
         results = []
-        for sql_statement in sql_list:
-            self.log.info("Running statement: %s, parameters: %s", sql_statement, parameters)
-            # when using AAD tokens, it could expire if previous query run longer than token lifetime
-            conn = self.get_conn()
-            with closing(conn.cursor()):
+        try:
+            for sql_statement in sql_list:
+                self.log.info("Running statement: %s, parameters: %s", sql_statement, parameters)
+                started = monotonic()
+                # when using AAD tokens, it could expire if previous query run longer than token lifetime
+                conn = self.get_conn()
                 self.set_autocommit(conn, autocommit)
 
                 with closing(conn.cursor()) as cur:
-                    timer, timeout_event = create_timeout_thread(cur, execution_timeout)
-
                     try:
-                        self._run_command(cur, sql_statement, parameters)
+                        if execution_timeout:
+                            self._run_command_before_deadline(
+                                cur, sql_statement, parameters, started + execution_timeout.total_seconds()
+                            )
+                        else:
+                            self._run_command(cur, sql_statement, parameters)
+
+                    except DatabricksSqlExecutionTimeout:
+                        raise
 
                     except Exception as e:
-                        if timeout_event and timeout_event.is_set():
-                            raise DatabricksSqlExecutionTimeout(
-                                f"Timeout threshold exceeded for SQL statement: "
-                                f"{sql_statement} was cancelled."
-                            ) from e
-
                         raise DatabricksSqlExecutionError(
                             f"Error running SQL statement: {sql_statement}. {str(e)}"
                         ) from e
-
-                    finally:
-                        if timer:
-                            timer.cancel()
 
                     if query_id := cur.query_id:
                         self.log.info("Databricks query id: %s", query_id)
@@ -411,15 +393,37 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
                         else:
                             results.append(result)
                             self.descriptions.append(cur.description)
-        if conn:
-            conn.close()
-            self._sql_conn = None
+        finally:
+            if conn:
+                conn.close()
+                self._sql_conn = None
 
         if handler is None:
             return None
         if return_single_query_results(sql, return_last, split_statements):
             return results[-1]
         return results
+
+    def _run_command_before_deadline(self, cur, sql_statement: str, parameters, deadline: float) -> None:
+        """Run a statement and cancel it if it is still running at the ``monotonic()`` deadline."""
+        if monotonic() >= deadline:
+            raise DatabricksSqlExecutionTimeout("Timed out opening the Databricks SQL connection.")
+
+        # A blocking execute() has no statement ID to cancel until the server responds, which takes seconds.
+        cur.execute_async(sql_statement, parameters or None)
+        # The statement may have finished during submission or the last sleep.
+        while cur.is_query_pending():
+            if monotonic() >= deadline:
+                cur.cancel()
+                raise DatabricksSqlExecutionTimeout(
+                    f"Timeout threshold exceeded for SQL statement: {sql_statement} was cancelled."
+                )
+            sleep(max(0.0, min(deadline - monotonic(), 1)))
+        cur.get_async_execution_result()
+
+        send_sql_hook_lineage(context=self, sql=sql_statement, sql_parameters=parameters, cur=cur)
+        if (row_count := get_row_count(cur)) is not None:
+            self.log.info("Rows affected: %s", row_count)
 
     def _make_common_data_structure(
         self, result: T | Sequence[T] | None
