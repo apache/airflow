@@ -18,7 +18,7 @@
  */
 import { useState, type PropsWithChildren } from "react";
 
-import { Table } from "@chakra-ui/react";
+import { Table, Text } from "@chakra-ui/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -127,7 +127,7 @@ const WatchedAssets = ({
 };
 
 export const UsedBy = () => {
-  const { t: translate } = useTranslation(["common", "dag"]);
+  const { t: translate } = useTranslation(["common", "dag", "browse"]);
   const { triggerId = "" } = useParams();
   const { data: trigger } = useTriggerServiceGetTrigger({ triggerId: Number(triggerId) });
 
@@ -159,6 +159,10 @@ export const UsedBy = () => {
         </Table.Body>
       </Table.Root>
     );
+  }
+
+  if (trigger.kind === "task") {
+    return <Text color="fg.muted">{translate("browse:triggers.detail.missingTaskInstance")}</Text>;
   }
 
   if (callback !== null) {
