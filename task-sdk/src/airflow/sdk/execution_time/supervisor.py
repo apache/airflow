@@ -883,6 +883,16 @@ class WatchedSubprocess:
     No migration is attempted if this is set to *None* (default).
     """
 
+    _pending_request_types: dict[int, type[BaseModel]] = attrs.field(factory=dict, init=False, repr=False)
+    """
+    The types of requests awaiting a reply, by request ID.
+
+    A reply is downgraded for the request it answers, and handlers that return
+    ``ResponseSent.ALREADY_SENT`` reply later from elsewhere, so ``send_msg`` looks the
+    request up by ID instead of every call site passing it. ``send_msg`` removes the entry
+    when it sends the reply.
+    """
+
     _exit_code: int | None = attrs.field(default=None, init=False)
     _process_exit_monotonic: float | None = attrs.field(default=None, init=False)
     _open_sockets: weakref.WeakKeyDictionary[socket, str] = attrs.field(
@@ -1142,10 +1152,16 @@ class WatchedSubprocess:
             self.selector.unregister(sock)
             del self._open_sockets[sock]
 
-    def _serialize_response(self, msg: BaseModel | ErrorResponse, **dump_opts) -> dict[str, Any]:
+    def _serialize_response(
+        self,
+        msg: BaseModel | ErrorResponse,
+        *,
+        request: type[BaseModel] | None = None,
+        **dump_opts,
+    ) -> dict[str, Any]:
         if self._subprocess_schema_version is not None:
             migrator = get_schema_version_migrator()
-            msg = migrator.downgrade(msg, self._subprocess_schema_version, **dump_opts)
+            msg = migrator.downgrade(msg, self._subprocess_schema_version, request=request, **dump_opts)
         return msg.model_dump(**dump_opts)
 
     def send_msg(
@@ -1162,8 +1178,10 @@ class WatchedSubprocess:
             meaning to the server, and is only included in the response frame
             for the client to identify what the response is for.
         """
+        request = self._pending_request_types.pop(request_id, None)
         if msg:
-            frame = _ResponseFrame(id=request_id, body=self._serialize_response(msg, **dump_opts))
+            body = self._serialize_response(msg, request=request, **dump_opts)
+            frame = _ResponseFrame(id=request_id, body=body)
         else:
             err_resp = self._serialize_response(error) if error else None
             frame = _ResponseFrame(id=request_id, error=err_resp)
@@ -1202,6 +1220,8 @@ class WatchedSubprocess:
                         request_id=request.id,
                     )
                 continue
+
+            self._pending_request_types[request.id] = type(msg)
 
             # Restore the task runner's trace context so that any outbound HTTP calls made while
             # handling this request are linked to the correct task span, not the supervisor's own span.
@@ -1288,6 +1308,9 @@ class WatchedSubprocess:
             fileno = "unknown"
             with suppress(Exception):
                 fileno = sock.fileno()
+                # The selector stays open until ``wait()`` ends, and a new socket may reuse this fd.
+                self.selector.unregister(sock)
+            with suppress(Exception):
                 sock.close()
             stuck_sockets.append(f"{socket_type}(fd={fileno})")
 
@@ -1295,7 +1318,6 @@ class WatchedSubprocess:
             log.warning("Force-closed stuck sockets", pid=self.pid, sockets=stuck_sockets)
 
         self._open_sockets.clear()
-        self.selector.close()
         self.stdin.close()
 
     def _signal_subprocess(self, sig: signal.Signals) -> None:
@@ -3052,7 +3074,6 @@ def process_log_messages_from_subprocess(
                 event["invalid_timestamp"] = event.pop("timestamp")
 
         if exc := event.pop("exception", None):
-            # TODO: convert the dict back to a pretty stack trace
             event["error_detail"] = exc
 
         if level := NAME_TO_LEVEL.get(event.pop("level")):
@@ -3359,9 +3380,10 @@ def supervise_task(
                 duration=end - start,
                 final_state=result.final_state,
             )
-            if result.final_state == TaskInstanceState.AWAITING_INPUT:
-                # A parked task did not fail, even when its process was stopped in overtime.
-                # Executors that read this exit code must not report the task as failed.
+            if result.final_state in (TaskInstanceState.AWAITING_INPUT, TaskInstanceState.SKIPPED):
+                # A parked or skipped task did not fail, even when its process was stopped, as a
+                # language SDK runtime is for an instance a map() callable skips. Executors that read
+                # this exit code must not report the task as failed.
                 return 0
             return result.exit_code
         except TaskLaunchError as e:

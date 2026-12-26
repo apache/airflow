@@ -38,6 +38,8 @@ from airflow.providers.teradata.utils.encryption_utils import (
 from airflow.providers.teradata.utils.tpt_util import (
     decrypt_remote_file,
     execute_remote_command,
+    get_remote_os,
+    join_remote_command,
     remote_secure_delete,
     secure_delete,
     set_local_file_permissions,
@@ -136,6 +138,11 @@ class TptHook(TtuHook):
                     raise ConnectionError("SSH connection is not established. `ssh_hook` is None or invalid.")
                 with self.ssh_hook.get_conn() as ssh_client:
                     verify_tpt_utility_on_remote_host(ssh_client, "tbuild", logging.getLogger(__name__))
+                    # Build the command line before any file is sent, so an argument the remote
+                    # shell cannot take fails the task without leaving files on the remote host.
+                    tbuild_cmd = ["tbuild", "-f", remote_script_file, job_name]
+                    remote_os = get_remote_os(ssh_client, logging.getLogger(__name__))
+                    tbuild_command_line = join_remote_command(tbuild_cmd, remote_os)
                     password = generate_random_password()
                     generate_encrypted_file_with_openssl(local_script_file, password, encrypted_file_path)
                     transfer_file_sftp(
@@ -154,9 +161,8 @@ class TptHook(TtuHook):
 
                     set_remote_file_permissions(ssh_client, remote_script_file, logging.getLogger(__name__))
 
-                    tbuild_cmd = ["tbuild", "-f", remote_script_file, job_name]
-                    self.log.info("Executing tbuild command on remote server: %s", " ".join(tbuild_cmd))
-                    exit_status, output, error = execute_remote_command(ssh_client, " ".join(tbuild_cmd))
+                    self.log.info("Executing tbuild command on remote server: %s", tbuild_command_line)
+                    exit_status, output, error = execute_remote_command(ssh_client, tbuild_command_line)
                     self.log.info("tbuild command output:\n%s", output)
                     self.log.info("tbuild command exited with status %s", exit_status)
 
@@ -314,6 +320,11 @@ class TptHook(TtuHook):
                 raise ConnectionError("SSH connection is not established. `ssh_hook` is None or invalid.")
             with self.ssh_hook.get_conn() as ssh_client:
                 verify_tpt_utility_on_remote_host(ssh_client, "tdload", logging.getLogger(__name__))
+                # Build the command line before any file is sent, so an argument the remote
+                # shell cannot take fails the task without leaving files on the remote host.
+                tdload_cmd = self._build_tdload_command(remote_job_file, tdload_options, tdload_job_name)
+                remote_os = get_remote_os(ssh_client, logging.getLogger(__name__))
+                tdload_command_line = join_remote_command(tdload_cmd, remote_os)
                 password = generate_random_password()
                 generate_encrypted_file_with_openssl(local_job_var_file, password, encrypted_file_path)
                 transfer_file_sftp(
@@ -329,11 +340,8 @@ class TptHook(TtuHook):
 
                 set_remote_file_permissions(ssh_client, remote_job_file, logging.getLogger(__name__))
 
-                # Build tdload command more robustly
-                tdload_cmd = self._build_tdload_command(remote_job_file, tdload_options, tdload_job_name)
-
-                self.log.info("Executing tdload command on remote server: %s", " ".join(tdload_cmd))
-                exit_status, output, error = execute_remote_command(ssh_client, " ".join(tdload_cmd))
+                self.log.info("Executing tdload command on remote server: %s", tdload_command_line)
+                exit_status, output, error = execute_remote_command(ssh_client, tdload_command_line)
                 self.log.info("tdload command output:\n%s", output)
                 self.log.info("tdload command exited with status %s", exit_status)
 

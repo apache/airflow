@@ -194,34 +194,34 @@ class TestZendeskHook:
 
     def test_get_ticket(self):
         zenpy_client = self.hook.get_conn()
-        with patch.object(zenpy_client, "tickets") as tickets_mock:
+        with patch.object(zenpy_client, "tickets", autospec=True) as tickets_mock:
             self.hook.get_ticket(ticket_id=1)
             tickets_mock.assert_called_once_with(id=1)
 
     def test_search_tickets(self):
         zenpy_client = self.hook.get_conn()
-        with patch.object(zenpy_client, "search") as search_mock:
+        with patch.object(zenpy_client, "search", autospec=True) as search_mock:
             self.hook.search_tickets(status="open", sort_order="desc")
             search_mock.assert_called_once_with(type="ticket", status="open", sort_order="desc")
 
     def test_create_tickets(self):
         zenpy_client = self.hook.get_conn()
         ticket = Ticket(subject="This is a test ticket to create")
-        with patch.object(zenpy_client.tickets, "create") as search_mock:
+        with patch.object(zenpy_client.tickets, "create", autospec=True) as search_mock:
             self.hook.create_tickets(ticket, extra_parameter="extra_parameter")
             search_mock.assert_called_once_with(ticket, extra_parameter="extra_parameter")
 
     def test_update_tickets(self):
         zenpy_client = self.hook.get_conn()
         ticket = Ticket(subject="This is a test ticket to update")
-        with patch.object(zenpy_client.tickets, "update") as search_mock:
+        with patch.object(zenpy_client.tickets, "update", autospec=True) as search_mock:
             self.hook.update_tickets(ticket, extra_parameter="extra_parameter")
             search_mock.assert_called_once_with(ticket, extra_parameter="extra_parameter")
 
     def test_delete_tickets(self):
         zenpy_client = self.hook.get_conn()
         ticket = Ticket(subject="This is a test ticket to delete")
-        with patch.object(zenpy_client.tickets, "delete") as search_mock:
+        with patch.object(zenpy_client.tickets, "delete", autospec=True) as search_mock:
             self.hook.delete_tickets(ticket, extra_parameter="extra_parameter")
             search_mock.assert_called_once_with(ticket, extra_parameter="extra_parameter")
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
@@ -87,11 +88,11 @@ class TestSageMakerTransformOperator:
             check_if_model_exists=False,
         )
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "describe_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_integer_fields(self, _, mock_create_transform, __, ___, mock_desc):
         mock_desc.side_effect = [
             ClientError({"Error": {"Code": "ValidationException"}}, "op"),
@@ -110,11 +111,11 @@ class TestSageMakerTransformOperator:
             else:
                 assert self.sagemaker.config[key1][key2] == int(self.sagemaker.config[key1][key2])
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "describe_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_execute(self, _, mock_transform, __, mock_model, mock_desc):
         mock_desc.side_effect = [
             ClientError({"Error": {"Code": "ValidationException"}}, "op"),
@@ -125,18 +126,19 @@ class TestSageMakerTransformOperator:
             "ResponseMetadata": {"HTTPStatusCode": 200},
         }
         self.sagemaker.execute(None)
-        mock_model.assert_called_once_with(CREATE_MODEL_PARAMS)
+        mock_model.assert_called_once_with(ANY, CREATE_MODEL_PARAMS)
         mock_transform.assert_called_once_with(
+            ANY,
             CREATE_TRANSFORM_PARAMS_INTEGER_FIELDS,
             wait_for_completion=False,
             check_interval=5,
             max_ingestion_time=None,
         )
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(SageMakerHook, "create_transform_job")
+    @mock.patch.object(SageMakerHook, "describe_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
     # @mock.patch.object(sagemaker, "serialize", return_value="")
     def test_log_correct_url(self, mock_transform, __, ___, mock_desc):
         region = "us-east-1"
@@ -155,14 +157,14 @@ class TestSageMakerTransformOperator:
             f"https://console.{aws_domain}/sagemaker/home?region={region}#/transform-jobs/{job_name}"
         )
 
-        with mock.patch.object(self.sagemaker.log, "info") as mock_log_info:
+        with mock.patch.object(self.sagemaker.log, "info", autospec=True) as mock_log_info:
             self.sagemaker.execute(None)
             # assert job_run_id == JOB_RUN_ID
         mock_log_info.assert_any_call("You can monitor this SageMaker Transform job at %s", job_run_url)
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "create_transform_job")
+    @mock.patch.object(SageMakerHook, "describe_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
     def test_execute_with_failure(self, mock_transform, _, mock_desc):
         mock_desc.side_effect = [
             ClientError({"Error": {"Code": "ValidationException"}}, "op"),
@@ -175,11 +177,11 @@ class TestSageMakerTransformOperator:
         with pytest.raises(AirflowException):
             self.sagemaker.execute(None)
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job")
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "describe_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_execute_with_check_if_job_exists(self, _, __, ___, mock_transform, mock_desc):
         mock_desc.side_effect = [
             ClientError({"Error": {"Code": "ValidationException"}}, "op"),
@@ -191,17 +193,18 @@ class TestSageMakerTransformOperator:
         }
         self.sagemaker.execute(None)
         mock_transform.assert_called_once_with(
+            ANY,
             CREATE_TRANSFORM_PARAMS_INTEGER_FIELDS,
             wait_for_completion=False,
             check_interval=5,
             max_ingestion_time=None,
         )
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job")
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "describe_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_execute_without_check_if_job_exists(self, _, __, ___, mock_transform, ____):
         mock_transform.return_value = {
             "TransformJobArn": "test_arn",
@@ -210,6 +213,7 @@ class TestSageMakerTransformOperator:
         self.sagemaker.check_if_job_exists = False
         self.sagemaker.execute(None)
         mock_transform.assert_called_once_with(
+            ANY,
             CREATE_TRANSFORM_PARAMS_INTEGER_FIELDS,
             wait_for_completion=False,
             check_interval=5,
@@ -217,10 +221,15 @@ class TestSageMakerTransformOperator:
         )
 
     @mock.patch(  # since it is divided by 1000000000, the added timestamp should be 1234567890.
-        "airflow.providers.amazon.aws.operators.sagemaker.time.time_ns", return_value=MOCK_UNIX_TIME
+        "airflow.providers.amazon.aws.operators.sagemaker.time.time_ns",
+        return_value=MOCK_UNIX_TIME,
+        autospec=True,
     )
     @mock.patch.object(
-        SageMakerHook, "describe_transform_job", return_value={"ModelName": "model_name-1234567890"}
+        SageMakerHook,
+        "describe_transform_job",
+        return_value={"ModelName": "model_name-1234567890"},
+        autospec=True,
     )
     @mock.patch.object(
         SageMakerHook,
@@ -228,8 +237,9 @@ class TestSageMakerTransformOperator:
         return_value={
             "ResponseMetadata": {"HTTPStatusCode": 200},
         },
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "create_model")
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "describe_model",
@@ -238,8 +248,9 @@ class TestSageMakerTransformOperator:
             ClientError({"Error": {"Code": "ValidationException"}}, "op"),
             "model_name-1234567890",
         ],
+        autospec=True,
     )
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_when_model_already_exists_it_should_add_timestamp_to_model_name(
         self, _, mock_describe_model, mock_create_model, __, ___, timestamp_mock
     ):
@@ -251,15 +262,19 @@ class TestSageMakerTransformOperator:
         self.sagemaker.execute(None)
 
         mock_describe_model.assert_has_calls(
-            [mock.call("model_name"), mock.call("model_name-1234567890"), mock.call("model_name-1234567890")]
+            [
+                mock.call(ANY, "model_name"),
+                mock.call(ANY, "model_name-1234567890"),
+                mock.call(ANY, "model_name-1234567890"),
+            ]
         )
-        mock_create_model.assert_called_once_with({"ModelName": "model_name-1234567890"})
+        mock_create_model.assert_called_once_with(ANY, {"ModelName": "model_name-1234567890"})
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job")
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "describe_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_when_model_already_exists_it_should_raise_airflow_exception(
         self, _, mock_describe_model, mock_create_model, __, ___
     ):
@@ -274,34 +289,37 @@ class TestSageMakerTransformOperator:
             self.sagemaker.execute(None)
 
         assert str(context.value) == "A SageMaker model with name model_name already exists."
-        mock_describe_model.assert_called_once_with("model_name")
+        mock_describe_model.assert_called_once_with(ANY, "model_name")
         mock_create_model.assert_not_called()
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job", return_value={"ModelName": "model_name"})
+    @mock.patch.object(
+        SageMakerHook, "describe_transform_job", return_value={"ModelName": "model_name"}, autospec=True
+    )
     @mock.patch.object(
         SageMakerHook,
         "create_transform_job",
         return_value={
             "ResponseMetadata": {"HTTPStatusCode": 200},
         },
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_execute_without_check_if_model_exists(self, _, mock_describe_model, mock_create_model, __, ___):
         self.sagemaker.check_if_job_exists = False
         self.sagemaker.check_if_model_exists = False
         model_config = {"ModelName": "model_name"}
         self.sagemaker.config["Model"] = model_config
-        self.sagemaker._get_unique_model_name = mock.Mock()
+        self.sagemaker._get_unique_model_name = mock.create_autospec(self.sagemaker._get_unique_model_name)
 
         self.sagemaker.execute(None)
 
-        mock_create_model.assert_called_once_with(model_config)
-        mock_describe_model.assert_called_once_with("model_name")
+        mock_create_model.assert_called_once_with(ANY, model_config)
+        mock_describe_model.assert_called_once_with(ANY, "model_name")
         self.sagemaker._get_unique_model_name.assert_not_called()
 
-    @mock.patch.object(SageMakerTransformOperator, "_get_unique_name")
+    @mock.patch.object(SageMakerTransformOperator, "_get_unique_name", autospec=True)
     def test_get_unique_model_name_calls_get_unique_name_correctly(self, get_unique_name_mock):
         def describe_func():
             pass
@@ -309,6 +327,7 @@ class TestSageMakerTransformOperator:
         self.sagemaker._get_unique_model_name("model_name", True, describe_func)
 
         get_unique_name_mock.assert_called_once_with(
+            ANY,
             "model_name",
             True,
             describe_func,
@@ -316,23 +335,26 @@ class TestSageMakerTransformOperator:
             "model",
         )
 
-    @mock.patch.object(SageMakerTransformOperator, "_check_if_resource_exists")
+    @mock.patch.object(SageMakerTransformOperator, "_check_if_resource_exists", autospec=True)
     def test_check_if_model_exists_calls_check_if_resource_exists_correctly(self, check_resource_exists_mock):
         def describe_func():
             pass
 
         self.sagemaker._check_if_model_exists("model_name", describe_func)
 
-        check_resource_exists_mock.assert_called_once_with("model_name", "model", describe_func)
+        check_resource_exists_mock.assert_called_once_with(ANY, "model_name", "model", describe_func)
 
-    @mock.patch("airflow.providers.amazon.aws.operators.sagemaker.SageMakerTransformOperator.defer")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.sagemaker.SageMakerTransformOperator.defer", autospec=True
+    )
     @mock.patch.object(
         SageMakerHook,
         "describe_transform_job",
         return_value={"TransformJobStatus": "Failed", "FailureReason": "it failed"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
     def test_operator_failed_before_defer(self, _, mock_transform, mock_describe_transform_job, mock_defer):
         mock_transform.return_value = {
             "TransformJobArn": "test_arn",
@@ -346,8 +368,10 @@ class TestSageMakerTransformOperator:
             self.sagemaker.execute(context=None)
         assert not mock_defer.called
 
-    @mock.patch.object(sagemaker, "serialize", return_value="")
-    @mock.patch.object(SageMakerHook, "describe_model", return_value={"ModelName": "model_name"})
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
+    @mock.patch.object(
+        SageMakerHook, "describe_model", return_value={"ModelName": "model_name"}, autospec=True
+    )
     @mock.patch.object(
         SageMakerHook,
         "describe_transform_job",
@@ -356,6 +380,7 @@ class TestSageMakerTransformOperator:
             "TransformJobStatus": "Failed",
             "FailureReason": "it failed",
         },
+        autospec=True,
     )
     def test_execute_complete_raises_when_job_failed_during_deferred_wait(
         self, mock_describe_transform_job, mock_describe_model, mock_serialize
@@ -373,13 +398,18 @@ class TestSageMakerTransformOperator:
         with pytest.raises(RuntimeError, match="Error while running transform job"):
             self.sagemaker.execute_complete(context=None, event=event)
 
-    @mock.patch("airflow.providers.amazon.aws.operators.sagemaker.SageMakerTransformOperator.defer")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(
-        SageMakerHook, "describe_transform_job", return_value={"TransformJobStatus": "Completed"}
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.sagemaker.SageMakerTransformOperator.defer", autospec=True
     )
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(
+        SageMakerHook,
+        "describe_transform_job",
+        return_value={"TransformJobStatus": "Completed"},
+        autospec=True,
+    )
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
     def test_operator_complete_before_defer(
         self, _, mock_transform, mock_describe_transform_job, mock_describe_model, mock_defer
     ):
@@ -396,10 +426,13 @@ class TestSageMakerTransformOperator:
         assert not mock_defer.called
 
     @mock.patch.object(
-        SageMakerHook, "describe_transform_job", return_value={"TransformJobStatus": "InProgress"}
+        SageMakerHook,
+        "describe_transform_job",
+        return_value={"TransformJobStatus": "InProgress"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
     def test_operator_defer(self, _, mock_transform, mock_describe_transform_job):
         mock_transform.return_value = {
             "TransformJobArn": "test_arn",
@@ -415,10 +448,13 @@ class TestSageMakerTransformOperator:
         assert isinstance(exc.value.trigger, SageMakerTrigger), "Trigger is not a SagemakerTrigger"
 
     @mock.patch.object(
-        SageMakerHook, "describe_transform_job", return_value={"TransformJobStatus": "InProgress"}
+        SageMakerHook,
+        "describe_transform_job",
+        return_value={"TransformJobStatus": "InProgress"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "create_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
     def test_deferred_trigger_receives_hook_configuration(
         self, _, mock_transform, mock_describe_transform_job
     ):
@@ -440,11 +476,11 @@ class TestSageMakerTransformOperator:
         assert exc.value.trigger.verify == VERIFY
         assert exc.value.trigger.botocore_config == BOTOCORE_CONFIG
 
-    @mock.patch.object(SageMakerHook, "describe_transform_job")
-    @mock.patch.object(SageMakerHook, "create_model")
-    @mock.patch.object(SageMakerHook, "describe_model")
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "create_transform_job")
+    @mock.patch.object(SageMakerHook, "describe_transform_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_model", autospec=True)
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_transform_job", autospec=True)
     def test_operator_lineage_data(self, mock_transform, mock_conn, mock_model, _, mock_desc):
         self.sagemaker.check_if_job_exists = False
         mock_conn.return_value.describe_model_package.return_value = {

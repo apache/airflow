@@ -192,3 +192,18 @@ def test_colocated_variadic_handler_is_rejected(mock_bundle):
     result = _build(mock_bundle, "- {id: t, run: {region: eu}}")
     assert not result.dags
     assert any("may not use variadic" in e.message for e in result.errors)
+
+
+def test_task_in_group_is_validated_by_its_id_in_the_dag(mock_bundle, monkeypatch):
+    seen = []
+
+    def parse_task_handler(dag_id, task_id, bundle):
+        seen.append(task_id)
+        return TaskHandlerDeclaration([TaskHandlerParam(name="region", required=True)])
+
+    manager = SimpleNamespace(for_queue=lambda queue: SimpleNamespace(parse_task_handler=parse_task_handler))
+    monkeypatch.setattr("airflow.sdk.execution_time.coordinator.get_coordinator_manager", lambda: manager)
+    result = _build(mock_bundle, "- {group: g, tasks: [{id: t, run: {}}]}")
+    assert seen == ["g.t"]
+    (error,) = result.errors
+    assert "task 'g.t': missing required handler argument(s) ['region']" in error.message

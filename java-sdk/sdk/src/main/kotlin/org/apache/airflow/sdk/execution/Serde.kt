@@ -27,13 +27,17 @@ import org.apache.airflow.sdk.Endpoint
 import org.apache.airflow.sdk.GroupEdges
 import org.apache.airflow.sdk.GroupExpansion
 import org.apache.airflow.sdk.LiteralArg
+import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.Param
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.TriggerDagRun
+import org.apache.airflow.sdk.checkSetupDownstream
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.SchemaFields
+import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import java.nio.file.InvalidPathException
 import java.nio.file.Paths
 import java.time.Duration
@@ -95,6 +99,7 @@ internal fun serializeDag(
   // Group edges mean tasks only once the Dag is complete, so they are worked
   // out here rather than carried on the groups themselves.
   val expansion = dag.expandGroupEdges()
+  checkSetupDownstream(dag, expansion)
   val downstream = linkedMapOf<String, MutableList<String>>()
   dag.tasks.forEach { (taskId, def) ->
     expansion.upstreamsOf(def).forEach { upstream ->
@@ -102,6 +107,8 @@ internal fun serializeDag(
     }
   }
 
+  checkScheduledParams(dag)
+  val dagTaskParams = dag.params.mapValues { (name, param) -> listOf(name, serializeParam(param, "dag")) }
   val dagQueue = dag.dagConfig["queue"] as String?
   val result =
     linkedMapOf<String, Any?>(
@@ -110,16 +117,70 @@ internal fun serializeDag(
       "relative_fileloc" to relativeFileloc,
       "timezone" to dagTimezone(dag.dagConfig),
       "timetable" to serializeTimetable(dag.id, dag.dagConfig),
-      "tasks" to dag.tasks.map { (taskId, def) -> serializeTask(taskId, def, downstream[taskId], dagQueue) },
+      "tasks" to dag.tasks.map { (taskId, def) -> serializeTask(taskId, def, downstream[taskId], dagQueue, dagTaskParams) },
       "dag_dependencies" to serializeDagDependencies(dag),
       "task_group" to serializeTaskGroups(dag, expansion),
       "edge_info" to serializeEdgeInfo(dag, expansion),
-      "params" to emptyList<Any?>(),
+      "params" to serializeParams(dag.params),
       "deadline" to null,
       "allowed_run_types" to null,
     )
   applyDagConfig(result, dag.dagConfig)
   return result
+}
+
+/**
+ * [params] as Python's `_serialize_params_dict` writes them: a list of `[name, param]` pairs, which keeps the order
+ * the trigger form lists them in. Each param has a null source, as Python writes the Dag's own list.
+ */
+private fun serializeParams(params: Map<String, Param>): List<List<Any?>> =
+  params.map { (name, param) -> listOf(name, serializeParam(param, null)) }
+
+/**
+ * What Python serializes as a task's params: the Dag's params, already serialized and marked `"dag"` (once per Dag,
+ * not once per task), with the task's own on top, each marked `"task"`. A task param replaces the Dag's of the same
+ * name where it stands, as `ParamsDict.update` does. The coordinator resolves a task's params from this list alone.
+ */
+private fun serializeTaskParams(
+  dagParams: Map<String, List<Any?>>,
+  taskParams: Map<String, Param>,
+): List<List<Any?>> {
+  val merged = LinkedHashMap(dagParams)
+  taskParams.forEach { (name, param) -> merged[name] = listOf(name, serializeParam(param, "task")) }
+  return merged.values.toList()
+}
+
+/**
+ * One param as Python's `_serialize_param` writes it. A required param has no default, which Python
+ * encodes as `arg_not_set`, so the server tells it from a default of `null`.
+ */
+private fun serializeParam(
+  param: Param,
+  source: String?,
+): Map<String, Any?> =
+  linkedMapOf(
+    "__class" to "airflow.sdk.definitions.param.Param",
+    "default" to
+      if (param.isRequired) mapOf("__type" to "arg_not_set", "__var" to null) else serializeValue(param.default),
+    "description" to param.description,
+    "schema" to serializeValue(param.schema),
+    "source" to source,
+  )
+
+/**
+ * Rejects a Dag with a schedule and a required param, as Python's `DAG` does: a scheduled run has no conf, so
+ * every one of them would fail validation.
+ *
+ * This is less than Python's `DAG._validate_params`, which also rejects a default that does not match its schema.
+ * The SDK has no JSON Schema validator, so it does not check that: Airflow validates the params when it creates
+ * a run, and the scheduler then logs "Failed creating DagRun" and creates none.
+ */
+private fun checkScheduledParams(dag: DagDef) {
+  val required = dag.params.filterValues { it.isRequired }.keys
+  require(dag.dagConfig["schedule"] == null || required.isEmpty()) {
+    "Dag '${dag.id}' is not allowed to define a schedule, as the param(s) " +
+      "${required.joinToString { "'$it'" }} are required and have no default value"
+  }
 }
 
 /**
@@ -132,15 +193,17 @@ private fun serializeTask(
   def: TaskDef,
   downstream: List<String>?,
   dagQueue: String?,
+  dagParams: Map<String, List<Any?>>,
 ): Map<String, Any?> {
   val data = linkedMapOf<String, Any?>("task_id" to taskId)
   val trigger = def.trigger
   if (trigger != null) {
     writeTriggerDagRun(data, trigger)
   } else {
-    data["task_type"] = def.definition.simpleName
-    data["_task_module"] = def.definition.packageName
-    data["language"] = "java"
+    // Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
+    data["task_type"] = if (def.loopGate != null) LOOP_GATE_TASK_TYPE else JAVA_TASK_TYPE
+    data["_task_module"] = JAVA_TASK_MODULE
+    data["language"] = JAVA_LANGUAGE
     // Python's operator serializer always emits template_fields (its list
     // value never matches the tuple default it is compared against), so it
     // is unconditional here too. Java tasks have no template fields.
@@ -152,6 +215,12 @@ private fun serializeTask(
   // resolves per instance for a runtime outside Python, as `@task.stub` does on
   // the Python side. `get_arg_bindings` reads nothing without it.
   data["is_stub"] = true
+  // Python writes a task's params only when it has some, and a task has the Dag's too.
+  if (dagParams.isNotEmpty() || def.params.isNotEmpty()) data["params"] = serializeTaskParams(dagParams, def.params)
+  // Airflow reads _needs_expansion as a strict bool when it builds a loop's context
+  // from the loop's terminal task, so a task that leaves it out fails every task of
+  // the loop as it starts. A Java task cannot be mapped yet.
+  data["_needs_expansion"] = false
   // Lets NotPreviouslySkippedDep re-skip a cleared downstream, as Python's SkipMixin does.
   if (def.decider != null) data["_can_skip_downstream"] = true
   // The worker picks a runtime by queue, so a trigger task takes the Dag's queue too.
@@ -168,6 +237,13 @@ private fun serializeTask(
       data[key] = unwrapTypeEncoding(serializeValue(value))
     }
   }
+  // The role comes from the verb that declared the task, never from configuration.
+  if (def.isSetup) data["is_setup"] = true
+  if (def.isTeardown) {
+    data["is_teardown"] = true
+    data["trigger_rule"] = TEARDOWN_TRIGGER_RULE
+    if (def.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true
+  }
   if (!downstream.isNullOrEmpty()) {
     data["downstream_task_ids"] = downstream.sorted()
   }
@@ -176,6 +252,13 @@ private fun serializeTask(
     "__var" to data,
   )
 }
+
+// Fixed operator identity for every Java task, as the Go and TypeScript SDKs write.
+// Airflow never imports _task_module; it names the coordinator that runs the task.
+private const val JAVA_TASK_TYPE = "JavaOperator"
+private const val JAVA_TASK_MODULE = "airflow.sdk.coordinators.java"
+private const val JAVA_LANGUAGE = "java"
+private const val LOOP_GATE_TASK_TYPE = "LoopGateOperator"
 
 /** What Python's serializer writes for a `TriggerDagRunOperator`. */
 private const val TRIGGER_TASK_TYPE = "TriggerDagRunOperator"
@@ -491,7 +574,7 @@ private fun taskGroupObject(
   children: List<TaskGroupRef>,
   expansion: GroupExpansion,
 ): Map<String, Any?> =
-  mapOf(
+  linkedMapOf(
     // The local segment: Python's TaskGroup stores the ID it was given, and
     // rebuilds the full one from where the group sits in the tree.
     "_group_id" to group?.id?.substringAfterLast('.'),
@@ -509,7 +592,18 @@ private fun taskGroupObject(
     "downstream_group_ids" to group.edges(expansion).downstreamGroupIds.sorted(),
     "upstream_task_ids" to group.edges(expansion).upstreamTaskIds.sorted(),
     "downstream_task_ids" to group.edges(expansion).downstreamTaskIds.sorted(),
+  ).also { data -> if (group is LoopRef) data["loop"] = serializeLoop(group) }
+
+/** The four fields that make a group a loop, as Python's `serialize_task_group` writes them. */
+private fun serializeLoop(loop: LoopRef): Map<String, Any?> {
+  val terminal = checkNotNull(loop.terminal) { "Loop '${loop.id}' is serialized before its Dag is registered" }
+  return mapOf(
+    "max_iterations" to loop.maxIterations,
+    "has_until" to loop.hasUntil,
+    "terminal_task_id" to terminal.id,
+    "gate_task_id" to loop.gate!!.id,
   )
+}
 
 /** The edges this group records for itself; the root group records none. */
 private fun TaskGroupRef?.edges(expansion: GroupExpansion): GroupEdges = this?.let { expansion.edgesOf(it.id) } ?: GroupEdges()

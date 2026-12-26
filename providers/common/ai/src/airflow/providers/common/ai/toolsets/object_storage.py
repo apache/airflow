@@ -19,13 +19,11 @@
 from __future__ import annotations
 
 import lzma
-import os
 import zlib
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
-from fsspec.implementations.local import LocalFileSystem
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import ToolsetTool
@@ -38,6 +36,7 @@ from airflow.providers.common.ai.utils.file_analysis import (
     read_bytes,
     sample_columnar_file,
 )
+from airflow.providers.common.ai.utils.local_paths import is_inside_local_root
 from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.tool_definition import (
     build_args_validator,
@@ -254,7 +253,7 @@ class ObjectStorageToolset(ToolPrefixMixin, AirflowToolset):
             raise ToolFailed(f"{relative!r} leaves the storage root; '..' is not allowed.")
         root = self._root()
         target = root.joinpath(*parts) if parts else root
-        if not _inside_local_root(root, target.path):
+        if not is_inside_local_root(root.fs, root.path, target.path):
             raise ToolFailed(f"{relative!r} resolves outside the storage root.")
         return target
 
@@ -270,7 +269,8 @@ class ObjectStorageToolset(ToolPrefixMixin, AirflowToolset):
             (
                 info
                 for info in directory.fs.ls(directory.path, detail=True)
-                if info["name"].rstrip("/") != own_path and _inside_local_root(root, info["name"])
+                if info["name"].rstrip("/") != own_path
+                and is_inside_local_root(root.fs, root.path, info["name"])
             ),
             key=_entry_name,
         )
@@ -348,20 +348,6 @@ class ObjectStorageToolset(ToolPrefixMixin, AirflowToolset):
 
 def _entry_name(info: dict[str, Any]) -> str:
     return PurePosixPath(info["name"].rstrip("/")).name
-
-
-def _inside_local_root(root: ObjectStoragePath, path: str) -> bool:
-    """
-    Whether ``path`` stays inside ``root`` once symlinks are resolved, for a root on local disk.
-
-    Checked by filesystem, not scheme: a root written as a plain path has no scheme but is
-    still on the worker's disk, where a symlink under it could point anywhere. Object stores
-    have no symlinks, so any other root is not checked here.
-    """
-    if not isinstance(root.fs, LocalFileSystem):
-        return True
-    real_root = os.path.realpath(root.path)
-    return os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
 
 
 def _as_iso(modified: Any) -> str | None:

@@ -21,7 +21,7 @@
 
 ## Status
 
-Proposed.
+Accepted
 
 ## Context
 
@@ -84,7 +84,7 @@ Mapping a group over its arguments is specified in [ADR-0006](0006-mapped-task-g
 
 5. **Besides its structure, a group takes only `TaskGroup`'s display arguments. Any other key is an error.**
    - `group`, `tasks` and `needs` are described above, `extends` in Decision 6, and `with` in Decision 7. The others are `TaskGroup`'s display arguments, under the same names: `tooltip`, `group_display_name`, `doc_md`, `ui_color`, `ui_fgcolor` and `prefix_group_id`.
-   - A display argument is taken as written. It is a string, except for `prefix_group_id`, which is a boolean. A marker in one is an error, as it is in a task's task-level arguments.
+   - A display argument is taken as written. It is a string, except for `prefix_group_id`, which is a boolean. A marker in one is an error, as it is in a task's task-level arguments. The exception is `doc_md`, which may be a `$f` that reads it from a file, as the Dag's `doc_md` may.
    - The importer sets `group_id` from `group:`, `parent_group` from the nesting, and `dag` itself. Writing any of them is an error naming the key that replaces it.
    - `default_args` is an error suggesting a template with `extends` on the group's tasks, as `default_args` is at Dag level. `add_suffix_on_collision` is an error: an id that a suffix may change cannot be referenced. `on_*_callback` keys are an error: callbacks belong on the tasks.
    - This includes every key that starts with `$`. A task passes unknown keys to its operator, but a group passes nothing through, so a key can be added later, group-level callbacks included, without changing what an existing document means.
@@ -105,6 +105,8 @@ Mapping a group over its arguments is specified in [ADR-0006](0006-mapped-task-g
    - A group is the only scope that binds names. A task's own `with:` binds nothing, since nothing is nested in a task, so `$arg` never reads an argument of the task it is written on. A later scope, such as a template that takes arguments, can bind names under the same rule without a new marker.
    - `{$arg: name}` may be the whole value of an argument in a task's `with:` or `run:`, or in a nested group's `with:`. A marker inside it, or using it as part of a value, such as an item of a list or the source of a `$expand`, is an error.
    - The importer passes the value itself, a literal or the upstream output of a `$x`, as calling a `@task_group` function does.
+   - `at` reads part of a list or mapping argument: `{$arg: sources, at: 0}`. It takes a key or an index, or a list of them to go further in, such as `at: [buckets, -1]`. An index counts from 0, and a negative one from the end. A key or index that does not exist is an error.
+   - `at` goes into a literal list or mapping only, not into a marker such as `$x`, whose value is known only when the task runs. A task depends only on the `$x` in the part it reads, and a `$x` read this way is a whole value, so a `run:` task can take it.
    - Group arguments are what a group template is reused with: each group that extends the template gives its own `with:`. [ADR-0006](0006-mapped-task-groups.md) maps a group through them.
 
 8. **Task loops are left for later, with room reserved.**
@@ -274,7 +276,7 @@ DagFactory resolves `dependencies` by adding the group's id as a prefix even und
 - **Existing documents keep their meaning, except one with a task id that starts with a dot.** Groups only add syntax: an item without `id:` was already an error, and `task_group` is still rejected as a task argument, now with a message that points to `group:` items. A task id that starts with a dot fails validation from the format version that adds groups, and no migration rewrites it, since that would change the Dag.
 - **Shared defaults are repeated per task.** Each task in a group lists the template it extends, since a group's template does not reach its tasks.
 - **Group-level callbacks cannot be written.** Each task carries its own, directly or through a template. They can be added later as group keys.
-- **`doc_md` on a group is a literal string.** It cannot be read from a file with `$f`, as a task's task-level `doc_md` cannot either.
+- **`doc_md` on a group is a string or a `$f`**, as the Dag's `doc_md` is. A string is used as written: the builder sets it past `TaskGroup`'s converter, which would otherwise read a value ending in `.md` from a file.
 - **An empty group is rejected, though Python allows one.** An empty group is of questionable value at best, and the restriction can be lifted later if someone asks for it.
 - **The JSON Schema becomes recursive**: an item of `tasks:` is a task or a group, and a group holds `tasks:`.
 
@@ -297,6 +299,7 @@ DagFactory resolves `dependencies` by adding the group's id as a prefix even und
 - **`$group` for the marker.** Every marker is named for what its operand is, as `$x` names a task, so `{$group: region}` would read as the group called `region`.
 - **`$group_arg` for the marker**, the name Language SDK ADR-0016 gives the binding. It ties the marker to one kind of scope, so a template that takes arguments would need a second marker.
 - **`$var` or `$param` for the marker.** In Airflow, `var` is an Airflow Variable and `params` are the Dag's params, both read in templates, and either reading would be wrong.
+- **`path` for the option `at`.** A path in this format is already a file path, the operand of `$f`, so `{$f: path}` and `{$arg: x, path: [...]}` next to each other would mean two different things.
 - **`default_args` on a group.** The format has no `default_args` anywhere. Templates and `extends` already cover shared defaults, and a group-level `default_args` would be a second way to do the same.
 - **`extends` on a group applying to its tasks.** It would be `default_args` under another name, and its order against a task's own `extends`, and across nested groups, would have to be defined.
 - **`add_suffix_on_collision`.** The suffix depends on which groups already exist, so the id a reference must use would not be known from the document.

@@ -228,17 +228,21 @@ class RdsCopyDbSnapshotOperator(RdsBaseOperator):
         )
 
         formatted_tags = format_tags(self.tags)
+        # botocore generates PreSignedUrl from SourceRegion only when PreSignedUrl is not passed at all.
+        optional_params = {
+            "KmsKeyId": self.kms_key_id,
+            "PreSignedUrl": self.pre_signed_url,
+            "SourceRegion": self.source_region,
+        }
         if self.db_type.value == "instance":
+            optional_params["OptionGroupName"] = self.option_group_name
+            optional_params["TargetCustomAvailabilityZone"] = self.target_custom_availability_zone
             copy_instance_snap = self.hook.conn.copy_db_snapshot(
                 SourceDBSnapshotIdentifier=self.source_db_snapshot_identifier,
                 TargetDBSnapshotIdentifier=self.target_db_snapshot_identifier,
-                KmsKeyId=self.kms_key_id,
                 Tags=formatted_tags,
                 CopyTags=self.copy_tags,
-                PreSignedUrl=self.pre_signed_url,
-                OptionGroupName=self.option_group_name,
-                TargetCustomAvailabilityZone=self.target_custom_availability_zone,
-                SourceRegion=self.source_region,
+                **prune_dict(optional_params, mode="truthy"),
             )
             copy_response = json.dumps(copy_instance_snap, default=str)
             if self.wait_for_completion:
@@ -249,11 +253,9 @@ class RdsCopyDbSnapshotOperator(RdsBaseOperator):
             copy_cluster_snap = self.hook.conn.copy_db_cluster_snapshot(
                 SourceDBClusterSnapshotIdentifier=self.source_db_snapshot_identifier,
                 TargetDBClusterSnapshotIdentifier=self.target_db_snapshot_identifier,
-                KmsKeyId=self.kms_key_id,
                 Tags=formatted_tags,
                 CopyTags=self.copy_tags,
-                PreSignedUrl=self.pre_signed_url,
-                SourceRegion=self.source_region,
+                **prune_dict(optional_params, mode="truthy"),
             )
             copy_response = json.dumps(copy_cluster_snap, default=str)
             if self.wait_for_completion:

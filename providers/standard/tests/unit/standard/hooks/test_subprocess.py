@@ -87,11 +87,19 @@ class TestSubprocessHook:
     @mock.patch.dict("os.environ", clear=True)
     @mock.patch(
         "airflow.providers.standard.hooks.subprocess.TemporaryDirectory",
-        return_value=MagicMock(__enter__=MagicMock(return_value="/tmp/airflowtmpcatcat")),
+        return_value=MagicMock(
+            spec=TemporaryDirectory, **{"__enter__.return_value": "/tmp/airflowtmpcatcat"}
+        ),
+        autospec=True,
     )
     @mock.patch(
         "airflow.providers.standard.hooks.subprocess.Popen",
-        return_value=MagicMock(stdout=MagicMock(readline=MagicMock(side_effect=StopIteration), returncode=0)),
+        return_value=MagicMock(
+            spec=Popen,
+            stdout=MagicMock(spec=BufferedReader, **{"readline.side_effect": StopIteration}),
+            returncode=0,
+        ),
+        autospec=True,
     )
     def test_should_exec_subprocess(self, mock_popen, mock_temporary_directory):
         hook = SubprocessHook()
@@ -117,8 +125,9 @@ class TestSubprocessHook:
         "airflow.providers.standard.hooks.subprocess.Popen",
         return_value=MagicMock(
             spec=Popen,
-            stdout=MagicMock(spec=BufferedReader, readline=MagicMock(side_effect=OSError("pipe broken"))),
+            stdout=MagicMock(spec=BufferedReader, **{"readline.side_effect": OSError("pipe broken")}),
         ),
+        autospec=True,
     )
     def test_run_command_closes_stdout_pipe_on_read_error(self, mock_popen):
         hook = SubprocessHook()
@@ -170,11 +179,11 @@ class TestSubprocessHook:
         result = hook.run_command(command=command)
         assert result.exit_code == 0
 
-    @mock.patch("os.getpgid", return_value=123)
-    @mock.patch("os.killpg")
+    @mock.patch("os.getpgid", return_value=123, autospec=True)
+    @mock.patch("os.killpg", autospec=True)
     def test_send_sigterm(self, mock_killpg, mock_getpgid):
         hook = SubprocessHook()
-        hook.sub_process = MagicMock()
+        hook.sub_process = MagicMock(spec=Popen, pid=42)
         hook.send_sigterm()
         mock_getpgid.assert_called_once()
         mock_killpg.assert_called_with(123, signal.SIGTERM)

@@ -80,9 +80,7 @@ class CustomJobHook(GoogleBaseHook, OperationHelper):
         self,
         region: str | None = None,
     ) -> str | None:
-        if region and region != "global" and self.is_default_universe():
-            return f"{region}-aiplatform.googleapis.com:443"
-        return None
+        return self.get_regional_api_endpoint("aiplatform", region)
 
     def get_pipeline_service_client(
         self,
@@ -3237,6 +3235,40 @@ class CustomJobAsyncHook(GoogleBaseAsyncHook):
             metadata=metadata,
         )
         return result
+
+    async def cancel_custom_job(
+        self,
+        project_id: str,
+        location: str,
+        job_id: str,
+        retry: AsyncRetry | _MethodDefault = DEFAULT,
+        timeout: float | _MethodDefault | None = DEFAULT,
+        metadata: Sequence[tuple[str, str]] = (),
+        client: JobServiceAsyncClient | None = None,
+    ) -> None:
+        """
+        Request cancellation of a CustomJob through JobServiceAsyncClient.
+
+        Cancellation is asynchronous on the server side; this does not wait for the job to reach
+        a terminal state.
+
+        :param project_id: Required. The ID of the Google Cloud project that the job belongs to.
+        :param location: Required. The ID of the Google Cloud region that the job belongs to.
+        :param job_id: Required. The custom job id.
+        :param retry: Designation of what errors, if any, should be retried.
+        :param timeout: The timeout for this request.
+        :param metadata: Strings which should be sent along with the request as metadata.
+        :param client: The async job service client.
+        """
+        if not client:
+            client = await self.get_job_service_client(region=location)
+        job_name = client.custom_job_path(project_id, location, job_id)
+        await client.cancel_custom_job(
+            request={"name": job_name},
+            retry=retry,
+            timeout=timeout,
+            metadata=metadata,
+        )
 
     async def get_training_pipeline(
         self,

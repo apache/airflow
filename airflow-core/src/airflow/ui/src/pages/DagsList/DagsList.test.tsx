@@ -54,6 +54,35 @@ describe("Dag Filters", () => {
     expect(await screen.findByTestId("paused-pill")).toHaveTextContent("draining.label");
   });
 
+  it.each([
+    {
+      expected: { bundle: "dags-folder", folder: "team_a/etl" },
+      url: "/dags?dag_bundle=dags-folder&dag_folder=team_a/etl",
+    },
+    { expected: { bundle: "dags-folder", folder: null }, url: "/dags?dag_bundle=dags-folder" },
+    { expected: { bundle: null, folder: null }, url: "/dags" },
+  ])("scopes the import errors badge to the selected folder for $url", async ({ expected, url }) => {
+    const requestedScopes: Array<{ bundle: string | null; folder: string | null }> = [];
+
+    server.use(
+      http.get("/api/v2/importErrors", ({ request }) => {
+        const { searchParams } = new URL(request.url);
+
+        requestedScopes.push({
+          bundle: searchParams.get("bundle_name"),
+          folder: searchParams.get("filename_folder"),
+        });
+
+        return HttpResponse.json({ import_errors: [], total_entries: 0 });
+      }),
+    );
+
+    render(<AppWrapper initialEntries={[url]} />);
+
+    await waitFor(() => expect(requestedScopes).toContainEqual(expected));
+    expect(requestedScopes.every((scope) => scope.folder === expected.folder)).toBe(true);
+  });
+
   it("Filter by selected run state, matching the latest run by default", async () => {
     render(<AppWrapper initialEntries={["/dags"]} />);
 

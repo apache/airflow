@@ -25,6 +25,8 @@ from asana.api_client import ApiClient
 from airflow.models import Connection
 from airflow.providers.asana.hooks.asana import AsanaHook
 
+GET_CONNECTION = "airflow.providers.common.compat.sdk.BaseHook.get_connection"
+
 
 class TestAsanaHook:
     """
@@ -36,8 +38,10 @@ class TestAsanaHook:
         Test that we successfully retrieve an Asana client given a Connection with complete information.
         :return: None
         """
-        with patch.object(
-            AsanaHook, "get_connection", return_value=Connection(conn_type="asana", password="test")
+        with patch(
+            GET_CONNECTION,
+            return_value=Connection(conn_type="asana", password="test"),
+            autospec=True,
         ):
             hook = AsanaHook()
         client = hook.get_conn()
@@ -48,7 +52,7 @@ class TestAsanaHook:
         Test that the Asana hook raises an exception if password not provided in connection.
         :return: None
         """
-        with patch.object(AsanaHook, "get_connection", return_value=Connection(conn_type="asana")):
+        with patch(GET_CONNECTION, return_value=Connection(conn_type="asana"), autospec=True):
             hook = AsanaHook()
         with pytest.raises(ValueError, match="password"):
             hook.get_conn()
@@ -60,7 +64,7 @@ class TestAsanaHook:
         :return: None
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__project": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"name": "test", "projects": ["1"]}
         assert hook._merge_create_task_parameters("test", {}) == expected_merged_params
@@ -72,7 +76,7 @@ class TestAsanaHook:
         :return: None
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__project": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"name": "test", "projects": ["1", "2"]}
         assert hook._merge_create_task_parameters("test", {"projects": ["1", "2"]}) == expected_merged_params
@@ -84,7 +88,7 @@ class TestAsanaHook:
         :return: None
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__workspace": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"name": "test", "workspace": "1"}
         assert hook._merge_create_task_parameters("test", {}) == expected_merged_params
@@ -100,7 +104,7 @@ class TestAsanaHook:
             password="test",
             extra='{"extra__asana__workspace": "1", "extra__asana__project": "1"}',
         )
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"name": "test", "projects": ["1"]}
         assert hook._merge_create_task_parameters("test", {}) == expected_merged_params
@@ -116,7 +120,7 @@ class TestAsanaHook:
             password="test",
             extra='{"extra__asana__workspace": "1"}',
         )
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"name": "test", "projects": ["2"]}
         assert hook._merge_create_task_parameters("test", {"projects": ["2"]}) == expected_merged_params
@@ -128,7 +132,7 @@ class TestAsanaHook:
         :return: None
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__project": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"project": "1"}
         assert hook._merge_find_task_parameters({}) == expected_merged_params
@@ -140,7 +144,7 @@ class TestAsanaHook:
         :return: None
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__project": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"project": "2"}
         assert hook._merge_find_task_parameters({"project": "2"}) == expected_merged_params
@@ -152,7 +156,7 @@ class TestAsanaHook:
         :return: None
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__workspace": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"workspace": "1", "assignee": "1"}
         assert hook._merge_find_task_parameters({"assignee": "1"}) == expected_merged_params
@@ -164,7 +168,7 @@ class TestAsanaHook:
         :return: None
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__workspace": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"workspace": "2", "assignee": "1"}
         assert hook._merge_find_task_parameters({"workspace": "2", "assignee": "1"}) == expected_merged_params
@@ -179,7 +183,7 @@ class TestAsanaHook:
             password="test",
             extra='{"extra__asana__workspace": "1", "extra__asana__project": "1"}',
         )
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"project": "1"}
         assert hook._merge_find_task_parameters({}) == expected_merged_params
@@ -195,7 +199,7 @@ class TestAsanaHook:
             password="test",
             extra='{"extra__asana__workspace": "1"}',
         )
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"project": "2"}
         assert hook._merge_find_task_parameters({"project": "2"}) == expected_merged_params
@@ -206,7 +210,7 @@ class TestAsanaHook:
         :return:
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__workspace": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"workspace": "1", "name": "name"}
         assert hook._merge_project_parameters({"name": "name"}) == expected_merged_params
@@ -217,7 +221,7 @@ class TestAsanaHook:
         :return:
         """
         conn = Connection(conn_type="asana", password="test", extra='{"extra__asana__workspace": "1"}')
-        with patch.object(AsanaHook, "get_connection", return_value=conn):
+        with patch(GET_CONNECTION, return_value=conn, autospec=True):
             hook = AsanaHook()
         expected_merged_params = {"workspace": "2"}
         assert hook._merge_project_parameters({"workspace": "2"}) == expected_merged_params

@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -108,16 +108,14 @@ class TestYDBExecuteQueryOperator:
             schedule="@once",
         )
 
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @patch("ydb.Driver")
-    @patch("ydb.QuerySessionPool")
-    @patch("ydb_dbapi.Connection._cursor_cls", new_callable=PropertyMock)
-    def test_execute_query(self, cursor_class, mock_session_pool, mock_driver, mock_get_connection):
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @patch("ydb.Driver", autospec=True)
+    @patch("ydb.QuerySessionPool", autospec=True)
+    @patch("ydb_dbapi.Connection._cursor_cls", FakeYDBCursor)
+    def test_execute_query(self, mock_session_pool, mock_driver, mock_get_connection):
         mock_get_connection.return_value = Connection(
             conn_type="ydb", host="localhost", extra={"database": "/my_db"}
         )
-
-        cursor_class.return_value = FakeYDBCursor
 
         driver = FakeDriver()
         mock_driver.return_value = driver
@@ -125,7 +123,7 @@ class TestYDBExecuteQueryOperator:
         session_pool = FakeSessionPool(driver)
         mock_session_pool.return_value = session_pool
 
-        context = {"ti": MagicMock()}
+        context = {}
         operator = YDBExecuteQueryOperator(
             task_id="simple_sql", sql="select 987", is_ddl=False, handler=fetch_one_handler
         )

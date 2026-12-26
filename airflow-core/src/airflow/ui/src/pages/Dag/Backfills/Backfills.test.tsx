@@ -50,8 +50,8 @@ vi.mock("openapi/queries", () => ({
   useBackfillServiceCancelBackfill: () => ({ isPending: false, mutate: mocks.cancelMutate }),
   useBackfillServiceGetBackfill: mocks.getBackfill,
   useBackfillServiceListBackfillDagRuns: mocks.listBackfillDagRuns,
-  useBackfillServiceListBackfillsUi: mocks.listBackfills,
-  useBackfillServiceListBackfillsUiKey: "listBackfillsUi",
+  useBackfillServiceListBackfills: mocks.listBackfills,
+  useBackfillServiceListBackfillsKey: "listBackfills",
   useBackfillServicePauseBackfill: () => ({ isPending: false, mutate: mocks.pauseMutate }),
   useBackfillServiceUnpauseBackfill: () => ({ isPending: false, mutate: mocks.unpauseMutate }),
   useTeamsServiceListTeams: mocks.listTeams,
@@ -60,7 +60,6 @@ vi.mock("openapi/queries", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string, options?: { id?: number }) =>
       key === "components:backfill.viewSlots"
         ? `View slots for Backfill #${options?.id}`

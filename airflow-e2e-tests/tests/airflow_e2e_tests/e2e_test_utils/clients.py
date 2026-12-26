@@ -222,6 +222,10 @@ class AirflowClient:
             method="GET", endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/links"
         )
 
+    def get_dag_details(self, dag_id: str):
+        """Get a Dag's details, which include its params."""
+        return self._make_request(method="GET", endpoint=f"dags/{dag_id}/details")
+
     def get_dag_source(self, dag_id: str):
         """Get the source code stored for a Dag's latest version."""
         return self._make_request(method="GET", endpoint=f"dagSources/{dag_id}")

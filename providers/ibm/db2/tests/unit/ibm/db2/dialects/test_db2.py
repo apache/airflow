@@ -19,6 +19,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy.engine.reflection import Inspector
 
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.ibm.db2.dialects.db2 import Db2Dialect
@@ -39,7 +40,7 @@ class TestDb2Dialect:
         self.test_db_hook.escape_column_names = False
 
         # Mock inspector for primary key detection (default returns ["ID"])
-        mock_inspector = MagicMock()
+        mock_inspector = MagicMock(spec=Inspector)
         mock_inspector.get_pk_constraint.return_value = {"constrained_columns": ["ID"]}
         self.test_db_hook.inspector = mock_inspector
 

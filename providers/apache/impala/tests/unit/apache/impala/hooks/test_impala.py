@@ -16,9 +16,10 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, create_autospec, patch
 
 import pytest
+from impala.hiveserver2 import HiveServer2Connection, HiveServer2Cursor
 
 from airflow.models import Connection
 from airflow.providers.apache.impala.hooks.impala import ImpalaHook
@@ -27,11 +28,12 @@ from airflow.providers.apache.impala.hooks.impala import ImpalaHook
 @pytest.fixture
 def impala_hook_fixture() -> ImpalaHook:
     hook = ImpalaHook()
-    mock_get_conn = MagicMock()
-    mock_get_conn.return_value.cursor = MagicMock()
-    mock_get_conn.return_value.cursor.return_value.rowcount = 2
-    hook.get_conn = mock_get_conn  # type:ignore[method-assign]
-    hook.get_connection = MagicMock(return_value=Connection(conn_type="impala"))  # type:ignore[method-assign]
+    conn = MagicMock(spec=HiveServer2Connection)
+    conn.cursor.return_value = MagicMock(spec=HiveServer2Cursor, rowcount=2)
+    hook.get_conn = create_autospec(hook.get_conn, return_value=conn)  # type:ignore[method-assign]
+    hook.get_connection = create_autospec(  # type:ignore[method-assign]
+        hook.get_connection, return_value=Connection(conn_type="impala")
+    )
 
     return hook
 
@@ -39,7 +41,8 @@ def impala_hook_fixture() -> ImpalaHook:
 @patch("airflow.providers.apache.impala.hooks.impala.connect", autospec=True)
 def test_get_conn(mock_connect):
     hook = ImpalaHook()
-    hook.get_connection = MagicMock(
+    hook.get_connection = create_autospec(
+        hook.get_connection,
         return_value=Connection(
             login="login",
             password="password",
@@ -47,7 +50,7 @@ def test_get_conn(mock_connect):
             port=21050,
             schema="test",
             extra={"use_ssl": True},
-        )
+        ),
     )
     hook.get_conn()
     mock_connect.assert_called_once_with(
@@ -58,7 +61,8 @@ def test_get_conn(mock_connect):
 @patch("airflow.providers.apache.impala.hooks.impala.connect", autospec=True)
 def test_get_conn_kerberos(mock_connect):
     hook = ImpalaHook()
-    hook.get_connection = MagicMock(
+    hook.get_connection = create_autospec(
+        hook.get_connection,
         return_value=Connection(
             login="login",
             password="password",
@@ -66,7 +70,7 @@ def test_get_conn_kerberos(mock_connect):
             port=21050,
             schema="test",
             extra={"auth_mechanism": "GSSAPI", "use_ssl": True},
-        )
+        ),
     )
     hook.get_conn()
     mock_connect.assert_called_once_with(
@@ -80,14 +84,14 @@ def test_get_conn_kerberos(mock_connect):
     )
 
 
-@patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows")
+@patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows", autospec=True)
 def test_insert_rows(mock_insert_rows, impala_hook_fixture):
     table = "table"
     rows = [("hello",), ("world",)]
     target_fields = None
     commit_every = 10
     impala_hook_fixture.insert_rows(table, rows, target_fields, commit_every)
-    mock_insert_rows.assert_called_once_with(table, rows, None, 10)
+    mock_insert_rows.assert_called_once_with(ANY, table, rows, None, 10)
 
 
 def test_get_first_record(impala_hook_fixture):
@@ -128,7 +132,7 @@ def test_get_df_polars(impala_hook_fixture):
     statement = "SQL"
     column = "col"
     result_sets = [("row1",), ("row2",)]
-    mock_execute = MagicMock()
+    mock_execute = MagicMock(spec=HiveServer2Cursor)
     mock_execute.description = [(column, None, None, None, None, None, None)]
     mock_execute.fetchall.return_value = result_sets
     impala_hook_fixture.get_conn.return_value.cursor.return_value.execute.return_value = mock_execute
@@ -139,7 +143,7 @@ def test_get_df_polars(impala_hook_fixture):
     assert result_sets[1][0] == df.row(1)[0]
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
 def test_run_hook_lineage(mock_send_lineage, impala_hook_fixture):
     sql = "SELECT 1"
     impala_hook_fixture.run(sql)
@@ -152,7 +156,7 @@ def test_run_hook_lineage(mock_send_lineage, impala_hook_fixture):
     assert call_kw["cur"] is impala_hook_fixture.get_conn.return_value.cursor.return_value
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
 def test_insert_rows_hook_lineage(mock_send_lineage, impala_hook_fixture):
     table = "table"
     rows = [("hello",), ("world",)]
@@ -165,8 +169,8 @@ def test_insert_rows_hook_lineage(mock_send_lineage, impala_hook_fixture):
     assert call_kw["row_count"] == 2
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
 def test_get_df_hook_lineage(mock_get_pandas_df, mock_send_lineage, impala_hook_fixture):
     sql = "SELECT 1"
     impala_hook_fixture.get_df(sql, df_type="pandas")
@@ -178,8 +182,8 @@ def test_get_df_hook_lineage(mock_get_pandas_df, mock_send_lineage, impala_hook_
     assert call_kw["sql_parameters"] is None
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
 def test_get_df_by_chunks_hook_lineage(mock_get_pandas_df_by_chunks, mock_send_lineage, impala_hook_fixture):
     sql = "SELECT 1"
     parameters = ("x",)

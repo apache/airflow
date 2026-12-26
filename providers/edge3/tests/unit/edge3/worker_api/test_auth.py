@@ -20,7 +20,8 @@ from unittest import mock
 
 import jwt
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
 from itsdangerous import BadSignature
 
 from airflow.api_fastapi.auth.tokens import JWKS, JWTGenerator, generate_private_key
@@ -155,12 +156,56 @@ class TestJwtTokenAuthorizationRest:
     async def test_strips_edge_worker_v1_prefix_and_falls_back_to_full_path(
         self, mock_jwt_token_authorization, path, expected_method
     ):
-        request = mock.MagicMock(spec=Request)
-        request.url.path = path
+        request = Request({"type": "http", "path": path, "headers": [], "query_string": b""})
 
         await jwt_token_authorization_rest(request, authorization="some-token")
 
         mock_jwt_token_authorization.assert_called_once_with(expected_method, "some-token")
+
+    @pytest.mark.parametrize(
+        ("path", "expected_method"),
+        [
+            ("/edge_worker/v1/jobs/fetch/worker1?other", "jobs/fetch/worker1?other"),
+            ("/edge_worker/v1/jobs/fetch/worker1#other", "jobs/fetch/worker1#other"),
+        ],
+    )
+    @mock.patch("airflow.providers.edge3.worker_api.auth.jwt_token_authorization", autospec=True)
+    async def test_uses_full_decoded_path(self, mock_jwt_token_authorization, path, expected_method):
+        request = Request({"type": "http", "path": path, "headers": [], "query_string": b""})
+
+        await jwt_token_authorization_rest(request, authorization="some-token")
+
+        mock_jwt_token_authorization.assert_called_once_with(expected_method, "some-token")
+
+    @pytest.fixture
+    def client(self):
+        sub_app = FastAPI()
+
+        @sub_app.post("/v1/worker/{worker_name}", dependencies=[Depends(jwt_token_authorization_rest)])
+        def worker(worker_name: str) -> str:
+            return worker_name
+
+        app = FastAPI()
+        app.mount("/edge_worker", sub_app)
+        with conf_vars({("api_auth", "jwt_secret"): JWT_SECRET, ("api_auth", "jwt_leeway"): "5"}):
+            with TestClient(app, raise_server_exceptions=False) as client:
+                yield client
+
+    def test_token_for_routed_path_is_accepted(self, client):
+        response = client.post(
+            "/edge_worker/v1/worker/worker1", headers={"Authorization": _token("worker/worker1")}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == "worker1"
+
+    @pytest.mark.parametrize(
+        "path", ["/edge_worker/v1/worker/worker1%3Fother", "/edge_worker/v1/worker/worker1%23other"]
+    )
+    def test_token_for_other_path_is_forbidden(self, client, path):
+        response = client.post(path, headers={"Authorization": _token("worker/worker1")})
+
+        assert response.status_code == 403
 
 
 class TestOidcConfig:
@@ -321,7 +366,7 @@ def in_memory_jwks(oidc_private_key):
     # Replace the network-fetching JWKS(url=...) the OIDC validator builds with an
     # in-memory keyset, so signed tokens can be driven through the real validator.
     jwks = JWKS.from_private_key((oidc_private_key, OIDC_KID))
-    with mock.patch.object(auth, "JWKS", return_value=jwks):
+    with mock.patch.object(auth, "JWKS", return_value=jwks, autospec=True):
         yield
 
 
@@ -429,7 +474,7 @@ class TestWorkerAuthorization:
 
     def test_no_check_in_shared_secret_mode(self):
         """The verifier is not consulted when OIDC is disabled."""
-        with mock.patch.object(auth, "_oidc_authenticator") as authenticator:
+        with mock.patch.object(auth, "_oidc_authenticator", autospec=True) as authenticator:
             auth._check_worker_authorization("worker/register", {"sub": "anyone"})
         authenticator.assert_not_called()
 
@@ -445,13 +490,13 @@ class TestWorkerAuthorization:
         """A token whose identity the verifier accepts passes without raising."""
         auth._check_worker_authorization("worker/register", {"sub": "dc-service-account"})
 
-    @mock.patch.object(
-        auth, "jwt_validate", new_callable=mock.AsyncMock, return_value={"sub": "dc-service-account"}
-    )
-    @mock.patch.object(auth, "_oidc_authenticator")
+    @mock.patch.object(auth, "jwt_validate", autospec=True, return_value={"sub": "dc-service-account"})
+    @mock.patch.object(auth, "_oidc_authenticator", autospec=True)
     async def test_verifier_raising_is_forbidden(self, mock_authenticator, _mock_validate):
         """A verifier that raises is caught by the entry point and collapsed to a 403."""
-        mock_authenticator.return_value.verifier = mock.Mock(side_effect=ValueError("nope"))
+        mock_authenticator.return_value.verifier = mock.create_autospec(
+            auth._default_jwt_verifier, side_effect=ValueError("nope")
+        )
         with conf_vars({("edge", "trusted_jwks_url"): OIDC_JWKS_URL, ("edge", "jwt_issuer"): OIDC_ISSUER}):
             with pytest.raises(HTTPException) as exc_info:
                 await auth.jwt_token_authorization("worker/register", "some-token")
@@ -463,10 +508,10 @@ class TestWorkerAuthorization:
         ) == {"authorized": True}
 
     @conf_vars({("edge", "trusted_jwks_url"): OIDC_JWKS_URL, ("edge", "jwt_verifier"): VERIFY_ONLY_KNOWN_SUB})
-    @mock.patch.object(auth, "_oidc_authenticator")
+    @mock.patch.object(auth, "_oidc_authenticator", autospec=True)
     def test_verifier_receives_request_context(self, mock_authenticator):
         """The verifier is handed the request method via ``WorkerTokenContext``."""
-        verifier = mock.Mock(return_value={"authorized": True})
+        verifier = mock.create_autospec(auth._default_jwt_verifier, return_value={"authorized": True})
         mock_authenticator.return_value.verifier = verifier
         auth._check_worker_authorization("jobs/fetch/worker1", {"sub": "dc-service-account"})
         verifier.assert_called_once_with(

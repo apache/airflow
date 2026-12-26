@@ -829,6 +829,10 @@ def get_provider_info():
                         "label": "Blob Storage Shared Access Key (optional)",
                         "schema": {"type": ["string", "null"], "format": "password"},
                     },
+                    "account_key": {
+                        "label": "Blob Storage Account Key (optional)",
+                        "schema": {"type": ["string", "null"], "format": "password"},
+                    },
                     "tenant_id": {
                         "label": "Tenant Id (Active Directory Auth)",
                         "schema": {"type": ["string", "null"]},
@@ -1028,7 +1032,10 @@ def get_provider_info():
                     },
                     "authority": {"label": "Authority", "schema": {"type": ["string", "null"]}},
                     "certificate_path": {"label": "Certificate path", "schema": {"type": ["string", "null"]}},
-                    "certificate_data": {"label": "Certificate data", "schema": {"type": ["string", "null"]}},
+                    "certificate_data": {
+                        "label": "Certificate data",
+                        "schema": {"type": ["string", "null"], "format": "password"},
+                    },
                     "scopes": {
                         "label": "Scopes",
                         "schema": {

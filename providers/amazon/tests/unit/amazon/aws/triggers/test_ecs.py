@@ -21,9 +21,10 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
-from botocore.exceptions import WaiterError
+from botocore.exceptions import ClientError, WaiterError
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.providers.amazon.aws.hooks.base_aws import AwsGenericHook
 from airflow.providers.amazon.aws.hooks.ecs import EcsHook
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.triggers.ecs import (
@@ -31,16 +32,15 @@ from airflow.providers.amazon.aws.triggers.ecs import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 if TYPE_CHECKING:
     from airflow.triggers.base import TriggerEvent
 
 
 def _make_async_hook(client):
-    ctx = mock.MagicMock()
-    ctx.__aenter__ = AsyncMock(return_value=client)
-    ctx.__aexit__ = AsyncMock(return_value=False)
-    instance = mock.MagicMock()
-    instance.get_async_conn = AsyncMock(return_value=ctx)
+    instance = mock.MagicMock(spec=AwsGenericHook)
+    instance.get_async_conn.return_value.__aenter__.return_value = client
     return instance
 
 
@@ -89,6 +89,20 @@ class TestTaskDoneTrigger:
             "botocore_config": {"read_timeout": 7},
         }
 
+    @pytest.mark.parametrize(("cancel_on_kill", "serialized"), [(True, False), (False, True)])
+    def test_serialize_writes_cancel_on_kill_only_when_disabled(self, cancel_on_kill, serialized):
+        trigger = TaskDoneTrigger(
+            cluster="cluster",
+            task_arn="task_arn",
+            waiter_delay=5,
+            waiter_max_attempts=10,
+            aws_conn_id=None,
+            cancel_on_kill=cancel_on_kill,
+        )
+        _, kwargs = trigger.serialize()
+        assert ("cancel_on_kill" in kwargs) is serialized
+        assert TaskDoneTrigger(**kwargs).cancel_on_kill is cancel_on_kill
+
     def test_serialize_keeps_log_region_name_as_passed(self):
         trigger = TaskDoneTrigger(
             cluster="cluster",
@@ -104,13 +118,13 @@ class TestTaskDoneTrigger:
         assert kwargs["region_name"] == "ap-northeast-1"
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook")
-    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
     async def test_run_builds_hooks_with_generic_params(self, ecs_hook_cls, logs_hook_cls):
-        ecs_client = mock.MagicMock()
-        ecs_client.get_waiter().wait = AsyncMock()
+        ecs_client = mock.MagicMock(spec=get_client_class("ecs"))
+        ecs_client.get_waiter().wait = AsyncMock(spec=["__call__"])
         ecs_hook_cls.return_value = _make_async_hook(ecs_client)
-        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock())
+        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock(spec=get_client_class("logs")))
 
         trigger = TaskDoneTrigger(
             cluster="cluster",
@@ -141,15 +155,15 @@ class TestTaskDoneTrigger:
             pytest.param("us-east-1", "us-east-1", id="uses-explicit-log-region"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook")
-    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
     async def test_run_reads_logs_from_log_region(
         self, ecs_hook_cls, logs_hook_cls, log_region_name, expected_logs_hook_region
     ):
-        ecs_client = mock.MagicMock()
-        ecs_client.get_waiter().wait = AsyncMock()
+        ecs_client = mock.MagicMock(spec=get_client_class("ecs"))
+        ecs_client.get_waiter().wait = AsyncMock(spec=["__call__"])
         ecs_hook_cls.return_value = _make_async_hook(ecs_client)
-        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock())
+        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock(spec=get_client_class("logs")))
 
         trigger = TaskDoneTrigger(
             cluster="cluster",
@@ -166,13 +180,87 @@ class TestTaskDoneTrigger:
         assert logs_hook_cls.call_args.kwargs["region_name"] == expected_logs_hook_region
 
     @pytest.mark.asyncio
-    @mock.patch.object(EcsHook, "get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
+    async def test_on_kill_stops_task_by_default(self, ecs_hook_cls, monkeypatch):
+        monkeypatch.setattr("airflow.providers.amazon.aws.triggers.ecs.AIRFLOW_V_3_4_PLUS", True)
+        ecs_client = mock.MagicMock(spec=["stop_task"])
+        ecs_client.stop_task = AsyncMock(spec=["__call__"])
+        ecs_hook_cls.return_value = _make_async_hook(ecs_client)
+        trigger = TaskDoneTrigger(
+            cluster="cluster",
+            task_arn="task_arn",
+            waiter_delay=0,
+            waiter_max_attempts=10,
+            aws_conn_id="my_conn",
+            region_name="eu-west-1",
+            verify=False,
+            botocore_config={"read_timeout": 7},
+        )
+
+        await trigger.on_kill()
+
+        ecs_hook_cls.assert_called_once_with(
+            aws_conn_id="my_conn", region_name="eu-west-1", verify=False, config={"read_timeout": 7}
+        )
+        ecs_client.stop_task.assert_awaited_once_with(
+            cluster="cluster", task="task_arn", reason="Task killed by the user"
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
+    async def test_on_kill_logs_stop_task_failure(self, ecs_hook_cls, monkeypatch, caplog):
+        monkeypatch.setattr("airflow.providers.amazon.aws.triggers.ecs.AIRFLOW_V_3_4_PLUS", True)
+        ecs_client = mock.MagicMock(spec=["stop_task"])
+        ecs_client.stop_task = AsyncMock(
+            spec=["__call__"],
+            side_effect=ClientError({"Error": {"Code": "AccessDeniedException"}}, "StopTask"),
+        )
+        ecs_hook_cls.return_value = _make_async_hook(ecs_client)
+        trigger = TaskDoneTrigger(
+            cluster="cluster", task_arn="task_arn", waiter_delay=0, waiter_max_attempts=10, aws_conn_id=None
+        )
+
+        await trigger.on_kill()
+
+        ecs_client.stop_task.assert_awaited_once()
+        assert (
+            "Failed to stop ECS task task_arn on cluster cluster. It may still be running." in caplog.messages
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cancel_on_kill", "airflow_3_4_plus"),
+        [
+            pytest.param(False, True, id="disabled"),
+            pytest.param(True, False, id="before-airflow-3-4"),
+        ],
+    )
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
+    async def test_on_kill_leaves_task_running(
+        self, ecs_hook_cls, monkeypatch, cancel_on_kill, airflow_3_4_plus
+    ):
+        monkeypatch.setattr("airflow.providers.amazon.aws.triggers.ecs.AIRFLOW_V_3_4_PLUS", airflow_3_4_plus)
+        trigger = TaskDoneTrigger(
+            cluster="cluster",
+            task_arn="task_arn",
+            waiter_delay=0,
+            waiter_max_attempts=10,
+            aws_conn_id=None,
+            cancel_on_kill=cancel_on_kill,
+        )
+
+        await trigger.on_kill()
+
+        ecs_hook_cls.assert_not_called()
+
+    @pytest.mark.asyncio
+    @mock.patch.object(EcsHook, "get_async_conn", autospec=True)
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_until_error(self, _, client_mock):
-        a_mock = mock.MagicMock()
+        a_mock = mock.MagicMock(spec=get_client_class("ecs"))
         client_mock.return_value.__aenter__.return_value = a_mock
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = [
             WaiterError("name", "reason", {"tasks": [{"lastStatus": "my_status"}]}),
             WaiterError("name", "reason", {"tasks": [{"lastStatus": "my_status"}]}),
@@ -187,13 +275,13 @@ class TestTaskDoneTrigger:
         assert wait_mock.call_count == 3
 
     @pytest.mark.asyncio
-    @mock.patch.object(EcsHook, "get_async_conn")
+    @mock.patch.object(EcsHook, "get_async_conn", autospec=True)
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_until_timeout(self, _, client_mock):
-        a_mock = mock.MagicMock()
+        a_mock = mock.MagicMock(spec=get_client_class("ecs"))
         client_mock.return_value.__aenter__.return_value = a_mock
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = WaiterError("name", "reason", {"tasks": [{"lastStatus": "my_status"}]})
         a_mock.get_waiter().wait = wait_mock
 
@@ -206,13 +294,13 @@ class TestTaskDoneTrigger:
         assert "max attempts" in str(err.value)
 
     @pytest.mark.asyncio
-    @mock.patch.object(EcsHook, "get_async_conn")
+    @mock.patch.object(EcsHook, "get_async_conn", autospec=True)
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_success(self, _, client_mock):
-        a_mock = mock.MagicMock()
+        a_mock = mock.MagicMock(spec=get_client_class("ecs"))
         client_mock.return_value.__aenter__.return_value = a_mock
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         a_mock.get_waiter().wait = wait_mock
 
         trigger = TaskDoneTrigger("cluster", "my_task_arn", 0, 10, None, None)

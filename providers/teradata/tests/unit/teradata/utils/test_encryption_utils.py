@@ -19,6 +19,9 @@ from __future__ import annotations
 import string
 from unittest.mock import MagicMock, patch
 
+from paramiko import SSHClient
+from paramiko.channel import Channel, ChannelFile, ChannelStderrFile, ChannelStdinFile
+
 from airflow.providers.teradata.utils.encryption_utils import (
     decrypt_remote_file_to_string,
     generate_encrypted_file_with_openssl,
@@ -33,7 +36,7 @@ class TestEncryptionUtils:
         allowed_chars = string.ascii_letters + string.digits + string.punctuation
         assert all(c in allowed_chars for c in pwd) is True
 
-    @patch("subprocess.run")
+    @patch("subprocess.run", autospec=True)
     def test_generate_encrypted_file_with_openssl_calls_subprocess(self, mock_run):
         file_path = "/tmp/plain.txt"
         password = "testpass"
@@ -59,7 +62,7 @@ class TestEncryptionUtils:
             check=True,
         )
 
-    @patch("subprocess.run")
+    @patch("subprocess.run", autospec=True)
     def test_generate_encrypted_file_passphrase_not_on_argv(self, mock_run):
         """The passphrase is fed on stdin, never placed on the command line (ps-visible)."""
         password = "s3cr3t;rm -rf ~"
@@ -75,10 +78,10 @@ class TestEncryptionUtils:
         remote_enc_file = "/remote/encrypted.enc"
         bteq_command_str = "bteq -c UTF-8"
 
-        ssh_client = MagicMock()
-        mock_stdin = MagicMock()
-        mock_stdout = MagicMock()
-        mock_stderr = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        mock_stdin = MagicMock(spec=ChannelStdinFile, channel=MagicMock(spec=Channel))
+        mock_stdout = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
+        mock_stderr = MagicMock(spec=ChannelStderrFile)
         mock_stdout.channel.recv_exit_status.return_value = 0
         mock_stdout.read.return_value = b"decrypted output"
         mock_stderr.read.return_value = b""
@@ -104,10 +107,10 @@ class TestEncryptionUtils:
         """The passphrase is passed via stdin, never on the remote command line."""
         password = "s3cr3t&rm -rf ~"
         remote_enc_file = "/remote/encrypted.enc"
-        ssh_client = MagicMock()
-        mock_stdin = MagicMock()
-        mock_stdout = MagicMock()
-        mock_stderr = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        mock_stdin = MagicMock(spec=ChannelStdinFile, channel=MagicMock(spec=Channel))
+        mock_stdout = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
+        mock_stderr = MagicMock(spec=ChannelStderrFile)
         mock_stdout.channel.recv_exit_status.return_value = 0
         mock_stdout.read.return_value = b""
         mock_stderr.read.return_value = b""
