@@ -82,7 +82,7 @@ In case you would like to have an actual Executor involved, you need to set the 
 
 .. code-block:: bash
 
-  export _AIRFLOW__SYSTEM_TEST_USE_EXECUTOR = 1
+  export _AIRFLOW__SYSTEM_TEST_USE_EXECUTOR=1
 
 
 Custom configuration file
@@ -177,14 +177,13 @@ Running manually via Pytest outside of the Airflow codebase
 
 2. Airflow API server
 
-  In case you want to run tests against an Airflow Executor, you will need to have the Airflow API server available.
+  To run system tests with an Airflow executor, start the Airflow API server and make sure the
+  Task SDK can communicate with it.
 
-  NOTE: You have to make sure that the API server is sharing certain configuration as the test environment. This is
-  particularly important so that the Airflow Task SDK may be able to communicate to the API Server.
-
-  (For example, the same JWT secret must be used on both sides for token encryption/description. By default the Airflow
-  test environment is using temporary JWT secrets generated on-the-fly. If you want to keep control over these settings,
-  the best solution is to follow instructions from the :ref:`Custom configuration file` section.
+  When using shared-secret JWT authentication, the test environment and the API server must use
+  the same secret to sign and verify tokens. Airflow generates a temporary secret for the test
+  environment by default. To configure a shared secret, see
+  `Custom configuration file <#custom-configuration-file>`__.
 
 
 Running via Breeze
