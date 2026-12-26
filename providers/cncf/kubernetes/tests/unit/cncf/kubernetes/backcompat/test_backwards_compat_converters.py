@@ -20,7 +20,7 @@ import pickle
 from unittest.mock import Mock, patch
 
 import pytest
-from kubernetes.client import ApiClient, Configuration, models as k8s
+from kubernetes.client import Configuration, models as k8s
 
 from airflow.providers.cncf.kubernetes.backcompat.backwards_compat_converters import (
     _convert_from_dict,
@@ -74,9 +74,7 @@ def mock_api_client():
         autospec=True,
     ) as mock_class:
         instance = mock_class.return_value
-        instance._ApiClient__deserialize_model = Mock(
-            spec=ApiClient._ApiClient__deserialize_model, return_value="mocked_instance"
-        )
+        instance._ApiClient__deserialize_model.return_value = "mocked_instance"
         yield instance
 
 

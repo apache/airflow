@@ -672,9 +672,7 @@ class TestKubernetesPodTrigger:
             # Subsequent calls: return nothing and stop watching
             trigger.pod_manager.stop_watching_events = True
 
-        mock_hook.watch_pod_events = mock.Mock(
-            spec=AsyncKubernetesHook.watch_pod_events, side_effect=async_event_generator
-        )
+        mock_hook.watch_pod_events.side_effect = async_event_generator
 
         pod_pending = k8s.V1Pod(
             metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE),
@@ -685,10 +683,7 @@ class TestKubernetesPodTrigger:
             status=k8s.V1PodStatus(phase=PodPhase.SUCCEEDED),
         )
 
-        mock_hook.get_pod = mock.AsyncMock(
-            spec=AsyncKubernetesHook.get_pod,
-            side_effect=[pod_pending, pod_pending, pod_succeeded, pod_succeeded],
-        )
+        mock_hook.get_pod.side_effect = [pod_pending, pod_pending, pod_succeeded, pod_succeeded]
 
         mock_method.return_value = ContainerState.TERMINATED
 
@@ -798,9 +793,7 @@ class TestKubernetesPodTrigger:
 
         side_effects = [Exception("Test exception") for _ in range(exc_count)] + [k8s.V1Pod()]
 
-        mock_hook.get_pod.side_effect = mock.AsyncMock(
-            spec=AsyncKubernetesHook.get_pod, side_effect=side_effects
-        )
+        mock_hook.get_pod.side_effect = side_effects
         # We expect the exception to be raised only if the number of retries is exceeded
         context = (
             pytest.raises(Exception, match="Test exception") if exc_count > 2 else contextlib.nullcontext()
@@ -911,7 +904,6 @@ class TestKubernetesPodTrigger:
             on_kill_action="delete_pod",
             on_finish_action="delete_pod",
         )
-        mock_hook.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)
         with mock.patch(
             f"{TRIGGER_PATH}.safe_to_cancel",
             new_callable=mock.AsyncMock,
@@ -937,7 +929,6 @@ class TestKubernetesPodTrigger:
             on_kill_action="delete_pod",
             on_finish_action="delete_pod",
         )
-        mock_hook.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)
         with mock.patch(
             f"{TRIGGER_PATH}.safe_to_cancel",
             new_callable=mock.AsyncMock,
@@ -959,7 +950,6 @@ class TestKubernetesPodTrigger:
     @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_cleanup_noop_on_airflow_3_3_plus(self, mock_hook):
         """On Airflow 3.3.0+, cleanup releases the client and on_kill handles pod deletion."""
-        mock_hook.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)
         trigger = KubernetesPodTrigger(
             pod_name=POD_NAME,
             pod_namespace=NAMESPACE,
@@ -1148,7 +1138,6 @@ class TestKubernetesPodTrigger:
             on_kill_action="delete_pod",
             on_finish_action="delete_pod",
         )
-        mock_hook.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)
         with mock.patch(
             f"{TRIGGER_PATH}.safe_to_cancel",
             new_callable=mock.AsyncMock,

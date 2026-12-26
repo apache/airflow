@@ -599,7 +599,7 @@ class TestLivyAsyncHook:
         assert response == {"status": "error", "response": "Invalid http method abc"}
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.http.hooks.http.aiohttp.ClientSession", autospec=True)
+    @mock.patch.object(ClientSession, "post", new_callable=AsyncMock, spec=ClientSession.post)
     @mock.patch(
         "airflow.providers.common.compat.connection.get_async_connection",
         return_value=Connection(
@@ -610,19 +610,18 @@ class TestLivyAsyncHook:
         ),
         autospec=True,
     )
-    async def test_run_post_method_with_success(self, mock_get_connection, mock_session):
+    async def test_run_post_method_with_success(self, mock_get_connection, mock_post):
         """Asserts the run_method for success response for POST method."""
         response = AsyncMock(spec=ClientResponse)
         response.json.return_value = {"hello": "world"}
-        session = mock_session.return_value.__aenter__.return_value
-        session.post = AsyncMock(spec=ClientSession.post, return_value=response)
+        mock_post.return_value = response
         hook = LivyAsyncHook(livy_conn_id=LIVY_CONN_ID)
         response = await hook.run_method("api/jobs/runs/get")
         assert response["status"] == "success"
         assert response["response"] == {"hello": "world"}
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.http.hooks.http.aiohttp.ClientSession", autospec=True)
+    @mock.patch.object(ClientSession, "get", new_callable=AsyncMock, spec=ClientSession.get)
     @mock.patch(
         "airflow.providers.common.compat.connection.get_async_connection",
         return_value=Connection(
@@ -633,19 +632,18 @@ class TestLivyAsyncHook:
         ),
         autospec=True,
     )
-    async def test_run_get_method_with_success(self, mock_get_connection, mock_session):
+    async def test_run_get_method_with_success(self, mock_get_connection, mock_get):
         """Asserts the run_method for GET method."""
         response = AsyncMock(spec=ClientResponse)
         response.json.return_value = {"hello": "world"}
-        session = mock_session.return_value.__aenter__.return_value
-        session.get = AsyncMock(spec=ClientSession.get, return_value=response)
+        mock_get.return_value = response
         hook = LivyAsyncHook(livy_conn_id=LIVY_CONN_ID)
         response = await hook.run_method("api/jobs/runs/get", method="GET")
         assert response["status"] == "success"
         assert response["response"] == {"hello": "world"}
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.http.hooks.http.aiohttp.ClientSession", autospec=True)
+    @mock.patch.object(ClientSession, "patch", new_callable=AsyncMock, spec=ClientSession.patch)
     @mock.patch(
         "airflow.providers.common.compat.connection.get_async_connection",
         return_value=Connection(
@@ -656,12 +654,11 @@ class TestLivyAsyncHook:
         ),
         autospec=True,
     )
-    async def test_run_patch_method_with_success(self, mock_get_connection, mock_session):
+    async def test_run_patch_method_with_success(self, mock_get_connection, mock_patch):
         """Asserts the run_method for PATCH method."""
         response = AsyncMock(spec=ClientResponse)
         response.json.return_value = {"hello": "world"}
-        session = mock_session.return_value.__aenter__.return_value
-        session.patch = AsyncMock(spec=ClientSession.patch, return_value=response)
+        mock_patch.return_value = response
         hook = LivyAsyncHook(livy_conn_id=LIVY_CONN_ID)
         response = await hook.run_method("api/jobs/runs/get", method="PATCH")
         assert response["status"] == "success"
@@ -708,7 +705,7 @@ class TestLivyAsyncHook:
             await hook.run_method(endpoint="api/jobs/runs/get", data="test", headers=mock_fun)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.http.hooks.http.aiohttp.ClientSession", autospec=True)
+    @mock.patch.object(ClientSession, "patch", new_callable=AsyncMock, spec=ClientSession.patch)
     @mock.patch(
         "airflow.providers.common.compat.connection.get_async_connection",
         return_value=Connection(
@@ -719,16 +716,13 @@ class TestLivyAsyncHook:
         ),
         autospec=True,
     )
-    async def test_run_method_with_client_response_error(self, mock_get_connection, mock_session):
+    async def test_run_method_with_client_response_error(self, mock_get_connection, mock_patch):
         """Asserts the run_method for Client Response Error."""
 
-        mock_session.return_value.__aenter__.return_value.patch = AsyncMock(
-            spec=ClientSession.patch,
-            side_effect=ClientResponseError(
-                request_info=RequestInfo(url="example.com", method="PATCH", headers=multidict.CIMultiDict()),
-                status=500,
-                history=[],
-            ),
+        mock_patch.side_effect = ClientResponseError(
+            request_info=RequestInfo(url="example.com", method="PATCH", headers=multidict.CIMultiDict()),
+            status=500,
+            history=[],
         )
         hook = LivyAsyncHook(livy_conn_id="livy_default")
         hook.method = "PATCH"
