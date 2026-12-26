@@ -124,7 +124,6 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Row, ScalarResult
     from sqlalchemy.orm import InstrumentedAttribute, Session
     from sqlalchemy.sql.elements import ColumnElement
-    from sqlalchemy.sql.selectable import Select
 
     from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
         DagRun as DRDataModel,
@@ -137,6 +136,7 @@ if TYPE_CHECKING:
     from airflow.serialization.definitions.mappedoperator import Operator
     from airflow.serialization.definitions.taskgroup import SerializedLoopTaskGroup
     from airflow.timetables.base import Timetable
+    from airflow.utils.sqlalchemy import Select
 
     CreatedTasks = TypeVar("CreatedTasks", Iterator["dict[str, Any]"], Iterator[TI])
     AttributeValueType: TypeAlias = (
@@ -478,6 +478,11 @@ class DagRun(Base, LoggingMixin):
         "max_dagruns_per_loop_to_schedule",
         fallback=20,
     )
+    DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE = airflow_conf.getint(
+        "scheduler",
+        "max_dagruns_with_finished_tis_per_loop",
+        fallback=20,
+    )
     _ti_dag_versions = association_proxy("task_instances", "dag_version")
     _historical_dag_versions = association_proxy("historical_task_instances", "dag_version")
 
@@ -693,7 +698,7 @@ class DagRun(Base, LoggingMixin):
             return {}
         try:
             # Lazy-loads dag_model.tags if not already loaded. The scheduler hot loop
-            # (get_running_dag_runs_to_examine) eager-loads these to avoid a per-DagRun query; other,
+            # (_build_running_dag_runs_query) eager-loads these to avoid a per-DagRun query; other,
             # low-frequency emission paths fall back to this lazy load. On a detached/expired DagRun
             # the load raises — swallow it so metric tagging never breaks the caller.
             if not self.dag_model or not self.dag_model.tags:
@@ -843,47 +848,85 @@ class DagRun(Base, LoggingMixin):
         return {dag_id: count for dag_id, count in session.execute(query)}
 
     @classmethod
-    @retry_db_transaction
-    def get_running_dag_runs_to_examine(
+    def _build_running_dag_runs_query(
         cls, *, session: Session, eagerly_load_dag_tags: bool
-    ) -> ScalarResult[DagRun]:
-        """
-        Return the next DagRuns that the scheduler should attempt to schedule.
-
-        This will return zero or more DagRun rows that are row-level-locked with a "SELECT ... FOR UPDATE"
-        query, you should ensure that any scheduling decisions are made in a single transaction -- as soon as
-        the transaction is committed it will be unlocked.
-
-        :meta private:
-        """
+    ) -> Select[DagRun]:
+        """Build the locking query shared by both passes over running Dag runs."""
         from airflow.models.dag import DagModel
 
         query = (
             select(cls)
             .with_hint(cls, "USE INDEX (idx_dag_run_running_dags)", dialect_name="mysql")
-            .where(cls.state == DagRunState.RUNNING)
             .join(DagModel, DagModel.dag_id == cls.dag_id)
             .where(
+                cls.state == DagRunState.RUNNING,
                 DagModel.is_paused == false(),
                 DagModel.is_stale == false(),
+                cls.run_after <= func.now(),
             )
+        )
+        # Avoid a lazy load per run when metrics include Dag tags.
+        if eagerly_load_dag_tags:
+            query = query.options(joinedload(cls.dag_model).selectinload(DagModel.tags))
+        return with_row_locks(query, of=cls, session=session, skip_locked=True)
+
+    @classmethod
+    @retry_db_transaction
+    def get_running_dag_runs_to_examine(
+        cls, *, session: Session, eagerly_load_dag_tags: bool
+    ) -> ScalarResult[DagRun]:
+        """
+        Return the next Dag runs that the scheduler should examine.
+
+        Make scheduling decisions in this transaction because committing releases the row locks.
+
+        :meta private:
+        """
+        query = (
+            cls._build_running_dag_runs_query(session=session, eagerly_load_dag_tags=eagerly_load_dag_tags)
             .order_by(
                 nulls_first(cast("ColumnElement[Any]", cls.last_scheduling_decision), session=session),
                 cls.run_after,
             )
             .limit(cls.DEFAULT_DAGRUNS_TO_EXAMINE)
         )
+        return session.scalars(query).unique()
 
-        # When dag tags are emitted as metric tags, eagerly load dag_model.tags so stats_tags does not
-        # fire a per-DagRun N+1 lazy load in the scheduler loop. The caller owns the feature decision;
-        # the scheduler passes its cached flag so the loop never reads conf.
-        if eagerly_load_dag_tags:
-            query = query.options(joinedload(cls.dag_model).selectinload(DagModel.tags))
+    @classmethod
+    def get_running_dag_runs_with_finished_tis(
+        cls, *, session: Session, exclude_ids: Iterable[int], eagerly_load_dag_tags: bool
+    ) -> ScalarResult[DagRun]:
+        """
+        Return running DagRuns with a task instance that finished since their last scheduling decision.
 
-        query = query.where(DagRun.run_after <= func.now())
+        Downstream tasks of these DagRuns may now be ready, so the scheduler examines them in the same
+        loop as :meth:`get_running_dag_runs_to_examine` instead of waiting for their turn. Returns up to
+        ``DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE`` rows, row-level-locked the same way.
 
-        result = session.scalars(with_row_locks(query, of=cls, session=session, skip_locked=True)).unique()
-        return result
+        :param exclude_ids: IDs of Dag runs already examined in the normal batch of this loop.
+
+        :meta private:
+        """
+        # OFFSET 0 is a Postgres planner fence: it keeps EXISTS as a per-DagRun subplan instead of
+        # a semi-join that can read every finished task instance in the table.
+        has_finished_ti = (
+            select(TI.id)
+            .where(
+                TI.dag_id == cls.dag_id,
+                TI.run_id == cls.run_id,
+                TI.state.in_(State.finished),
+                TI.updated_at > cls.last_scheduling_decision,
+            )
+            .offset(0)
+            .exists()
+        )
+        query = (
+            cls._build_running_dag_runs_query(session=session, eagerly_load_dag_tags=eagerly_load_dag_tags)
+            .where(cls.id.not_in(exclude_ids), has_finished_ti)
+            .order_by(cls.last_scheduling_decision)
+            .limit(cls.DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE)
+        )
+        return session.scalars(query).unique()
 
     @classmethod
     @retry_db_transaction

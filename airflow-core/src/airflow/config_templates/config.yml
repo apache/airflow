@@ -3007,6 +3007,19 @@ scheduler:
       type: integer
       default: "20"
       see_also: ":ref:`scheduler:ha:tunables`"
+    max_dagruns_with_finished_tis_per_loop:
+      description: |
+        Maximum number of additional Dag runs to examine for newly finished tasks
+        when the scheduler fills its ``max_dagruns_per_loop_to_schedule`` batch.
+        After each extra query, the scheduler waits for nine times the query
+        duration or 100 ms, whichever is longer, before the next extra query.
+        The normal batch still runs every loop.
+        Set to 0 to disable the extra query.
+      example: ~
+      version_added: 3.5.0
+      type: integer
+      default: "20"
+      see_also: ":ref:`scheduler:ha:tunables`"
     partition_mapper_max_downstream_keys:
       description: |
         Maximum number of downstream partition keys produced by a single

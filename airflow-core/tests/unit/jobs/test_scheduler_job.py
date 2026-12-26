@@ -7355,6 +7355,120 @@ class TestSchedulerJob:
         send.assert_not_called()
         session.rollback()
 
+    @pytest.mark.parametrize(
+        ("batch_size", "extra_limit"),
+        [
+            pytest.param(1, 0, id="disabled"),
+            pytest.param(0, 1, id="empty-batch"),
+            pytest.param(2, 1, id="batch-not-full"),
+        ],
+    )
+    def test_skip_finished_ti_query(self, dag_maker, session, monkeypatch, batch_size, extra_limit):
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_TO_EXAMINE", batch_size)
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE", extra_limit)
+        with dag_maker(session=session):
+            EmptyOperator(task_id="task")
+        dr = dag_maker.create_dagrun()
+        session.commit()
+        runner = SchedulerJobRunner(job=Job())
+
+        examined = [dr] if batch_size else []
+        with prohibit_commit(session) as guard, assert_queries_count(0, session=session):
+            runner._schedule_dag_runs_with_finished_tis(guard, examined, session=session)
+
+    @pytest.mark.parametrize(("query_end", "retry_at"), [(10, 10.1), (10.125, 11.25)], ids=["fast", "slow"])
+    @mock.patch("airflow.jobs.scheduler_job_runner.time", autospec=True)
+    def test_finished_ti_query_cooldown(self, clock, dag_maker, session, monkeypatch, query_end, retry_at):
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_TO_EXAMINE", 1)
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE", 1)
+        with dag_maker(session=session):
+            EmptyOperator(task_id="sensor")
+        first = dag_maker.create_dagrun(run_id="first", logical_date=DEFAULT_DATE)
+        second = dag_maker.create_dagrun(run_id="second", logical_date=DEFAULT_DATE + timedelta(minutes=1))
+        first.last_scheduling_decision = DEFAULT_DATE
+        second.last_scheduling_decision = DEFAULT_DATE + timedelta(minutes=1)
+        ti = second.get_task_instance("sensor", session=session)
+        ti.state = TaskInstanceState.DEFERRED
+        session.commit()
+        runner = SchedulerJobRunner(job=Job())
+
+        with prohibit_commit(session) as guard:
+            clock.monotonic.side_effect = [10, query_end]
+            with assert_queries_count(1, session=session):
+                runner._schedule_dag_runs_with_finished_tis(guard, [first], session=session)
+
+            ti.state = TaskInstanceState.SUCCESS
+            ti.updated_at = DEFAULT_DATE + timedelta(minutes=2)
+            guard.commit()
+            clock.monotonic.side_effect = None
+            clock.monotonic.return_value = retry_at - 0.05
+            with assert_queries_count(0, session=session):
+                runner._schedule_dag_runs_with_finished_tis(guard, [first], session=session)
+
+            clock.monotonic.return_value = retry_at
+            runner._schedule_dag_runs_with_finished_tis(guard, [first], session=session)
+            assert second.state == DagRunState.SUCCESS
+
+            clock.monotonic.return_value = retry_at + 0.05
+            with assert_queries_count(0, session=session):
+                runner._schedule_dag_runs_with_finished_tis(guard, [first], session=session)
+
+    @conf_vars({("scheduler", "use_job_schedule"): "False"})
+    @mock.patch.object(SchedulerJobRunner, "_send_dag_callbacks_to_processor", autospec=True)
+    def test_do_scheduling_examines_run_with_finished_ti_outside_its_turn(
+        self, send, dag_maker, session, monkeypatch
+    ):
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_TO_EXAMINE", 1)
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE", 1)
+        for hours, dag_id in [(0, "dag_next_in_turn"), (2, "dag_over_limit"), (1, "dag_with_finished_ti")]:
+            with dag_maker(dag_id, session=session, on_success_callback=lambda: None):
+                EmptyOperator(task_id="task")
+            dr = dag_maker.create_dagrun()
+            dr.last_scheduling_decision = DEFAULT_DATE + timedelta(hours=hours)
+            ti = dr.get_task_instance("task", session=session)
+            ti.state = TaskInstanceState.SUCCESS
+            ti.updated_at = DEFAULT_DATE + timedelta(hours=3)
+        session.commit()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        self.job_runner._do_scheduling(session)
+        assert [call.args[1].dag_id for call in send.call_args_list] == [
+            "dag_next_in_turn",
+            "dag_with_finished_ti",
+        ]
+
+    @conf_vars({("scheduler", "use_job_schedule"): "False"})
+    @mock.patch.object(DagRun, "get_running_dag_runs_with_finished_tis", autospec=True)
+    def test_finished_ti_query_failure_preserves_normal_batch(self, query, dag_maker, session, monkeypatch):
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_TO_EXAMINE", 2)
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE", 1)
+        with dag_maker("completed", session=session, on_success_callback=lambda: None):
+            EmptyOperator(task_id="done")
+        completed = dag_maker.create_dagrun()
+        completed.get_task_instance("done", session=session).state = TaskInstanceState.SUCCESS
+        with dag_maker("ready", session=session):
+            BashOperator(task_id="task", bash_command="echo hi")
+        dr = dag_maker.create_dagrun()
+        job = Job()
+        session.add(job)
+        session.commit()
+        runner = SchedulerJobRunner(job=job, executors=[self.null_exec])
+        runner.executor.callback_sink = DatabaseCallbackSink()
+
+        def fail_query(**kwargs):
+            with create_session(scoped=False) as other_session:
+                callback = other_session.scalar(
+                    select(DbCallbackRequest).order_by(DbCallbackRequest.id.desc())
+                )
+                assert callback.get_callback_request().dag_id == "completed"
+            raise OperationalError("SELECT", {}, RuntimeError("timeout"))
+
+        query.side_effect = fail_query
+        assert runner._do_scheduling(session) == 1
+        query.assert_called_once()
+        session.expire_all()
+        assert dr.get_task_instance("task", session=session).state == TaskInstanceState.QUEUED
+
     @pytest.mark.parametrize(("state", "msg"), [[State.SUCCESS, "success"], [State.FAILED, "task_failure"]])
     @conf_vars({("scheduler", "use_job_schedule"): "False"})
     def test_dagrun_callbacks_are_added_when_callbacks_are_defined(self, state, msg, dag_maker):
