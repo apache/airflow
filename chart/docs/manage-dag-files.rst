@@ -262,3 +262,114 @@ in your private GitHub repo.
 
 You should take this a step further and set ``dags.gitSync.knownHosts``, so you are not susceptible to man-in-the-middle
 attacks. This process is documented in the :ref:`production guide <production-guide:knownhosts>`.
+
+Running a separate Dag processor per Dag bundle
+-----------------------------------------------
+
+Use ``dagProcessor.sets`` to run several Dag processors, for example one per Dag bundle,
+so each can have its own replicas, resources, node selectors or tolerations. Each set inherits the
+``dagProcessor`` settings and can override them, and creates its own Deployment (and PodDisruptionBudget
+when enabled) named ``<release>-dag-processor-<set name>``. Set names must be unique, valid DNS-1123 labels
+and cannot be ``default``; the chart fails to render otherwise. A set cannot override ``enabled``; to stop
+deploying a set, remove it from ``dagProcessor.sets``.
+
+A set parses the bundles in its own ``dagBundleConfigList``, or in ``dagProcessor.dagBundleConfigList`` when
+it does not set one. A bundle can be in the list of only one Dag processor; the chart fails to render
+otherwise.
+
+.. note::
+
+   When ``dagProcessor.sets`` is not empty, the default Dag processor is not created unless you set
+   ``dagProcessor.enableDefault: true`` explicitly. It then parses the bundles of
+   ``dagProcessor.dagBundleConfigList``, so every set must define its own ``dagBundleConfigList``.
+   Setting ``dagProcessor.enableDefault: false`` with no sets fails to render, because no Dag processor
+   would run; set ``dagProcessor.enabled: false`` instead.
+
+.. code-block:: yaml
+   :caption: values.yaml
+
+   dagProcessor:
+     sets:
+       - name: team-a
+         replicas: 3
+         dagBundleConfigList:
+           - name: bundle1
+             classpath: "airflow.providers.git.bundles.git.GitDagBundle"
+             kwargs:
+               git_conn_id: "GITHUB__repo1"
+           - name: bundle2
+             classpath: "airflow.providers.git.bundles.git.GitDagBundle"
+             kwargs:
+               git_conn_id: "GITHUB__repo2"
+       - name: team-b
+         dagBundleConfigList:
+           - name: bundle3
+             classpath: "airflow.providers.git.bundles.git.GitDagBundle"
+             kwargs:
+               git_conn_id: "GITHUB__repo3"
+
+With sets, the chart configures the bundles as follows:
+
+* ``config.dag_processor.dag_bundle_config_list`` in ``airflow.cfg`` lists the bundles of every Dag
+  processor, because the other components, such as the workers, look a bundle up by name in it. It cannot be
+  set directly together with ``dagProcessor.sets``.
+* The default ``dagProcessor.args`` passes a ``--bundle-name`` flag for each bundle of the Dag processor.
+  If you set custom ``command`` or ``args``, they are used as they are, so pass the flags yourself; the chart
+  fails to render when ``command`` and ``args`` do not contain a ``--bundle-name`` (or ``-B``) flag for each
+  bundle.
+* From Airflow 3.3.1, each Dag processor gets only its own bundles through the
+  ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST`` environment variable, unless ``env``, ``secret``,
+  ``extraEnv`` or the Dag processor's ``env`` sets that variable. A value from ``extraEnvFrom`` is overridden
+  by it, so set the variable in one of the others instead. Before 3.3.1 a Dag processor disables the bundles
+  missing from its configuration, so there every Dag processor uses all the bundles from ``airflow.cfg``. The
+  chart decides this from ``airflowVersion``, so keep it in line with the Airflow image you deploy.
+
+The bundle ``kwargs`` are written in plain text to the ``airflow.cfg`` ConfigMap and, with sets from Airflow
+3.3.1, to the Pod spec of the Dag processors, where anyone who can read Pods or Deployments sees them. Keep
+credentials out of them: refer to an Airflow connection instead, such as ``git_conn_id`` for a Git bundle.
+
+Without sets, the default Dag processor parses all the bundles of ``dagProcessor.dagBundleConfigList`` as
+before, without ``--bundle-name`` flags.
+
+A set's values are merged over ``dagProcessor`` the same way as for ``workers.celery.sets``: most nested
+settings are merged, while settings such as ``resources``, ``affinity`` or ``nodeSelector`` are replaced as a
+whole. ``strategy`` is also replaced as a whole, so a set can use ``strategy: {type: Recreate}`` without
+inheriting ``rollingUpdate``. A non-empty list, such as ``dagBundleConfigList``, ``args``, ``env``,
+``tolerations`` or ``extraVolumes``, replaces the inherited list, but an empty list keeps it, so a set cannot
+clear a list with ``[]``. To run a set with its own ``command`` and without the inherited ``args``, set
+``args: ~`` on it.
+
+A set that overrides ``serviceAccount`` gets that ServiceAccount created, and sets that use the same
+ServiceAccount name share one object, so their ``serviceAccount`` settings must match. With
+``rbac.createSCCRoleBinding`` the OpenShift SCC role binding includes the ServiceAccount of every Dag processor
+Deployment.
+
+A PodDisruptionBudget selects the Pods of a single Deployment. When the default Dag processor runs next to
+sets, its PodDisruptionBudget selects only its own Pods, so a set without a PodDisruptionBudget has none.
+
+The selector of the default Dag processor Deployment, however, also matches the Pods of the sets, and it
+cannot be narrowed because a Deployment's selector cannot be changed on upgrade. With
+``dagProcessor.enableDefault: true`` next to sets, tools that find Pods through the default Deployment,
+such as ``kubectl logs deployment/<release>-dag-processor`` or a HorizontalPodAutoscaler, can pick or count
+Pods of the sets. When you use sets, prefer ``dagProcessor.enableDefault: false`` and a set for every group
+of bundles.
+
+Removing a Dag bundle
+^^^^^^^^^^^^^^^^^^^^^
+
+From Airflow 3.3.1, a Dag processor started with ``--bundle-name`` does not mark bundles that were removed
+from the configuration as inactive, because it cannot tell a removed bundle from one parsed by another Dag
+processor. With sets, the Dags of a removed bundle therefore stay active in the UI. After removing a bundle,
+mark it inactive once by running, in the ``dag-processor`` container of a remaining set:
+
+.. code-block:: bash
+
+   env -u AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST airflow dags reserialize --bundle-name <bundle>
+
+with a bundle that set parses. ``airflow dags reserialize`` first marks every bundle that is not in its
+configuration as inactive, then serializes the Dags of the given bundle again. ``env -u`` removes the variable,
+so it uses ``airflow.cfg``, which lists the bundles of every Dag processor; with the variable, it would also mark
+the bundles of the other sets as inactive.
+
+The scheduler then marks the Dags of the inactive bundle as stale, every ``scheduler.parsing_cleanup_interval``.
+Before Airflow 3.3.1, the Dag processors mark a removed bundle as inactive themselves.

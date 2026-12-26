@@ -67,6 +67,16 @@
                                 {
                                     "properties": {
                                         "type": {
+                                            "const": [
+                                                "boolean",
+                                                "null"
+                                            ]
+                                        }
+                                    }
+                                },
+                                {
+                                    "properties": {
+                                        "type": {
                                             "const": "integer"
                                         }
                                     }
@@ -195,6 +205,16 @@
                                     "integer",
                                     "number",
                                     "string"
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "properties": {
+                            "type": {
+                                "const": [
+                                    "boolean",
+                                    "null"
                                 ]
                             }
                         }
