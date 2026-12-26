@@ -42,6 +42,7 @@ from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V
 
 TRIGGER_PATH = "airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger"
 HOOK_PATH = "airflow.providers.cncf.kubernetes.hooks.kubernetes.AsyncKubernetesHook"
+POD_MANAGER_PATH = "airflow.providers.cncf.kubernetes.utils.pod_manager"
 POD_NAME = "test-pod-name"
 NAMESPACE = "default"
 CONN_ID = "test_kubernetes_conn_id"
@@ -81,9 +82,9 @@ def trigger():
 @pytest.fixture
 def mock_time_fixture():
     """Fixture to simulate time passage beyond startup timeout."""
-    with mock.patch("time.time") as mock_time:
+    with mock.patch(f"{POD_MANAGER_PATH}.time", autospec=True) as mock_time:
         start_time = 1000
-        mock_time.side_effect = [
+        mock_time.monotonic.side_effect = [
             *(start_time + STARTUP_TIMEOUT_SECS * n for n in range(5)),
         ]
         yield mock_time
