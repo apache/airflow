@@ -1167,8 +1167,15 @@ class TestKeycloakAuthManager:
         ]
 
     @conf_vars({("core", "multi_team"): "True"})
-    @pytest.mark.parametrize("view_name", ["IMPORT_ERRORS_ALL", "REPARSE_ALL", "DAG_BUNDLES"])
-    def test_is_authorized_view_admin_view_with_team(self, view_name, auth_manager, user):
+    @pytest.mark.parametrize(
+        ("view_name", "expected_permission"),
+        [
+            ("IMPORT_ERRORS_ALL", "AdminView:team-a#GET"),
+            ("REPARSE_ALL", "AdminView:team-a#GET"),
+            ("DAG_BUNDLES", "OpView:team-a#GET"),
+        ],
+    )
+    def test_is_authorized_view_with_team(self, view_name, expected_permission, auth_manager, user):
         access_view = getattr(AccessView, view_name, None)
         if access_view is None:
             pytest.skip(f"AccessView.{view_name} is not available in this Airflow version")
@@ -1181,11 +1188,42 @@ class TestKeycloakAuthManager:
         auth_manager.http_session.post.assert_called_once_with(
             auth_manager._get_token_url("server_url", "realm"),
             data=auth_manager._get_payload(
-                "client_id", "AdminView:team-a#GET", {RESOURCE_ID_ATTRIBUTE_NAME: view_name}
+                "client_id", expected_permission, {RESOURCE_ID_ATTRIBUTE_NAME: view_name}
             ),
             headers=auth_manager._get_headers(user.access_token),
             timeout=5,
         )
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_is_authorized_view_falls_back_to_team_admin_view_without_team_op_view(
+        self, auth_manager, user, caplog
+    ):
+        if not hasattr(AccessView, "DAG_BUNDLES"):
+            pytest.skip("AccessView.DAG_BUNDLES is not available in this Airflow version")
+        missing = Mock(spec=requests.Response, status_code=400)
+        missing.text = (
+            '{"error": "invalid_resource", "error_description": '
+            '"Resource with id [OpView:team-a] does not exist."}'
+        )
+        allowed = Mock(spec=requests.Response, status_code=200)
+        auth_manager.http_session.post = create_autospec(
+            requests.Session().post, side_effect=[missing, allowed]
+        )
+
+        assert (
+            auth_manager.is_authorized_view(access_view=AccessView.DAG_BUNDLES, user=user, team_name="team-a")
+            is True
+        )
+
+        assert {
+            "event": "Keycloak authorization resource OpView:team-a is missing; checking AdminView:team-a "
+            "instead. Re-run `airflow keycloak-auth-manager create-team team-a` to create it.",
+            "log_level": "warning",
+        } in caplog
+        assert [c.kwargs["data"] for c in auth_manager.http_session.post.call_args_list] == [
+            auth_manager._get_payload("client_id", permission, {RESOURCE_ID_ATTRIBUTE_NAME: "DAG_BUNDLES"})
+            for permission in ["OpView:team-a#GET", "AdminView:team-a#GET"]
+        ]
 
     @conf_vars({("core", "multi_team"): "True"})
     @pytest.mark.parametrize("admin_view_status_code", [200, 403])

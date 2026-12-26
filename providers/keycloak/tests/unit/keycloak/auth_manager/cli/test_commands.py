@@ -94,6 +94,7 @@ EXPECTED_TEAM_MENU_RESOURCES = sorted(["Assets", "Dags", "Docs", *DAG_BUNDLES_ME
 EXPECTED_TEAM_ADMIN_MENU_RESOURCES = sorted(
     ["Assets", "Connections", "Dags", "Docs", "Pools", "Variables", "XComs", *DAG_BUNDLES_MENU]
 )
+EXPECTED_TEAM_OP_MENU_RESOURCES = sorted(OP_MENU & {"Dag Bundles"})
 
 
 @pytest.mark.parametrize(
@@ -246,11 +247,11 @@ def test_default_permission_preview_without_existing_resources(capsys):
     ]
 
 
-@pytest.mark.parametrize(("teams", "expected"), [([], True), (["team-a"], False)])
-def test_op_view_resource_created_only_without_teams(teams, expected):
+@pytest.mark.parametrize(("teams", "expected"), [([], {"OpView"}), (["team-a"], set())])
+def test_op_view_resources_to_create(teams, expected):
     standard_names, _ = _get_resource_names_to_create(teams)
 
-    assert ("OpView" in standard_names) is expected
+    assert {name for name in standard_names if name.startswith("OpView")} == expected
 
 
 def test_default_permissions_exclude_generic_menu_resource():
@@ -1218,6 +1219,7 @@ class TestCommands:
             if "payload" in call.kwargs
         }
         assert expected_team_resources.issubset(created_resource_names)
+        assert "OpView:team-a" not in created_resource_names
 
     @pytest.mark.parametrize(
         ("dry_run", "expected_created_roles"),
@@ -1505,6 +1507,10 @@ class TestCommands:
                 "scopes": ["1"],
                 "resources": ["r16"],
             },
+        )
+        assert all(
+            c.kwargs["payload"]["name"] != "OpViewAccess-team-a"
+            for c in client.create_client_authz_scope_permission.call_args_list
         )
         client.create_client_authz_scope_permission.assert_any_call(
             client_id="test-id",
@@ -1858,6 +1864,24 @@ class TestCommands:
         mock_create_permissions.assert_called_once_with(
             client, "test-id", teams=["team-a"], include_global_admin=False, _dry_run=False
         )
+        client.create_client_authz_resource.assert_called_once_with(
+            client_id="test-id",
+            payload={
+                "name": "OpView:team-a",
+                "scopes": [
+                    {"id": name.lower(), "name": name} for name in ["GET", "LIST", "POST", "PUT", "DELETE"]
+                ],
+            },
+            skip_exists=True,
+        )
+        mock_ensure_scope_permission.assert_any_call(
+            client,
+            "test-id",
+            name="OpViewAccess-team-a",
+            scope_names=["GET"],
+            resource_names=["OpView:team-a"],
+            _dry_run=False,
+        )
         mock_update_read_only_permission_resources.assert_called_once_with(client, "test-id", _dry_run=False)
         mock_update_admin_permission_resources.assert_called_once_with(client, "test-id", _dry_run=False)
         mock_ensure_group_policy.assert_called_once_with(client, "test-id", "team-a", _dry_run=False)
@@ -2009,6 +2033,23 @@ class TestCommands:
             )
             for policy_name in ["Allow-Admin-team-a", "Allow-SuperAdmin"]
         ]
+        team_op_view_calls = [
+            c for c in mock_attach_policy.call_args_list if "OpView:team-a" in c.kwargs["resource_names"]
+        ]
+        assert team_op_view_calls == [
+            call(
+                client,
+                "test-id",
+                permission_name="OpViewAccess-team-a",
+                policy_name=policy_name,
+                scope_names=["GET"],
+                resource_names=["OpView:team-a"],
+                decision_strategy="AFFIRMATIVE",
+                _dry_run=False,
+                authz_settings=None,
+            )
+            for policy_name in ["Allow-Op-team-a", "Allow-Admin-team-a", "Allow-SuperAdmin"]
+        ]
         mock_ensure_scope_permission.assert_any_call(
             client,
             "test-id",
@@ -2027,6 +2068,44 @@ class TestCommands:
             decision_strategy="AFFIRMATIVE",
             _dry_run=False,
         )
+        team_op_menu_permissions = [
+            c
+            for c in mock_ensure_scope_permission.call_args_list
+            if c.kwargs["name"] == "MenuAccess-Op-team-a"
+        ]
+        team_op_menu_calls = [
+            c
+            for c in mock_attach_policy.call_args_list
+            if c.kwargs["permission_name"] == "MenuAccess-Op-team-a"
+        ]
+        if EXPECTED_TEAM_OP_MENU_RESOURCES:
+            assert team_op_menu_permissions == [
+                call(
+                    client,
+                    "test-id",
+                    name="MenuAccess-Op-team-a",
+                    scope_names=["MENU"],
+                    resource_names=EXPECTED_TEAM_OP_MENU_RESOURCES,
+                    decision_strategy="AFFIRMATIVE",
+                    _dry_run=False,
+                )
+            ]
+            assert team_op_menu_calls == [
+                call(
+                    client,
+                    "test-id",
+                    permission_name="MenuAccess-Op-team-a",
+                    policy_name=policy_name,
+                    scope_names=["MENU"],
+                    resource_names=EXPECTED_TEAM_OP_MENU_RESOURCES,
+                    decision_strategy="AFFIRMATIVE",
+                    _dry_run=False,
+                    authz_settings=None,
+                )
+                for policy_name in ["Allow-Op-team-a", "Allow-Admin-team-a"]
+            ]
+        else:
+            assert team_op_menu_permissions == team_op_menu_calls == []
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=False)
         client.get_client_authz_scopes.assert_called_once_with("test-id")
 
