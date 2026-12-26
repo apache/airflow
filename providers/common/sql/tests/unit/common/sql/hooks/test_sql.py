@@ -338,6 +338,90 @@ class TestDbApiHook:
             assert isinstance(df, expected_type)
 
 
+class _DriverCursor:
+    """A sqlite3 cursor whose ``execute`` has the signature of another DB-API driver."""
+
+    def __init__(self, conn):
+        self._cursor = conn.cursor()
+
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
+    def _execute(self, sql, parameters):
+        self._cursor.execute(sql, parameters or ())
+        return self
+
+
+class _PsycopgCursor(_DriverCursor):
+    def execute(self, query, params=None, *, prepare=None, binary=None):
+        return self._execute(query, params)
+
+
+class _PyMySQLCursor(_DriverCursor):
+    def execute(self, query, args=None):
+        return self._execute(query, args)
+
+
+class _OracleCursor(_DriverCursor):
+    def execute(self, statement, parameters=None, **keyword_parameters):
+        return self._execute(statement, parameters or keyword_parameters)
+
+
+class _DriverConnection:
+    def __init__(self, conn, cursor_class):
+        self._conn = conn
+        self._cursor_class = cursor_class
+
+    def cursor(self):
+        return self._cursor_class(self._conn)
+
+    def close(self):
+        self._conn.close()
+
+
+class TestDbApiHookDataFrameParameters:
+    @pytest.fixture(
+        params=[None, _PsycopgCursor, _PyMySQLCursor, _OracleCursor],
+        ids=["sqlite3", "psycopg", "pymysql", "oracledb"],
+    )
+    def hook(self, request):
+        def get_conn():
+            conn = sqlite3.connect(":memory:")
+            conn.execute("CREATE TABLE numbers (id INTEGER, name TEXT)")
+            conn.executemany("INSERT INTO numbers VALUES (?, ?)", [(i, f"n{i}") for i in range(1, 6)])
+            return _DriverConnection(conn, request.param) if request.param else conn
+
+        hook = DBApiHookForTests()
+        hook.get_conn = get_conn
+        return hook
+
+    @pytest.mark.parametrize(
+        ("sql", "parameters", "expected"),
+        [
+            pytest.param("SELECT * FROM numbers", None, [1, 2, 3, 4, 5], id="none"),
+            pytest.param("SELECT * FROM numbers", [], [1, 2, 3, 4, 5], id="empty"),
+            pytest.param("SELECT * FROM numbers WHERE id > ?", [2], [3, 4, 5], id="list"),
+            pytest.param("SELECT * FROM numbers WHERE id > ?", (2,), [3, 4, 5], id="tuple"),
+            pytest.param("SELECT * FROM numbers WHERE id > :low", {"low": 2}, [3, 4, 5], id="mapping"),
+        ],
+    )
+    def test_polars_binds_parameters(self, hook, sql, parameters, expected):
+        df = hook.get_df(sql, parameters, df_type="polars")
+        assert df["id"].to_list() == expected
+
+        chunks = list(hook.get_df_by_chunks(sql, parameters, chunksize=2, df_type="polars"))
+        assert all(isinstance(chunk, pl.DataFrame) for chunk in chunks)
+        assert [chunk["id"].to_list() for chunk in chunks] == [
+            expected[i : i + 2] for i in range(0, len(expected), 2)
+        ]
+
+    def test_polars_binds_parameters_without_a_signature(self):
+        conn = MagicMock(spec=sqlite3.Connection)
+        with patch("airflow.providers.common.sql.hooks.sql.signature", autospec=True, side_effect=ValueError):
+            assert DbApiHook._get_polars_execute_options(conn, [1]) == {"parameters": [1]}
+        conn.cursor.return_value.close.assert_called_once_with()
+
+
 class TestDbApiHookGetSqlalchemyEngine:
     """SQLAlchemy resolves a bare ``postgresql`` scheme to the psycopg2 DB-API by default, which
     may not be installed now that it's an optional extra of apache-airflow-providers-postgres."""

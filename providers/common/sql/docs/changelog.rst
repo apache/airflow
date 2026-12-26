@@ -25,6 +25,11 @@
 Changelog
 ---------
 
+.. note::
+    With ``df_type="polars"``, ``DbApiHook.get_df`` and ``DbApiHook.get_df_by_chunks`` now bind ``parameters``
+    to the query, as they do for pandas. If you passed a mapping that named the driver's argument, such as
+    ``parameters={"args": [1]}``, pass the values directly instead: ``parameters=[1]``.
+
 3.2.1
 .....
 
