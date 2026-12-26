@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { describe, expect, it } from "vitest";
+import type { ElkExtendedEdge } from "elkjs";
+import { describe, expect, it, vi } from "vitest";
 
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
@@ -40,6 +41,42 @@ const buildEdge = (sourceId: string, targetId: string): EdgeResponse => ({
   label: null,
   source_id: sourceId,
   target_id: targetId,
+});
+
+const getEndpoints = ({ sources, targets }: ElkExtendedEdge) => [sources[0], targets[0]];
+
+describe("generateElkGraph — edge rewriting", () => {
+  it("skips group edge filtering for leaf tasks with null children", () => {
+    const edges = [buildEdge("a", "b")];
+    const filter = vi.spyOn(edges, "filter");
+
+    generateElkGraph({
+      direction: "RIGHT",
+      edges,
+      font: "12px sans-serif",
+      nodes: [buildNode({ id: "a", label: "a" }), buildNode({ id: "b", label: "b" })],
+    });
+
+    expect(filter).not.toHaveBeenCalled();
+  });
+
+  it("keeps distinct edges when hyphenated ids would collide after collapsing a group", () => {
+    const root = generateElkGraph({
+      direction: "RIGHT",
+      edges: [buildEdge("a.task", "b-c"), buildEdge("a-b", "c")],
+      font: "12px sans-serif",
+      nodes: [
+        buildNode({ children: [buildNode({ id: "a.task", label: "task" })], id: "a", label: "a" }),
+        ...["a-b", "b-c", "c"].map((id) => buildNode({ id, label: id })),
+      ],
+    });
+
+    expect(root.edges?.map(getEndpoints)).toEqual([
+      ["a", "b-c"],
+      ["a-b", "c"],
+    ]);
+    expect(new Set(root.edges?.map((edge) => edge.id)).size).toBe(2);
+  });
 });
 
 describe("hasUniformExternalConnectivity", () => {
@@ -144,10 +181,14 @@ describe("generateElkGraph — open TaskGroup with escape edges (#67714)", () =>
 
     // All five internal edges must survive — that's what ELK needs to lay out
     // a1 → branch → [a2, a3] → group_done correctly inside the group.
-    const internalEdgeIds = new Set(groupNode?.edges?.map((edge) => edge.id) ?? []);
-
-    expect(internalEdgeIds).toEqual(
-      new Set(["a1-branch", "branch-a2", "branch-a3", "a2-group_done", "a3-group_done"]),
+    expect(new Set(groupNode?.edges?.map(getEndpoints))).toEqual(
+      new Set([
+        ["a1", "branch"],
+        ["branch", "a2"],
+        ["branch", "a3"],
+        ["a2", "group_done"],
+        ["a3", "group_done"],
+      ]),
     );
   });
 
@@ -162,10 +203,13 @@ describe("generateElkGraph — open TaskGroup with escape edges (#67714)", () =>
 
     // The deliberately-wired escape edges from a2 and a3 must remain visible
     // so the author's explicit dependency intent is preserved in the graph.
-    const rootEdgeIds = new Set(root.edges?.map((edge) => edge.id) ?? []);
-
-    expect(rootEdgeIds).toEqual(
-      new Set(["start-a1", "group_done-final_task", "a2-final_task", "a3-final_task"]),
+    expect(new Set(root.edges?.map(getEndpoints))).toEqual(
+      new Set([
+        ["start", "a1"],
+        ["group_done", "final_task"],
+        ["a2", "final_task"],
+        ["a3", "final_task"],
+      ]),
     );
   });
 });
@@ -215,14 +259,15 @@ describe("generateElkGraph — open TaskGroup matching the canonical fan-in/fan-
 
     // The internal T1 → T_internal edge must still be present in the group's
     // edges array (this is what the ``preserveInternal: true`` flag protects).
-    const internalEdgeIds = new Set(groupNode?.edges?.map((edge) => edge.id) ?? []);
-
-    expect(internalEdgeIds).toEqual(new Set(["T1-T_internal"]));
+    expect(new Set(groupNode?.edges?.map(getEndpoints))).toEqual(new Set([["T1", "T_internal"]]));
 
     // Six crossing edges (3 fan-in + 3 fan-out) collapse to one each.
-    const rootEdgeIds = new Set(root.edges?.map((edge) => edge.id) ?? []);
-
-    expect(rootEdgeIds).toEqual(new Set(["upstream-cleanup_group", "cleanup_group-downstream"]));
+    expect(new Set(root.edges?.map(getEndpoints))).toEqual(
+      new Set([
+        ["upstream", "cleanup_group"],
+        ["cleanup_group", "downstream"],
+      ]),
+    );
   });
 });
 
@@ -262,9 +307,12 @@ describe("generateElkGraph — open TaskGroup without escape edges", () => {
 
     const groupNode = (root.children as Array<FormattedNode>).find((child) => child.id === "group_a");
 
-    const internalEdgeIds = new Set(groupNode?.edges?.map((edge) => edge.id) ?? []);
-
-    expect(internalEdgeIds).toEqual(new Set(["a1-a2", "a2-group_done"]));
+    expect(new Set(groupNode?.edges?.map(getEndpoints))).toEqual(
+      new Set([
+        ["a1", "a2"],
+        ["a2", "group_done"],
+      ]),
+    );
   });
 });
 
@@ -296,11 +344,14 @@ describe("generateElkGraph — closed TaskGroup", () => {
       openGroupIds: [],
     });
 
-    const rootEdgeIds = new Set(root.edges?.map((edge) => edge.id) ?? []);
-
     // Internal a1 → a2 must not appear at the root level; crossings collapse to
     // single group-level edges.
-    expect(rootEdgeIds).toEqual(new Set(["start-group_a", "group_a-final_task"]));
+    expect(new Set(root.edges?.map(getEndpoints))).toEqual(
+      new Set([
+        ["start", "group_a"],
+        ["group_a", "final_task"],
+      ]),
+    );
   });
 });
 
