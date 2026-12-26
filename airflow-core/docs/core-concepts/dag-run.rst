@@ -300,15 +300,15 @@ This can be useful for debugging.
 External Triggers
 '''''''''''''''''
 
-Note that Dag Runs can also be created manually through the CLI. Just run the command -
+Use ``airflow dags trigger`` with the Dag ID to create a Dag Run manually. For example:
 
 .. code-block:: bash
 
-    airflow dags trigger --logical-date logical_date run_id
+    airflow dags trigger --logical-date 2026-01-02T00:00:00Z --run-id manual-example example_dag
 
-The Dag Runs created externally to the scheduler get associated with the trigger's timestamp and are displayed
-in the UI alongside scheduled Dag runs. The logical date passed inside the Dag can be specified using the ``-e`` argument.
-The default is the current date in the UTC timezone.
+Both ``--logical-date`` and ``--run-id`` are optional. If you omit ``--logical-date``, the logical date is unset.
+If you omit ``--run-id``, Airflow generates a run ID. Manually triggered Dag Runs appear in the UI alongside
+scheduled Dag Runs.
 
 In addition, you can also manually trigger a Dag Run using the web UI (tab **Dags** -> column **Links** -> button **Trigger Dag**)
 
