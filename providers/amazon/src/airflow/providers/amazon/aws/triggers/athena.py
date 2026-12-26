@@ -16,10 +16,11 @@
 # under the License.
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from airflow.providers.amazon.aws.hooks.athena import AthenaHook
 from airflow.providers.amazon.aws.triggers.base import AwsBaseWaiterTrigger
+from airflow.providers.amazon.version_compat import AIRFLOW_V_3_4_PLUS
 
 if TYPE_CHECKING:
     from airflow.providers.amazon.aws.hooks.base_aws import AwsGenericHook
@@ -35,6 +36,8 @@ class AthenaTrigger(AwsBaseWaiterTrigger):
     :param waiter_delay: The amount of time in seconds to wait between attempts.
     :param waiter_max_attempts: The maximum number of attempts to be made.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
+    :param cancel_on_kill: If True, stop the query when a user marks the deferred task as failed
+        or success, or clears it. Has no effect before Airflow 3.4. (default: True)
     """
 
     def __init__(
@@ -43,10 +46,16 @@ class AthenaTrigger(AwsBaseWaiterTrigger):
         waiter_delay: int,
         waiter_max_attempts: int,
         aws_conn_id: str | None,
+        cancel_on_kill: bool = True,
         **kwargs,
     ):
+        serialized_fields: dict[str, Any] = {"query_execution_id": query_execution_id}
+        # Written only when not the default, so a triggerer still on an older provider version
+        # (rolling upgrade, rollback) can rebuild a default trigger instead of failing on an unknown kwarg.
+        if not cancel_on_kill:
+            serialized_fields["cancel_on_kill"] = False
         super().__init__(
-            serialized_fields={"query_execution_id": query_execution_id},
+            serialized_fields=serialized_fields,
             waiter_name="query_complete",
             waiter_args={"QueryExecutionId": query_execution_id},
             failure_message=f"Error while waiting for query {query_execution_id} to complete",
@@ -58,6 +67,27 @@ class AthenaTrigger(AwsBaseWaiterTrigger):
             aws_conn_id=aws_conn_id,
             **kwargs,
         )
+        self.query_execution_id = query_execution_id
+        self.cancel_on_kill = cancel_on_kill
+
+    async def on_kill(self) -> None:
+        """
+        Stop the Athena query when the user acts on the deferred task.
+
+        Does nothing before Airflow 3.4: older triggerers never call ``on_kill()``, and Airflow
+        3.3.x also calls it when the trigger is reassigned to another triggerer (fixed in #73454),
+        which would stop a query the new triggerer is still watching.
+        """
+        if not self.cancel_on_kill or not AIRFLOW_V_3_4_PLUS:
+            return
+        self.log.info("Stopping Athena query %s.", self.query_execution_id)
+        try:
+            async with await self.hook().get_async_conn() as client:
+                await client.stop_query_execution(QueryExecutionId=self.query_execution_id)
+        except Exception:
+            self.log.exception(
+                "Failed to stop Athena query %s. It may still be running.", self.query_execution_id
+            )
 
     def hook(self) -> AwsGenericHook:
         return AthenaHook(
@@ -81,6 +111,8 @@ class AthenaSparkTrigger(AwsBaseWaiterTrigger):
     :param verify: Whether to verify SSL certificates, or the path to a CA bundle.
         Defaults to None.
     :param botocore_config: Optional botocore configuration dict. Defaults to None.
+    :param cancel_on_kill: If True, stop the calculation when a user marks the deferred task as
+        failed or success, or clears it. Has no effect before Airflow 3.4. Defaults to True.
     """
 
     aws_hook_class = AthenaHook
@@ -95,11 +127,15 @@ class AthenaSparkTrigger(AwsBaseWaiterTrigger):
         region_name: str | None = None,
         verify: bool | str | None = None,
         botocore_config: dict | None = None,
+        cancel_on_kill: bool = True,
     ) -> None:
+        serialized_fields: dict[str, Any] = {"calculation_execution_id": calculation_execution_id}
+        # Written only when not the default, so a triggerer still on an older provider version
+        # (rolling upgrade, rollback) can rebuild a default trigger instead of failing on an unknown kwarg.
+        if not cancel_on_kill:
+            serialized_fields["cancel_on_kill"] = False
         super().__init__(
-            serialized_fields={
-                "calculation_execution_id": calculation_execution_id,
-            },
+            serialized_fields=serialized_fields,
             waiter_name="spark_calculation_terminal",
             waiter_args={
                 "CalculationExecutionId": calculation_execution_id,
@@ -115,3 +151,25 @@ class AthenaSparkTrigger(AwsBaseWaiterTrigger):
             verify=verify,
             botocore_config=botocore_config,
         )
+        self.calculation_execution_id = calculation_execution_id
+        self.cancel_on_kill = cancel_on_kill
+
+    async def on_kill(self) -> None:
+        """
+        Stop the Athena Spark calculation when the user acts on the deferred task.
+
+        Does nothing before Airflow 3.4: older triggerers never call ``on_kill()``, and Airflow
+        3.3.x also calls it when the trigger is reassigned to another triggerer (fixed in #73454),
+        which would stop a calculation the new triggerer is still watching.
+        """
+        if not self.cancel_on_kill or not AIRFLOW_V_3_4_PLUS:
+            return
+        self.log.info("Stopping Athena Spark calculation %s.", self.calculation_execution_id)
+        try:
+            async with await self.hook().get_async_conn() as client:
+                await client.stop_calculation_execution(CalculationExecutionId=self.calculation_execution_id)
+        except Exception:
+            self.log.exception(
+                "Failed to stop Athena Spark calculation %s. It may still be running.",
+                self.calculation_execution_id,
+            )

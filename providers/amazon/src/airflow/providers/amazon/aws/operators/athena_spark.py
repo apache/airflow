@@ -55,6 +55,10 @@ class AthenaSparkOperator(AwsBaseOperator[AthenaHook]):
     :param deferrable: Whether to wait asynchronously using the triggerer.
         Defaults to the ``operators.default_deferrable`` configuration value (False).
     :param log_query: Whether to log submission details. Defaults to True.
+    :param cancel_on_kill: If True, stop the calculation when this operator's ``on_kill``
+        callback runs or, in deferrable mode, when a user marks the deferred task as failed or
+        success, or clears it (requires Airflow 3.4+). Set to False to leave the calculation
+        running. Defaults to True.
     :param aws_conn_id: The Airflow connection used for AWS credentials. Defaults to ``aws_default``.
     :param region_name: AWS region. If not set, default boto3 behavior is used. Defaults to None.
     :param verify: Whether to verify SSL certificates. Defaults to None.
@@ -78,6 +82,7 @@ class AthenaSparkOperator(AwsBaseOperator[AthenaHook]):
         waiter_max_attempts: int = 120,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         log_query: bool = True,
+        cancel_on_kill: bool = True,
         aws_conn_id: str | None = "aws_default",
         region_name: str | None = None,
         verify: bool | str | None = None,
@@ -99,6 +104,7 @@ class AthenaSparkOperator(AwsBaseOperator[AthenaHook]):
         self.waiter_max_attempts = waiter_max_attempts
         self.deferrable = deferrable
         self.log_query = log_query
+        self.cancel_on_kill = cancel_on_kill
         self._calculation_execution_id: str | None = None
 
     @property
@@ -129,6 +135,7 @@ class AthenaSparkOperator(AwsBaseOperator[AthenaHook]):
                     region_name=self.region_name,
                     verify=self.verify,
                     botocore_config=self.botocore_config,
+                    cancel_on_kill=self.cancel_on_kill,
                 ),
                 method_name="execute_complete",
             )
@@ -249,6 +256,8 @@ class AthenaSparkOperator(AwsBaseOperator[AthenaHook]):
 
     def on_kill(self) -> None:
         """Request cancellation of the calculation when the task is killed."""
+        if not self.cancel_on_kill:
+            return
         if self._calculation_execution_id:
             self.log.info(
                 "Received kill signal for Athena Spark calculation %s", self._calculation_execution_id

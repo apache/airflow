@@ -33,6 +33,12 @@ Changelog
   in the UI, but external CloudWatch Logs Insights queries and metric or subscription filters matching stream
   names (such as ``manual__`` and ``scheduled__`` runs) will need to be updated.
 
+.. note::
+  In deferrable mode, ``AthenaOperator`` and ``AthenaSparkOperator`` now stop the Athena query or Spark
+  calculation when a user marks the deferred task as failed or success, or clears it, on Airflow 3.4 or later.
+  This includes tasks already deferred when the provider is upgraded. Pass ``cancel_on_kill=False`` to keep
+  it running.
+
 9.43.0
 ......
 

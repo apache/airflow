@@ -69,8 +69,11 @@ if it fails or is canceled.
 
     When the trigger reports that polling attempts have been exhausted, the
     operator requests cancellation of the calculation before failing.
-    Killing the task while it is deferred does not invoke ``on_kill()``,
-    so the calculation may continue running in Athena.
+    When a user marks the deferred task as failed or success, or clears it, the
+    triggerer stops the calculation; this requires Airflow 3.4 or later, and the
+    triggerer's AWS credentials need the ``athena:StopCalculationExecution``
+    permission. Set ``cancel_on_kill=False`` to leave the calculation running when
+    the task is killed, in both modes.
 
 Sensors
 -------
