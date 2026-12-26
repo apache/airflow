@@ -1236,6 +1236,12 @@ def _run_upgradedb(
     session_cm: contextlib.AbstractContextManager[Session] = (
         _mysql_lock_session_for_migration(session) if is_mysql else contextlib.nullcontext(session)
     )
+    if not is_mysql:
+        # End the read-only transaction from upgradedb()'s checks before waiting for the lock. The
+        # lock is waited for on another connection, so the tables read here would stay locked
+        # meanwhile, and a migration run by the lock holder that alters them would wait on this
+        # process until the lock timeout, with no deadlock for PostgreSQL to detect.
+        session.rollback()
 
     with (
         session_cm as work_session,
