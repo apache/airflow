@@ -1425,6 +1425,76 @@ scheduler:
 
   env: []
 
+# Airflow create pools job settings
+createPoolsJob:
+  # Whether the create pools job should be created
+  enabled: false
+
+  # Pools to create or update. Pools not listed here are left unchanged.
+  pools: {}
+  # Example:
+  # pools:
+  #   example_pool:
+  #     slots: 5
+  #     description: Example pool
+  #     include_deferred: false
+
+  # Limit the lifetime of the job object after it finished execution.
+  ttlSecondsAfterFinished: 300
+
+  # Annotations on the create pools job pod (templated)
+  annotations: {}
+
+  # Annotations on the create pools job
+  jobAnnotations: {}
+
+  restartPolicy: OnFailure
+
+  # Labels specific to `createPoolsJob` objects and pods
+  labels: {}
+
+  # Detailed default security context for `createPoolsJob` for container and pod level
+  securityContexts:
+    pod: {}
+    container: {}
+
+  # Create Service Account
+  serviceAccount:
+    # ref: https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/
+    automountServiceAccountToken: false
+
+    # Specifies whether a Service Account should be created
+    create: true
+
+    # The name of the Service Account to use.
+    # If not set and `create` is 'true', a name is generated using the release name
+    name: ~
+
+    # Annotations to add to create pools Kubernetes Service Account.
+    annotations: {}
+
+  nodeSelector: {}
+  affinity: {}
+  tolerations: []
+  topologySpreadConstraints: []
+  priorityClassName: ~
+
+  # In case you need to disable the helm hooks that create the jobs after install.
+  # Disable this if you are e.g. using ArgoCD
+  useHelmHooks: true
+
+  applyCustomEnv: true
+
+  env: []
+
+  resources: {}
+  #  limits:
+  #   cpu: 100m
+  #   memory: 128Mi
+  #  requests:
+  #   cpu: 100m
+  #   memory: 128Mi
+
 # Airflow create user job settings
 createUserJob:
   # Whether the create user job should be created.
