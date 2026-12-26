@@ -167,6 +167,10 @@ place - there is no central registry to also update.
 |                          | ``get_secret_data``, ``run_throwaway_pod``) - no copy-paste     |
 |                          | boilerplate.                                                    |
 +--------------------------+-----------------------------------------------------------------+
+| Helm values for CI       | Optional ``chart/tests/overlay_tests/<name>-values.yaml``.      |
+| deployment               | The matrix job passes this file to Helm when deploying the      |
+|                          | chart before applying the overlay.                              |
++--------------------------+-----------------------------------------------------------------+
 | Images for a per-overlay | Reuse an ``image:`` already declared by the overlay so the      |
 | test pod                 | auto-preload covers it. Do **not** add to                       |
 |                          | ``K8S_TEST_IMAGES_TO_PRELOAD`` - that list is only for the      |

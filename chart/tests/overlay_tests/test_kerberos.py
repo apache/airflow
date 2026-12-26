@@ -32,8 +32,9 @@ file for the reusable fixtures and helpers.
 from __future__ import annotations
 
 import base64
+import json
 
-from overlay_tests._helpers import get_secret_data
+from overlay_tests._helpers import get_secret_data, kubectl
 
 
 def test_keytab_secret_is_non_empty(overlay_namespace, overlay_release_name):
@@ -97,3 +98,30 @@ def test_kinit_against_in_cluster_kdc(overlay_namespace, overlay_release_name, r
     assert rc == 0, output
     assert "Default principal:" in output, f"klist output missing principal line:\n{output}"
     assert principal in output, f"Expected principal {principal!r} not in klist output:\n{output}"
+
+
+def test_worker_kerberos_sidecar_uses_overlay_keytab(overlay_namespace, overlay_release_name):
+    """The chart's worker must consume the overlay's Secret and hold a valid ticket."""
+    pod_name = f"{overlay_release_name}-worker-0"
+    secret_name = f"{overlay_release_name}-kerberos-keytab"
+    result = kubectl("get", "pod", pod_name, "-n", overlay_namespace, "-o", "json")
+    assert result.returncode == 0, result.stderr
+    pod = json.loads(result.stdout)
+
+    containers = pod["spec"].get("initContainers", []) + pod["spec"]["containers"]
+    sidecar = next((c for c in containers if c["name"] == "worker-kerberos"), None)
+    assert sidecar is not None, "Worker pod has no worker-kerberos sidecar"
+    assert any(
+        m["mountPath"] == "/etc/airflow.keytab" and m["subPath"] == "kerberos.keytab"
+        for m in sidecar["volumeMounts"]
+    ), f"Sidecar does not mount kerberos.keytab: {sidecar['volumeMounts']}"
+    assert any(v.get("secret", {}).get("secretName") == secret_name for v in pod["spec"]["volumes"]), (
+        f"Worker pod does not mount Secret {secret_name}"
+    )
+
+    statuses = pod["status"].get("initContainerStatuses", []) + pod["status"]["containerStatuses"]
+    not_ready = [s["name"] for s in statuses if not s["ready"] and s["name"] == "worker-kerberos"]
+    assert not not_ready, f"Kerberos sidecar is not ready: {not_ready}"
+
+    klist = kubectl("exec", pod_name, "-n", overlay_namespace, "-c", "worker-kerberos", "--", "klist", "-s")
+    assert klist.returncode == 0, f"No valid ticket in the worker credential cache: {klist.stderr}"
