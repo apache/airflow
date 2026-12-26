@@ -49,6 +49,7 @@ from airflow.executors.base_executor import BaseExecutor
 from airflow.providers.cncf.kubernetes.exceptions import PodMutationHookException, PodReconciliationError
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
     ADOPTED,
+    CALLBACK_POD_ANNOTATION_KEY,
     CONNECTION_TEST_POD_ANNOTATION_KEY,
     POD_EXECUTOR_DONE_KEY,
     TASK_INSTANCE_ID_ANNOTATION,
@@ -105,6 +106,7 @@ if TYPE_CHECKING:
     from airflow._shared.logging.remote import RawLogStream, StreamingLogResponse
     from airflow.cli.cli_config import GroupCommand
     from airflow.executors import workloads
+    from airflow.models.callback import ExecutorCallback
     from airflow.models.taskinstance import TaskInstance
     from airflow.models.taskinstancekey import TaskInstanceKey
     from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
@@ -530,9 +532,9 @@ class KubernetesExecutor(BaseExecutor):
         immutable task instance id and launch ownership here prevents an obsolete workload from creating
         a stale worker pod.
         """
-        if self._is_connection_test_key(task.key):
-            # ``fail_connection_test`` takes a reaped test out of ``running`` but cannot take its job
-            # out of ``task_queue``.
+        if self._is_callback_key(task.key) or self._is_connection_test_key(task.key):
+            # ``revoke_callback`` and ``fail_connection_test`` take the key out of ``running`` but
+            # cannot take its job out of ``task_queue``.
             return task.key in self.running
 
         if not AIRFLOW_V_3_0_PLUS or not task.command or not isinstance(task.command[0], ExecuteTask):
@@ -1248,12 +1250,9 @@ class KubernetesExecutor(BaseExecutor):
         """
         if TYPE_CHECKING:
             assert self.kube_client
-            assert self.kube_scheduler
 
         key = self.get_task_key(ti) if self.supports_task_instance_uuid else ti.key
-        self.running.discard(key)
-        self.pod_launch_attempts.pop(key, None)
-        self.task_publish_retries.pop(key, None)
+        self._forget_workload(key)
         if AIRFLOW_V_3_4_PLUS:
             self.executor_queues[WorkloadType.EXECUTE_TASK].pop(key, None)
         else:
@@ -1277,10 +1276,7 @@ class KubernetesExecutor(BaseExecutor):
                     continue
                 if task_id != ti.id:
                     continue
-                self.kube_scheduler.patch_pod_revoked(
-                    pod_name=pod.metadata.name, namespace=pod.metadata.namespace
-                )
-                self.kube_scheduler.delete_pod(pod_name=pod.metadata.name, namespace=pod.metadata.namespace)
+                self._revoke_pod(pod_name=pod.metadata.name, namespace=pod.metadata.namespace)
             return
         pod_combined_search_str_to_pod_map = self.get_pod_combined_search_str_to_pod_map()
         # Build the pod selector
@@ -1297,6 +1293,35 @@ class KubernetesExecutor(BaseExecutor):
 
         metadata = cast("k8s.V1ObjectMeta", pod.metadata)
         pod_name, namespace = cast("str", metadata.name), cast("str", metadata.namespace)
+        self._revoke_pod(pod_name=pod_name, namespace=namespace)
+
+    def revoke_callback(self, *, callback: ExecutorCallback) -> None:
+        """
+        Revoke an executor callback that may be running.
+
+        :param callback: executor callback to revoke
+        """
+        key = callback.key
+        dispatched = key in self.running
+        self._forget_workload(key)
+        self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)
+        if not dispatched:
+            return
+        try:
+            for pod in self._list_pods({"label_selector": f"{CALLBACK_POD_ANNOTATION_KEY}={key}"}):
+                self._revoke_pod(pod_name=pod.metadata.name, namespace=pod.metadata.namespace)
+        except (ApiException,) + TRANSIENT_CONNECTION_ERRORS as e:
+            self.log.warning("Failed to delete the pod of revoked callback %s. Reason: %s", key, e)
+
+    def _forget_workload(self, key: WorkloadKey) -> None:
+        self.running.discard(key)
+        self.pod_launch_attempts.pop(key, None)
+        self.task_publish_retries.pop(key, None)
+
+    def _revoke_pod(self, *, pod_name: str, namespace: str) -> None:
+        """Delete a revoked workload's pod, labeled first so the watcher does not report the deletion."""
+        if TYPE_CHECKING:
+            assert self.kube_scheduler
         self.kube_scheduler.patch_pod_revoked(pod_name=pod_name, namespace=namespace)
         self.kube_scheduler.delete_pod(pod_name=pod_name, namespace=namespace)
 
