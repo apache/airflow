@@ -586,3 +586,31 @@ class TestImapHook:
 
         assert result is True
         assert 1 <= mock_conn.fetch.call_count <= 2
+
+    @pytest.mark.parametrize("disposition", ["attachment", "inline"])
+    @patch(imaplib_string, autospec=True)
+    def test_attachment_as_whole_mail_body(self, mock_imaplib, disposition):
+        mock_conn = _create_fake_imap(mock_imaplib, with_mail=True)
+        mail = (
+            b"Content-Type: text/csv\r\n"
+            b"Content-Disposition: " + disposition.encode() + b'; filename="test1.csv"\r\n'
+            b"Content-Transfer-Encoding: base64\r\n\r\n"
+            b"SWQsTmFtZQoxLEZlbGl4\r\n"
+        )
+        mock_conn.fetch.return_value = ("OK", [(b"", mail)])
+
+        with ImapHook() as imap_hook:
+            has_attachment = imap_hook.has_mail_attachment("test1.csv")
+            attachments = imap_hook.retrieve_mail_attachments("test1.csv")
+
+        assert has_attachment is True
+        assert attachments == [("test1.csv", b"Id,Name\n1,Felix")]
+
+    @patch(imaplib_string, autospec=True)
+    def test_inline_plain_text_mail_is_not_an_attachment(self, mock_imaplib):
+        mock_conn = _create_fake_imap(mock_imaplib, with_mail=True)
+        mail = b"Content-Type: text/plain\r\nContent-Disposition: inline\r\n\r\nHello\r\n"
+        mock_conn.fetch.return_value = ("OK", [(b"", mail)])
+
+        with ImapHook() as imap_hook:
+            assert imap_hook.has_mail_attachment(".*", check_regex=True) is False
