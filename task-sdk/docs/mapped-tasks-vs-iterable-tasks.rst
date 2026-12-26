@@ -270,16 +270,9 @@ concurrent approach is dramatically faster — see the
        * - ``XCom.get_one``
          - ``await XCom.aget_one``
 
-.. warning::
-
-    An async task that raises ``AirflowTaskTimeout`` itself is taken for the task's own
-    ``execution_timeout`` running out. Async iterations run on the main thread, where the signal of
-    that timeout lands, so the two cannot be told apart: the iteration stops, the iterations still
-    running are killed, and the task ends as on its own timeout, retried when it has retries left.
-    A sync task is not concerned: an ``AirflowTaskTimeout`` raised in an iteration's worker thread
-    is that iteration's own failure, and the others go on. For a time limit of the operator's own,
-    such as one converted from ``asyncio.timeout``, raise another exception, for example
-    ``TimeoutError``.
+An iteration that raises ``AirflowTaskTimeout`` itself, sync or async, fails on its own like any
+other exception and the other iterations go on; only the task's ``execution_timeout`` stops the
+others.
 
 .. warning::
 
