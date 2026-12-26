@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from unittest import mock
 
@@ -231,6 +232,48 @@ class TestCallbackTrigger:
         mock_callback.assert_called_once_with(**TEST_CALLBACK_KWARGS)
         assert failure_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.FAILED
         assert all(s in failure_event.payload[PAYLOAD_BODY_KEY] for s in ["raise", "RuntimeError", exc_msg])
+
+    @pytest.mark.asyncio
+    async def test_run_fails_when_the_callable_raises_cancelled_error(self, trigger, mock_import_string):
+        """A CancelledError the callable raises itself fails the callback, as an Exception does."""
+
+        async def callback(**kwargs):
+            raise asyncio.CancelledError()
+
+        mock_import_string.return_value = callback
+
+        trigger_gen = trigger.run()
+
+        running_event = await anext(trigger_gen)
+        assert running_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.RUNNING
+
+        failure_event = await anext(trigger_gen)
+        assert failure_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.FAILED
+        assert (
+            "The callable raised CancelledError without being cancelled"
+            in failure_event.payload[PAYLOAD_BODY_KEY]
+        )
+
+    @pytest.mark.asyncio
+    async def test_run_reraises_a_cancel_of_its_task(self, trigger, mock_import_string):
+        """A cancel delivered to the trigger's task while the callable runs still stops the callback."""
+        started = asyncio.Event()
+
+        async def callback(**kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        mock_import_string.return_value = callback
+
+        async def consume():
+            return [event async for event in trigger.run()]
+
+        task = asyncio.create_task(consume())
+        await started.wait()
+        task.cancel("__airflow_user_action__")
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     @pytest.mark.asyncio
     async def test_run_with_real_coroutine_function_path(self):
