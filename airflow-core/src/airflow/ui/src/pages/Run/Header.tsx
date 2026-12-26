@@ -47,6 +47,7 @@ import { usePluginActions } from "src/hooks/usePluginActions";
 import { useShowTeam } from "src/hooks/useShowTeam";
 import { useDagRunNote } from "src/queries/useDagRunNote";
 import { hasDagRunConfig, useDurationFormat } from "src/utils";
+import { DEFAULT_DATETIME_FORMAT_WITH_OFFSET } from "src/utils/datetimeUtils";
 
 import { DeadlineStatus } from "./DeadlineStatus";
 
@@ -106,7 +107,7 @@ export const Header = ({ dagRun, error }: { readonly dagRun: DAGRunResponse; rea
             : [
                 {
                   label: translate("logicalDate"),
-                  value: <Time datetime={dagRun.logical_date} />,
+                  value: <Time datetime={dagRun.logical_date} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />,
                 },
               ]),
           ...(dagRun.partition_key === null
@@ -126,8 +127,14 @@ export const Header = ({ dagRun, error }: { readonly dagRun: DAGRunResponse; rea
               </HStack>
             ),
           },
-          { label: translate("startDate"), value: <Time datetime={dagRun.start_date} /> },
-          { label: translate("endDate"), value: <Time datetime={dagRun.end_date} /> },
+          {
+            label: translate("startDate"),
+            value: <Time datetime={dagRun.start_date} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />,
+          },
+          {
+            label: translate("endDate"),
+            value: <Time datetime={dagRun.end_date} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />,
+          },
           { label: translate("duration"), value: formatElapsed(dagRun.start_date, dagRun.end_date) },
           ...(dagRun.triggering_user_name === null
             ? []

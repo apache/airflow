@@ -33,6 +33,7 @@ import Time from "src/components/Time";
 
 import { useShowTeam } from "src/hooks/useShowTeam";
 import { hasDagRunConfig, isStatePending, useAutoRefresh, useDurationFormat } from "src/utils";
+import { DEFAULT_DATETIME_FORMAT_WITH_OFFSET } from "src/utils/datetimeUtils";
 
 export const Details = () => {
   const { t: translate } = useTranslation(["common", "components"]);
@@ -134,44 +135,44 @@ export const Details = () => {
         <Table.Row>
           <Table.Cell>{translate("dagRun.lastSchedulingDecision")}</Table.Cell>
           <Table.Cell>
-            <Time datetime={dagRun.last_scheduling_decision} />
+            <Time datetime={dagRun.last_scheduling_decision} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />
           </Table.Cell>
         </Table.Row>
         <Table.Row>
           <Table.Cell>{translate("dagRun.queuedAt")}</Table.Cell>
           <Table.Cell>
-            <Time datetime={dagRun.queued_at} />
+            <Time datetime={dagRun.queued_at} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />
           </Table.Cell>
         </Table.Row>
         <Table.Row>
           <Table.Cell>{translate("startDate")}</Table.Cell>
           <Table.Cell>
-            <Time datetime={dagRun.start_date} />
+            <Time datetime={dagRun.start_date} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />
           </Table.Cell>
         </Table.Row>
         <Table.Row>
           <Table.Cell>{translate("endDate")}</Table.Cell>
           <Table.Cell>
-            <Time datetime={dagRun.end_date} />
+            <Time datetime={dagRun.end_date} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />
           </Table.Cell>
         </Table.Row>
         <Table.Row>
           <Table.Cell>{translate("dagRun.dataIntervalStart")}</Table.Cell>
           <Table.Cell>
-            <Time datetime={dagRun.data_interval_start} />
+            <Time datetime={dagRun.data_interval_start} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />
           </Table.Cell>
         </Table.Row>
         <Table.Row>
           <Table.Cell>{translate("dagRun.dataIntervalEnd")}</Table.Cell>
           <Table.Cell>
-            <Time datetime={dagRun.data_interval_end} />
+            <Time datetime={dagRun.data_interval_end} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />
           </Table.Cell>
         </Table.Row>
         {dagRun.partition_date !== null && (
           <Table.Row>
             <Table.Cell>{translate("dagRun.partitionDate")}</Table.Cell>
             <Table.Cell>
-              <Time datetime={dagRun.partition_date} />
+              <Time datetime={dagRun.partition_date} format={DEFAULT_DATETIME_FORMAT_WITH_OFFSET} />
             </Table.Cell>
           </Table.Row>
         )}

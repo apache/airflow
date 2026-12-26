@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as OpenapiQueries from "openapi/queries";
 import type { DAGRunResponse } from "openapi/requests/types.gen";
 
+import { TimezoneContext } from "src/context/timezone";
 import i18n from "src/i18n/config";
 import { Wrapper } from "src/utils/Wrapper";
 
@@ -113,4 +114,66 @@ describe("Header", () => {
 
     expect(screen.queryByText(i18n.t("common:dagDetails.team"))).not.toBeInTheDocument();
   });
+
+  it.each([
+    {
+      endInstant: "2026-12-18T11:05:00Z",
+      expected: ["2026-12-18 11:00:00 +00:00", "2026-12-18 11:00:00 +00:00", "2026-12-18 11:05:00 +00:00"],
+      expectedTitle: undefined,
+      instant: "2026-12-18T11:00:00Z",
+      label: "UTC",
+      tz: "UTC",
+    },
+    {
+      endInstant: "2026-12-18T11:05:00Z",
+      expected: ["2026-12-18 12:00:00 +01:00", "2026-12-18 12:00:00 +01:00", "2026-12-18 12:05:00 +01:00"],
+      expectedTitle: "2026-12-18 11:00:00 UTC",
+      instant: "2026-12-18T11:00:00Z",
+      label: "Europe/Amsterdam (winter)",
+      tz: "Europe/Amsterdam",
+    },
+    {
+      endInstant: "2026-07-18T11:05:00Z",
+      expected: ["2026-07-18 13:00:00 +02:00", "2026-07-18 13:00:00 +02:00", "2026-07-18 13:05:00 +02:00"],
+      expectedTitle: "2026-07-18 11:00:00 UTC",
+      instant: "2026-07-18T11:00:00Z",
+      label: "Europe/Amsterdam (summer DST)",
+      tz: "Europe/Amsterdam",
+    },
+    {
+      endInstant: "2026-12-18T11:05:00Z",
+      expected: ["2026-12-18 16:30:00 +05:30", "2026-12-18 16:30:00 +05:30", "2026-12-18 16:35:00 +05:30"],
+      expectedTitle: "2026-12-18 11:00:00 UTC",
+      instant: "2026-12-18T11:00:00Z",
+      label: "Asia/Kolkata",
+      tz: "Asia/Kolkata",
+    },
+  ])(
+    "shows inline numeric UTC offset on run header timestamps in $label",
+    ({ endInstant, expected, expectedTitle, instant, tz }) => {
+      render(
+        <TimezoneContext.Provider value={{ selectedTimezone: tz, setSelectedTimezone: vi.fn() }}>
+          <Header
+            dagRun={{
+              ...baseDagRun,
+              end_date: endInstant,
+              logical_date: instant,
+              start_date: instant,
+            }}
+          />
+        </TimezoneContext.Provider>,
+        { wrapper: Wrapper },
+      );
+
+      const times = screen.getAllByTestId("time-display");
+
+      expect(times.map((element) => element.textContent)).toEqual(expected);
+      expect(times[0]).toHaveAttribute("dateTime", instant);
+      if (expectedTitle === undefined) {
+        expect(times[0]).not.toHaveAttribute("title");
+      } else {
+        expect(times[0]).toHaveAttribute("title", expectedTitle);
+      }
+    },
+  );
 });
