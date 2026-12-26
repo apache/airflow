@@ -680,6 +680,12 @@ class SecretsMasker(logging.Filter):
         self.replacer = None
 
 
+def _redact_line(value: str | bytes | bytearray) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8", errors="replace")
+    return str(redact(value))
+
+
 class RedactedIO(TextIO):
     """
     IO class that redacts values going into stdout.
@@ -744,9 +750,8 @@ class RedactedIO(TextIO):
     def writable(self) -> bool:
         return self.target.writable()
 
-    def write(self, s: str) -> int:
-        s = str(redact(s))
-        return self.target.write(s)
+    def write(self, s: str | bytes | bytearray) -> int:
+        return self.target.write(_redact_line(s))
 
-    def writelines(self, lines) -> None:
-        self.target.writelines(str(redact(line)) for line in lines)
+    def writelines(self, lines: Iterable[str | bytes | bytearray]) -> None:
+        self.target.writelines(map(_redact_line, lines))
