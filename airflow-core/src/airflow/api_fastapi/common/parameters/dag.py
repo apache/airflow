@@ -331,12 +331,17 @@ QueryDagIdPrefixPatternSearch = Annotated[
 ]
 
 QueryDagDisplayNamePatternSearch = Annotated[
-    _SearchParam, Depends(search_param_factory(DagModel.dag_display_name, "dag_display_name_pattern"))
+    _SearchParam,
+    Depends(search_param_factory(DagModel.dag_display_name, "dag_display_name_pattern", minus_as_not=True)),
 ]
 
 QueryDagDisplayNamePrefixPatternSearch = Annotated[
     _PrefixSearchParam,
-    Depends(prefix_search_param_factory(DagModel.dag_display_name, "dag_display_name_prefix_pattern")),
+    Depends(
+        prefix_search_param_factory(
+            DagModel.dag_display_name, "dag_display_name_prefix_pattern", minus_as_not=True
+        )
+    ),
 ]
 
 QueryTimetableTypePrefixPatternSearch = Annotated[
