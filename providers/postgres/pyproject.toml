@@ -71,8 +71,7 @@ dependencies = [
     # dialect at all. The psycopg3 defaults only take effect on 3.4.0+, so both drivers become
     # opt-in-only (via the ``[psycopg2]`` / ``[asyncpg]`` extras) together once the minimum
     # supported Airflow is >= 3.4.0; tracked at https://github.com/apache/airflow/issues/68453
-    "psycopg2-binary>=2.9.9; python_version < '3.13'",
-    "psycopg2-binary>=2.9.10; python_version >= '3.13'",
+    "psycopg2-binary>=2.9.13",
     "asyncpg>=0.30.0",
 ]
 
@@ -100,8 +99,7 @@ dependencies = [
     "polars>=1.26.0"
 ]
 "psycopg2" = [
-    "psycopg2-binary>=2.9.9; python_version < '3.13'",
-    "psycopg2-binary>=2.9.10; python_version >= '3.13'",
+    "psycopg2-binary>=2.9.13",
 ]
 "sqlalchemy" = [
     "sqlalchemy>=1.4.54,!=2.1.0"
