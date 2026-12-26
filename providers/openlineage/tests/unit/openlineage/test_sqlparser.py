@@ -98,27 +98,27 @@ class TestSQLParser:
     def test_get_tables_hierarchy(self):
         assert SQLParser._get_tables_hierarchy(
             [DbTableMeta("Table1"), DbTableMeta("Table2")], normalize_name_lower
-        ) == {None: {None: ["Table1", "Table2"]}}
+        ) == {None: {None: ["table1", "table2"]}}
 
         # base check with db, no cross db
         assert SQLParser._get_tables_hierarchy(
             [DbTableMeta("Db.Schema1.Table1"), DbTableMeta("Db.Schema2.Table2")],
             normalize_name_lower,
-        ) == {None: {"schema1": ["Table1"], "schema2": ["Table2"]}}
+        ) == {None: {"schema1": ["table1"], "schema2": ["table2"]}}
 
         # same, with cross db
         assert SQLParser._get_tables_hierarchy(
             [DbTableMeta("Db.Schema1.Table1"), DbTableMeta("Db.Schema2.Table2")],
             normalize_name_lower,
             is_cross_db=True,
-        ) == {"db": {"schema1": ["Table1"], "schema2": ["Table2"]}}
+        ) == {"db": {"schema1": ["table1"], "schema2": ["table2"]}}
 
         # explicit db, no cross db
         assert SQLParser._get_tables_hierarchy(
             [DbTableMeta("Schema1.Table1"), DbTableMeta("Schema1.Table2")],
             normalize_name_lower,
             database="Db",
-        ) == {None: {"schema1": ["Table1", "Table2"]}}
+        ) == {None: {"schema1": ["table1", "table2"]}}
 
         # explicit db, with cross db
         assert SQLParser._get_tables_hierarchy(
@@ -126,7 +126,7 @@ class TestSQLParser:
             normalize_name_lower,
             database="Db",
             is_cross_db=True,
-        ) == {"db": {"schema1": ["Table1", "Table2"]}}
+        ) == {"db": {"schema1": ["table1", "table2"]}}
 
         # mixed db, with cross db
         assert SQLParser._get_tables_hierarchy(
@@ -134,7 +134,7 @@ class TestSQLParser:
             normalize_name_lower,
             database="Db",
             is_cross_db=True,
-        ) == {"db": {"schema1": ["Table2"]}, "db2": {"schema1": ["Table1"]}}
+        ) == {"db": {"schema1": ["table2"]}, "db2": {"schema1": ["table1"]}}
 
         # cross db, no db & schema parsed
         assert SQLParser._get_tables_hierarchy(
@@ -142,7 +142,7 @@ class TestSQLParser:
             normalize_name_lower,
             database="Db",
             is_cross_db=True,
-        ) == {"db": {None: ["Table1", "Table2"]}}
+        ) == {"db": {None: ["table1", "table2"]}}
 
     def test_normalize_sql(self):
         assert SQLParser.normalize_sql("select * from asdf") == "select * from asdf"
@@ -412,6 +412,87 @@ class TestSQLParser:
             }
         )
         assert metadata.job_facets["sql"].query.replace(" ", "") == formatted_sql.replace(" ", "")
+
+    def test_get_tables_hierarchy_quoted_parts_keep_case(self):
+        # Quoted identifiers are stored exactly as written in Postgres, while
+        # unquoted ones fold to lowercase, so only the unquoted parts normalize.
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        quoted = parser.parse('INSERT INTO "Sales"."Orders" SELECT * FROM landing.orders').out_tables
+        assert SQLParser._get_tables_hierarchy(quoted, normalize_name_lower) == {None: {"Sales": ["Orders"]}}
+
+        unquoted = parser.parse("INSERT INTO Raw.Orders_Unquoted SELECT * FROM landing.orders").out_tables
+        assert SQLParser._get_tables_hierarchy(unquoted, normalize_name_lower) == {
+            None: {"raw": ["orders_unquoted"]}
+        }
+
+        mixed = parser.parse('INSERT INTO raw."Orders" SELECT * FROM landing.orders').out_tables
+        assert SQLParser._get_tables_hierarchy(mixed, normalize_name_lower) == {None: {"raw": ["Orders"]}}
+
+    def test_generate_metadata_reports_table_missing_from_information_schema(self):
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
+        hook = MagicMock(spec=["get_conn"])
+        # The input is found in the information schema; the quoted mixed-case
+        # output is not returned, so it is reported with its parsed name
+        # instead of being dropped.
+        hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
+            [("landing", "orders", "id", 1, "int4")],
+            [],
+        ]
+
+        metadata = parser.generate_openlineage_metadata_from_sql(
+            sql='INSERT INTO "Sales"."Orders" SELECT * FROM landing.orders',
+            hook=hook,
+            database_info=db_info,
+        )
+
+        assert [dataset.name for dataset in metadata.inputs] == ["shop.landing.orders"]
+        assert metadata.outputs == [
+            Dataset(namespace="postgres://host:5432", name="shop.Sales.Orders", facets={})
+        ]
+
+    def test_generate_metadata_does_not_duplicate_case_folded_table(self):
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
+        hook = MagicMock(spec=["get_conn"])
+        # Postgres folds the unquoted Raw.Orders_Unquoted to
+        # raw.orders_unquoted, which the lookup asks for and finds.
+        hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
+            [("landing", "orders", "id", 1, "int4")],
+            [("raw", "orders_unquoted", "id", 1, "int4")],
+        ]
+
+        metadata = parser.generate_openlineage_metadata_from_sql(
+            sql="INSERT INTO Raw.Orders_Unquoted SELECT * FROM landing.orders",
+            hook=hook,
+            database_info=db_info,
+        )
+
+        assert [dataset.name for dataset in metadata.inputs] == ["shop.landing.orders"]
+        assert [dataset.name for dataset in metadata.outputs] == ["shop.raw.orders_unquoted"]
+        assert "schema" in metadata.outputs[0].facets
+
+    def test_generate_metadata_quoted_table_is_not_the_lowercase_table(self):
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
+        hook = MagicMock(spec=["get_conn"])
+        # raw."Orders" and raw.orders are different tables in Postgres. When
+        # the lookup returns only the lowercase one, the quoted target must
+        # still be reported under its own name, not conflated with it.
+        hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
+            [("landing", "orders", "id", 1, "int4")],
+            [("raw", "orders", "id", 1, "int4")],
+        ]
+
+        metadata = parser.generate_openlineage_metadata_from_sql(
+            sql='INSERT INTO raw."Orders" SELECT * FROM landing.orders',
+            hook=hook,
+            database_info=db_info,
+        )
+
+        assert [dataset.name for dataset in metadata.outputs] == ["shop.raw.orders", "shop.raw.Orders"]
+        assert "schema" in metadata.outputs[0].facets
+        assert metadata.outputs[1].facets == {}
 
 
 class TestGetOpenlineageFacetsWithSql:

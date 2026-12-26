@@ -248,6 +248,88 @@ class SQLParser(LoggingMixin):
             for dataset in outputs
         ]
 
+    @staticmethod
+    def _normalize_part(part: str, quote: str | None, normalize_name: Callable[[str], str]) -> str:
+        """
+        Return the stored form of one parsed identifier part.
+
+        Quoted identifiers are stored exactly as written (for example Postgres
+        ``"Sales"."Orders"``), so only unquoted parts fold to the dialect's
+        normalized case.
+        """
+        return part if quote else normalize_name(part)
+
+    @classmethod
+    def _part_matches(
+        cls, part: str, quote: str | None, dataset_part: str, normalize_name: Callable[[str], str]
+    ) -> bool:
+        # A quoted part names a distinct, case-sensitive table, so it must
+        # match exactly; an unquoted part matches after case folding, which
+        # also covers dialects whose stored case differs from the folded form.
+        if quote:
+            return dataset_part == part
+        return normalize_name(dataset_part) == normalize_name(part)
+
+    @classmethod
+    def _is_table_represented(
+        cls, table: DbTableMeta, datasets: list[Dataset], normalize_name: Callable[[str], str]
+    ) -> bool:
+        """Whether an enriched dataset already represents a parsed table."""
+        quote_style = getattr(table, "quote_style", None)
+        for dataset in datasets:
+            parts = dataset.name.split(".")
+            if not cls._part_matches(
+                table.name, getattr(quote_style, "name", None), parts[-1], normalize_name
+            ):
+                continue
+            schema = parts[-2] if len(parts) >= 2 else None
+            if (
+                table.schema
+                and schema
+                and not cls._part_matches(
+                    table.schema, getattr(quote_style, "schema", None), schema, normalize_name
+                )
+            ):
+                continue
+            database = parts[-3] if len(parts) >= 3 else None
+            if (
+                table.database
+                and database
+                and not cls._part_matches(
+                    table.database, getattr(quote_style, "database", None), database, normalize_name
+                )
+            ):
+                continue
+            return True
+        return False
+
+    def _fill_missing_datasets(
+        self,
+        parsed_tables: list[DbTableMeta],
+        datasets: list[Dataset],
+        database: str | None,
+        database_info: DatabaseInfo,
+        namespace: str,
+    ) -> list[Dataset]:
+        """Append parsed tables that the information schema lookup did not return."""
+        missing = [
+            table
+            for table in parsed_tables
+            if not self._is_table_represented(table, datasets, database_info.normalize_name_method)
+        ]
+        for table in missing:
+            self.log.warning(
+                "OpenLineage could not find table `%s` in the information schema; "
+                "reporting it without a schema facet.",
+                table.qualified_name,
+            )
+        return datasets + [
+            from_table_meta(
+                table, database or database_info.database, namespace, database_info.is_uppercase_names
+            )
+            for table in missing
+        ]
+
     def attach_column_lineage(
         self, datasets: list[Dataset], database: str | None, parse_result: SqlMeta
     ) -> None:
@@ -367,6 +449,16 @@ class SQLParser(LoggingMixin):
                 database=database,
                 database_info=database_info,
             )
+        else:
+            # The information schema lookup may not return every parsed table,
+            # e.g. when its stored name differs in case from the parsed one.
+            # Report such tables with the parsed name instead of dropping them.
+            inputs = self._fill_missing_datasets(
+                parse_result.in_tables, inputs, database, database_info, namespace
+            )
+            outputs = self._fill_missing_datasets(
+                parse_result.out_tables, outputs, database, database_info, namespace
+            )
 
         self.attach_column_lineage(outputs, database or database_info.database, parse_result)
 
@@ -462,13 +554,26 @@ class SQLParser(LoggingMixin):
         """
         hierarchy: TablesHierarchy = {}
         for table in tables:
-            if is_cross_db:
-                db = table.database or database
+            quote_style = getattr(table, "quote_style", None)
+            if not is_cross_db:
+                db = None
+            elif table.database:
+                db = SQLParser._normalize_part(
+                    table.database, getattr(quote_style, "database", None), normalize_name
+                )
+            elif database:
+                db = normalize_name(database)
             else:
                 db = None
-            schemas = hierarchy.setdefault(normalize_name(db) if db else db, {})
-            tables = schemas.setdefault(normalize_name(table.schema) if table.schema else None, [])
-            tables.append(table.name)
+            schema = (
+                SQLParser._normalize_part(table.schema, getattr(quote_style, "schema", None), normalize_name)
+                if table.schema
+                else None
+            )
+            table_names = hierarchy.setdefault(db, {}).setdefault(schema, [])
+            table_names.append(
+                SQLParser._normalize_part(table.name, getattr(quote_style, "name", None), normalize_name)
+            )
         return hierarchy
 
 
