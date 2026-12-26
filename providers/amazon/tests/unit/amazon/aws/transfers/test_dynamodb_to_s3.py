@@ -21,6 +21,7 @@ import json
 import os
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -358,13 +359,15 @@ class TestDynamodbToS3:
     def test_dynamodb_to_s3_flushes_and_rotates_chunks_on_file_size(
         self, mock_aws_dynamodb_hook, mock_s3_hook
     ):
-        responses = [
-            {"Items": [{"a": 1}, {"b": 2}], "LastEvaluatedKey": "123"},
-            {"Items": [{"c": 3}]},
-        ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        responses = iter(
+            [
+                {"Items": [{"a": 1}, {"b": 2}], "LastEvaluatedKey": "123"},
+                {"Items": [{"c": 3}]},
+            ]
+        )
+        mock_aws_dynamodb_hook.return_value.conn = SimpleNamespace(
+            Table=lambda _: SimpleNamespace(scan=lambda **_: next(responses))
+        )
 
         uploaded_chunks: list[list[dict]] = []
 
@@ -372,7 +375,7 @@ class TestDynamodbToS3:
             with open(Filename) as f:
                 uploaded_chunks.append([json.loads(line) for line in f])
 
-        mock_s3_hook.return_value.get_conn.return_value.upload_file.side_effect = capture_upload
+        mock_s3_hook.return_value.get_conn.return_value = SimpleNamespace(upload_file=capture_upload)
 
         DynamoDBToS3Operator(
             task_id="dynamodb_to_s3",
@@ -386,20 +389,22 @@ class TestDynamodbToS3:
     @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook", autospec=True)
     @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook", autospec=True)
     def test_dynamodb_to_s3_closes_temp_file_after_rotation(self, mock_aws_dynamodb_hook, mock_s3_hook):
-        responses = [
-            {"Items": [{"a": 1}, {"b": 2}], "LastEvaluatedKey": "123"},
-            {"Items": [{"c": 3}]},
-        ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        responses = iter(
+            [
+                {"Items": [{"a": 1}, {"b": 2}], "LastEvaluatedKey": "123"},
+                {"Items": [{"c": 3}]},
+            ]
+        )
+        mock_aws_dynamodb_hook.return_value.conn = SimpleNamespace(
+            Table=lambda _: SimpleNamespace(scan=lambda **_: next(responses))
+        )
 
         uploaded_paths: list[str] = []
 
         def capture_path(Filename, Bucket, Key):
             uploaded_paths.append(Filename)
 
-        mock_s3_hook.return_value.get_conn.return_value.upload_file.side_effect = capture_path
+        mock_s3_hook.return_value.get_conn.return_value = SimpleNamespace(upload_file=capture_path)
 
         DynamoDBToS3Operator(
             task_id="dynamodb_to_s3",
