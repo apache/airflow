@@ -24,7 +24,7 @@ import warnings
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from google.api_core.exceptions import BadRequest, Conflict
+from google.api_core.exceptions import BadRequest, Conflict, Forbidden
 from google.cloud.bigquery import (
     DEFAULT_RETRY,
     CopyJob,
@@ -139,6 +139,9 @@ class GCSToBigQueryOperator(BaseOperator):
         operators to use. This can be helpful with incremental loads--during
         future executions, you can pick up from the max ID. The MAX is taken over
         the whole table, even when the destination has a partition decorator.
+        On a table that requires a partition filter, the query uses a filter that
+        matches every partition, so it reads the ID and partition columns of the
+        whole table.
     :param schema_update_options: Allows the schema of the destination
         table to be updated as a side effect of the load job.
     :param src_fmt_configs: (Deprecated) configure optional fields specific to the source format.
@@ -527,6 +530,15 @@ class GCSToBigQueryOperator(BaseOperator):
         self.job_id = event.get("job_id")
         return self._find_max_value_in_column()
 
+    @staticmethod
+    def _get_partition_column(table: Table) -> str | None:
+        if table.range_partitioning:
+            return table.range_partitioning.field
+        if table.time_partitioning:
+            # Tables partitioned by ingestion time have no partitioning field.
+            return table.time_partitioning.field or "_PARTITIONTIME"
+        return None
+
     def _find_max_value_in_column(self):
         hook = BigQueryHook(
             gcp_conn_id=self.gcp_conn_id,
@@ -544,6 +556,27 @@ class GCSToBigQueryOperator(BaseOperator):
             select_command = (
                 f"SELECT MAX({self.max_id_key}) AS max_value FROM `{project_id}.{dataset_id}.{table_id}`"
             )
+            table = None
+            try:
+                table = hook.get_client(project_id=project_id).get_table(
+                    f"{project_id}.{dataset_id}.{table_id}"
+                )
+            except Forbidden:
+                # The MAX query itself does not need the bigquery.tables.get permission.
+                self.log.warning(
+                    "No permission to check if table %s.%s.%s requires a partition filter. "
+                    "Running the MAX query without one.",
+                    project_id,
+                    dataset_id,
+                    table_id,
+                )
+            if table and table.require_partition_filter:
+                partition_column = self._get_partition_column(table)
+                if partition_column:
+                    # Match every partition, so that the MAX still covers the whole table.
+                    select_command += (
+                        f" WHERE `{partition_column}` IS NULL OR `{partition_column}` IS NOT NULL"
+                    )
             self.configuration = {
                 "query": {
                     "query": select_command,
