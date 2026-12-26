@@ -47,7 +47,7 @@
     "nothingFound": {
       "description": "환경 변수나 시크릿 매니저를 통해 정의된 커넥션은 여기에 표시되지 않습니다.",
       "documentationLink": "자세한 내용은 Airflow 문서를 참고하세요.",
-      "learnMore": "이러한 커넥션은 런타임 시점에 해결되며 UI에는 표시되지 않습니다.",
+      "learnMore": "이러한 커넥션은 런타임 시점에 조회되며 UI에는 표시되지 않습니다.",
       "title": "커넥션을 찾을 수 없습니다."
     },
     "searchPlaceholder": "커넥션 검색",
@@ -75,7 +75,7 @@
     "button": "삭제",
     "modal": {
       "confirmButton": "네, 삭제합니다",
-      "secondConfirmMessage": "이 작업은 영구적으로 삭제되며 되돌릴 수 없습니다.",
+      "secondConfirmMessage": "이 작업은 영구적이며 되돌릴 수 없습니다.",
       "thirdConfirmMessage": "정말로 계속하시겠습니까?"
     },
     "selected": "선택됨",
@@ -122,7 +122,7 @@
     },
     "edit": "풀 편집",
     "form": {
-      "checkbox": "열린 풀 슬롯 계산 시 연기된 태스크 포함",
+      "checkbox": "사용 가능한 풀 슬롯 계산 시 연기된 태스크 포함",
       "description": "설명",
       "includeDeferred": "연기됨 포함",
       "nameMaxLength": "이름은 최대 256자까지 입력할 수 있습니다",
@@ -189,7 +189,7 @@
       "parsingFile": "파일 구문 분석 중...",
       "title": "변수 가져오기",
       "upload": "JSON 파일 업로드",
-      "uploadPlaceholder": "변수를 포함한 JSON 파일 업로드 (e.g., {\"key\": \"value\", ...})"
+      "uploadPlaceholder": "변수를 포함한 JSON 파일 업로드 (예: {\"key\": \"value\", ...})"
     },
     "noRowsMessage": "변수를 찾을 수 없습니다",
     "searchPlaceholder": "키 검색",
