@@ -409,6 +409,34 @@ class TestPostgresHookConn:
                 port=(port or 5439),
             )
 
+    def test_sqlalchemy_url_redshift_iam_does_not_mutate_connection(self, mocker):
+        mock_aws_hook_class = mocker.patch(
+            "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook", autospec=True
+        )
+        mock_client = mocker.MagicMock(spec=["get_cluster_credentials"])
+        # Redshift returns the database user prefixed with "IAM:".
+        mock_client.get_cluster_credentials.side_effect = lambda **kwargs: {
+            "DbPassword": "aws_token",
+            "DbUser": f"IAM:{kwargs['DbUser']}",
+        }
+        type(mock_aws_hook_class.return_value).conn = mocker.PropertyMock(return_value=mock_client)
+        self.connection.extra = json.dumps(
+            {"iam": True, "redshift": True, "cluster-identifier": "my-test-cluster"}
+        )
+
+        urls = [self.db_hook.sqlalchemy_url for _ in range(2)]
+
+        assert [url.username for url in urls] == ["IAM:login", "IAM:login"]
+        assert [url.password for url in urls] == ["aws_token", "aws_token"]
+        assert [url.port for url in urls] == [5439, 5439]
+        assert [call.kwargs["DbUser"] for call in mock_client.get_cluster_credentials.call_args_list] == [
+            "login",
+            "login",
+        ]
+        assert self.connection.login == "login"
+        assert self.connection.password == "password"
+        assert self.connection.port is None
+
     @pytest.mark.parametrize("aws_conn_id", [NOTSET, None, "mock_aws_conn"])
     @pytest.mark.parametrize("port", [5432, 5439, None])
     @pytest.mark.parametrize(
