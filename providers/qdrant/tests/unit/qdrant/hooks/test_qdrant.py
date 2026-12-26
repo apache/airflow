@@ -42,6 +42,34 @@ class TestQdrantHook:
 
             self.collection_name = "test_collection"
 
+    @pytest.mark.parametrize(
+        ("extra", "api_key", "expected_https"),
+        [
+            ({}, None, True),
+            ({}, "test-key", True),
+            ({"https": None}, None, True),
+            ({"url": "qdrant.example:6333"}, None, True),
+            ({"url": "http://qdrant.example:6333"}, None, None),
+            ({"url": "https://qdrant.example"}, None, None),
+            ({"https": False}, None, False),
+            ({"https": True}, None, True),
+        ],
+    )
+    @patch("airflow.providers.qdrant.hooks.qdrant.QdrantClient", autospec=True)
+    @patch.object(QdrantHook, "get_connection", spec=True)
+    def test_connection_transport(self, get_connection, client, extra, api_key, expected_https):
+        conn = get_connection.return_value
+        conn.host = None if "url" in extra else "qdrant.example"
+        conn.port = 6333
+        conn.password = api_key
+        conn.extra_dejson = extra
+
+        self.qdrant_hook.get_conn()
+
+        assert client.call_args.kwargs["https"] is expected_https
+        assert client.call_args.kwargs["url"] == extra.get("url")
+        assert client.call_args.kwargs["api_key"] == api_key
+
     @patch("airflow.providers.qdrant.hooks.qdrant.QdrantHook.conn", spec=qdrant_client.QdrantClient)
     def test_verify_connection(self, mock_conn):
         """Test the verify_connection of the QdrantHook."""
