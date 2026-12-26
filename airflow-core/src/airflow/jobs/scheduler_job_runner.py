@@ -1929,13 +1929,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # transient (via make_transient) before ExecuteTask.make() reads
             # ti.dag_run.created_dag_version.version_data to ship the bundle manifest matching
             # the run's pinned bundle_version. Lazy loads on transient objects silently return
-            # None instead of raising DetachedInstanceError. Scope the SELECT to version_data and
-            # bundle_version, the columns ExecuteTask.make() reads (the PK is auto-included), to
-            # avoid a lazy load after the commit, which fails once the Dag is deleted.
+            # None instead of raising DetachedInstanceError. Scope the SELECT to bundle_name,
+            # version_data and bundle_version, the columns ExecuteTask.make() reads (the PK is
+            # auto-included), to avoid a lazy load after the commit, which fails once the Dag is deleted.
             .options(
                 joinedload(TI.dag_run)
                 .selectinload(DagRun.created_dag_version)
-                .load_only(DagVersion.version_data, DagVersion.bundle_version)
+                .load_only(DagVersion.bundle_name, DagVersion.version_data, DagVersion.bundle_version)
             )
             .limit(max_tis)
         )
@@ -5663,7 +5663,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             .options(selectinload(TI.dag_model))
             .options(asset_loader)
             .options(alias_loader)
-            .options(joinedload(TI.dag_run).selectinload(DagRun.created_dag_version))
+            .options(
+                joinedload(TI.dag_run).selectinload(DagRun.created_dag_version).joinedload(DagVersion.bundle)
+            )
             .options(selectinload(TI.dag_version))
             .with_hint(TI, "USE INDEX (ti_state)", dialect_name="mysql")
             .join(DM, TI.dag_id == DM.dag_id)
