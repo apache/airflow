@@ -73,7 +73,7 @@ from airflow.sdk import (
     timezone,
 )
 from airflow.sdk._shared.secrets_masker import _secrets_masker
-from airflow.sdk._shared.state import AssetScope, TaskScope
+from airflow.sdk._shared.state import AssetScope, TaskFailureKind, TaskScope
 from airflow.sdk.api.datamodels._generated import (
     AssetProfile,
     AssetResponse,
@@ -2167,7 +2167,7 @@ def test_run_raises_system_exit(time_machine, create_runtime_ti, mock_supervisor
     mock_supervisor_comms.send.assert_called_with(TaskState(state=TaskInstanceState.FAILED, end_date=instant))
 
     log.exception.assert_not_called()
-    log.error.assert_called_with(mock.ANY, exit_code=10)
+    log.error.assert_called_with(mock.ANY, exit_code=10, failure_kind=TaskFailureKind.APPLICATION)
 
 
 def test_run_raises_airflow_exception(time_machine, create_runtime_ti, mock_supervisor_comms):
@@ -7178,6 +7178,59 @@ class TestTaskRunnerCallsListeners:
         assert listener.state == [TaskInstanceState.RUNNING, TaskInstanceState.FAILED]
         assert listener.error == error
 
+    @pytest.mark.parametrize(
+        "state", [TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY], ids=["failed", "up_for_retry"]
+    )
+    @pytest.mark.parametrize(
+        ("error", "expected_kind"),
+        [
+            (RuntimeError("boom"), TaskFailureKind.APPLICATION),
+            (AirflowTaskTimeout("timeout"), TaskFailureKind.TIMEOUT),
+            (AirflowTaskTerminated("terminated"), None),
+            (None, None),
+            *[
+                pytest.param(AirflowRuntimeError(error=ErrorResponse(error=code)), None, id=code.value)
+                for code in ErrorType
+            ],
+        ],
+    )
+    def test_listener_declaring_reason_still_fires(
+        self, state, error, expected_kind, mocked_parse, mock_supervisor_comms, listener_manager
+    ):
+        """Pluggy rejects missing hook arguments, so both cause fields must be supplied."""
+        received = {}
+
+        class FullSignatureListener:
+            @hookimpl
+            def on_task_instance_failed(self, previous_state, task_instance, error, failure_kind, reason):
+                received["failure_kind"] = failure_kind
+                received["reason"] = reason
+
+        listener_manager(FullSignatureListener())
+
+        task = BaseOperator(task_id="test_listener_declaring_reason_still_fires")
+        dag = get_inline_dag(dag_id="test_dag", task=task)
+        ti = TaskInstance(
+            id=uuid7(),
+            task_id=task.task_id,
+            dag_id=dag.dag_id,
+            run_id="test_run",
+            try_number=1,
+            dag_version_id=uuid7(),
+        )
+        runtime_ti = RuntimeTaskInstance.model_construct(
+            **ti.model_dump(exclude_unset=True), task=task, start_date=timezone.utcnow()
+        )
+        finalize(
+            ti=runtime_ti,
+            state=state,
+            context=runtime_ti.get_template_context(),
+            log=mock.MagicMock(spec=structlog.stdlib.BoundLogger),
+            error=error,
+        )
+
+        assert received == {"failure_kind": expected_kind, "reason": None}
+
     def test_task_runner_calls_listeners_failed_when_terminal_send_fails(
         self, mocked_parse, mock_supervisor_comms, listener_manager
     ):
@@ -7806,7 +7859,7 @@ class TestTaskRunnerCallsCallbacks:
                 False,
                 TaskInstanceState.FAILED,
                 ["on-execute 1", "on-execute 3", "execute failure", "on-failure 1", "on-failure 3"],
-                [(1, mock.call("Task failed with exception"))],
+                [(1, mock.call("Task failed with exception", failure_kind=TaskFailureKind.APPLICATION))],
                 id="failure",
             ),
             pytest.param(
@@ -7815,7 +7868,7 @@ class TestTaskRunnerCallsCallbacks:
                 True,
                 TaskInstanceState.UP_FOR_RETRY,
                 ["on-execute 1", "on-execute 3", "execute failure", "on-retry 1", "on-retry 3"],
-                [(1, mock.call("Task failed with exception"))],
+                [(1, mock.call("Task failed with exception", failure_kind=TaskFailureKind.APPLICATION))],
                 id="retry",
             ),
         ],

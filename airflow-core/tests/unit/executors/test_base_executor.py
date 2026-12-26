@@ -33,13 +33,14 @@ import structlog
 import time_machine
 from sqlalchemy.orm import Session
 
+from airflow._shared.secrets_masker import mask_secret
 from airflow._shared.timezones import timezone
 from airflow.callbacks.callback_requests import CallbackRequest
 from airflow.cli.cli_config import DefaultHelpParser, GroupCommand
 from airflow.cli.cli_parser import AirflowHelpFormatter
 from airflow.exceptions import RemovedInAirflow4Warning
 from airflow.executors import workloads
-from airflow.executors.base_executor import BaseExecutor, RunningRetryAttemptType
+from airflow.executors.base_executor import BaseExecutor, RunningRetryAttemptType, TaskFailureKind
 from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import WorkloadType
 from airflow.executors.workloads.base import BundleInfo
@@ -976,6 +977,83 @@ def test_state_fail():
     executor.fail(key, info=info)
     assert not executor.running
     assert executor.event_buffer[key] == (TaskInstanceState.FAILED, info)
+
+
+def test_state_fail_carries_reason_without_requiring_kind() -> None:
+    executor = BaseExecutor()
+    key = TaskInstanceKey(dag_id="my_dag1", task_id="my_task1", run_id="run", try_number=1, map_index=-1)
+    executor.running.add(key)
+
+    executor.fail(key=key, failure_kind=None, reason="WorkerLost")
+
+    assert executor.get_task_failure_info(key) == (None, "WorkerLost")
+    assert executor.get_task_failure_info(key) is None
+
+
+def test_state_fail_carries_infra_kind_and_reason() -> None:
+    executor = BaseExecutor()
+    key = TaskInstanceKey(dag_id="my_dag1", task_id="my_task1", run_id="run", try_number=1, map_index=-1)
+    executor.running.add(key)
+
+    executor.fail(key=key, failure_kind=TaskFailureKind.INFRA, reason="PreemptionByScheduler")
+
+    assert executor.get_task_failure_info(key) == (TaskFailureKind.INFRA, "PreemptionByScheduler")
+
+
+@pytest.mark.enable_redact
+def test_executor_masks_a_reason_before_truncating_it() -> None:
+    executor = BaseExecutor()
+    key = TaskInstanceUuid(uuid4())
+    secret = uuid4().hex
+    mask_secret(secret)
+
+    executor.fail(key=key, reason="x" * 495 + secret + "detail")
+
+    assert executor.get_task_failure_info(key) == (None, "x" * 495 + "***de")
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        TaskInstanceState.FAILED,
+        TaskInstanceState.SUCCESS,
+        TaskInstanceState.QUEUED,
+        TaskInstanceState.RUNNING,
+    ],
+)
+def test_change_state_discards_previous_failure_info(state: TaskInstanceState) -> None:
+    executor = BaseExecutor()
+    key = TaskInstanceKey(dag_id="dag", task_id="task", run_id="run", try_number=1, map_index=-1)
+    executor.fail(key=key, failure_kind=TaskFailureKind.INFRA, reason="PreemptionByScheduler")
+
+    executor.change_state(key=key, state=state, info="new event")
+
+    assert executor.event_buffer[key] == (state, "new event")
+    assert executor.get_task_failure_info(key) is None
+
+
+def test_legacy_failure_discards_previous_failure_info() -> None:
+    executor = BaseExecutor()
+    key = TaskInstanceKey(dag_id="dag", task_id="task", run_id="run", try_number=1, map_index=-1)
+    executor.fail(key=key, failure_kind=TaskFailureKind.INFRA, reason="PreemptionByScheduler")
+
+    executor.fail(key=key, info="legacy failure")
+
+    assert executor.event_buffer[key] == (TaskInstanceState.FAILED, "legacy failure")
+    assert executor.get_task_failure_info(key) is None
+
+
+def test_requeue_keeps_newer_event_and_its_cause() -> None:
+    executor = BaseExecutor()
+    key = TaskInstanceUuid(uuid4())
+    executor.fail(key=key, info="new event", reason="WorkerLost")
+    executor._requeue_task_event(
+        key=key,
+        event=(TaskInstanceState.FAILED, "old event"),
+        failure_info=(TaskFailureKind.INFRA, "Rejected"),
+    )
+    assert executor.event_buffer[key] == (TaskInstanceState.FAILED, "new event")
+    assert executor.get_task_failure_info(key) == (None, "WorkerLost")
 
 
 def test_state_success():

@@ -75,7 +75,7 @@ class TaskInstanceHistoryResponse(OmitsMissingRegion, BaseModel):
     state_reason: str | None = Field(
         default=None,
         validation_alias="retry_reason",
-        description=("The reason this try ended, as recorded by a retry policy."),
+        description="The reason this try ended, when reported by a retry policy, executor, or task supervisor.",
     )
     retry_at: datetime | None = Field(
         default=None,

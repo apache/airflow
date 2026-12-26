@@ -354,6 +354,42 @@ If you want to control your task's state from within custom Task/Operator code, 
 
 These can be useful if your code has extra knowledge about its environment and wants to fail/skip faster - e.g., skipping when it knows there's no data available, or fast-failing when it detects its API key is invalid (as that will not be fixed by a retry).
 
+Failure causes
+--------------
+
+The Task SDK reports ``application`` for a task exception and ``timeout`` for
+``execution_timeout``. Other time limits, such as a sensor's timeout, do not get the
+``timeout`` label. A termination signal or an SDK runtime error has no known category.
+The worker notifies its listeners locally. If the task process cannot stop after
+``execution_timeout`` and its grace period, the supervisor logs ``timeout`` when it
+intervenes. If the process dies from that signal without reporting an outcome and has no
+retry left, the supervisor records ``execution_timeout`` on the failed try. It does not
+send a retry or run listeners on the stopped worker's behalf. Marking a task failed through
+the public API notifies API-side listeners with ``manual``.
+
+A custom executor can pass a category and a short reason to
+:meth:`~airflow.executors.base_executor.BaseExecutor.fail`. Executor authors can import
+``TaskFailureKind`` from ``airflow.executors.base_executor``. A provider can publish its
+reason tokens as a ``StrEnum``; core accepts strings and does not infer a category from
+them. For example, a backend can report a killed process without knowing who killed it.
+
+When the scheduler handles that failure, it records the executor's reason on the ending
+try unless the worker already recorded a reason there. A retry policy runs on the worker;
+it cannot run after the worker is lost. Executor reasons are limited to 500 characters
+after masking registered secrets. The task instance page and the public API's
+``state_reason`` keep the reason on the failed try even after a later try succeeds.
+While a retry is waiting, it also displays the previous try's reason; scheduling the
+next try clears that copy. ``failure_kind`` is not stored on the try.
+
+Tagged metrics backends add a bounded ``failure_kind`` label to ``ti_failures`` and
+``operator_failures``. An unset cause becomes ``unclassified`` in metrics only; listener
+arguments retain ``None``. Marking a task failed through the API does not increment either counter.
+Classic StatsD retains aggregate counts but drops these tags.
+
+Classification does not grant attempts, change retry or clear behavior, or add fields to the
+Dag callback context. See :doc:`/administration-and-deployment/listeners` for consuming
+the cause through infrastructure listener hooks.
+
 .. _concepts:retry-policies:
 
 Retry Policies
