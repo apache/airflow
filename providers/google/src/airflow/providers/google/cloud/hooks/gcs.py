@@ -1336,8 +1336,6 @@ class GCSHook(GoogleBaseHook):
             download_msg = f"Local file {local_target_path} does not exist."
         else:
             local_stats = local_target_path.stat()
-            # Reload blob to get fresh metadata, including size and updated time
-            blob.reload()
 
             if blob.size != local_stats.st_size:
                 should_download = True
