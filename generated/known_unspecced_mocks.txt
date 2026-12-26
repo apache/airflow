@@ -611,7 +611,6 @@ providers/mysql/tests/unit/mysql/hooks/test_mysql_connector_python.py::6
 providers/mysql/tests/unit/mysql/transfers/test_presto_to_mysql.py::4
 providers/mysql/tests/unit/mysql/transfers/test_s3_to_mysql.py::6
 providers/mysql/tests/unit/mysql/transfers/test_trino_to_mysql.py::4
-providers/mysql/tests/unit/mysql/transfers/test_vertica_to_mysql.py::8
 providers/neo4j/tests/unit/neo4j/hooks/test_neo4j.py::11
 providers/neo4j/tests/unit/neo4j/operators/test_neo4j.py::7
 providers/neo4j/tests/unit/neo4j/sensors/test_neo4j.py::34
