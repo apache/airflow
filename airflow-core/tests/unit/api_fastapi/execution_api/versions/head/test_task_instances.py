@@ -1193,6 +1193,45 @@ class TestTIRunState:
         assert retry.id != ti.id
         assert response.json()["first_try_start_date"] == "2024-09-30T10:00:00Z"
 
+    @pytest.mark.parametrize(
+        ("start_date", "expected"),
+        [
+            pytest.param(
+                timezone.datetime(2024, 9, 30, 10), timezone.datetime(2024, 9, 30, 10), id="resumed-try"
+            ),
+            pytest.param(None, timezone.datetime(2024, 9, 30, 12), id="new-try"),
+        ],
+    )
+    def test_ti_run_state_sets_first_try_start_date_missing_after_upgrade(
+        self, client, session, create_task_instance, start_date, expected
+    ):
+        """Test that a row from before the column existed counts from its own start, or else from now."""
+        ti = create_task_instance(
+            task_id="test_ti_run_state_sets_first_try_start_date_missing_after_upgrade",
+            state=State.QUEUED,
+            dagrun_state=DagRunState.RUNNING,
+            session=session,
+            dag_id=str(uuid4()),
+        )
+        ti.start_date = start_date
+        ti.first_try_start_date = None
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/run",
+            json={
+                "state": "running",
+                "hostname": "random-hostname",
+                "unixname": "random-unixname",
+                "pid": 100,
+                "start_date": "2024-09-30T12:00:00Z",
+            },
+        )
+
+        assert response.status_code == 200
+        session.refresh(ti)
+        assert ti.first_try_start_date == expected
+
     def test_ti_run_state_resets_first_try_start_date_after_clear(
         self, client, session, create_task_instance
     ):
