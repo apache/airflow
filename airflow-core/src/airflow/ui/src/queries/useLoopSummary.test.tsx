@@ -16,23 +16,23 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { renderHook } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useGetDagRun, useGetLoopSummary } from "openapi/queries";
 
+import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { useIsLoopGroup } from "./useIsLoopGroup";
+import { useLoopFilterOptions } from "./useLoopFilterOptions";
 import { useLoopSummary } from "./useLoopSummary";
 
 const refetch = vi.fn();
 
-vi.mock("openapi/queries", () => ({
-  useGetDagRun: vi.fn(),
-  useGetLoopSummary: vi.fn(),
-}));
-vi.mock("./useIsLoopGroup", () => ({ useIsLoopGroup: vi.fn() }));
+vi.mock("openapi/queries", { spy: true });
+vi.mock("./useIsLoopGroup", () => ({ useIsLoopGroup: vi.fn(), useLoopGroupIds: () => ["loop"] }));
 vi.mock("src/utils", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useAutoRefresh: () => 3000,
@@ -58,7 +58,7 @@ describe("useLoopSummary", () => {
     mockRunState(state);
     renderHook(() => useLoopSummary({ dagId: "dag", groupId: "loop", runId: "run" }), { wrapper: Wrapper });
     expect(useGetLoopSummary).toHaveBeenLastCalledWith(
-      { path: { dag_id: "dag", group_id: "loop", run_id: "run" }, query: { loop_region_id: undefined } },
+      { path: { dag_id: "dag", group_id: "loop", run_id: "run" } },
       undefined,
       expect.objectContaining({ enabled: true, refetchInterval: interval, retry: false }),
     );
@@ -73,6 +73,41 @@ describe("useLoopSummary", () => {
       undefined,
       expect.objectContaining({ enabled: false }),
     );
+  });
+
+  it("shares the final summary with the iteration switcher when no region is pinned", async () => {
+    vi.mocked(useGetLoopSummary).mockReset();
+    mockRunState("running");
+    const params = { dagId: "dag", groupId: "loop", runId: "run" };
+    let finished = false;
+    const getSummary = vi.fn(() =>
+      HttpResponse.json({
+        iterations: finished ? [{ index: 0 }, { index: 1 }] : [{ index: 0 }],
+        iterations_ran: finished ? 2 : 1,
+        status: finished ? "ran_to_cap" : "running",
+      }),
+    );
+
+    server.use(http.get("/ui/grid/loop/dag/run/loop", getSummary));
+    const { rerender, result } = renderHook(
+      () => ({
+        options: useLoopFilterOptions(params).options,
+        summary: useLoopSummary(params).data,
+      }),
+      { wrapper: Wrapper },
+    );
+
+    await waitFor(() => expect(result.current.summary?.iterations_ran).toBe(1));
+    await waitFor(() => expect(result.current.options[0]?.state).toBe("running"));
+
+    finished = true;
+    mockRunState("success");
+    rerender();
+
+    await waitFor(() => expect(result.current.summary?.iterations_ran).toBe(2));
+    await waitFor(() => expect(result.current.options[0]?.state).toBe("success"));
+    expect(result.current.options[1]?.iteration).toBe(1);
+    expect(getSummary).toHaveBeenCalledTimes(2);
   });
 
   it("refetches once when the run goes from pending to terminal", () => {

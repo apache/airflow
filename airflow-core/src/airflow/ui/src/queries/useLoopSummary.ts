@@ -48,14 +48,12 @@ export const useLoopSummary = ({
   const isRunPending = isStatePending(dagRun?.state);
   const enabled = Boolean(dagId) && Boolean(groupId) && Boolean(runId) && isLoopGroup;
 
+  // A task's region identifies its row. Only a group page can pin a loop invocation.
+  const loopRegionId = taskId === undefined ? searchParams.get(SearchParamsKeys.REGION_ID) : null;
+  const path = { dag_id: dagId, group_id: groupId, run_id: runId };
+
   const summaryQuery = useGetLoopSummary(
-    {
-      path: { dag_id: dagId, group_id: groupId, run_id: runId },
-      query: {
-        loop_region_id:
-          taskId === undefined ? (searchParams.get(SearchParamsKeys.REGION_ID) ?? undefined) : undefined,
-      },
-    },
+    loopRegionId === null ? { path } : { path, query: { loop_region_id: loopRegionId } },
     undefined,
     {
       enabled,
