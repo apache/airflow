@@ -541,6 +541,8 @@ class messages:
         # asset watcher; the runner lets the broker advance past them once their trigger leaves a stream
         # others still read.
         events_discarded: list[int] | None = None
+        # New watched assets ({name: uri}) of running asset watcher triggers that assets joined or left.
+        to_update_watched_assets: dict[int, dict[str, str]] = Field(default_factory=dict)
 
 
 ToTriggerRunner = Annotated[
@@ -787,6 +789,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     # Watcher triggers' watched assets by trigger ID, so their lines can carry them.
     watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
+    # Watched assets that changed for triggers the runner already has, sent with the next state sync.
+    updating_watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
     # Finished triggers' logs are uploaded and closed on this pool instead of inline, so a
     # slow remote store cannot stall the main loop (and its heartbeats) behind a batch of
     # uploads. The small pool also bounds how hard the remote store is hit at once.
@@ -959,7 +963,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 to_pause=self.pausing_triggers,
                 events_persisted=events_persisted or None,
                 events_discarded=events_discarded or None,
+                to_update_watched_assets=self.updating_watched_assets,
             )
+            self.updating_watched_assets = {}
 
             # Pull out of these dequeues in a thread-safe manner
             while self.creating_triggers:
@@ -1330,6 +1336,32 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         ids = Trigger.ids_for_triggerer(self.job.id, queues=self.queues, team_name=self.team_name)
         self.update_triggers(set(ids))
         self.release_resumed_discards(set(ids))
+        self.update_watched_assets(Trigger.fetch_watched_assets(self.job.id))
+
+    def update_watched_assets(self, current_watched_assets: dict[int, dict[str, str]]) -> None:
+        """
+        Pass on assets that joined or left asset watcher triggers after they were started.
+
+        Triggers are shared by every asset that watches with the same classpath and kwargs, so
+        an asset joining or leaving a trigger doesn't change the trigger ids ``update_triggers``
+        compares. A trigger that lost all its assets is left alone: it stops being a watcher.
+        """
+        stopping = self.cancelling_triggers | self.releasing_triggers | self.pausing_triggers
+        for trigger_id, watched_assets in list(self.watched_assets.items()):
+            current = current_watched_assets.get(trigger_id)
+            if not current or current == watched_assets or trigger_id in stopping:
+                continue
+            log.info(
+                "Watched assets of trigger changed",
+                trigger_id=trigger_id,
+                added=sorted(current.keys() - watched_assets.keys()),
+                removed=sorted(watched_assets.keys() - current.keys()),
+            )
+            self.watched_assets[trigger_id] = current
+            if workload := next((w for w in self.creating_triggers if w.id == trigger_id), None):
+                workload.watched_assets = current
+            else:
+                self.updating_watched_assets[trigger_id] = current
 
     def release_resumed_discards(self, running_ids: set[int]) -> None:
         """
@@ -2024,6 +2056,8 @@ class TriggerDetails(TypedDict):
     task: asyncio.Task
     is_watcher: bool
     is_asset_watcher: NotRequired[bool]
+    # The trigger instance of an asset watcher, so its state store can follow its assets.
+    asset_watcher: NotRequired[BaseEventTrigger]
     name: str
     events: int
 
@@ -2152,6 +2186,9 @@ class TriggerRunner:
     # swallowed the cancellation, so the repeat is delivered then.
     _cancel_delivered_at: dict[int, float]
 
+    # Inbound new watched assets of running asset watcher triggers
+    to_update_watched_assets: dict[int, dict[str, str]]
+
     # Outbound queue of events
     events: deque[TriggerEventEntry]
 
@@ -2179,6 +2216,7 @@ class TriggerRunner:
         self.to_cancel = deque()
         self.to_release = deque()
         self.to_pause = deque()
+        self.to_update_watched_assets = {}
         self._cancel_delivered_at = {}
         self.events = deque()
         self.failed_triggers = deque()
@@ -2246,6 +2284,7 @@ class TriggerRunner:
                 # This also loads the triggers we need to create or cancel
                 await self.sync_state_to_supervisor(finished_ids)
                 await self.create_triggers()
+                self.update_watched_assets()
                 await self.cancel_triggers()
                 # Sleep for a bit, or exit early if stop is requested.
                 with anyio.move_on_after(1):
@@ -2447,10 +2486,10 @@ class TriggerRunner:
             trigger_instance.triggerer_job_id = self.job_id
             trigger_instance.timeout_after = workload.timeout_after
 
+            asset_watcher: BaseEventTrigger | None = None
             if isinstance(trigger_instance, BaseEventTrigger) and workload.watched_assets:
-                trigger_instance.asset_state_store = _TriggerAssetStateStoreAccessors(
-                    inlets=[Asset(name=name, uri=uri) for name, uri in workload.watched_assets.items()]
-                )
+                asset_watcher = trigger_instance
+                asset_watcher.asset_state_store = self._build_asset_state_store(workload.watched_assets)
             if workload.queued_at is not None:
                 # `queued_at` is captured by the supervisor process and consumed by the runner process.
                 # Both run on the same host, so their monotonic timestamps are comparable.
@@ -2470,6 +2509,8 @@ class TriggerRunner:
                 "name": trigger_name,
                 "events": 0,
             }
+            if asset_watcher is not None:
+                self.triggers[trigger_id]["asset_watcher"] = asset_watcher
 
         if has_work:
             stats.timing(
@@ -2477,6 +2518,20 @@ class TriggerRunner:
                 (self.clock() - creation_start) * 1000,
                 tags=prune_dict({"team_name": self.team_name}),
             )
+
+    @staticmethod
+    def _build_asset_state_store(watched_assets: dict[str, str]) -> _TriggerAssetStateStoreAccessors:
+        return _TriggerAssetStateStoreAccessors(
+            inlets=[Asset(name=name, uri=uri) for name, uri in watched_assets.items()]
+        )
+
+    def update_watched_assets(self) -> None:
+        """Point running asset watcher triggers' state stores at the assets they watch now."""
+        while self.to_update_watched_assets:
+            trigger_id, watched_assets = self.to_update_watched_assets.popitem()
+            # Gone when the trigger finished or failed to start in the meantime.
+            if (details := self.triggers.get(trigger_id)) and (asset_watcher := details.get("asset_watcher")):
+                asset_watcher.asset_state_store = self._build_asset_state_store(watched_assets)
 
     async def cancel_triggers(self):
         """Drain to_cancel, to_release, and to_pause; the cancel message tells run_trigger() if on_kill() applies."""
@@ -2624,6 +2679,7 @@ class TriggerRunner:
             self.to_cancel.extend(resp.to_cancel)
             self.to_release.extend(resp.to_release)
             self.to_pause.extend(resp.to_pause)
+            self.to_update_watched_assets.update(resp.to_update_watched_assets)
             if resp.events_persisted:
                 self._shared_streams.confirm_persisted(resp.events_persisted)
             if resp.events_discarded:
