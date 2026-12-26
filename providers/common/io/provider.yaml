@@ -68,6 +68,7 @@ integrations:
     how-to-guide:
       - /docs/apache-airflow-providers-common-io/operators.rst
       - /docs/apache-airflow-providers-common-io/transfer.rst
+      - /docs/apache-airflow-providers-common-io/transfer_stats.rst
     tags: [software]
 
 operators:
