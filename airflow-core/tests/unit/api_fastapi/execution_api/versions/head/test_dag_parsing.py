@@ -74,7 +74,7 @@ from airflow.sdk import DAG, Asset
 from airflow.sdk.api.datamodels._generated import ProcessorWorkItem as SDKProcessorWorkItem
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.utils.db_cleanup import run_cleanup
-from airflow.utils.session import create_session
+from airflow.utils.session import create_session_async
 
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
@@ -705,10 +705,11 @@ def test_warnings_of_a_dropped_dag_are_not_stored(client, session, job, body):
     assert session.scalar(select(DagWarning)) is None
 
 
-def _validate_job_then_reassign_the_bundle(job_id, token, *, session, for_update=True):
-    _validate_job(job_id, token, session=session, for_update=for_update)
-    session.get(DagBundleModel, "bundle").teams = [Team(name=f"team_{uuid7().hex}")]
-    session.flush()
+async def _validate_job_then_reassign_the_bundle(job_id, token, *, session, for_update=True):
+    await _validate_job(job_id, token, session=session, for_update=for_update)
+    bundle = await session.get(DagBundleModel, "bundle")
+    bundle.teams = [Team(name=f"team_{uuid7().hex}")]
+    await session.flush()
 
 
 @mock.patch(
@@ -1473,7 +1474,7 @@ def test_catalog_lists_only_granted_active_bundles(client, exec_app, session, jo
 
 
 @pytest.mark.parametrize("bundle_count", [2, 8])
-def test_catalog_loads_teams_with_bounded_queries(session, job, bundle_count):
+def test_catalog_loads_teams_with_bounded_queries(client, session, job, bundle_count):
     bundles = [DagBundleModel(name=f"bundle_{index}") for index in range(bundle_count)]
     team = Team(name="catalog_team")
     bundles[0].teams = [team]
@@ -1483,9 +1484,14 @@ def test_catalog_loads_teams_with_bounded_queries(session, job, bundle_count):
         id=SESSION_ID,
         claims=DagProcessorClaims(exp=1, job_id=job.id, dag_bundles=frozenset(b.name for b in bundles)),
     )
+
+    async def get_catalog():
+        async with create_session_async() as fresh:
+            return await get_bundles(job.id, session=fresh, token=token)
+
     try:
-        with create_session() as fresh, assert_queries_count(4, session=fresh):
-            result = get_bundles(job.id, session=fresh, token=token)
+        with assert_queries_count(4):
+            result = client.portal.call(get_catalog)
         assert [item.name for item in result] == [bundle.name for bundle in bundles]
         assert [item.team_name for item in result] == [team.name, *([None] * (bundle_count - 1))]
     finally:

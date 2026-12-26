@@ -32,7 +32,7 @@ from starlette.requests import ClientDisconnect
 from uuid6 import uuid7
 
 from airflow._shared.timezones import timezone
-from airflow.api_fastapi.common.db.common import SessionDep
+from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.execution_api.datamodels.bundle import (
     BundleManifestPutBody,
@@ -99,7 +99,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
     from pydantic import BaseModel
-    from sqlalchemy.orm import Session
+    from sqlalchemy.ext.asyncio import AsyncSession
     from starlette.responses import Response
     from starlette.types import Message
 
@@ -156,14 +156,14 @@ def _compute_payload_hash(body: BaseModel, *, exclude: set[str] | None = None) -
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _validate_job(
-    job_id: int, token: DagProcessorToken, *, session: Session, for_update: bool = True
+async def _validate_job(
+    job_id: int, token: DagProcessorToken, *, session: AsyncSession, for_update: bool = True
 ) -> None:
     if job_id != token.claims.job_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail={"reason": "not_found"})
     query = select(Job).where(Job.id == job_id)
     # Publications lock the Job to serialize receipt creation and fence completion or replacement.
-    job = session.scalar(query.with_for_update() if for_update else query)
+    job = await session.scalar(query.with_for_update() if for_update else query)
     if job is None or job.session_id != token.id or job.end_date is not None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "job_closed"})
 
@@ -181,11 +181,11 @@ def _validate_job(
     ),
     dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
 )
-def publish_parse_result(
+async def publish_parse_result(
     job_id: int,
     body: DagParseResultBody,
     *,
-    session: SessionDep,
+    session: AsyncSessionDep,
     token: DagProcessorToken = CurrentDagProcessorToken,
 ) -> DagParseResultResponse:
     """Atomically publish a file's results and a receipt, without reading the processor's filesystem."""
@@ -202,10 +202,14 @@ def publish_parse_result(
     dag_ids = [dag.dag_id for dag in dags]
     import_errors = {(body.bundle_name, path): error for path, error in body.import_errors.items()}
     # Deserializing every Dag is the slow part of a publication and needs none of the locks below.
-    dags = reject_unpublishable_dags(body.bundle_name, dags, import_errors, session=session)
+    dags = await session.run_sync(
+        lambda sync_session: reject_unpublishable_dags(
+            body.bundle_name, dags, import_errors, session=sync_session
+        )
+    )
 
-    _validate_job(job_id, token, session=session)
-    receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key))
+    await _validate_job(job_id, token, session=session)
+    receipt = await session.get(DagProcessorPublicationReceipt, (job_id, source_key))
     if receipt is not None:
         if receipt.attempt_id == body.attempt_id:
             if receipt.payload_hash != payload_hash:
@@ -214,7 +218,7 @@ def publish_parse_result(
         if body.dispatch_sequence <= receipt.dispatch_sequence:
             raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_superseded"})
 
-    bundle = session.scalar(
+    bundle = await session.scalar(
         select(DagBundleModel).where(DagBundleModel.name == body.bundle_name).with_for_update(key_share=True)
     )
     if bundle is None or not bundle.active:
@@ -225,16 +229,26 @@ def publish_parse_result(
         raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "source_changed"})
     # The check before the locks may have read a team that a reassignment has since replaced. On MySQL
     # the bundle lock waits for that reassignment to commit, so the team read here is current.
-    dags = _reject_other_teams_plugin_classes(body.bundle_name, dags, import_errors, session=session)
+    dags = await session.run_sync(
+        lambda sync_session: _reject_other_teams_plugin_classes(
+            body.bundle_name, dags, import_errors, session=sync_session
+        )
+    )
     accepted_ids = {dag.dag_id for dag in dags}
-    existing = session.scalars(
-        select(DagModel)
-        .where(DagModel.dag_id.in_(dag_ids))
-        .order_by(DagModel.dag_id)
-        .with_for_update(key_share=True)
+    existing = (
+        await session.scalars(
+            select(DagModel)
+            .where(DagModel.dag_id.in_(dag_ids))
+            .order_by(DagModel.dag_id)
+            .with_for_update(key_share=True)
+        )
     ).all()
     try:
-        validate_dag_bundle_ownership(existing, body.bundle_name, session=session)
+        await session.run_sync(
+            lambda sync_session: validate_dag_bundle_ownership(
+                existing, body.bundle_name, session=sync_session
+            )
+        )
     except DagBundleOwnershipError as error:
         raise HTTPException(
             status.HTTP_409_CONFLICT, detail={"reason": "dag_owned_by_another_bundle"}
@@ -252,7 +266,7 @@ def publish_parse_result(
         DagModel.relative_fileloc == body.relative_fileloc,
         DagModel.relative_fileloc.startswith(body.relative_fileloc + "/", autoescape=True),
     )
-    missing = session.scalars(
+    missing = await session.scalars(
         select(DagModel)
         .where(DagModel.bundle_name == body.bundle_name, source_filter, DagModel.dag_id.not_in(accepted_ids))
         .order_by(DagModel.dag_id)
@@ -269,35 +283,37 @@ def publish_parse_result(
         dag_id: body.source_codes[source_index] for dag_id, source_index in body.dag_source_indexes.items()
     }
     try:
-        update_dag_parsing_results_in_db(
-            bundle_name=body.bundle_name,
-            bundle_version=body.bundle_version,
-            version_data=body.version_data,
-            dags=dags,
-            import_errors=import_errors,
-            parse_duration=body.parse_duration,
-            # dag_warning has a foreign key to dag, and a dropped Dag may have no row.
-            warnings={
-                DagWarning(**warning.model_dump())
-                for warning in body.warnings
-                if warning.dag_id in accepted_ids
-            },
-            files_parsed=files_parsed,
-            dag_source_codes={
-                dag_id: DagSourceCode(
-                    source_code=source.source_code
-                    if source.source_code is not None
-                    else "Source unavailable",
-                    language=source.language,
-                )
-                for dag_id, source in source_codes.items()
-            },
-            atomic=True,
-            enforce_bundle_ownership=True,
-            resolve_bundle_paths=False,
-            dags_checked=True,
-            mark_errored_dags_stale=not body.result_unavailable,
-            session=session,
+        await session.run_sync(
+            lambda sync_session: update_dag_parsing_results_in_db(
+                bundle_name=body.bundle_name,
+                bundle_version=body.bundle_version,
+                version_data=body.version_data,
+                dags=dags,
+                import_errors=import_errors,
+                parse_duration=body.parse_duration,
+                # dag_warning has a foreign key to dag, and a dropped Dag may have no row.
+                warnings={
+                    DagWarning(**warning.model_dump())
+                    for warning in body.warnings
+                    if warning.dag_id in accepted_ids
+                },
+                files_parsed=files_parsed,
+                dag_source_codes={
+                    dag_id: DagSourceCode(
+                        source_code=source.source_code
+                        if source.source_code is not None
+                        else "Source unavailable",
+                        language=source.language,
+                    )
+                    for dag_id, source in source_codes.items()
+                },
+                atomic=True,
+                enforce_bundle_ownership=True,
+                resolve_bundle_paths=False,
+                dags_checked=True,
+                mark_errored_dags_stale=not body.result_unavailable,
+                session=sync_session,
+            )
         )
     except DagPublicationValidationError as error:
         raise HTTPException(
@@ -316,7 +332,7 @@ def publish_parse_result(
     receipt.payload_hash = payload_hash
     receipt.accepted_at = timezone.utcnow()
     receipt.bundle_revision = body.bundle_revision
-    session.flush()
+    await session.flush()
     return DagParseResultResponse(attempt_id=receipt.attempt_id, accepted_at=receipt.accepted_at)
 
 
@@ -327,12 +343,12 @@ def publish_parse_result(
     ),
     dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
 )
-def get_bundles(
-    job_id: int, *, session: SessionDep, token: DagProcessorToken = CurrentDagProcessorToken
+async def get_bundles(
+    job_id: int, *, session: AsyncSessionDep, token: DagProcessorToken = CurrentDagProcessorToken
 ) -> list[DagBundleStateResponse]:
     """Read the provisioned catalog without constructing providers on the API server."""
-    _validate_job(job_id, token, session=session, for_update=False)
-    bundles = session.scalars(
+    await _validate_job(job_id, token, session=session, for_update=False)
+    bundles = await session.scalars(
         select(DagBundleModel)
         .options(selectinload(DagBundleModel.teams))
         .where(DagBundleModel.name.in_(token.claims.dag_bundles), DagBundleModel.active.is_(True))
@@ -362,12 +378,12 @@ def get_bundles(
     ),
     dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
 )
-def publish_inventory(
+async def publish_inventory(
     job_id: int,
     bundle_name: str,
     body: DagBundleInventoryBody,
     *,
-    session: SessionDep,
+    session: AsyncSessionDep,
     token: DagProcessorToken = CurrentDagProcessorToken,
 ) -> DagBundleInventoryResponse:
     """Reconcile observed sources in one bundle, preserving sources whose discovery failed."""
@@ -375,8 +391,8 @@ def publish_inventory(
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "bundle_not_granted"})
     source_key = hashlib.sha256(json.dumps(["inventory", bundle_name]).encode()).hexdigest()
     payload_hash = _compute_payload_hash(body)
-    _validate_job(job_id, token, session=session)
-    receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key))
+    await _validate_job(job_id, token, session=session)
+    receipt = await session.get(DagProcessorPublicationReceipt, (job_id, source_key))
     if receipt is not None:
         if receipt.attempt_id == body.attempt_id:
             if receipt.payload_hash != payload_hash or receipt.bundle_revision is None:
@@ -388,7 +404,7 @@ def publish_inventory(
             )
         if body.dispatch_sequence <= receipt.dispatch_sequence:
             raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_superseded"})
-    bundle = session.scalar(
+    bundle = await session.scalar(
         select(DagBundleModel).where(DagBundleModel.name == bundle_name).with_for_update(key_share=True)
     )
     if bundle is None or not bundle.active:
@@ -415,14 +431,14 @@ def publish_inventory(
     # Lock only Dags whose sources were removed, so the rest of the bundle stays available to the scheduler.
     removed = sorted(
         dag_id
-        for dag_id, relative_fileloc in session.execute(
+        for dag_id, relative_fileloc in await session.execute(
             select(DagModel.dag_id, DagModel.relative_fileloc).where(DagModel.bundle_name == bundle_name)
         )
         if is_removed(relative_fileloc)
     )
     deactivated = False
     for start in range(0, len(removed), 500):
-        for dag in session.scalars(
+        for dag in await session.scalars(
             select(DagModel)
             .where(
                 DagModel.dag_id.in_(removed[start : start + 500]),
@@ -435,11 +451,11 @@ def publish_inventory(
                 dag.is_stale = True
                 deactivated = True
     if deactivated:
-        session.flush()
-        remove_references_to_deleted_dags(session=session)
+        await session.flush()
+        await session.run_sync(lambda sync_session: remove_references_to_deleted_dags(session=sync_session))
     error_ids = [
         error_id
-        for error_id, filename in session.execute(
+        for error_id, filename in await session.execute(
             select(ParseImportError.id, ParseImportError.filename).where(
                 ParseImportError.bundle_name == bundle_name
             )
@@ -447,7 +463,7 @@ def publish_inventory(
         if is_removed(filename)
     ]
     for start in range(0, len(error_ids), 500):
-        session.execute(
+        await session.execute(
             delete(ParseImportError).where(ParseImportError.id.in_(error_ids[start : start + 500]))
         )
     if receipt is None:
@@ -458,7 +474,7 @@ def publish_inventory(
     receipt.payload_hash = payload_hash
     receipt.accepted_at = bundle.last_refreshed
     receipt.bundle_revision = bundle.parse_revision
-    session.flush()
+    await session.flush()
     return DagBundleInventoryResponse(
         attempt_id=receipt.attempt_id,
         accepted_at=receipt.accepted_at,
@@ -674,33 +690,33 @@ def put_bundle_manifest(
     ),
     dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
 )
-def claim_work(
+async def claim_work(
     job_id: int,
     kind: Literal["callbacks", "priority"],
     body: ProcessorWorkClaimBody,
     *,
-    session: SessionDep,
+    session: AsyncSessionDep,
     token: DagProcessorToken = CurrentDagProcessorToken,
 ) -> list[ProcessorWorkItem]:
     """Replay outstanding work without letting an old or empty claim take new requests."""
     if not set(body.bundle_names) <= token.claims.dag_bundles:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "bundle_not_granted"})
-    _validate_job(job_id, token, session=session)
+    await _validate_job(job_id, token, session=session)
     if kind == "callbacks":
-        return _claim_work(_CallbackWork(), job_id, body, token.claims.dag_bundles, session=session)
-    return _claim_work(_PriorityWork(), job_id, body, token.claims.dag_bundles, session=session)
+        return await _claim_work(_CallbackWork(), job_id, body, token.claims.dag_bundles, session=session)
+    return await _claim_work(_PriorityWork(), job_id, body, token.claims.dag_bundles, session=session)
 
 
-def _claim_work(
+async def _claim_work(
     source: _RequestedWork[WorkT],
     job_id: int,
     body: ProcessorWorkClaimBody,
     granted_bundles: frozenset[str],
     *,
-    session: Session,
+    session: AsyncSession,
 ) -> list[ProcessorWorkItem]:
     model = source.model
-    receipt = session.get(DagProcessorWorkClaim, (job_id, source.kind))
+    receipt = await session.get(DagProcessorWorkClaim, (job_id, source.kind))
     payload_hash = _compute_payload_hash(body, exclude={"replay_only"})
     replaying = receipt is not None and body.claim_sequence <= receipt.claim_sequence
     query = source.build_query(replaying=replaying)
@@ -727,8 +743,12 @@ def _claim_work(
             get_available_work_filter(model.processor_job_id),
         )
     if not replaying:
-        query = with_row_locks(query.limit(body.limit), session=session, skip_locked=True)
-    replay = session.scalars(query).all()
+        query = await session.run_sync(
+            lambda sync_session: with_row_locks(
+                query.limit(body.limit), session=sync_session, skip_locked=True
+            )
+        )
+    replay = (await session.scalars(query)).all()
     if not replaying:
         for work in replay:
             work.processor_job_id = job_id
@@ -774,34 +794,38 @@ def _claim_work(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
 )
-def acknowledge_work(
+async def acknowledge_work(
     job_id: int,
     kind: Literal["callbacks", "priority"],
     work_id: str,
     body: ProcessorWorkAckBody,
     *,
-    session: SessionDep,
+    session: AsyncSessionDep,
     token: DagProcessorToken = CurrentDagProcessorToken,
 ) -> None:
     """Reject acknowledgments that could consume a replacement owner's claim."""
-    _validate_job(job_id, token, session=session)
+    await _validate_job(job_id, token, session=session)
     if kind == "callbacks":
-        _acknowledge_work(_CallbackWork(), job_id, work_id, body, token.claims.dag_bundles, session=session)
+        await _acknowledge_work(
+            _CallbackWork(), job_id, work_id, body, token.claims.dag_bundles, session=session
+        )
     else:
-        _acknowledge_work(_PriorityWork(), job_id, work_id, body, token.claims.dag_bundles, session=session)
+        await _acknowledge_work(
+            _PriorityWork(), job_id, work_id, body, token.claims.dag_bundles, session=session
+        )
 
 
-def _acknowledge_work(
+async def _acknowledge_work(
     source: _RequestedWork[WorkT],
     job_id: int,
     work_id: str,
     body: ProcessorWorkAckBody,
     granted_bundles: frozenset[str],
     *,
-    session: Session,
+    session: AsyncSession,
 ) -> None:
     key = source.parse_key(work_id)
-    work = session.scalar(
+    work = await session.scalar(
         select(source.model).where(source.model.id == key).with_for_update(),
     )
     if work is None:
@@ -812,4 +836,4 @@ def _acknowledge_work(
         raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "claim_replaced"})
     # Callback runners log individual failures without failing the child process;
     # an acknowledgment confirms delivery, not successful execution of user code.
-    session.delete(work)
+    await session.delete(work)
