@@ -37,6 +37,7 @@ from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, joinedload, load_only
 
+from airflow._shared.secrets_masker import redact
 from airflow._shared.timezones.timezone import utcnow
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
@@ -62,6 +63,7 @@ from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.plugins_manager import get_scheduling_class_teams
+from airflow.sdk._shared.secrets_masker import redact as redact_with_sdk  # noqa: SDK001
 from airflow.serialization.definitions.assets import (
     SerializedAsset,
     SerializedAssetAlias,
@@ -518,6 +520,12 @@ def _update_import_errors(
     mark_dags_stale: bool = True,
 ):
     from airflow.listeners.listener import get_listener_manager
+
+    # Errors raised in this process, such as by a timetable rebuilt while saving, were not redacted before.
+    # What the server reads itself is registered with core's masker, and what it serves to a parser with the SDK's.
+    import_errors = {
+        key: str(redact(redact_with_sdk(stacktrace))) for key, stacktrace in import_errors.items()
+    }
 
     # Read before the delete below, so an error still present is updated rather than recreated.
     # Scoped to the keys being written: the table is not indexed on (bundle_name, filename) so this
