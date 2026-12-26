@@ -86,6 +86,16 @@ class TestVariableInterval:
             interval.resolve()
 
 
+class TestDeadlineReferenceEquality:
+    def test_compare_with_other_types(self):
+        reference = SerializedReferenceModels.DagRunQueuedAtDeadline()
+
+        assert reference == SerializedReferenceModels.DagRunQueuedAtDeadline()
+        assert reference != SerializedReferenceModels.DagRunLogicalDateDeadline()
+        assert reference != "DagRunQueuedAtDeadline"
+        assert reference != object()
+
+
 class TestDeadlineReferenceSerialization:
     @pytest.mark.parametrize(
         ("reference", "expected_class", "expected_timing"),

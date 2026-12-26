@@ -135,7 +135,7 @@ class SerializedReferenceModels:
 
         def __eq__(self, other) -> bool:
             if not isinstance(other, SerializedReferenceModels.SerializedBaseDeadlineReference):
-                return NotImplemented("Comparison not implemented for other types.")
+                return NotImplemented
             return self.serialize_reference() == other.serialize_reference()
 
         def __hash__(self) -> int:
