@@ -45,7 +45,8 @@ with zero extra dependencies (HTML is described under `HTML parsing`_ below):
     :start-after: [START howto_operator_document_loader_basic]
     :end-before: [END howto_operator_document_loader_basic]
 
-CSV files produce one document per row, with empty cells skipped. JSON files
+CSV files produce one document per row, with empty and missing cells skipped. Cells
+past the last header column are added at the end without a column name. JSON files
 with a top-level array produce one document per element; a single JSON object
 produces one document. By default each dict is flattened into ``"key: value,
 key: value"`` text so the embedding sees content tokens rather than JSON
