@@ -92,6 +92,20 @@ class TestGCSHookHelperFunctions:
         assert gcs._parse_gcs_url("gs://bucket/") == ("bucket", "")
 
     @pytest.mark.parametrize(
+        ("url", "blob"),
+        [
+            ("gs://bucket/reports/invoice#42.csv", "reports/invoice#42.csv"),
+            ("gs://bucket/what?.csv", "what?.csv"),
+            ("gs://bucket/trailing?", "trailing?"),
+            ("gs://bucket/folder#1/", "folder#1/"),
+            ("gs://bucket/file.csv#1712345678901234", "file.csv#1712345678901234"),
+            ("gs://bucket/path/to/blob\n", "path/to/blob"),
+        ],
+    )
+    def test_parse_gcs_url_keeps_special_characters(self, url, blob):
+        assert gcs._parse_gcs_url(url) == ("bucket", blob)
+
+    @pytest.mark.parametrize(
         ("json_value", "parsed_value"),
         [
             ("[1, 2, 3]", [1, 2, 3]),
