@@ -55,9 +55,8 @@ request and nothing is carried over from one poke to the next.
     :end-before: [END howto_operator_http_http_sensor_check_auth_type]
 
 .. note::
-    A sensor with an ``auth_type`` pokes on the worker even when ``deferrable=True``, as a sensor with
-    a ``response_check`` does: the trigger sends its requests with ``aiohttp``, which cannot use a
-    ``requests`` auth class.
+    A sensor with an ``auth_type`` pokes on the worker even when ``deferrable=True``: the trigger sends
+    its requests with ``aiohttp``, which cannot use a ``requests`` auth class.
 
 .. _howto/operator:RemoteExternalTaskSensor:
 
