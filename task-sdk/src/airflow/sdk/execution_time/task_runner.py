@@ -3275,6 +3275,11 @@ def _run_execute_callable(
         except AirflowTaskTimeout:
             task.on_kill()
             raise
+        except Exception:
+            SUPERVISOR_COMMS.send(SetExecutionTimeout(timeout_seconds=0))
+            raise
+        else:
+            SUPERVISOR_COMMS.send(SetExecutionTimeout(timeout_seconds=0))
     else:
         result = ctx.run(execute, context=context)
     return result
