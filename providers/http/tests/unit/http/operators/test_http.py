@@ -41,6 +41,7 @@ from airflow.providers.http.operators.http import (
     HTTP_DEFERRABLE_DOCS,
     IDEMPOTENT_METHODS,
     HttpOperator,
+    _merge_dicts,
 )
 from airflow.providers.http.triggers.http import HttpResponseSerializer, HttpTrigger, serialize_auth_type
 
@@ -675,3 +676,33 @@ class TestHttpOperator:
         assert "http_conn_id" in operator.template_fields
         operator.render_template_fields({"conn_id": "http_staging"})
         assert operator.http_conn_id == "http_staging"
+
+
+@pytest.mark.parametrize(
+    ("dict1", "dict2", "expected"),
+    [
+        ({"a": 1, "b": 2}, {"b": 3, "c": 4}, {"a": 1, "b": 3, "c": 4}),
+        (
+            {"a": {"x": 1, "y": 2}, "b": 1},
+            {"a": {"y": 3, "z": 4}, "c": 2},
+            {"a": {"x": 1, "y": 3, "z": 4}, "b": 1, "c": 2},
+        ),
+        ({"a": [1, 2]}, {"a": [3, 4]}, {"a": [3, 4]}),
+        ({"a": {"x": 1}}, {"a": "override"}, {"a": "override"}),
+        ({}, {"a": 1}, {"a": 1}),
+        ({"a": 1}, {}, {"a": 1}),
+    ],
+)
+def test_merge_dicts(dict1: dict, dict2: dict, expected: dict):
+    assert _merge_dicts(dict1, dict2) == expected
+
+
+def test_merge_dicts_does_not_mutate_inputs():
+    dict1 = {"a": 1, "nested": {"x": 1}}
+    dict2 = {"b": 2, "nested": {"y": 2}}
+
+    merged = _merge_dicts(dict1, dict2)
+
+    assert merged == {"a": 1, "b": 2, "nested": {"x": 1, "y": 2}}
+    assert dict1 == {"a": 1, "nested": {"x": 1}}
+    assert dict2 == {"b": 2, "nested": {"y": 2}}
