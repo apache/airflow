@@ -50,36 +50,59 @@ export function useSession(
   const [loading, setLoading] = useState(true);
   const [taskActive, setTaskActive] = useState<boolean | undefined>(undefined);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollRef = useRef<AbortController | null>(null);
+  const sessionRef = useRef<SessionResponse | null>(null);
   const apiRef = useRef(createApi(dagId, runId, taskId, mapIndex, region));
 
+  const commitSession = useCallback((next: SessionResponse) => {
+    sessionRef.current = next;
+    setSession(next);
+  }, []);
+
+  const cancelPoll = useCallback(() => {
+    pollRef.current?.abort();
+    pollRef.current = null;
+  }, []);
+
   const stopPolling = useCallback(() => {
+    cancelPoll();
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-  }, []);
+  }, [cancelPoll]);
 
   const fetchSession = useCallback(async () => {
+    if (pollRef.current !== null) return;
+    const poll = new AbortController();
+    pollRef.current = poll;
+    let finished = false;
     try {
-      const data = await apiRef.current.fetchSession();
-      setSession(data);
+      const data = await apiRef.current.fetchSession(poll.signal);
+      if (poll.signal.aborted) return;
+      commitSession(data);
       setError(null);
       setTaskActive(true);
-      if (isTerminalStatus(data)) stopPolling();
+      finished = isTerminalStatus(data);
     } catch (err) {
+      if (poll.signal.aborted) return;
       if (err instanceof ApiError) {
         setError(err.message);
         if (err.taskActive !== undefined) {
           setTaskActive(err.taskActive);
-          if (!err.taskActive) stopPolling();
+          finished = !err.taskActive;
         }
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      setLoading(false);
+      if (!poll.signal.aborted) {
+        pollRef.current = null;
+        setLoading(false);
+        if (finished) stopPolling();
+      }
     }
-  }, [stopPolling]);
+  }, [commitSession, stopPolling]);
 
   useEffect(() => {
     void fetchSession();
@@ -89,53 +112,61 @@ export function useSession(
 
   const sendFeedback = useCallback(
     async (text: string) => {
-      let prevSession: SessionResponse | null = null;
-      setSession((prev) => {
-        prevSession = prev;
-        if (!prev) return prev;
-        return {
-          ...prev,
-          status: "changes_requested" as const,
-          conversation: [
-            ...prev.conversation,
-            {
-              role: "human" as const,
-              content: text,
-              iteration: prev.iteration,
-            },
-          ],
-        };
-      });
+      const prevSession = sessionRef.current;
+      const optimisticSession: SessionResponse | null = prevSession && {
+        ...prevSession,
+        status: "changes_requested",
+        conversation: [
+          ...prevSession.conversation,
+          {
+            role: "human",
+            content: text,
+            iteration: prevSession.iteration,
+          },
+        ],
+      };
+      if (optimisticSession) commitSession(optimisticSession);
       try {
         const data = await apiRef.current.submitFeedback(text);
-        setSession(data);
+        cancelPoll();
+        const current = sessionRef.current;
+        if (!current || (!isTerminalStatus(current) && current.iteration <= data.iteration)) {
+          commitSession(data);
+        }
+        setError(null);
       } catch (err) {
-        if (prevSession !== null) setSession(prevSession);
+        if (prevSession && sessionRef.current === optimisticSession) commitSession(prevSession);
         setError(err instanceof Error ? err.message : String(err));
+        throw err;
       }
     },
-    [],
+    [cancelPoll, commitSession],
   );
 
-  const approve = useCallback(async () => {
-    try {
-      const data = await apiRef.current.approve();
-      setSession(data);
-      stopPolling();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [stopPolling]);
+  const resolveSession = useCallback(
+    async (action: () => Promise<SessionResponse>) => {
+      try {
+        const data = await action();
+        commitSession(data);
+        setError(null);
+        stopPolling();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    },
+    [commitSession, stopPolling],
+  );
 
-  const reject = useCallback(async () => {
-    try {
-      const data = await apiRef.current.reject();
-      setSession(data);
-      stopPolling();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [stopPolling]);
+  const approve = useCallback(
+    () => resolveSession(() => apiRef.current.approve()),
+    [resolveSession],
+  );
+
+  const reject = useCallback(
+    () => resolveSession(() => apiRef.current.reject()),
+    [resolveSession],
+  );
 
   return { session, error, loading, taskActive, sendFeedback, approve, reject, refetch: fetchSession };
 }
