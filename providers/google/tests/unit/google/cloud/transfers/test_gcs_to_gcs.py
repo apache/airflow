@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import fnmatch
 from datetime import datetime
 from unittest import mock
 
@@ -97,6 +98,7 @@ class TestGoogleCloudStorageToCloudStorageOperator:
 
     @mock.patch("airflow.providers.google.cloud.transfers.gcs_to_gcs.GCSHook")
     def test_execute_wildcard_with_replace_flag_false(self, mock_hook):
+        mock_hook.return_value.list.return_value = []
         operator = GCSToGCSOperator(
             task_id=TASK_ID,
             source_bucket=TEST_BUCKET,
@@ -108,7 +110,7 @@ class TestGoogleCloudStorageToCloudStorageOperator:
         operator.execute(None)
         mock_calls = [
             mock.call(TEST_BUCKET, prefix="test_object", delimiter=""),
-            mock.call(DESTINATION_BUCKET, prefix="test_object", delimiter="", match_glob=None),
+            mock.call(DESTINATION_BUCKET, prefix="test_object"),
         ]
         mock_hook.return_value.list.assert_has_calls(mock_calls)
 
@@ -126,7 +128,7 @@ class TestGoogleCloudStorageToCloudStorageOperator:
         operator.execute(None)
         mock_calls = [
             mock.call(TEST_BUCKET, prefix=SOURCE_OBJECT_NO_WILDCARD, delimiter=None, match_glob=None),
-            mock.call(DESTINATION_BUCKET, prefix=SOURCE_OBJECT_NO_WILDCARD, delimiter=None, match_glob=None),
+            mock.call(DESTINATION_BUCKET, prefix=SOURCE_OBJECT_NO_WILDCARD),
         ]
         mock_hook.return_value.list.assert_has_calls(mock_calls)
 
@@ -650,6 +652,7 @@ class TestGoogleCloudStorageToCloudStorageOperator:
 
     @mock.patch("airflow.providers.google.cloud.transfers.gcs_to_gcs.GCSHook")
     def test_execute_wildcard_with_replace_flag_false_with_destination_object(self, mock_hook):
+        mock_hook.return_value.list.return_value = []
         operator = GCSToGCSOperator(
             task_id=TASK_ID,
             source_bucket=TEST_BUCKET,
@@ -662,7 +665,7 @@ class TestGoogleCloudStorageToCloudStorageOperator:
         operator.execute(None)
         mock_calls = [
             mock.call(TEST_BUCKET, prefix="test_object", delimiter=""),
-            mock.call(DESTINATION_BUCKET, prefix="foo/bar", delimiter="", match_glob=None),
+            mock.call(DESTINATION_BUCKET, prefix="foo/bar"),
         ]
         mock_hook.return_value.list.assert_has_calls(mock_calls)
 
@@ -685,10 +688,7 @@ class TestGoogleCloudStorageToCloudStorageOperator:
 
     @mock.patch("airflow.providers.google.cloud.transfers.gcs_to_gcs.GCSHook")
     def test_execute_replace_false_skips_single_file_when_destination_exists(self, mock_hook):
-        mock_hook.return_value.list.side_effect = [
-            [SOURCE_OBJECT_NO_WILDCARD],
-            [SOURCE_OBJECT_NO_WILDCARD],
-        ]
+        mock_hook.return_value.list.side_effect = [[], [SOURCE_OBJECT_NO_WILDCARD]]
         mock_hook.return_value.exists.return_value = True
 
         operator = GCSToGCSOperator(
@@ -724,6 +724,141 @@ class TestGoogleCloudStorageToCloudStorageOperator:
         mock_hook.return_value.rewrite.assert_called_once_with(
             TEST_BUCKET, SOURCE_OBJECT_NO_WILDCARD, DESTINATION_BUCKET, SOURCE_OBJECT_NO_WILDCARD
         )
+
+    @pytest.mark.parametrize(
+        ("source_files", "existing_files", "operator_kwargs", "expected_copies"),
+        [
+            pytest.param(
+                ["source/1.csv"],
+                ["foo/bar/1.csv"],
+                {"source_object": "source/1.csv", "destination_object": "foo/bar/"},
+                {},
+                id="single-file-into-folder",
+            ),
+            pytest.param(
+                ["source/1.csv", "source/2.csv", "source/3.csv"],
+                ["foo/bar/1.csv"],
+                {"source_object": "source/", "destination_object": "foo/bar"},
+                {"source/2.csv": "foo/bar/2.csv", "source/3.csv": "foo/bar/3.csv"},
+                id="destination-without-trailing-slash",
+            ),
+            pytest.param(
+                ["source/1.csv", "source/2.csv"],
+                ["foo/bar/1.csv"],
+                {"source_object": "source", "destination_object": "foo/bar"},
+                {"source/2.csv": "foo/bar/2.csv"},
+                id="one-file-left-to-copy",
+            ),
+            pytest.param(
+                ["source/1.csv", "source_2/2.csv"],
+                ["foo/bar/source_2/2.csv"],
+                {"source_object": "source", "destination_object": "foo/bar/"},
+                {"source/1.csv": "foo/bar/source/1.csv"},
+                id="one-folder-left-to-copy",
+            ),
+            pytest.param(
+                ["source/file_1.csv", "source/file_2.csv"],
+                ["foo/bar/1.csv"],
+                {"source_object": "source/file_", "destination_object": "foo/bar/"},
+                {"source/file_1.csv": "foo/bar/file_1.csv", "source/file_2.csv": "foo/bar/file_2.csv"},
+                id="unrelated-file-at-destination",
+            ),
+            pytest.param(
+                ["source/1.csv", "source/2.csv"],
+                ["foo/bar/1.csv"],
+                {
+                    "source_object": "source/",
+                    "destination_object": "foo/bar/",
+                    "match_glob": "source/*.csv",
+                },
+                {"source/2.csv": "foo/bar/2.csv"},
+                id="match-glob-names-source-folder",
+            ),
+            pytest.param(
+                ["source/1.csv", "source/2.csv"],
+                ["source/1.csv", "source/subfolder/3.csv"],
+                {"source_object": "source/", "delimiter": "/"},
+                {"source/2.csv": "source/2.csv"},
+                id="delimiter-and-subfolder-at-destination",
+            ),
+            pytest.param(
+                ["source_1/1.csv", "source_2/1.csv"],
+                [],
+                {"source_objects": ["source_1/1.csv", "source_2/1.csv"], "destination_object": "foo/bar/"},
+                {"source_1/1.csv": "foo/bar/1.csv"},
+                id="two-sources-with-same-destination",
+            ),
+            pytest.param(
+                ["source/1.csv", "source/2.csv"],
+                ["foo/bar/1.csv", "foo/bar/2.csv"],
+                {
+                    "source_object": "source/",
+                    "destination_object": "foo/bar/",
+                    "source_object_required": True,
+                },
+                {},
+                id="required-source-with-nothing-left-to-copy",
+            ),
+            pytest.param(
+                ["source/1.csv", "source/1.csv.gz"],
+                ["foo/bar/1.csv.gz"],
+                {
+                    "source_object": "source/1.csv",
+                    "destination_object": "foo/bar/",
+                    "match_glob": "source/*.gz",
+                },
+                {},
+                id="source-object-left-out-by-match-glob",
+            ),
+            pytest.param(
+                ["source/1.csv"],
+                ["source/1.csv"],
+                {"source_object": "source/1.csv*", "destination_object": ""},
+                {},
+                id="wildcard-with-empty-destination",
+            ),
+        ],
+    )
+    @pytest.mark.filterwarnings("ignore::airflow.exceptions.AirflowProviderDeprecationWarning")
+    @mock.patch("airflow.providers.google.cloud.transfers.gcs_to_gcs.GCSHook", autospec=True)
+    def test_execute_replace_false_moves_only_files_missing_at_destination(
+        self, mock_hook, source_files, existing_files, operator_kwargs, expected_copies
+    ):
+        buckets = {TEST_BUCKET: set(source_files), DESTINATION_BUCKET: set(existing_files)}
+
+        def list_objects(bucket, prefix, delimiter=None, match_glob=None):
+            names = sorted(name for name in buckets[bucket] if name.startswith(prefix))
+            if match_glob:
+                return fnmatch.filter(names, match_glob)
+            if delimiter:
+                # Like GCSHook.list: when there are subfolders, only they are returned.
+                folders = {
+                    prefix + name.removeprefix(prefix).split(delimiter)[0] + delimiter
+                    for name in names
+                    if delimiter in name.removeprefix(prefix)
+                }
+                return sorted(folders) or names
+            return names
+
+        hook = mock_hook.return_value
+        hook.list.side_effect = list_objects
+        hook.exists.side_effect = lambda bucket, name: name in buckets[bucket]
+        hook.rewrite.side_effect = lambda _, __, bucket, name: buckets[bucket].add(name)
+
+        GCSToGCSOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            destination_bucket=DESTINATION_BUCKET,
+            replace=False,
+            move_object=True,
+            **operator_kwargs,
+        ).execute(None)
+
+        assert hook.rewrite.call_args_list == [
+            mock.call(TEST_BUCKET, source, DESTINATION_BUCKET, destination)
+            for source, destination in expected_copies.items()
+        ]
+        assert hook.delete.call_args_list == [mock.call(TEST_BUCKET, source) for source in expected_copies]
 
     @mock.patch("airflow.providers.google.cloud.transfers.gcs_to_gcs.GCSHook")
     def test_execute_replace_true_copies_single_file_even_when_destination_exists(self, mock_hook):
