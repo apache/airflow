@@ -35,6 +35,14 @@ describe("TriggerStatusBadge", () => {
     expect(await screen.findByText("triggers.statusHint.orphaned")).toBeInTheDocument();
   });
 
+  it("explains on hover that a finished trigger is kept for a while", async () => {
+    render(<TriggerStatusBadge status="finished" />, { wrapper: Wrapper });
+
+    fireEvent.pointerEnter(screen.getByTestId("trigger-status-badge"), { pointerType: "mouse" });
+
+    expect(await screen.findByText("triggers.statusHint.finished")).toBeInTheDocument();
+  });
+
   it("shows no tooltip on a failing badge", async () => {
     render(<TriggerStatusBadge status="failing" />, { wrapper: Wrapper });
 
@@ -45,5 +53,13 @@ describe("TriggerStatusBadge", () => {
     });
     expect(screen.queryByText(/triggers\.statusHint/u)).not.toBeInTheDocument();
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("explains on hover that a paused trigger is paused", async () => {
+    render(<TriggerStatusBadge status="paused" />, { wrapper: Wrapper });
+
+    fireEvent.pointerEnter(screen.getByTestId("trigger-status-badge"), { pointerType: "mouse" });
+
+    expect(await screen.findByText("triggers.statusHint.paused")).toBeInTheDocument();
   });
 });

@@ -99,9 +99,39 @@ Code mode turns off :doc:`tool_approval`. A tool that needs
 approval and is called from ``run_code`` does not run: the model gets an error back and may
 carry on without it, so the task can still succeed. To keep such a tool out of ``run_code``,
 list the other tools in ``CodeMode(tools=[...])``; called directly, it fails the task.
-The same goes for any exception a tool raises from inside ``run_code``: the model gets it
-back as an error to work around, so a ``SQLToolset`` call that cannot reach its database
-does not fail the task as it does when called directly.
+
+These errors fail the task when a tool called from ``run_code`` raises them, even if the snippet
+catches them, as they do when the model calls the tool directly:
+
+- ``SQLToolsetConnectionError``: a ``SQLToolset`` cannot reach its database.
+- ``SandboxTerminalError``: the sandbox of a ``SandboxToolset`` is unusable.
+- Any exception a ``HookToolset`` hook raises, other than one that tells pydantic-ai what to do,
+  such as ``ModelRetry``.
+- Any exception ``HttpToolset`` raises because it could not get or read a response, such as a
+  connection error, a timeout, or a connection that does not exist. A response with an error
+  status goes back to the model.
+- ``AirflowFailException``, from any tool. The task fails without retrying.
+- An exception of your own that subclasses
+  ``airflow.providers.common.ai.exceptions.AttemptFailingError``.
+
+For all of these but ``AirflowFailException``, Airflow's ``retries`` apply, and with durable
+execution the retry runs the failed call again. Any other exception goes back to the model as an
+error to work around, so the task can still succeed. When several tools fail and one of them
+raised ``AirflowFailException``, the task fails without retrying.
+
+Tools the snippet calls after such an error do not run, though calls already under way, such as
+under ``asyncio.gather``, are not held back. A call that ``eager`` or ``speculate`` starts while
+the model is still writing counts even if the snippet never uses its result or never runs, for
+example because the model sent invalid arguments with it. All this applies to ``AgentOperator``,
+``@task.agent`` and any agent built with ``PydanticAIHook.create_agent``; an agent you build with
+``Agent(...)`` needs ``AttemptFailureCapability`` for it (see :doc:`frameworks/pydantic_ai`).
+
+A capability of the agent can recover such a call by running it again from
+``wrap_tool_execute``: if that run succeeds before ``run_code`` ends, the error no longer fails
+the task. A capability that only returns another value or raises ``ModelRetry`` from that hook,
+without running the tool again, does not recover it, and the task still fails. A tool that was
+skipped because of the error fails the task too, unless it is run again, still before ``run_code``
+ends, once every call that failed is recovered.
 
 Importing ``CodeMode`` in the Dag file loads pydantic-ai-harness and Monty each time the file is
 parsed. Keep code mode agents in their own Dag file if the rest of the file does not need them.

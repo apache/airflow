@@ -25,18 +25,10 @@ from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
-from airflow.providers.amazon.version_compat import AIRFLOW_V_3_0_PLUS
-
-if AIRFLOW_V_3_0_PLUS:
-    from airflow.triggers.base import BaseEventTrigger, TriggerEvent
-else:
-    from airflow.triggers.base import (  # type: ignore
-        BaseTrigger as BaseEventTrigger,
-        TriggerEvent,
-    )
+from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 
-class DynamoDBValueSensorTrigger(BaseEventTrigger):
+class DynamoDBValueSensorTrigger(BaseTrigger):
     """
     Asynchronously poll a DynamoDB item until the given attribute matches one of the expected values.
 

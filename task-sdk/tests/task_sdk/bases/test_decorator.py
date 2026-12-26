@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from airflow.sdk import DAG, TriggerRule, task, teardown
+from airflow.sdk import DAG, TaskGroup, TriggerRule, task, teardown
 from airflow.sdk.bases.decorator import (
     KNOWN_CONTEXT_KEYS,
     DecoratedOperator,
@@ -86,6 +86,40 @@ class TestBaseDecorator:
         op = my_task().operator
 
         assert op.doc_md == "Summary line.\n\nBody line indented under the function."
+
+    @pytest.mark.parametrize("use_task_group", [False, True], ids=["task_id", "task_group"])
+    def test_unique_task_id_escapes_regex_metacharacters(self, use_task_group):
+        with DAG("test_dag"):
+
+            @task(task_id="processXdata__99")
+            def unrelated_task():
+                pass
+
+            unrelated_task()
+
+            if use_task_group:
+                with TaskGroup("process"):
+
+                    @task(task_id="data")
+                    def process_data():
+                        pass
+
+                    first = process_data()
+                    second = process_data()
+                    third = process_data()
+            else:
+
+                @task(task_id="process.data")
+                def process_data():
+                    pass
+
+                first = process_data()
+                second = process_data()
+                third = process_data()
+
+        assert first.operator.task_id == "process.data"
+        assert second.operator.task_id == "process.data__1"
+        assert third.operator.task_id == "process.data__2"
 
 
 class DummyDecoratedOperator(DecoratedOperator):
@@ -198,6 +232,25 @@ class TestDefaultFillingLogic:
         f = _make_func(f"def dummy_task({ctx_key}, a): ...")
         with pytest.raises(TypeError, match="missing required argument"):
             make_op(f)
+
+    @pytest.mark.parametrize("name", ["deadline", "callback"])
+    def test_callback_only_context_key_is_a_regular_task_argument(self, name):
+        """Only callbacks have these keys in their context, so tasks can map over and require them."""
+
+        def takes_deadline(deadline):
+            return deadline
+
+        def takes_callback(callback):
+            return callback
+
+        f = task({"deadline": takes_deadline, "callback": takes_callback}[name])
+
+        assert name not in KNOWN_CONTEXT_KEYS
+        with DAG(f"{name}_arg"):
+            f.expand(**{name: [1, 2]})
+            f.partial().expand(**{name: [1, 2]})
+            with pytest.raises(TypeError, match=name):
+                f()
 
     def test_bind_validation_fails_for_missing_required_args(self):
         """Truly required args with no supplied value must still cause a bind failure."""
@@ -591,3 +644,13 @@ def test_task_protocol_declares_every_method_of_a_decorated_callable():
         return {name for name, value in vars(cls).items() if not name.startswith("_") and callable(value)}
 
     assert public_methods(_TaskDecorator) <= public_methods(Task)
+
+
+@pytest.mark.parametrize("kwargs", [pytest.param(5, id="int"), pytest.param([1, 2], id="list-of-ints")])
+@pytest.mark.parametrize("trigger_rule", [TriggerRule.ALL_SUCCESS, TriggerRule.ALWAYS])
+def test_expand_kwargs_rejects_a_value_that_is_not_xcomarg_or_list_of_dicts(kwargs, trigger_rule):
+    @task(trigger_rule=trigger_rule)
+    def f(x): ...
+
+    with DAG("d"), pytest.raises(TypeError, match="expected XComArg or list\\[dict\\]"):
+        f.expand_kwargs(kwargs)

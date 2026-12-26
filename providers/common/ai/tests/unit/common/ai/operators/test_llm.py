@@ -24,6 +24,7 @@ from unittest.mock import ANY, MagicMock, call, patch
 from uuid import uuid4
 
 import pytest
+from jinja2 import TemplateError
 from pydantic import BaseModel, HttpUrl, TypeAdapter
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
@@ -50,6 +51,7 @@ from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
 
 from tests_common.test_utils.compat import OperatorSerialization
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
+from unit.common.ai.notifiers import RecordingNotifier
 
 try:
     from airflow.sdk.serde import (
@@ -1129,6 +1131,41 @@ class TestLLMOperatorConfidenceGate:
         }
         assert exc_info.value.kwargs["decision"] == pushes["decision"]
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
+    @pytest.mark.parametrize(
+        ("message", "upsert_error", "expected_error"),
+        [
+            pytest.param("{{ 1 // 0 }}", None, ZeroDivisionError, id="notifier-cannot-render"),
+            pytest.param("Approve?", RuntimeError("api down"), RuntimeError, id="review-cannot-be-written"),
+        ],
+    )
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_a_review_that_cannot_open_finalises_the_record_before_raising(
+        self, mock_hook_cls, mock_upsert, make_mock_run_result, message, upsert_error, expected_error
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = _result(make_mock_run_result, "answer", None)
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        mock_upsert.side_effect = upsert_error
+        op = LLMOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="c",
+            require_approval=True,
+            approval_notifiers=RecordingNotifier(message=message),
+        )
+        ti = _make_context()["task_instance"]
+
+        with pytest.raises(expected_error):
+            op.execute({"task_instance": ti, "dag": DAG("d")})
+
+        first, last = [
+            c.kwargs["value"] for c in ti.xcom_push.call_args_list if c.kwargs["key"] == "decision"
+        ]
+        assert first["decided_by"] is None
+        assert last == {**first, "decided_by": "error"}
+
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
     )
@@ -1497,6 +1534,46 @@ class TestLLMOperatorApproval:
     def test_rejects_malformed_approval_assigned_users(self, assigned_users, match):
         with pytest.raises(TypeError, match=match):
             LLMOperator(task_id="t", prompt="p", llm_conn_id="c", approval_assigned_users=assigned_users)
+
+    @pytest.mark.parametrize(
+        "review_kwargs",
+        [{"require_approval": True}, {"decision_policy": DecisionPolicy(min_confidence=0.7)}],
+        ids=["require_approval", "reviewing_decision_policy"],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_notifier_template_that_cannot_compile_fails_before_the_model_call(
+        self, mock_hook_cls, review_kwargs
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = LLMOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="c",
+            approval_notifiers=RecordingNotifier(message="{{ task.subject | no_such_filter }}"),
+            **review_kwargs,
+        )
+
+        with pytest.raises(TemplateError):
+            op.execute(_make_context())
+
+        mock_agent.run_sync.assert_not_called()
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_notifier_templates_are_not_compiled_when_no_review_can_open(
+        self, mock_hook_cls, make_mock_run_result
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = make_mock_run_result("answer")
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = LLMOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="c",
+            approval_notifiers=RecordingNotifier(message="{{ task.subject | no_such_filter }}"),
+        )
+
+        assert op.execute(_make_context()) == "answer"
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
     @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")

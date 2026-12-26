@@ -48,10 +48,15 @@ def get_bundle() -> VersionBundle:
     )
     from airflow.sdk.execution_time.schema.versions.v2026_12_01 import RemoveStringTriggerKwargsFromDeferTask
     from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+        AddBundleConfigToDagFileParseRequest,
         AddCallbackContextToDagFileParseRequest,
+        AddDescriptionToAssetResult,
         AddExecutionTimeoutToSupervisorTIRunContext,
         AddExternalClearTargetToSucceedTask,
+        AddMappedStubArgBindingsToSupervisorTIRunContext,
+        AddParamsToSupervisorTIRunContext,
         AddRegionToGetXCom,
+        AddReturnsDagResultToSupervisorTIRunContext,
         AddXComBackendErrorType,
         MakeSupervisorVariableValueNonNullable,
     )
@@ -60,12 +65,17 @@ def get_bundle() -> VersionBundle:
         HeadVersion(),
         Version(
             "2027-02-28",
+            AddBundleConfigToDagFileParseRequest,
             AddCallbackContextToDagFileParseRequest,
             AddExecutionTimeoutToSupervisorTIRunContext,
             AddExternalClearTargetToSucceedTask,
             MakeSupervisorVariableValueNonNullable,
             AddXComBackendErrorType,
             AddRegionToGetXCom,
+            AddDescriptionToAssetResult,
+            AddMappedStubArgBindingsToSupervisorTIRunContext,
+            AddParamsToSupervisorTIRunContext,
+            AddReturnsDagResultToSupervisorTIRunContext,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(

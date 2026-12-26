@@ -113,6 +113,7 @@ with DAG(
         dataflow_config={
             "job_name": f"java-streaming-job-{ENV_ID}",
             "location": LOCATION,
+            "max_num_workers": 1,
         },
     )
     # [END howto_operator_start_java_streaming]
@@ -131,6 +132,7 @@ with DAG(
         dataflow_config={
             "job_name": f"java-streaming-job-def-{ENV_ID}",
             "location": LOCATION,
+            "max_num_workers": 1,
         },
         deferrable=True,
     )
@@ -139,12 +141,14 @@ with DAG(
     stop_dataflow_job = DataflowStopJobOperator(
         task_id="stop_dataflow_job",
         location=LOCATION,
-        job_id="{{ task_instance.xcom_pull(task_ids='start_java_streaming_dataflow_job')['dataflow_job_id'] }}",
+        job_name_prefix=f"java-streaming-job-{ENV_ID}",
+        trigger_rule=TriggerRule.ALL_DONE,
     )
     stop_dataflow_job_deferrable = DataflowStopJobOperator(
         task_id="stop_dataflow_job_deferrable",
         location=LOCATION,
-        job_id="{{ task_instance.xcom_pull(task_ids='start_java_streaming_dataflow_job_def', key='dataflow_job_id') }}",
+        job_name_prefix=f"java-streaming-job-def-{ENV_ID}",
+        trigger_rule=TriggerRule.ALL_DONE,
     )
     delete_topic = PubSubDeleteTopicOperator(
         task_id="delete_topic", topic=OUTPUT_TOPIC_ID, project_id=PROJECT_ID

@@ -81,6 +81,12 @@ class Field(
 }
 
 /**
+ * The trigger rule of every teardown, as Python's `as_teardown` sets it. The schema types `trigger_rule`
+ * as a free string, so this one value has no schema source to derive it from.
+ */
+internal const val TEARDOWN_TRIGGER_RULE = "all_done_setup_success"
+
+/**
  * Validates one `config(key, value)` call against a schema field table and
  * returns the value to store.
  *

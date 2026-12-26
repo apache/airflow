@@ -95,9 +95,24 @@ reaches (connections and toolsets alike), see :doc:`supported_services`.
        ``apache-airflow-providers-snowflake[common.ai]`` for ``pydanticai_snowflake``
      - ``pydanticai``, or ``pydanticai_snowflake``
        (:doc:`apache-airflow-providers-snowflake:connections/pydantic_ai_snowflake`)
-     - ``SNOWFLAKE_ACCOUNT`` and ``SNOWFLAKE_TOKEN`` in the worker environment; leave
-       **Password** empty. The ``pydanticai_snowflake`` connection type instead sources
-       OAuth, PAT or key-pair credentials from an existing Snowflake connection.
+     - ``pydanticai``: a fixed token such as a PAT in **Password** and the account in Extra
+       (``account``), or ``SNOWFLAKE_ACCOUNT`` and ``SNOWFLAKE_TOKEN`` in the worker
+       environment with **Password** empty. The token is sent unchanged for the life of the hook,
+       so use ``pydanticai_snowflake`` for a token that must be refreshed (OAuth, key-pair
+       JWT). That type sources OAuth, PAT or key-pair credentials from an existing Snowflake
+       connection.
+   * - xAI
+     - ``xai:``
+     - ``pydantic-ai-slim[xai]``
+     - ``pydanticai`` (:doc:`connections/pydantic_ai`)
+     - API key in **Password**. **Host** is optional and is a gRPC target such as
+       ``api.x.ai``, not a URL (``http://`` and ``https://`` are rejected).
+   * - LiteLLM proxy
+     - ``litellm:``
+     - ``[openai]``
+     - ``pydanticai`` (:doc:`connections/pydantic_ai`)
+     - API key in **Password**, proxy URL in **Host** (required: without it the request, API
+       key included, goes to the OpenAI default endpoint)
    * - Databricks Model Serving
      - ``openai-chat:``
      - ``[openai]`` for ``pydanticai``, or
@@ -123,13 +138,17 @@ reaches (connections and toolsets alike), see :doc:`supported_services`.
      - API key in **Password**, if the server takes one
 
 ``[name]`` in the Install column is an extra of this provider, installed as
-``pip install "apache-airflow-providers-common-ai[name]"``. The Groq and Mistral entries
+``pip install "apache-airflow-providers-common-ai[name]"``. The Groq, Mistral and xAI entries
 name the matching ``pydantic-ai-slim`` extra instead, because this provider does not ship one
 for them. The Snowflake entry lists one install per connection type: ``pydanticai`` uses the
 ``pydantic-ai-slim`` extra, while the ``pydanticai_snowflake`` type ships with the Snowflake
 provider and is installed through its ``[common.ai]`` extra. The ``pydanticai_databricks`` type
 ships with the Databricks provider and is installed through its ``[common.ai]`` extra the same way,
 together with this provider's ``[openai]`` extra.
+
+On a ``pydanticai`` connection, **Host** is sent as ``base_url`` by default, or as ``api_base``
+(LiteLLM) or ``api_host`` (xAI) when the provider class takes that instead. **Password** is sent
+as ``api_key``, or as ``token`` (Snowflake). :doc:`connections/pydantic_ai` has the details.
 
 Any other vendor that `pydantic-ai supports <https://ai.pydantic.dev/models/overview/>`__
 (Cohere, OpenRouter, Hugging Face and more) works the same

@@ -89,6 +89,7 @@ if __name__ == "__main__":
                     "--fix",
                     "--deny-warnings",
                     "--no-error-on-unmatched-pattern",
+                    "--report-unused-disable-directives-severity=error",
                     *all_lint_files,
                 ],
                 cwd=dir,

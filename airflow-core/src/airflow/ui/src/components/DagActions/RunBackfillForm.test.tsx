@@ -29,7 +29,6 @@ import RunBackfillForm from "./RunBackfillForm";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string, opts?: { count?: number; dag_display_name?: string }) => {
       const map: Record<string, string> = {
         "backfill.affected": `${String(opts?.count)} runs will be triggered.`,
@@ -56,7 +55,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("openapi/queries", () => ({
-  useBackfillServiceListBackfillsUi: vi.fn(() => ({ data: undefined })),
+  useBackfillServiceListBackfills: vi.fn(() => ({ data: undefined })),
   useDagRunServiceGetDagRuns: vi.fn(() => ({ data: undefined })),
   useDagServiceGetDagDetails: vi.fn(() => ({ data: undefined })),
 }));

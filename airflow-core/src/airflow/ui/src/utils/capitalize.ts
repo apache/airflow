@@ -18,5 +18,4 @@
  */
 
 export const capitalize = (string: string | null | undefined) =>
-  // eslint-disable-next-line @typescript-eslint/strict-boolean-expressions
   string ? string.charAt(0).toUpperCase() + string.slice(1).toLowerCase() : "";

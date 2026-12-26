@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -36,9 +36,9 @@ class TestImapAttachmentSensor:
         )
 
     @pytest.mark.parametrize("has_attachment_return_value", [True, False])
-    @patch("airflow.providers.imap.sensors.imap_attachment.ImapHook")
+    @patch("airflow.providers.imap.sensors.imap_attachment.ImapHook", autospec=True)
     def test_poke(self, mock_imap_hook, has_attachment_return_value):
-        mock_imap_hook.return_value.__enter__ = Mock(return_value=mock_imap_hook)
+        mock_imap_hook.return_value.__enter__.return_value = mock_imap_hook
         mock_imap_hook.has_mail_attachment.return_value = has_attachment_return_value
 
         has_attachment = ImapAttachmentSensor(**self.kwargs).poke(context={})

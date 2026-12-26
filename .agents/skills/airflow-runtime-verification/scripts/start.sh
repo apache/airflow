@@ -30,12 +30,12 @@ require_run "${RUN}"
 shift
 BACKEND="postgres"
 PYTHON="3.11"
-AIRFLOW_ENV="AIRFLOW__CORE__LOAD_EXAMPLES=False AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True"
+AUTH_ENV="AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --backend) [[ $# -ge 2 ]] || die "$1 needs a value"; BACKEND="$2"; shift 2 ;;
         --python) [[ $# -ge 2 ]] || die "$1 needs a value"; PYTHON="$2"; shift 2 ;;
-        --require-login) AIRFLOW_ENV="AIRFLOW__CORE__LOAD_EXAMPLES=False"; shift ;;
+        --require-login) AUTH_ENV=""; shift ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -56,7 +56,14 @@ if sys.argv[1] not in allowed:
 ' "${PYTHON}" || exit 1
 RUN_DIR="${CHECKOUT}/files/verify/${RUN}"
 [[ -e "${RUN_DIR}" ]] && die "${RUN_DIR} exists: use a new run name for every start"
-mkdir -p "${RUN_DIR}"
+mkdir -p "${RUN_DIR}/dags"
+
+# A configured bundle with its own path would ignore the run's Dag folder.
+cat > "${RUN_DIR}/airflow.env" <<ENV
+export AIRFLOW__CORE__DAGS_FOLDER=/files/verify/${RUN}/dags
+export AIRFLOW__CORE__LOAD_EXAMPLES=False
+export AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST='[{"name":"dags-folder","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{}}]'
+ENV
 
 cat > "${RUN_DIR}/instance.env" <<ENV
 RUN=${RUN}
@@ -72,5 +79,6 @@ cd "${CHECKOUT}"
 export ANSWER=no SKIP_SAVING_CHOICES=true WEB_HOST_PORT=127.0.0.1:0 SSH_PORT=127.0.0.1:0 \
     FLOWER_HOST_PORT=127.0.0.1:0 POSTGRES_HOST_PORT=127.0.0.1:0 MYSQL_HOST_PORT=127.0.0.1:0
 exec breeze shell --project-name "verify-${RUN}" --backend "${BACKEND}" --python "${PYTHON}" \
-    --auth-manager SimpleAuthManager --quiet "${AIRFLOW_ENV} airflow standalone" \
+    --auth-manager SimpleAuthManager --quiet \
+    "source /files/verify/${RUN}/airflow.env && ${AUTH_ENV} airflow standalone" \
     > "${RUN_DIR}/standalone.log" 2>&1 < /dev/null

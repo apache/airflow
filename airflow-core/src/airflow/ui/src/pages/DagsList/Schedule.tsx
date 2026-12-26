@@ -44,7 +44,7 @@ export const Schedule = ({
   timetablePartitioned,
   timetableSummary,
 }: Props) =>
-  Boolean(timetableSummary) ? (
+  timetableSummary ? (
     Boolean(assetExpression) || timetableSummary === ASSET_TIMETABLE_SUMMARY ? (
       <AssetSchedule
         assetExpression={assetExpression}

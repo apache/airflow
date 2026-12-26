@@ -60,6 +60,7 @@ def _shutdown_loop(
 
 def _configure_in_process_auth(app: FastAPI, *, triggerer_id: int | None = None) -> None:
     from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
+    from airflow.api_fastapi.execution_api.routes.bundles import check_manifest_request
     from airflow.api_fastapi.execution_api.routes.connections import has_connection_access
     from airflow.api_fastapi.execution_api.routes.variables import has_variable_access
     from airflow.api_fastapi.execution_api.routes.xcoms import has_xcom_access
@@ -88,7 +89,11 @@ def _configure_in_process_auth(app: FastAPI, *, triggerer_id: int | None = None)
         claims = TIClaims(scope="execution")
         return TIToken(id=ti_id, claims=claims)
 
+    def allow_requested_manifest() -> None:
+        return None
+
     app.dependency_overrides[_jwt_bearer] = always_allow
+    app.dependency_overrides[check_manifest_request] = allow_requested_manifest
     app.dependency_overrides[has_connection_access] = always_allow
     app.dependency_overrides[has_variable_access] = always_allow
     app.dependency_overrides[has_xcom_access] = always_allow
