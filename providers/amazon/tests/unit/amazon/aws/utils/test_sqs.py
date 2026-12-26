@@ -135,3 +135,54 @@ def test_filter_messages_jsonpath_with_empty_messages():
         parse=jsonpath_ng.parse,
     )
     assert filtered_messages == []
+
+
+@pytest.mark.parametrize("filtering_type", ["jsonpath", "jsonpath-ext"])
+@pytest.mark.parametrize(
+    ("batches", "expected"),
+    [
+        # Malformed in different positions
+        (
+            [{"Body": '{"key": "value1"}'}, {"Body": "not json"}, {"Body": '{"key": "value2"}'}],
+            [{"Body": '{"key": "value1"}'}, {"Body": '{"key": "value2"}'}],
+        ),
+        # Multiple malformed messages
+        (
+            [{"Body": "not json 1"}, {"Body": '{"key": "value1"}'}, {"Body": "not json 2"}],
+            [{"Body": '{"key": "value1"}'}],
+        ),
+        # All malformed
+        ([{"Body": "not json 1"}, {"Body": "not json 2"}], []),
+        # Empty body treated as malformed
+        ([{"Body": ""}, {"Body": '{"key": "value1"}'}], [{"Body": '{"key": "value1"}'}]),
+    ],
+)
+def test_filter_messages_handles_malformed_json(batches, expected, filtering_type):
+    assert (
+        filter_messages(
+            batches,
+            message_filtering=filtering_type,
+            message_filtering_match_values=None,
+            message_filtering_config="key",
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize("filtering_type", ["jsonpath", "jsonpath-ext"])
+def test_filter_messages_malformed_with_match_values(filtering_type):
+    batches = [
+        {"Body": '{"key": "value1"}'},
+        {"Body": "not json"},
+        {"Body": '{"key": "other"}'},
+    ]
+    expected = [{"Body": '{"key": "value1"}'}]
+    assert (
+        filter_messages(
+            batches,
+            message_filtering=filtering_type,
+            message_filtering_match_values=["value1"],
+            message_filtering_config="key",
+        )
+        == expected
+    )
