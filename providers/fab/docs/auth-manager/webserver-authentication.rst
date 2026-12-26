@@ -350,6 +350,13 @@ registered with the provider. Make the proxy send ``X-Forwarded-Proto``, then do
   ``proxy_set_header X-Forwarded-Proto $scheme`` does in nginx. Set it to the number of proxies only when
   every proxy appends to the header.
 
+  ``[fab] proxy_fix_x_port`` defaults to ``0``, so ``ProxyFix`` keeps any port from the ``Host`` header
+  and ignores ``X-Forwarded-Port``. Set it to ``1`` only when the proxy sends the public port clients use
+  in ``X-Forwarded-Port``. Some gateways, such as Kubernetes Gateway API implementations, send their
+  internal listener port instead; trusting it makes ``Host`` differ from the browser's URL, and Flask-WTF
+  rejects POST requests such as login with ``The referrer does not match the host``. Leaving the default
+  of ``0`` lets the public port from ``Host`` or the browser's referrer take precedence.
+
 .. figure:: /img/azure-ad-token-claims.jpeg
    :alt: Azure AD token configuration with group or role claims enabled
 
