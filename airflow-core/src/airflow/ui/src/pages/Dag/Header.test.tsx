@@ -17,7 +17,7 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { DAGDetailsResponse } from "openapi-gen/requests/types.gen";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -29,8 +29,13 @@ import { Header } from "./Header";
 
 const mockConfig: Record<string, unknown> = { multi_team: false };
 
+const mockMutate = vi.hoisted(() => vi.fn());
+
 vi.mock("src/queries/useConfig", () => ({
   useConfig: (key: string) => mockConfig[key],
+}));
+vi.mock("src/queries/useTogglePause", () => ({
+  useTogglePause: () => ({ isPending: false, mutate: mockMutate }),
 }));
 
 const mockDag = {
@@ -57,6 +62,7 @@ const mockDag = {
 
 describe("Header", () => {
   afterEach(() => {
+    mockMutate.mockReset();
     mockConfig.multi_team = false;
   });
 
@@ -115,6 +121,36 @@ describe("Header", () => {
     expect(screen.getByText(i18n.t("dag:dagDetails.nextRun"))).toBeInTheDocument();
     expect(screen.queryByText("2024-08-22 19:00:00")).not.toBeInTheDocument();
     expect(screen.getByTestId("draining-badge")).toBeInTheDocument();
+  });
+
+  it("locks the pause state from the lock button", () => {
+    render(
+      <Wrapper>
+        <Header dag={{ ...mockDag, is_pause_locked: false }} />
+      </Wrapper>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("dags:pauseLock.lock") }));
+
+    expect(mockMutate).toHaveBeenCalledWith({
+      dagId: mockDag.dag_id,
+      requestBody: { is_pause_locked: true },
+    });
+  });
+
+  it("unlocks the pause state from the lock button", () => {
+    render(
+      <Wrapper>
+        <Header dag={{ ...mockDag, is_pause_locked: true }} />
+      </Wrapper>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("dags:pauseLock.unlock") }));
+
+    expect(mockMutate).toHaveBeenCalledWith({
+      dagId: mockDag.dag_id,
+      requestBody: { is_pause_locked: false },
+    });
   });
 
   it("shows the team alongside the owner when multi-team is enabled", () => {

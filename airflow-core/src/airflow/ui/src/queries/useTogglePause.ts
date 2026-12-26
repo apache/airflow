@@ -54,9 +54,13 @@ export const useTogglePause = ({ dagId }: { dagId: string }) => {
   const dagsListPrefix: QueryKey = [useDagServiceGetDagsUiKey];
 
   const onMutate = async ({ requestBody }: TogglePauseVariables): Promise<TogglePauseContext> => {
+    // A lock change must not touch the displayed pause state.
     const nextSchedulingState: DagSchedulingState =
       requestBody.scheduling_state ?? (requestBody.is_paused === true ? "paused" : "active");
-    const nextIsPaused = nextSchedulingState === "paused";
+    const optimisticPatch: Partial<DAGResponse> =
+      requestBody.is_pause_locked === null || requestBody.is_pause_locked === undefined
+        ? { is_paused: nextSchedulingState === "paused", scheduling_state: nextSchedulingState }
+        : { is_pause_locked: requestBody.is_pause_locked };
 
     // Cancel in-flight refetches so they cannot overwrite the optimistic update.
     await Promise.all([
@@ -75,15 +79,13 @@ export const useTogglePause = ({ dagId }: { dagId: string }) => {
     if (previousDag !== undefined) {
       queryClient.setQueryData<DAGResponse>(dagKey, {
         ...previousDag,
-        is_paused: nextIsPaused,
-        scheduling_state: nextSchedulingState,
+        ...optimisticPatch,
       });
     }
     if (previousDagDetails !== undefined) {
       queryClient.setQueryData<DAGDetailsResponse>(dagDetailsKey, {
         ...previousDagDetails,
-        is_paused: nextIsPaused,
-        scheduling_state: nextSchedulingState,
+        ...optimisticPatch,
       });
     }
     queryClient.setQueriesData<DAGWithLatestDagRunsCollectionResponse>(
@@ -93,11 +95,7 @@ export const useTogglePause = ({ dagId }: { dagId: string }) => {
           ? current
           : {
               ...current,
-              dags: current.dags.map((dag) =>
-                dag.dag_id === dagId
-                  ? { ...dag, is_paused: nextIsPaused, scheduling_state: nextSchedulingState }
-                  : dag,
-              ),
+              dags: current.dags.map((dag) => (dag.dag_id === dagId ? { ...dag, ...optimisticPatch } : dag)),
             },
     );
 

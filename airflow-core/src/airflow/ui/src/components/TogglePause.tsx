@@ -39,6 +39,7 @@ type Props = {
    * only distinguishable once it is known whether anything is still running. */
   readonly hasUnfinishedRuns?: boolean;
   readonly isPaused?: boolean;
+  readonly isPauseLocked?: boolean;
   readonly schedulingState?: DagSchedulingState;
   readonly skipConfirm?: boolean;
 } & SwitchProps;
@@ -49,6 +50,7 @@ export const TogglePause = ({
   disabled,
   hasUnfinishedRuns,
   isPaused,
+  isPauseLocked,
   schedulingState,
   skipConfirm,
   ...rest
@@ -94,9 +96,11 @@ export const TogglePause = ({
   };
 
   const label =
-    state === "draining"
-      ? translate("dags:draining.tooltip", { dagDisplayName: displayName })
-      : `${translate(state === "paused" ? "common:unpause" : "common:pause")} ${displayName}`;
+    isPauseLocked === true
+      ? translate("dags:pauseLock.locked")
+      : state === "draining"
+        ? translate("dags:draining.tooltip", { dagDisplayName: displayName })
+        : `${translate(state === "paused" ? "common:unpause" : "common:pause")} ${displayName}`;
   const actionLabel = pendingState === "paused" ? translate("common:pause") : translate("common:unpause");
 
   return (
@@ -107,7 +111,7 @@ export const TogglePause = ({
           colorPalette={state === "draining" ? "orange" : undefined}
           data-testid="toggle-pause"
           {...rest}
-          disabled={disabled === true || isPending}
+          disabled={disabled === true || isPending || isPauseLocked === true}
           onCheckedChange={handleCheckedChange}
           thumbLabel={state === "draining" ? { off: <MdHourglassTop />, on: <MdHourglassTop /> } : undefined}
         />

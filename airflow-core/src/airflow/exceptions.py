@@ -141,6 +141,10 @@ class DagRunNotFound(AirflowNotFoundException):
     """Raise when a DAG Run is not available in the system."""
 
 
+class DagPauseLockedError(AirflowException):
+    """Raise when an operation would change the pause state of a pause-locked Dag."""
+
+
 class DagVersionNotFound(AirflowNotFoundException):
     """Raised when a requested DagVersion is not found."""
 

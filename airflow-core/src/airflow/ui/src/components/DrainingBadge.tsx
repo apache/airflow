@@ -29,9 +29,10 @@ import { StateBadge } from "./StateBadge";
 
 type Props = {
   readonly dagId: string;
+  readonly isPauseLocked?: boolean;
 } & BadgeProps;
 
-export const DrainingBadge = ({ dagId, ...props }: Props) => {
+export const DrainingBadge = ({ dagId, isPauseLocked, ...props }: Props) => {
   const { t: translate } = useTranslation("dags");
   const { isPending, mutate } = useTogglePause({ dagId });
 
@@ -60,6 +61,7 @@ export const DrainingBadge = ({ dagId, ...props }: Props) => {
             <HStack gap={2}>
               <Button
                 data-testid="banner-cancel-drain"
+                disabled={isPauseLocked === true}
                 loading={isPending}
                 onClick={() => mutate({ dagId, requestBody: { scheduling_state: "active" } })}
                 size="xs"
@@ -69,6 +71,7 @@ export const DrainingBadge = ({ dagId, ...props }: Props) => {
               </Button>
               <Button
                 data-testid="banner-pause-now"
+                disabled={isPauseLocked === true}
                 loading={isPending}
                 onClick={() => mutate({ dagId, requestBody: { scheduling_state: "paused" } })}
                 size="xs"
