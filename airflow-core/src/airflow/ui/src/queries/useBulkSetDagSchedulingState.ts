@@ -40,6 +40,12 @@ export const useBulkSetDagSchedulingState = ({ deselectKeys, onSuccessConfirm }:
   const { t: translate } = useTranslation(["common", "dags"]);
 
   const onSuccess = async (responseData: BulkResponse) => {
+    // Invalidation can reuse the first fetch for an uncached filter. The breadcrumb search shares
+    // this key prefix, but cancelling its imperative query would reject it without a refetch.
+    await queryClient.cancelQueries({
+      predicate: (query) => query.meta?.isDagsList === true,
+      queryKey: [useDagServiceGetDagsUiKey],
+    });
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagsKey] }),
       queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagsUiKey] }),
