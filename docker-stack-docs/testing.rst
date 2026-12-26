@@ -33,7 +33,7 @@ Upgrading Airflow DB
 If you set :envvar:`_AIRFLOW_DB_MIGRATE` variable to a non-empty value, the entrypoint will run
 the ``airflow db migrate`` command right after verifying the connection. You can also use this
 when you are running Airflow with internal SQLite database (default) to upgrade the db and create
-admin users at entrypoint, so that you can start the webserver immediately. If no command is
+admin users at entrypoint, so that you can start the API server immediately. If no command is
 provided to the container and :envvar:`_AIRFLOW_DB_MIGRATE` is set, the container will exit
 cleanly after completing the database migration. This allows one-off init containers
 (such as ``airflow-init``) to perform setup without requiring a placeholder command to suppress
@@ -43,12 +43,20 @@ production as it has severe limitations when it comes to concurrency.
 Creating admin user
 -------------------
 
-The entrypoint can also create webserver user automatically when you enter it. you need to set
+The entrypoint can also create an admin user automatically when you enter it. You need to set
 :envvar:`_AIRFLOW_WWW_USER_CREATE` to a non-empty value in order to do that. This is not intended for
 production, it is only useful if you would like to run a quick test with the production image.
 You need to pass at least password to create such user via ``_AIRFLOW_WWW_USER_PASSWORD`` or
 :envvar:`_AIRFLOW_WWW_USER_PASSWORD_CMD` similarly like for other ``*_CMD`` variables, the content of
 the ``*_CMD`` will be evaluated as shell command and its output will be set as password.
+
+.. note::
+
+   Airflow 3 uses ``SimpleAuthManager`` by default. ``_AIRFLOW_WWW_USER_CREATE`` only creates a
+   user when ``FabAuthManager`` is configured (for example, by passing
+   ``--env "AIRFLOW__CORE__AUTH_MANAGER=airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"``,
+   which requires the ``fab`` provider included in the standard image); otherwise the entrypoint
+   skips user creation.
 
 User creation will fail if none of the ``PASSWORD`` variables are set - there is no default for
 password for security reasons.
@@ -72,28 +80,32 @@ password for security reasons.
 In case the password is specified, the user will be attempted to be created, but the entrypoint will
 not fail if the attempt fails (this accounts for the case that the user is already created).
 
-You can, for example start the webserver in the production image with initializing the internal SQLite
-database and creating an ``admin/admin`` Admin user with the following command:
+You can start the API server in the production image, initialize the internal SQLite
+database, and create an ``admin/admin`` Admin user (using ``FabAuthManager``) with the
+following command:
 
 .. code-block:: bash
 
   docker run -it -p 8080:8080 \
+    --env "AIRFLOW__CORE__AUTH_MANAGER=airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager" \
     --env "_AIRFLOW_DB_MIGRATE=true" \
     --env "_AIRFLOW_WWW_USER_CREATE=true" \
     --env "_AIRFLOW_WWW_USER_PASSWORD=admin" \
-      apache/airflow:3.5.0-python3.11 webserver
+      apache/airflow:3.5.0-python3.11 api-server
 
 
 .. code-block:: bash
 
   docker run -it -p 8080:8080 \
+    --env "AIRFLOW__CORE__AUTH_MANAGER=airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager" \
     --env "_AIRFLOW_DB_MIGRATE=true" \
     --env "_AIRFLOW_WWW_USER_CREATE=true" \
     --env "_AIRFLOW_WWW_USER_PASSWORD_CMD=echo admin" \
-      apache/airflow:3.5.0-python3.11 webserver
+      apache/airflow:3.5.0-python3.11 api-server
 
 The commands above perform initialization of the SQLite database, create admin user with admin password
-and Admin role. They also forward local port ``8080`` to the webserver port and finally start the webserver.
+and Admin role using ``FabAuthManager``. They also forward local port ``8080`` to the
+API server port and finally start the API server.
 
 Installing additional requirements
 ----------------------------------
@@ -127,9 +139,10 @@ Example:
 
   docker run -it -p 8080:8080 \
     --env "_PIP_ADDITIONAL_REQUIREMENTS=lxml==4.6.3 charset-normalizer==1.4.1" \
+    --env "AIRFLOW__CORE__AUTH_MANAGER=airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager" \
     --env "_AIRFLOW_DB_MIGRATE=true" \
     --env "_AIRFLOW_WWW_USER_CREATE=true" \
     --env "_AIRFLOW_WWW_USER_PASSWORD_CMD=echo admin" \
-      apache/airflow:3.5.0-python3.11 webserver
+      apache/airflow:3.5.0-python3.11 api-server
 
 This method is only available starting from Docker image of Airflow 2.1.1 and above.

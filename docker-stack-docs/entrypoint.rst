@@ -178,7 +178,7 @@ to execute. Example:
 
 .. code-block:: bash
 
-   docker run -it apache/airflow:3.5.0-python3.11 airflow webserver
+   docker run -it apache/airflow:3.5.0-python3.11 airflow api-server --help
 
 If there are any other arguments - they are simply passed to the "airflow" command
 
@@ -269,9 +269,9 @@ The Airflow image executes a lot of steps in the entrypoint, and sets the right 
 you might want to run additional code after the entrypoint creates the user, sets the umask, sets
 variables and checks that database is running.
 
-Rather than running regular commands - ``scheduler``, ``webserver`` you can run *custom* script that
+Rather than running regular commands - ``scheduler``, ``api-server`` you can run *custom* script that
 you can embed into the image. You can even execute the usual components of airflow -
-``scheduler``, ``webserver`` in your custom script when you finish your custom setup.
+``scheduler``, ``api-server`` in your custom script when you finish your custom setup.
 Similarly to custom entrypoint, it can be added to the image by extending it.
 
 .. code-block:: Dockerfile
