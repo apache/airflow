@@ -16,14 +16,20 @@
 # under the License.
 from __future__ import annotations
 
+import hashlib
 import logging
 import pathlib
 import re
 import sys
 from collections import defaultdict
+from tempfile import TemporaryDirectory
 from typing import Any
 
+import requests
+from filelock import FileLock
 from packaging.version import Version, parse as parse_version
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 import airflow
 from airflow.configuration import AirflowConfigParser
@@ -109,6 +115,49 @@ _SWAGGER_VERSION = "5.32.6"
 SWAGGER_PRESENT_URI = f"https://unpkg.com/swagger-ui-dist@{_SWAGGER_VERSION}/swagger-ui-standalone-preset.js"
 SWAGGER_BUNDLE_URI = f"https://unpkg.com/swagger-ui-dist@{_SWAGGER_VERSION}/swagger-ui-bundle.js"
 SWAGGER_CSS_URI = f"https://unpkg.com/swagger-ui-dist@{_SWAGGER_VERSION}/swagger-ui.css"
+# Update these with _SWAGGER_VERSION. A proxy can serve an error page with HTTP 200.
+_SWAGGER_UI_SHA256 = {
+    SWAGGER_PRESENT_URI: "38f7334300f524e1d456b1c5f6ec45383316283c257444aa9453143fdb434c73",
+    SWAGGER_BUNDLE_URI: "4b5a9b35a1adf37f00d39c0bae23cdb37007e2946240ef035137cc85b4d55349",
+    SWAGGER_CSS_URI: "ca238f7d7c2cf4480c1e77a9c3b9da915ab216e96ffd354e69076560c650c6de",
+}
+
+
+def cache_swagger_ui_asset(url: str) -> str:
+    """Return a local URI for the Swagger plugin to mirror into _static.
+
+    Only inline directives support this. The full-page template emits the URI verbatim.
+    """
+    cache_dir = GENERATED_PATH / "_swagger_ui_cache" / _SWAGGER_VERSION
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    asset = cache_dir / pathlib.Path(url).name
+    expected = _SWAGGER_UI_SHA256[url]
+    # Several packages can build in parallel. Only expose complete files to the plugin.
+    with FileLock(f"{asset}.lock"):
+        if asset.is_file() and hashlib.sha256(asset.read_bytes()).hexdigest() == expected:
+            return asset.as_uri()
+        retries = Retry(
+            total=3,
+            backoff_factor=1,
+            status_forcelist=(429, 500, 502, 503, 504),
+            raise_on_status=False,
+            respect_retry_after_header=False,
+        )
+        with requests.Session() as session:
+            adapter = HTTPAdapter(max_retries=retries)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            response = session.get(url, timeout=30)
+            response.raise_for_status()
+            if response.status_code != 200 or hashlib.sha256(response.content).hexdigest() != expected:
+                raise ValueError(
+                    f"Invalid Swagger UI asset from {url} (HTTP {response.status_code}, expected SHA-256 {expected})"
+                )
+        with TemporaryDirectory(dir=cache_dir) as tmp:
+            download = pathlib.Path(tmp) / asset.name
+            download.write_bytes(response.content)
+            download.replace(asset)
+    return asset.as_uri()
 
 
 def get_rst_filepath_from_path(filepath: pathlib.Path, root: pathlib.Path):

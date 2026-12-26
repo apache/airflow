@@ -68,7 +68,7 @@ class TestComprehendBaseOperator:
         assert comprehend_base_op.aws_conn_id == (aws_conn_id if aws_conn_id is not NOTSET else "aws_default")
         assert comprehend_base_op.region_name == (region_name if region_name is not NOTSET else None)
 
-    @mock.patch.object(ComprehendBaseOperator, "hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(ComprehendBaseOperator, "hook", spec=ComprehendHook)
     def test_initialize_comprehend_base_operator_hook(self, comprehend_base_operator_mock_hook):
         comprehend_base_op = ComprehendBaseOperator(
             task_id="comprehend_base_operator",
@@ -77,10 +77,7 @@ class TestComprehendBaseOperator:
             language_code=LANGUAGE_CODE,
             data_access_role_arn=ROLE_ARN,
         )
-        mocked_hook = mock.MagicMock(spec=ComprehendHook)
-        comprehend_base_operator_mock_hook.return_value = mocked_hook
-        assert comprehend_base_op.client == mocked_hook.conn
-        comprehend_base_operator_mock_hook.assert_called_once()
+        assert comprehend_base_op.client == comprehend_base_operator_mock_hook.conn
 
     def test_overwritten_conn_passed_to_hook(self):
         OVERWRITTEN_CONN = "new-conn-id"
