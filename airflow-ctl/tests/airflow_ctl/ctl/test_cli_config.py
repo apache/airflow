@@ -97,13 +97,10 @@ def no_op_method():
 def test_args_create():
     return [
         (
-            "--dag-id",
+            "dag_id",
             {
                 "help": "dag_id for backfill operation",
-                "action": None,
-                "default": None,
                 "type": str,
-                "dest": None,
             },
         ),
         (
@@ -305,10 +302,10 @@ class TestCommandFactory:
                     for arg, test_arg in zip(sub_command.args, test_args_create):
                         assert arg.flags[0] == test_arg[0]
                         assert arg.kwargs["help"] == test_arg[1]["help"]
-                        assert arg.kwargs["action"] == test_arg[1]["action"]
-                        assert arg.kwargs["default"] == test_arg[1]["default"]
+                        assert arg.kwargs.get("action") == test_arg[1].get("action")
+                        assert arg.kwargs.get("default") == test_arg[1].get("default")
                         assert arg.kwargs["type"] == test_arg[1]["type"]
-                        assert arg.kwargs["dest"] == test_arg[1]["dest"]
+                        assert arg.kwargs.get("dest") == test_arg[1].get("dest")
                         print(arg.flags)
                 elif sub_command.name == "list":
                     for arg, test_arg in zip(sub_command.args, test_args_list):
@@ -595,27 +592,44 @@ class TestCommandFactory:
         assert limit_arg.kwargs["type"] is int
 
     @pytest.mark.parametrize(
-        ("group", "command", "required_flags"),
+        ("group", "positional", "flags", "expected"),
         [
-            pytest.param(
-                "connections", "create", {"--connection-id", "--conn-type"}, id="connections-create"
+            (
+                "connections",
+                ["warehouse", "postgres"],
+                ["--conn-type=postgres", "--connection-id=warehouse"],
+                {"connection_id": "warehouse", "conn_type": "postgres"},
             ),
-            pytest.param("pools", "create", {"--name", "--slots"}, id="pools-create"),
+            ("pools", ["workers", "4"], ["--slots=4", "--name=workers"], {"name": "workers", "slots": 4}),
         ],
     )
-    def test_required_datamodel_fields_become_required_flags(self, group, command, required_flags):
-        """Required fields of a body model are generated as required ``--flags``."""
-        command_factory = CommandFactory()
-        group_command = next(g for g in command_factory.group_commands if g.name == group)
-        sub_command = next(c for c in group_command.subcommands if c.name == command)
+    def test_required_body_fields_accept_positionals_or_flags(self, group, positional, flags, expected):
+        parser = cli_parser.get_parser()
+        args = parser.parse_args([group, "create", *positional, "--description", "test"])
+        assert args == parser.parse_args([group, "create", *flags, "--description", "test"])
+        for field, value in expected.items():
+            assert getattr(args, field) == value
+        assert args.description == "test"
 
-        required = {arg.flags[0] for arg in sub_command.args if arg.kwargs.get("required") is True}
-        assert required == required_flags
+    def test_required_body_fields_accept_a_positional_prefix(self):
+        args = cli_parser.get_parser().parse_args(
+            ["connections", "create", "warehouse", "--conn-type=postgres"]
+        )
+        assert args.connection_id == "warehouse"
+        assert args.conn_type == "postgres"
 
-        for arg in sub_command.args:
-            action = arg.kwargs.get("action")
-            if action is BooleanOptionalAction:
-                assert not arg.kwargs.get("required"), "bool flags always have a default"
+    @pytest.mark.parametrize(
+        ("arguments", "message"),
+        [
+            (["workers", "4", "--slots=3"], "not allowed with argument"),
+            (["workers", "four"], "invalid int value"),
+        ],
+    )
+    def test_required_body_field_rejects_invalid_positionals(self, arguments, message, capsys):
+        with pytest.raises(SystemExit) as ctx:
+            cli_parser.get_parser().parse_args(["pools", "create", *arguments])
+        assert ctx.value.code == 2
+        assert message in capsys.readouterr().err
 
     def test_optional_datamodel_fields_default_to_none(self):
         """Optional non-bool fields stay ``None`` so Pydantic sees them as not provided."""
@@ -1419,7 +1433,7 @@ class TestCliConfigMethods:
             parser.parse_args(["connections", "create", "--api-token", "token", "--connection-id", "my_conn"])
 
         assert ctx.value.code == 2
-        assert "the following arguments are required: --conn-type" in capsys.readouterr().err
+        assert "one of the arguments conn_type --conn-type is required" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         ("group_name", "subcommand_name", "expected_help"),
