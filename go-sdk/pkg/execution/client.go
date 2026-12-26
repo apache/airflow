@@ -73,6 +73,9 @@ type CoordinatorClient struct {
 	// Bound at construction, not per call: the Execution API scopes the task
 	// state store to the caller's own task instance ("ti:self").
 	tiID string
+	// dagResultOf is the running task when Airflow marked it as part of the Dag run's result,
+	// and nil otherwise. PushXCom then sends dag_result on the XComs it writes for that task.
+	dagResultOf *sdk.TaskInstance
 }
 
 var _ sdk.Client = (*CoordinatorClient)(nil)
@@ -313,6 +316,12 @@ func (c *CoordinatorClient) PushXCom(
 		RunID:  ti.RunID,
 	}
 	msg.MapIndex = omittedMapIndex(ti.MapIndex)
+	// Every XCom a result task writes for its own Dag, run and task id carries dag_result,
+	// whatever its map index. /wait reads only the return_value ones.
+	if self := c.dagResultOf; self != nil &&
+		ti.DagID == self.DagID && ti.RunID == self.RunID && ti.TaskID == self.TaskID {
+		msg.DagResult = true
+	}
 
 	_, err = c.comm.Communicate(ctx, msg)
 	return err

@@ -98,6 +98,7 @@ These Dags are declared entirely in Go:
 | `go_native_loop`                               | `native/loop.go`           | A task loop that an until function stops, a fixed-count loop, and an `XComSequence`    |
 | `go_native_loop_capped`                        | `native/loop.go`           | A loop that reaches its bound without its gate saying stop, which fails the run        |
 | `go_native_params`                             | `native/params.go`         | Dag and task params, with a default, a schema and a required param                     |
+| `go_native_dag_result`                         | `native/dag_result.go`     | Tasks whose return values are the Dag run's result, which the run's `/wait` returns    |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
@@ -123,6 +124,7 @@ The Python Dags in `go-sdk/dags/go_examples.py` declare stub tasks, and `bundle/
 | `concurrent_xcom_dag`  | Reading XComs from goroutines                                                  |
 | `variable_write_dag`   | Writing and deleting Variables                                                 |
 | `task_state_dag`       | The task state store                                                           |
+| `dag_result_stub_dag`  | A Go handler's return value as the Dag run's result, through `@result`         |
 
 `simple_dag` reads one Variable:
 

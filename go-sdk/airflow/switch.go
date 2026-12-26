@@ -106,7 +106,9 @@ type SwitchRef struct {
 // [BundleRef.Register] panics if a switch has no case.
 //
 // Switch panics for the same reasons as DagRef.Task does for a Go function. It also panics if fn
-// comes from [TriggerDagRun] or does not return (*airflow.TaskRef, error).
+// comes from [TriggerDagRun] or does not return (*airflow.TaskRef, error), or if the TaskSpec sets
+// ReturnsDagResult to true, which only a task from [DagRef.Task], [DagRef.Setup] or
+// [DagRef.Teardown] may set.
 func (d *DagRef) Switch(fn any, opts ...TaskOption) *SwitchRef {
 	return d.addSwitch("airflow.DagRef.Switch", nil, fn, opts)
 }

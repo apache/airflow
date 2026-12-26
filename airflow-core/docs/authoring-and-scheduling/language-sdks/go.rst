@@ -438,6 +438,56 @@ after the loop without passing data, call ``Before`` on the ``*airflow.LoopRef``
 that only orders cannot leave a task of the body. Loops do not nest. See :ref:`loops-and-mapped-tasks` for when to
 use a loop.
 
+.. _go-sdk/dag-result:
+
+Returning a result from the Dag
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``ReturnsDagResult`` in a task's ``airflow.TaskSpec`` to make its return value the Dag run's result. The
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+for a Python :ref:`Dag result <dag-result>`:
+
+.. code-block:: go
+
+    func extract(airflow.Context) ([]int, error) { return []int{3, 5, 8}, nil }
+
+    func total(_ airflow.Context, rows []int) (int, error) {
+        sum := 0
+        for _, r := range rows {
+            sum += r
+        }
+        return sum, nil
+    }
+
+    rows := dag.Task(extract)
+    dag.Task(total, airflow.TaskSpec{ReturnsDagResult: true}, airflow.Inputs(rows))
+
+.. code-block:: json
+
+    {"state": "success", "results": {"total": 16}}
+
+Any number of tasks can be a result. A task from ``Task``, ``Setup`` or ``Teardown`` can be one; ``If``,
+``Switch`` and the ``Until`` of a loop panic when their ``airflow.TaskSpec`` sets ``ReturnsDagResult``. Only the
+return value is part of the result, so a value a task pushes with ``PushXCom`` under another key is not returned. A
+function that returns only ``error``, unless it pushes ``return_value`` itself, and a task from
+``airflow.TriggerDagRun`` add nothing to it. A function that returns a nil pointer is in the result as ``null``,
+where Python leaves out a task that returns ``None``.
+
+A result task cannot sit inside a task loop, and it cannot set ``DoXComPush`` to ``false``, because it would
+have nothing to return. The Dag fails to load in both cases.
+
+For a Python Dag, put ``@result`` above ``@task.stub``. The Go function does not change; it returns the value as
+any task does.
+
+.. code-block:: python
+
+    from airflow.sdk import result, task
+
+
+    @result
+    @task.stub(queue="golang")
+    def summarize(): ...
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 
