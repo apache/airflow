@@ -3498,3 +3498,822 @@ async def test_trickle_resolution_yields_singleton_batches():
     finally:
         await _cancel_quietly(next_task)
         await manager.unsubscribe(1, key)
+
+
+_MISSED_EVENTS_WARNING = (
+    "Shared stream subscriber missed events the other subscribers consumed while it was away"
+)
+
+
+class _FeedProducer(SharedStreamProducer):
+    """Producer yielding the ``(event, (lane, position))`` pairs a test puts on its trigger class's feed."""
+
+    def __init__(self, trigger_cls):
+        self._trigger_cls = trigger_cls
+
+    async def open_stream(self):
+        while True:
+            yield await self._trigger_cls.feed.get()
+
+    def get_advance_lane(self, broker_payload):
+        return broker_payload[0]
+
+    async def advance(self, batch):
+        self._trigger_cls.advanced += len(batch)
+
+
+class _PositionedFeedProducer(_FeedProducer):
+    def get_event_position(self, broker_payload):
+        return broker_payload[1]
+
+
+def _make_feed_trigger_class(producer_cls: type[_FeedProducer] = _PositionedFeedProducer):
+    class _FeedTrigger(_ProgrammableSharedStreamTrigger):
+        feed: asyncio.Queue = asyncio.Queue()
+        advanced: int = 0
+
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return producer_cls(cls)
+
+    return _FeedTrigger
+
+
+async def _feed(cls, *positions: int, lane: str = "p0") -> None:
+    for position in positions:
+        await cls.feed.put(({"position": position}, (lane, position)))
+
+
+async def _wait_until_fanned_out(cls) -> None:
+    # The poll fans an event out synchronously after taking it from the feed.
+    for _ in range(1000):
+        if cls.feed.empty():
+            break
+        await asyncio.sleep(0)
+    assert cls.feed.empty(), "the poll did not take every fed event"
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def _wait_until_advanced(cls, n: int) -> None:
+    for _ in range(1000):
+        if cls.advanced >= n:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError(f"{cls.advanced} of {n} events were advanced")
+
+
+def _get_missed_warnings(caplog) -> list[dict]:
+    fields = ("trigger_id", "lane", "consumed", "unresolved", "first_position", "last_position")
+    return [{f: e[f] for f in fields} for e in caplog if e["event"] == _MISSED_EVENTS_WARNING]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("producer_cls", "first_position", "last_position"),
+    [
+        pytest.param(_PositionedFeedProducer, 1, 3, id="with-positions"),
+        pytest.param(_FeedProducer, None, None, id="default-positions"),
+    ],
+)
+async def test_rejoining_subscriber_logs_events_broadcast_while_it_was_away(
+    caplog, producer_cls, first_position, last_position
+):
+    cls = _make_feed_trigger_class(producer_cls)
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            leaving_stream = manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            async with _consume_in_background(leaving_stream) as c2:
+                await _feed(cls, 0)
+                await c2.wait_for(1)
+            await manager.unsubscribe(2, key)
+            # Held events come back from the broker after later ones, and some come back twice.
+            await _feed(cls, 3, 1, 2, 3)
+            await c1.wait_for(5)
+            await _wait_until_advanced(cls, 5)
+            assert _get_missed_warnings(caplog) == []
+
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+            assert _get_missed_warnings(caplog) == [
+                {
+                    "trigger_id": 3,
+                    "lane": "p0",
+                    "consumed": 4,
+                    "unresolved": 0,
+                    "first_position": first_position,
+                    "last_position": last_position,
+                }
+            ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_events_consumed_after_the_last_subscriber_left_are_logged_on_rejoin(caplog):
+    cls = _make_feed_trigger_class()
+    other = cls(region="other")
+    key = other.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        manager.subscribe(trigger_id=1, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(1, key)
+        assert key not in manager._groups
+
+        async with _consume_in_background(manager.subscribe(trigger_id=2, trigger=other, key=key)) as c2:
+            await _feed(cls, 5, 6)
+            await c2.wait_for(2)
+            await _wait_until_advanced(cls, 2)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == [
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 2,
+                "unresolved": 0,
+                "first_position": 5,
+                "last_position": 6,
+            }
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(2, key)
+
+
+@pytest.mark.asyncio
+async def test_rejoining_subscriber_that_missed_nothing_logs_nothing(caplog):
+    cls = _make_feed_trigger_class()
+    trigger = cls(region="solo")
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+        await manager.unsubscribe(1, key)
+        manager.subscribe(trigger_id=2, trigger=cls(region="solo"), key=key)
+
+        assert _get_missed_warnings(caplog) == []
+        assert manager._missed[key] == {}
+    finally:
+        await manager.unsubscribe(2, key)
+
+
+@pytest.mark.asyncio
+async def test_subscriber_whose_identity_is_still_subscribed_is_not_recorded(caplog):
+    cls = _make_feed_trigger_class()
+    trigger = cls(region="same")
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=trigger, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="same"), key=key)
+            await manager.unsubscribe(2, key)
+            await _feed(cls, 1)
+            await c1.wait_for(1)
+            manager.subscribe(trigger_id=3, trigger=cls(region="same"), key=key)
+
+        assert _get_missed_warnings(caplog) == []
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+@mock.patch("airflow.triggers.shared_stream._MAX_MISSED_RECORDS_PER_STREAM", 1)
+async def test_oldest_departed_subscriber_is_forgotten_past_the_cap(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="first"), key=key)
+            manager.subscribe(trigger_id=3, trigger=cls(region="second"), key=key)
+            await manager.unsubscribe(2, key)
+            await manager.unsubscribe(3, key)
+            await _feed(cls, 1)
+            await c1.wait_for(1)
+            manager.subscribe(trigger_id=4, trigger=cls(region="first"), key=key)
+            manager.subscribe(trigger_id=5, trigger=cls(region="second"), key=key)
+
+        assert [w["trigger_id"] for w in _get_missed_warnings(caplog)] == [5]
+    finally:
+        for trigger_id in (5, 4, 1):
+            await manager.unsubscribe(trigger_id, key)
+
+
+@pytest.mark.asyncio
+async def test_fast_path_subscriber_is_not_recorded():
+    cls = _make_trigger_class(_events_then_block([]))
+    trigger = cls(region="leaving")
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        manager.subscribe(trigger_id=1, trigger=cls(region="staying"), key=key)
+        manager.subscribe(trigger_id=2, trigger=trigger, key=key)
+        await manager.unsubscribe(2, key)
+
+        assert manager._missed[key] == {}
+    finally:
+        await manager.unsubscribe(1, key)
+    assert key not in manager._missed, "a stream nobody left a record on keeps no entry once it stops"
+
+
+@pytest.mark.asyncio
+@mock.patch.object(BaseEventTrigger, "hash", autospec=True, side_effect=TypeError("not hashable"))
+async def test_subscriber_that_cannot_be_identified_still_subscribes(_mock_hash, caplog):
+    cls = _make_feed_trigger_class()
+    trigger = cls(region="unidentified")
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        manager.subscribe(trigger_id=1, trigger=cls(region="staying"), key=key)
+        manager.subscribe(trigger_id=2, trigger=trigger, key=key)
+        await manager.unsubscribe(2, key)
+
+        assert (
+            "Cannot identify shared stream subscriber; events it misses while away are not logged" in caplog
+        )
+        assert manager._missed[key] == {}
+    finally:
+        await manager.unsubscribe(1, key)
+
+
+class _FailingPositionFeedProducer(_FeedProducer):
+    def get_event_position(self, broker_payload):
+        raise KeyError(broker_payload)
+
+
+@pytest.mark.asyncio
+async def test_failing_get_event_position_leaves_positions_out_and_keeps_the_stream(caplog):
+    cls = _make_feed_trigger_class(_FailingPositionFeedProducer)
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            await manager.unsubscribe(2, key)
+            await _feed(cls, 1, 2)
+            await c1.wait_for(2)
+            await _wait_until_advanced(cls, 2)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+            assert c1.error is None
+        assert [
+            e.get("reason") for e in caplog if e["event"] == "Missed events are logged without positions"
+        ] == ["get_event_position failed"]
+        assert _get_missed_warnings(caplog) == [
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 2,
+                "unresolved": 0,
+                "first_position": None,
+                "last_position": None,
+            }
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_rejected_resubscribe_keeps_the_missed_record(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            await manager.unsubscribe(2, key)
+            await _feed(cls, 1)
+            await c1.wait_for(1)
+
+            with pytest.raises(RuntimeError, match="already subscribed"):
+                manager.subscribe(trigger_id=1, trigger=cls(region="leaving"), key=key)
+            assert _get_missed_warnings(caplog) == []
+
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert [w["trigger_id"] for w in _get_missed_warnings(caplog)] == [3]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+class _UnorderedPositionFeedProducer(_FeedProducer):
+    def get_event_position(self, broker_payload):
+        return broker_payload[1] if broker_payload[1] % 2 else str(broker_payload[1])
+
+
+@pytest.mark.asyncio
+async def test_positions_that_do_not_compare_are_left_out_and_keep_the_stream(caplog):
+    cls = _make_feed_trigger_class(_UnorderedPositionFeedProducer)
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            await manager.unsubscribe(2, key)
+            await _feed(cls, 1, 2, 3)
+            await c1.wait_for(3)
+            await _wait_until_advanced(cls, 3)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+            assert c1.error is None
+        assert [
+            e.get("reason") for e in caplog if e["event"] == "Missed events are logged without positions"
+        ] == ["Event positions do not compare"]
+        assert _get_missed_warnings(caplog) == [
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 3,
+                "unresolved": 0,
+                "first_position": None,
+                "last_position": None,
+            }
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_force_failed_subscriber_is_recorded_from_when_it_failed(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=1)
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            # Never consumed: the second event overflows its queue and fails it.
+            manager.subscribe(trigger_id=2, trigger=cls(region="failing"), key=key)
+            for position in (1, 2, 3, 4):
+                await _feed(cls, position)
+                await c1.wait_for(position)
+            await _wait_until_advanced(cls, 4)
+            # The trigger comes back before the failed one has unsubscribed.
+            manager.subscribe(trigger_id=3, trigger=cls(region="failing"), key=key)
+            await manager.unsubscribe(2, key)
+
+        assert _get_missed_warnings(caplog) == [
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 2,
+                "unresolved": 0,
+                "first_position": 3,
+                "last_position": 4,
+            }
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_events_failed_or_taken_by_no_subscriber_are_not_recorded(caplog):
+    cls = _make_feed_trigger_class()
+    stuck = cls(region="stuck")
+    key = stuck.shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=1)
+    try:
+        manager.subscribe(trigger_id=1, trigger=stuck, key=key)
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        # The second event overflows the stuck subscriber, which fails the first two; the last two have
+        # no subscriber left to take them. The broker redelivers all four.
+        await _feed(cls, 1, 2, 3, 4)
+        await _wait_until_fanned_out(cls)
+        await _wait_until_advanced(cls, 4)
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == []
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_events_still_unresolved_when_the_subscriber_comes_back_are_logged(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        # Never read, so the events stay unresolved.
+        manager.subscribe(trigger_id=1, trigger=staying, key=key)
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        await _feed(cls, 1, 2)
+        await _wait_until_fanned_out(cls)
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == [
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 0,
+                "unresolved": 2,
+                "first_position": None,
+                "last_position": None,
+            }
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resolution", "expected"),
+    [
+        pytest.param(
+            "discard-then-leave",
+            [
+                {
+                    "trigger_id": 3,
+                    "lane": "p0",
+                    "consumed": 1,
+                    "unresolved": 0,
+                    "first_position": 1,
+                    "last_position": 1,
+                }
+            ],
+            id="discard-then-leave",
+        ),
+        pytest.param(
+            "leave-then-discard",
+            [
+                {
+                    "trigger_id": 3,
+                    "lane": "p0",
+                    "consumed": 1,
+                    "unresolved": 0,
+                    "first_position": 1,
+                    "last_position": 1,
+                }
+            ],
+            id="leave-then-discard",
+        ),
+        pytest.param("persisted", [], id="persisted"),
+    ],
+)
+async def test_event_left_with_is_recorded_only_when_its_trigger_event_is_discarded(
+    caplog, resolution, expected
+):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            leaving = manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key).__aiter__()
+            await _feed(cls, 1)
+            await c1.wait_for(1)
+            await _pull_raw(leaving)
+            seq = manager.bind_pending_event(trigger_id=2, key=key)
+            assert seq is not None
+            if resolution == "discard-then-leave":
+                manager.mark_discarded([seq])
+                await manager.unsubscribe(2, key)
+            elif resolution == "leave-then-discard":
+                await manager.unsubscribe(2, key)
+                manager.mark_discarded([seq])
+            else:
+                manager.confirm_persisted([seq])
+                await manager.unsubscribe(2, key)
+            await _wait_until_advanced(cls, 1)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == expected
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+class _GatedFeedProducer(_PositionedFeedProducer):
+    async def advance(self, batch):
+        self._trigger_cls.advance_started.set()
+        await self._trigger_cls.advance_gate.wait()
+        await super().advance(batch)
+
+
+@pytest.mark.asyncio
+async def test_events_no_subscriber_took_are_not_counted_as_unresolved(caplog):
+    cls = _make_feed_trigger_class(_GatedFeedProducer)
+    cls.advance_started = asyncio.Event()
+    cls.advance_gate = asyncio.Event()
+    stuck = cls(region="stuck")
+    key = stuck.shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=1)
+    try:
+        manager.subscribe(trigger_id=1, trigger=stuck, key=key)
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        # The second event overflows the stuck subscriber; their advance then blocks the pump.
+        await _feed(cls, 1, 2)
+        await asyncio.wait_for(cls.advance_started.wait(), timeout=1.0)
+        # No subscriber is left to take these; they wait behind the blocked advance.
+        await _feed(cls, 3, 4)
+        await _wait_until_fanned_out(cls)
+        assert len(manager._groups[key]._outstanding) == 2
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == []
+    finally:
+        cls.advance_gate.set()
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_event_left_with_counts_as_unresolved_until_its_trigger_event_is_resolved(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            leaving = manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key).__aiter__()
+            await _feed(cls, 1)
+            await c1.wait_for(1)
+            await _pull_raw(leaving)
+            seq = manager.bind_pending_event(trigger_id=2, key=key)
+            assert seq is not None
+            await manager.unsubscribe(2, key)
+            # Back before its trigger event was discarded or persisted.
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+            manager.mark_discarded([seq])
+
+        assert _get_missed_warnings(caplog) == [
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 0,
+                "unresolved": 1,
+                "first_position": None,
+                "last_position": None,
+            }
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_events_the_others_rejected_are_recorded(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=staying, key=key).__aiter__()
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        await _feed(cls, 1)
+        await stream.__anext__()
+        reject_shared_stream_event()
+        await _wait_until_advanced(cls, 1)
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == [
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 1,
+                "unresolved": 0,
+                "first_position": 1,
+                "last_position": 1,
+            }
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+class _RaisingFeedProducer(_PositionedFeedProducer):
+    async def advance(self, batch):
+        raise ConnectionError("broker unavailable")
+
+
+@pytest.mark.asyncio
+async def test_events_whose_advance_fails_are_not_recorded(caplog):
+    cls = _make_feed_trigger_class(_RaisingFeedProducer)
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            await manager.unsubscribe(2, key)
+            await _feed(cls, 1)
+            await c1.wait_for(1)
+            for _ in range(1000):
+                if c1.error is not None:
+                    break
+                await asyncio.sleep(0)
+            assert isinstance(c1.error, ConnectionError), "the advance did not fail the stream"
+        await manager.unsubscribe(1, key)
+        # The broker redelivers the event, so the subscriber that comes back gets it.
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == []
+    finally:
+        await manager.unsubscribe(3, key)
+
+
+@pytest.mark.asyncio
+async def test_events_a_stopping_stream_still_commits_count_as_unresolved(caplog):
+    cls = _make_feed_trigger_class(_GatedFeedProducer)
+    cls.advance_started = asyncio.Event()
+    cls.advance_gate = asyncio.Event()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    leaving_last: asyncio.Task | None = None
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            await manager.unsubscribe(2, key)
+            # The advance blocks with both events resolved, in its batch or behind it.
+            await _feed(cls, 1, 2)
+            await c1.wait_for(2)
+            await asyncio.wait_for(cls.advance_started.wait(), timeout=1.0)
+            group = manager._groups[key]
+            for _ in range(1000):
+                if not any(entry.pending for entry in group._outstanding.values()):
+                    break
+                await asyncio.sleep(0)
+            assert len(group._advancing) + len(group._outstanding) == 2
+            # The last subscriber leaves: the stream stops but first commits both events.
+            leaving_last = asyncio.create_task(manager.unsubscribe(1, key))
+            for _ in range(1000):
+                if key not in manager._groups:
+                    break
+                await asyncio.sleep(0)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+            assert _get_missed_warnings(caplog) == [
+                {
+                    "trigger_id": 3,
+                    "lane": "p0",
+                    "consumed": 0,
+                    "unresolved": 2,
+                    "first_position": None,
+                    "last_position": None,
+                }
+            ]
+    finally:
+        cls.advance_gate.set()
+        if leaving_last is not None:
+            await leaving_last
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+    assert key not in manager._draining
+
+
+@pytest.mark.asyncio
+async def test_events_a_stopping_stream_abandons_are_not_counted_as_unresolved(caplog):
+    cls = _make_feed_trigger_class(_GatedFeedProducer)
+    cls.advance_started = asyncio.Event()
+    cls.advance_gate = asyncio.Event()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    next_task = None
+    leaving_last: asyncio.Task | None = None
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=staying, key=key).__aiter__()
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        await _feed(cls, 1)
+        await _pull_raw(stream)
+        next_task = await _resume_past_yield(stream)
+        await asyncio.wait_for(cls.advance_started.wait(), timeout=1.0)
+        await _feed(cls, 2)
+        await asyncio.wait_for(next_task, timeout=1.0)
+        # Its trigger event is never confirmed once the stream stops, so the event is redelivered.
+        assert manager.bind_pending_event(trigger_id=1, key=key) is not None
+        leaving_last = asyncio.create_task(manager.unsubscribe(1, key))
+        for _ in range(1000):
+            if key not in manager._groups:
+                break
+            await asyncio.sleep(0)
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert [w["unresolved"] for w in _get_missed_warnings(caplog)] == [1]
+    finally:
+        cls.advance_gate.set()
+        if leaving_last is not None:
+            await leaving_last
+        await manager.unsubscribe(3, key)
+
+
+class _GatedRaisingFeedProducer(_PositionedFeedProducer):
+    async def advance(self, batch):
+        self._trigger_cls.advance_started.set()
+        await self._trigger_cls.advance_gate.wait()
+        raise ConnectionError("broker unavailable")
+
+
+@pytest.mark.asyncio
+async def test_stream_whose_advance_failed_counts_nothing_as_unresolved(caplog):
+    cls = _make_feed_trigger_class(_GatedRaisingFeedProducer)
+    cls.advance_started = asyncio.Event()
+    cls.advance_gate = asyncio.Event()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    still_draining: list[bool] = []
+
+    async def consume_then_bring_back_the_leaver() -> None:
+        try:
+            async for _ in manager.subscribe(trigger_id=1, trigger=staying, key=key):
+                pass
+        except ConnectionError:
+            still_draining.append(key in manager._draining)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+    consumer = None
+    try:
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        consumer = asyncio.create_task(consume_then_bring_back_the_leaver())
+        await asyncio.sleep(0)
+        await manager.unsubscribe(2, key)
+        await _feed(cls, 1)
+        await asyncio.wait_for(cls.advance_started.wait(), timeout=1.0)
+        # Resolved behind the advance that fails, so it is redelivered.
+        await _feed(cls, 2)
+        group = manager._groups[key]
+        for _ in range(1000):
+            if group._outstanding and not any(entry.pending for entry in group._outstanding.values()):
+                break
+            await asyncio.sleep(0)
+        assert len(group._outstanding) == 1
+        cls.advance_gate.set()
+        await asyncio.wait_for(consumer, timeout=1.0)
+
+        assert still_draining == [True], "the leaver must come back while the failed stream is draining"
+        assert _get_missed_warnings(caplog) == []
+    finally:
+        cls.advance_gate.set()
+        if consumer is not None:
+            await _cancel_quietly(consumer)
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_record_already_logged_takes_no_more_positions(caplog):
+    cls = _make_feed_trigger_class(_FailingPositionFeedProducer)
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    next_task = None
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=staying, key=key).__aiter__()
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        await _feed(cls, 1)
+        await _pull_raw(stream)
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+        # The event resolves after its record was logged.
+        next_task = await _resume_past_yield(stream)
+        await _wait_until_advanced(cls, 1)
+
+        assert "Missed events are logged without positions" not in caplog
+    finally:
+        await _cancel_quietly(next_task)
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_failed_stream_keeps_no_record_entry():
+    cls = _make_feed_trigger_class()
+    trigger = cls(region="only")
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=trigger, key=key)) as c1:
+            # An unhashable lane fails the poll.
+            await cls.feed.put(({"position": 1}, (["p0"], 1)))
+            for _ in range(1000):
+                if c1.error is not None:
+                    break
+                await asyncio.sleep(0)
+            assert c1.error is not None, "the poll did not fail"
+
+        assert key not in manager._groups
+        assert key not in manager._missed
+    finally:
+        await manager.unsubscribe(1, key)
