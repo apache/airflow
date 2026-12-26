@@ -42,7 +42,7 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext, BundleVersionLock
 from airflow.dag_processing.dagbag import BundleDagBag, DagBag, LangSDKSerializedDAG
-from airflow.sdk.exceptions import TaskNotFound
+from airflow.sdk.exceptions import ParamValidationError, TaskNotFound
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
@@ -95,6 +95,10 @@ if TYPE_CHECKING:
 
     from structlog.typing import FilteringBoundLogger
 
+    from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+        DagRun as DRDataModel,
+        TaskInstance as TIDataModel,
+    )
     from airflow.dag_processing.api_client import DagParseContext
     from airflow.sdk.api.client import Client
     from airflow.sdk.bases.operator import BaseOperator
@@ -502,6 +506,45 @@ def _execute_callbacks(
     return failed
 
 
+def _build_dag_callback_context(
+    *,
+    dag: DAG,
+    task: BaseOperator | MappedOperator,
+    request: DagCallbackRequest,
+    last_ti: TIDataModel,
+    dag_run: DRDataModel | None,
+    log: FilteringBoundLogger,
+) -> Context:
+    """
+    Build a Dag callback's context from the run's last task instance.
+
+    A run's conf that was valid when the run was triggered stops validating when the Dag's
+    params change before the run ends. The callback then still runs, with the params
+    unvalidated, so a failure alert is not lost to a param schema change.
+    """
+    from airflow.sdk.api.datamodels._generated import TIRunContext
+
+    runtime_ti = RuntimeTaskInstance.model_construct(
+        **last_ti.model_dump(exclude_unset=True),
+        task=task,
+        _ti_context_from_server=TIRunContext.model_construct(dag_run=dag_run, max_tries=task.retries),
+    )
+
+    try:
+        return runtime_ti.get_template_context()
+    except ParamValidationError as error:
+        if TYPE_CHECKING:
+            # get_template_context reads the run's conf before it validates params.
+            assert dag_run is not None
+        log.warning(
+            "The run's params do not validate against the Dag's params; running callback with them unvalidated",
+            dag_id=request.dag_id,
+            run_id=request.run_id,
+            error=str(error),
+        )
+    return runtime_ti.get_template_context(validate_params=False)
+
+
 def _execute_dag_callbacks(
     dagbag: DagBag,
     request: DagCallbackRequest,
@@ -510,7 +553,6 @@ def _execute_dag_callbacks(
     team_name: str | None = None,
     before_execute: Callable[[], None] | None = None,
 ) -> None:
-    from airflow.sdk.api.datamodels._generated import TIRunContext
     from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
 
     dag, _ = _get_dag_with_task(dagbag, request.dag_id)
@@ -540,15 +582,14 @@ def _execute_dag_callbacks(
                 task_id=ctx_from_server.last_ti.task_id,
             )
         else:
-            runtime_ti = RuntimeTaskInstance.model_construct(
-                **ctx_from_server.last_ti.model_dump(exclude_unset=True),
+            context = _build_dag_callback_context(
+                dag=dag,
                 task=task,
-                _ti_context_from_server=TIRunContext.model_construct(
-                    dag_run=ctx_from_server.dag_run,
-                    max_tries=task.retries,
-                ),
+                request=request,
+                last_ti=ctx_from_server.last_ti,
+                dag_run=ctx_from_server.dag_run,
+                log=log,
             )
-            context = runtime_ti.get_template_context()
             context["reason"] = request.msg
 
     context["callback"] = CallbackMeta(source=CallbackSource.DAG)
