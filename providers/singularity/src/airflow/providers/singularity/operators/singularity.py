@@ -105,16 +105,13 @@ class SingularityOperator(BaseOperator):
         # Pull the container if asked, and ensure not a binary file
         if self.force_pull and not os.path.exists(self.image):
             self.log.info("Pulling container %s", self.image)
-            image = self.cli.pull(  # type: ignore[attr-defined]
-                self.image, stream=True, pull_folder=self.pull_folder
+            image, lines = self.cli.pull(  # type: ignore[attr-defined]
+                self.image, stream=True, pull_folder=self.pull_folder, force=True
             )
 
-            # If we need to stream result for the user, returns lines
-            if isinstance(image, list):
-                lines = image.pop()
-                image = image[0]
-                for line in lines:
-                    self.log.info(line)
+            # Reading the streamed output is what runs the pull, and shows it to the user
+            for line in lines:
+                self.log.info(line)
 
             # Update the image to be a filepath on the system
             self.image = image
