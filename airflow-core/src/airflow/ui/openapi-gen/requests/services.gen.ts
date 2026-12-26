@@ -1891,6 +1891,7 @@ export class ConfigService {
      * Get Config
      * @param data The data for the request.
      * @param data.section
+     * @param data.displaySource
      * @param data.accept
      * @returns Config Successful Response
      * @throws ApiError
@@ -1903,7 +1904,8 @@ export class ConfigService {
                 accept: data.accept
             },
             query: {
-                section: data.section
+                section: data.section,
+                display_source: data.displaySource
             },
             errors: {
                 401: 'Unauthorized',

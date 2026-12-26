@@ -40,5 +40,6 @@ test.describe("Configuration Page", () => {
     await expect(dagsFolderRow).toHaveCount(1);
     await expect(dagsFolderRow.getByTestId("table-cell-section")).toHaveText("core");
     await expect(dagsFolderRow.getByTestId("table-cell-value")).not.toBeEmpty();
+    await expect(dagsFolderRow.getByTestId("table-cell-source")).not.toBeEmpty();
   });
 });
