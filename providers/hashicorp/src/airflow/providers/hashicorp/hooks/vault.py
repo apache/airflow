@@ -29,12 +29,22 @@ from airflow.providers.hashicorp._internal_client.vault_client import (
     DEFAULT_KV_ENGINE_VERSION,
     _VaultClient,
 )
-from airflow.utils.helpers import merge_dicts
 from airflow.utils.strings import to_boolean
 
 if TYPE_CHECKING:
     import hvac
     from requests import Response
+
+
+def _merge_dicts(dict1: dict, dict2: dict) -> dict:
+    """Merge two dicts recursively, returning a new dict without mutating inputs."""
+    merged = dict1.copy()
+    for k, v in dict2.items():
+        if k in merged and isinstance(v, dict) and isinstance(merged[k], dict):
+            merged[k] = _merge_dicts(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
 
 
 class VaultHook(BaseHook):
@@ -151,7 +161,7 @@ class VaultHook(BaseHook):
         client_kwargs = self.connection.extra_dejson.get("client_kwargs", {})
 
         if kwargs:
-            client_kwargs = merge_dicts(client_kwargs, kwargs)
+            client_kwargs = _merge_dicts(client_kwargs, kwargs)
 
         if auth_type == "approle" and self.connection.login:
             role_id = self.connection.login
