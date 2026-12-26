@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, mock_open, patch
+from unittest.mock import ANY, MagicMock, Mock, PropertyMock, create_autospec, mock_open, patch
 
 import pytest
 from openai import AsyncOpenAI, OpenAI
 from openai.pagination import SyncCursorPage
+from openai.resources.embeddings import AsyncEmbeddings
 from openai.types import (
     Batch,
     CreateEmbeddingResponse,
@@ -84,7 +85,7 @@ def mock_openai_connection():
 def mock_openai_hook(mock_openai_connection):
     # spec=OpenAI guards top-level namespace access (an unknown attribute on the client fails);
     # the method surface (``conn.responses.create``) is type-checked by mypy against the SDK stubs.
-    with patch("airflow.providers.openai.hooks.openai.OpenAI") as mock_client:
+    with patch("airflow.providers.openai.hooks.openai.OpenAI", autospec=True) as mock_client:
         mock_client.return_value = MagicMock(spec=OpenAI)
         yield OpenAIHook(conn_id=mock_openai_connection.conn_id)
 
@@ -550,7 +551,7 @@ def test_openai_hook_test_connection(mock_openai_hook):
     assert message == "Connection established!"
 
 
-@patch("airflow.providers.openai.hooks.openai.OpenAI")
+@patch("airflow.providers.openai.hooks.openai.OpenAI", autospec=True)
 def test_get_conn_with_api_key_in_extra(mock_client):
     conn_id = "api_key_in_extra"
     conn = Connection(
@@ -567,7 +568,7 @@ def test_get_conn_with_api_key_in_extra(mock_client):
     )
 
 
-@patch("airflow.providers.openai.hooks.openai.OpenAI")
+@patch("airflow.providers.openai.hooks.openai.OpenAI", autospec=True)
 def test_get_conn_with_api_key_in_password(mock_client):
     conn_id = "api_key_in_password"
     conn = Connection(
@@ -584,7 +585,7 @@ def test_get_conn_with_api_key_in_password(mock_client):
     )
 
 
-@patch("airflow.providers.openai.hooks.openai.OpenAI")
+@patch("airflow.providers.openai.hooks.openai.OpenAI", autospec=True)
 def test_get_conn_with_base_url_in_extra(mock_client):
     conn_id = "base_url_in_extra"
     conn = Connection(
@@ -601,7 +602,7 @@ def test_get_conn_with_base_url_in_extra(mock_client):
     )
 
 
-@patch("airflow.providers.openai.hooks.openai.OpenAI")
+@patch("airflow.providers.openai.hooks.openai.OpenAI", autospec=True)
 def test_get_conn_with_openai_client_kwargs(mock_client):
     conn_id = "openai_client_kwargs"
     conn = Connection(
@@ -691,11 +692,11 @@ def _make_workload_identity_conn(conn_id, extra):
         ),
     ],
 )
-@patch("airflow.providers.openai.hooks.openai.OpenAI")
+@patch("airflow.providers.openai.hooks.openai.OpenAI", autospec=True)
 def test_get_conn_workload_identity_token_source(mock_client, conn_id, extra, factory_attr, expected_kwargs):
     provider = object()
     with patch(
-        f"airflow.providers.openai.hooks.openai.{factory_attr}", return_value=provider
+        f"airflow.providers.openai.hooks.openai.{factory_attr}", autospec=True, return_value=provider
     ) as mock_factory:
         conn = _make_workload_identity_conn(conn_id, extra)
         OpenAIHook(conn_id=conn.conn_id).get_conn()
@@ -710,8 +711,8 @@ def test_get_conn_workload_identity_token_source(mock_client, conn_id, extra, fa
     )
 
 
-@patch("airflow.providers.openai.hooks.openai.OpenAI")
-@patch("airflow.providers.openai.hooks.openai.import_string")
+@patch("airflow.providers.openai.hooks.openai.OpenAI", autospec=True)
+@patch("airflow.providers.openai.hooks.openai.import_string", autospec=True)
 def test_get_conn_workload_identity_custom(mock_import_string, mock_client):
     def get_token():
         return "token"
@@ -739,8 +740,8 @@ def test_get_conn_workload_identity_custom(mock_import_string, mock_client):
     )
 
 
-@patch("airflow.providers.openai.hooks.openai.k8s_service_account_token_provider")
-@patch("airflow.providers.openai.hooks.openai.OpenAI")
+@patch("airflow.providers.openai.hooks.openai.k8s_service_account_token_provider", autospec=True)
+@patch("airflow.providers.openai.hooks.openai.OpenAI", autospec=True)
 def test_get_conn_workload_identity_ignores_stray_api_key(mock_client, mock_provider):
     provider = object()
     mock_provider.return_value = provider
@@ -828,15 +829,31 @@ class TestValidateTriggerEvent:
         assert validate_execute_complete_event(event) is event
 
 
+class _ConnectionBeforeAirflow332:
+    """The Task SDK ``Connection`` before Airflow 3.3.2, without ``aextra_dejson``."""
+
+    password: str | None = None
+    host: str | None = None
+
+    @property
+    def extra_dejson(self): ...
+
+
+class _ConnectionSinceAirflow332(_ConnectionBeforeAirflow332):
+    """The Task SDK ``Connection`` from Airflow 3.3.2 on, with ``aextra_dejson``."""
+
+    async def aextra_dejson(self): ...
+
+
 def _async_conn(
     extra: dict, password: str | None = None, host: str | None = None, *, aextra_dejson: bool = True
 ) -> Mock:
     """Connection stub whose ``extra_dejson`` fails on the event loop; ``aextra_dejson=False`` mimics Airflow < 3.3.2."""
-    conn = Mock(spec=["password", "host", "extra_dejson"] + (["aextra_dejson"] if aextra_dejson else []))
+    conn = Mock(spec=_ConnectionSinceAirflow332 if aextra_dejson else _ConnectionBeforeAirflow332)
     conn.password = password
     conn.host = host
     if aextra_dejson:
-        conn.aextra_dejson = AsyncMock(return_value=extra)
+        conn.aextra_dejson.return_value = extra
     type(conn).extra_dejson = PropertyMock(side_effect=lambda: _read_off_the_event_loop(extra))
     return conn
 
@@ -877,10 +894,14 @@ async def test_aget_conn_api_key(password, extra, expected_kwargs):
     conn = _async_conn(extra, password=password, host="https://host/v1")
     with (
         patch(
-            "airflow.providers.openai.hooks.openai.get_async_connection", new=AsyncMock(return_value=conn)
+            "airflow.providers.openai.hooks.openai.get_async_connection", autospec=True, return_value=conn
         ) as mock_get_async_connection,
-        patch.object(OpenAIHook, "get_connection", side_effect=AssertionError("sync get_connection")),
-        patch("airflow.providers.openai.hooks.openai.AsyncOpenAI") as mock_client,
+        patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+            autospec=True,
+            side_effect=AssertionError("sync get_connection"),
+        ),
+        patch("airflow.providers.openai.hooks.openai.AsyncOpenAI", autospec=True) as mock_client,
     ):
         hook = OpenAIHook(conn_id="openai_async")
         client = await hook.aget_conn()
@@ -892,11 +913,11 @@ async def test_aget_conn_api_key(password, extra, expected_kwargs):
 
 
 @pytest.mark.asyncio
-@patch("airflow.providers.openai.hooks.openai.AsyncOpenAI")
+@patch("airflow.providers.openai.hooks.openai.AsyncOpenAI", autospec=True)
 async def test_aget_conn_without_aextra_dejson_reads_extra_dejson_off_the_event_loop(mock_client):
     conn = _async_conn({"openai_client_kwargs": {"api_key": "api_key_in_extra"}}, aextra_dejson=False)
     with patch(
-        "airflow.providers.openai.hooks.openai.get_async_connection", new=AsyncMock(return_value=conn)
+        "airflow.providers.openai.hooks.openai.get_async_connection", autospec=True, return_value=conn
     ):
         await OpenAIHook(conn_id="openai_async").aget_conn()
 
@@ -904,7 +925,7 @@ async def test_aget_conn_without_aextra_dejson_reads_extra_dejson_off_the_event_
 
 
 @pytest.mark.asyncio
-@patch("airflow.providers.openai.hooks.openai.AsyncOpenAI")
+@patch("airflow.providers.openai.hooks.openai.AsyncOpenAI", autospec=True)
 async def test_aget_conn_workload_identity(mock_client):
     extra = {
         "auth_type": "workload_identity",
@@ -916,18 +937,20 @@ async def test_aget_conn_workload_identity(mock_client):
     }
     conn = _async_conn(extra, host="https://host/v1")
     with (
-        patch("airflow.providers.openai.hooks.openai.get_async_connection", new=AsyncMock(return_value=conn)),
-        patch.object(OpenAIHook, "_build_workload_identity", return_value={"provider": "custom"}) as build,
+        patch("airflow.providers.openai.hooks.openai.get_async_connection", autospec=True, return_value=conn),
+        patch.object(
+            OpenAIHook, "_build_workload_identity", return_value={"provider": "custom"}, autospec=True
+        ) as build,
     ):
         await OpenAIHook(conn_id="openai_async").aget_conn()
 
     conn.aextra_dejson.assert_awaited_once_with()
-    build.assert_called_once_with(extra)
+    build.assert_called_once_with(ANY, extra)
     mock_client.assert_called_once_with(workload_identity={"provider": "custom"}, base_url="https://host/v1")
 
 
 @pytest.mark.asyncio
-@patch("airflow.providers.openai.hooks.openai.AsyncOpenAI")
+@patch("airflow.providers.openai.hooks.openai.AsyncOpenAI", autospec=True)
 async def test_aget_conn_resolves_the_connection_through_the_hook(mock_client):
     """A subclass overriding ``aget_connection`` supplies the connection, as ``get_connection`` does for ``get_conn``."""
     conn = _async_conn({}, password="api_key_from_subclass")
@@ -938,7 +961,11 @@ async def test_aget_conn_resolves_the_connection_through_the_hook(mock_client):
             assert conn_id == "openai_async"
             return conn
 
-    with patch.object(OpenAIHook, "get_connection", side_effect=AssertionError("sync get_connection")):
+    with patch(
+        "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+        autospec=True,
+        side_effect=AssertionError("sync get_connection"),
+    ):
         await SubclassedOpenAIHook(conn_id="openai_async").aget_conn()
 
     conn.aextra_dejson.assert_awaited_once_with()
@@ -949,7 +976,7 @@ async def test_aget_conn_resolves_the_connection_through_the_hook(mock_client):
 async def test_aget_conn_invalid_auth_type():
     conn = _async_conn({"auth_type": "magic"})
     with (
-        patch("airflow.providers.openai.hooks.openai.get_async_connection", new=AsyncMock(return_value=conn)),
+        patch("airflow.providers.openai.hooks.openai.get_async_connection", autospec=True, return_value=conn),
         pytest.raises(ValueError, match="Unsupported auth_type 'magic'"),
     ):
         await OpenAIHook(conn_id="openai_async").aget_conn()
@@ -973,13 +1000,13 @@ async def test_aget_conn_invalid_auth_type():
 )
 async def test_acreate_embeddings(input_text, response_items, expected):
     client = _async_client(response_items)
-    with patch.object(OpenAIHook, "aget_conn", new=AsyncMock(return_value=client)) as mock_aget_conn:
+    with patch.object(OpenAIHook, "aget_conn", autospec=True, return_value=client) as mock_aget_conn:
         assert (
             await OpenAIHook(conn_id="openai_async").acreate_embeddings(input_text, dimensions=1024)
             == expected
         )
 
-    mock_aget_conn.assert_awaited_once_with()
+    mock_aget_conn.assert_awaited_once_with(ANY)
     client.embeddings.create.assert_awaited_once_with(
         model="text-embedding-3-small", input=input_text, dimensions=1024
     )
@@ -993,9 +1020,12 @@ async def test_acreate_embeddings_concurrent_calls_each_close_their_own_client()
     with (
         patch(
             "airflow.providers.openai.hooks.openai.get_async_connection",
-            new=AsyncMock(return_value=_async_conn({}, password="api_key")),
+            autospec=True,
+            return_value=_async_conn({}, password="api_key"),
         ),
-        patch("airflow.providers.openai.hooks.openai.AsyncOpenAI", side_effect=clients) as mock_client,
+        patch(
+            "airflow.providers.openai.hooks.openai.AsyncOpenAI", side_effect=clients, autospec=True
+        ) as mock_client,
     ):
         results = await asyncio.gather(*(hook.acreate_embeddings(f"text {i}") for i in range(3)))
 
@@ -1010,15 +1040,13 @@ def _async_client(response_items: list[tuple[int, list[float]]]) -> MagicMock:
     """An ``AsyncOpenAI`` stand-in whose ``embeddings.create`` answers with the given (index, vector) items."""
     client = MagicMock(spec=AsyncOpenAI)
     client.__aenter__.return_value = client
-    client.embeddings.create = AsyncMock(
-        return_value=CreateEmbeddingResponse(
-            data=[
-                Embedding(embedding=vector, index=index, object="embedding")
-                for index, vector in response_items
-            ],
-            model="text-embedding-3-small",
-            object="list",
-            usage=Usage(prompt_tokens=4, total_tokens=4),
-        )
+    client.embeddings = create_autospec(AsyncEmbeddings, instance=True)
+    client.embeddings.create.return_value = CreateEmbeddingResponse(
+        data=[
+            Embedding(embedding=vector, index=index, object="embedding") for index, vector in response_items
+        ],
+        model="text-embedding-3-small",
+        object="list",
+        usage=Usage(prompt_tokens=4, total_tokens=4),
     )
     return client

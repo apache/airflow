@@ -18,7 +18,8 @@
 from __future__ import annotations
 
 import uuid
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -557,15 +558,13 @@ class TestXComObjectStorageBackend:
         original_get_full_path = XComObjectStorageBackend._get_full_path
 
         with patch.object(
-            XComObjectStorageBackend,
-            "_get_full_path",
-            side_effect=conditional_side_effect,
+            XComObjectStorageBackend, "_get_full_path", side_effect=conditional_side_effect, autospec=True
         ):
             XCom = resolve_xcom_backend()
             airflow.models.xcom.XCom = XCom
 
             serialized_data = XCom.serialize_value(value)
-            mock_xcom_ser = MagicMock(value=serialized_data)
+            mock_xcom_ser = SimpleNamespace(value=serialized_data)
             deserialized_data = XCom.deserialize_value(mock_xcom_ser)
 
             assert deserialized_data == expected_value

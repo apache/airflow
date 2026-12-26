@@ -134,7 +134,7 @@ def test_missing_sdk_error_is_actionable():
         return real_import(name, *args, **kwargs)
 
     backend = OpenSandboxBackend(opensandbox_conn_id=None)
-    with mock.patch("builtins.__import__", side_effect=blocked_import):
+    with mock.patch("builtins.__import__", side_effect=blocked_import, autospec=True):
         with pytest.raises(SandboxTerminalError, match="opensandbox"):
             backend.create()
 
@@ -540,7 +540,7 @@ class TestRunCommand:
         assert "without reporting an exit status" in result.stderr
 
     @pytest.mark.parametrize("value", ["-9", "124", "signal: killed"])
-    @mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 5.0])
+    @mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 5.0], autospec=True)
     def test_nonzero_exit_at_the_deadline_is_a_timeout(self, _monotonic, value):
         backend, sandbox = _backend_with_sandbox()
         sandbox.commands.run.return_value = _execution(error=_error(value))
@@ -550,7 +550,7 @@ class TestRunCommand:
         assert result.timed_out
         assert not result.sandbox_terminated
 
-    @mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 5.0])
+    @mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 5.0], autospec=True)
     def test_clean_exit_at_the_deadline_is_not_a_timeout(self, _monotonic):
         backend, sandbox = _backend_with_sandbox()
         sandbox.commands.run.return_value = _completed()
@@ -559,7 +559,7 @@ class TestRunCommand:
 
         assert not result.timed_out
 
-    @mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 0.2])
+    @mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 0.2], autospec=True)
     def test_negative_exit_well_inside_the_deadline_is_not_a_timeout(self, _monotonic):
         """A signal kill is only a timeout when the call also outlived the deadline."""
         backend, sandbox = _backend_with_sandbox()
