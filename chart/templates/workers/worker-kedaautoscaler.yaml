@@ -29,7 +29,7 @@
   {{- $workers := (include "workersMergeValues" (list $.Values.workers.celery $workerSet) | fromYaml) -}}
   {{- $_ := set $globals.Values.workers "celery" $workers -}}
   {{- with $globals -}}
-{{- if and .Values.workers.celery.keda.enabled (contains "CeleryExecutor" .Values.executor) }}
+{{- if and .Values.workers.celery.keda.enabled (include "airflow.executorContains" (list "CeleryExecutor" .)) }}
 ---
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
