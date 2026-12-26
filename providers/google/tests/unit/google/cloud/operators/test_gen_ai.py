@@ -21,6 +21,7 @@ from unittest import mock
 import pytest
 from google.genai.errors import ClientError
 from google.genai.types import (
+    BatchJob,
     Content,
     CreateCachedContentConfig,
     GenerateContentConfig,
@@ -31,6 +32,7 @@ from google.genai.types import (
 )
 
 from airflow.exceptions import AirflowException
+from airflow.providers.common.compat.sdk import TaskDeferred
 from airflow.providers.google.cloud.operators.gen_ai import (
     GenAICountTokensOperator,
     GenAICreateCachedContentOperator,
@@ -47,6 +49,10 @@ from airflow.providers.google.cloud.operators.gen_ai import (
     GenAIGenerateContentOperator,
     GenAIGenerateEmbeddingsOperator,
     GenAISupervisedFineTuningTrainOperator,
+)
+from airflow.providers.google.cloud.triggers.gen_ai import (
+    GenAIGeminiCreateBatchJobTrigger,
+    GenAIGeminiCreateEmbeddingsBatchJobTrigger,
 )
 
 GEN_AI_PATH = "airflow.providers.google.cloud.operators.gen_ai.{}"
@@ -446,6 +452,52 @@ class TestGenAIGeminiCreateBatchJobOperator:
 
         assert result == expected_return
         mock_job.model_dump.assert_called_once_with(mode="json")
+
+    @mock.patch(GEN_AI_PATH.format("GenAIGeminiAPIHook"), autospec=True)
+    def test_execute_deferrable_creates_job_before_deferring(self, mock_hook):
+        mock_hook.return_value.create_batch_job.return_value = BatchJob(name=TEST_BATCH_JOB_NAME)
+        mock_ti = mock.MagicMock(spec=["xcom_push"])
+        op = GenAIGeminiCreateBatchJobOperator(
+            task_id=TASK_ID,
+            project_id=GCP_PROJECT,
+            location=GCP_LOCATION,
+            model=TEST_GEMINI_MODEL,
+            gcp_conn_id=GCP_CONN_ID,
+            impersonation_chain=IMPERSONATION_CHAIN,
+            input_source=TEST_BATCH_JOB_INLINED_REQUESTS,
+            create_batch_job_config={"display_name": "test-batch-job"},
+            gemini_api_key=TEST_GEMINI_API_KEY,
+            retrieve_result=True,
+            polling_interval=10,
+            deferrable=True,
+        )
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(context={"ti": mock_ti})
+
+        mock_hook.return_value.create_batch_job.assert_called_once_with(
+            source=TEST_BATCH_JOB_INLINED_REQUESTS,
+            model=TEST_GEMINI_MODEL,
+            create_batch_job_config={"display_name": "test-batch-job"},
+        )
+        mock_ti.xcom_push.assert_called_once_with(key="job_name", value=TEST_BATCH_JOB_NAME)
+        assert exc.value.method_name == "execute_complete"
+        assert isinstance(exc.value.trigger, GenAIGeminiCreateBatchJobTrigger)
+        assert exc.value.trigger.serialize()[1] == {
+            "project_id": GCP_PROJECT,
+            "location": GCP_LOCATION,
+            "gcp_conn_id": GCP_CONN_ID,
+            "impersonation_chain": IMPERSONATION_CHAIN,
+            "model": TEST_GEMINI_MODEL,
+            "input_source": None,
+            "create_batch_job_config": None,
+            "gemini_api_key": TEST_GEMINI_API_KEY,
+            "retrieve_result": True,
+            "polling_interval": 10,
+            "results_folder": None,
+            "use_vertex_ai": False,
+            "job_name": TEST_BATCH_JOB_NAME,
+        }
 
     @mock.patch(GEN_AI_PATH.format("GenAIGeminiAPIHook"))
     def test_execute_complete_return_value(self, mock_hook):
@@ -1272,6 +1324,51 @@ class TestGenAIGeminiCreateEmbeddingsBatchJobOperator:
             model=EMBEDDING_MODEL,
             create_embeddings_config=None,
         )
+
+    @mock.patch(GEN_AI_PATH.format("GenAIGeminiAPIHook"), autospec=True)
+    def test_execute_deferrable_creates_job_before_deferring(self, mock_hook):
+        mock_hook.return_value.create_embeddings.return_value = BatchJob(name=TEST_BATCH_JOB_NAME)
+        mock_ti = mock.MagicMock(spec=["xcom_push"])
+        op = GenAIGeminiCreateEmbeddingsBatchJobOperator(
+            task_id=TASK_ID,
+            project_id=GCP_PROJECT,
+            location=GCP_LOCATION,
+            input_source=TEST_EMBEDDINGS_JOB_INLINED_REQUESTS,
+            create_embeddings_config={"display_name": "test-embeddings-job"},
+            model=EMBEDDING_MODEL,
+            gemini_api_key=TEST_GEMINI_API_KEY,
+            gcp_conn_id=GCP_CONN_ID,
+            impersonation_chain=IMPERSONATION_CHAIN,
+            retrieve_result=True,
+            polling_interval=10,
+            deferrable=True,
+        )
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(context={"ti": mock_ti})
+
+        mock_hook.return_value.create_embeddings.assert_called_once_with(
+            source=TEST_EMBEDDINGS_JOB_INLINED_REQUESTS,
+            model=EMBEDDING_MODEL,
+            create_embeddings_config={"display_name": "test-embeddings-job"},
+        )
+        mock_ti.xcom_push.assert_called_once_with(key="job_name", value=TEST_BATCH_JOB_NAME)
+        assert exc.value.method_name == "execute_complete"
+        assert isinstance(exc.value.trigger, GenAIGeminiCreateEmbeddingsBatchJobTrigger)
+        assert exc.value.trigger.serialize()[1] == {
+            "project_id": GCP_PROJECT,
+            "location": GCP_LOCATION,
+            "gcp_conn_id": GCP_CONN_ID,
+            "impersonation_chain": IMPERSONATION_CHAIN,
+            "model": EMBEDDING_MODEL,
+            "input_source": None,
+            "create_embeddings_config": None,
+            "gemini_api_key": TEST_GEMINI_API_KEY,
+            "retrieve_result": True,
+            "polling_interval": 10,
+            "results_folder": None,
+            "job_name": TEST_BATCH_JOB_NAME,
+        }
 
     def test_execute_complete_error_status_raises_airflow_exception(self):
         op = GenAIGeminiCreateEmbeddingsBatchJobOperator(

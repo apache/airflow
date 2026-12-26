@@ -22,6 +22,7 @@ import logging
 from unittest import mock
 
 import pytest
+from google.genai.types import BatchJob
 
 from airflow.models import Connection
 from airflow.providers.google.cloud.hooks.gen_ai import BatchJobStatus
@@ -51,6 +52,7 @@ GCP_CONN_ID = "test-conn"
 IMPERSONATION_CHAIN = ["ACCOUNT_1", "ACCOUNT_2", "ACCOUNT_3"]
 BATCH_JOB_CONFIG = {"display_name": "test-batch-job"}
 RESULTS_FOLDER = "test/results/folder"
+SUCCEEDED_BATCH_JOB = BatchJob(name=BATCH_JOB_NAME, state=BatchJobStatus.SUCCEEDED.value)
 
 
 @pytest.fixture
@@ -113,9 +115,28 @@ class TestGenAIGeminiCreateBatchJobTrigger:
                 "polling_interval": 30,
                 "results_folder": RESULTS_FOLDER,
                 "use_vertex_ai": False,
+                "job_name": None,
             },
         )
         assert actual_data == expected_data
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.google.cloud.triggers.gen_ai.GenAIGeminiAPIAsyncHook", autospec=True)
+    async def test_run_with_job_name_polls_without_creating_job(self, mock_async_hook):
+        mock_async_hook.return_value.get_batch_job.return_value = SUCCEEDED_BATCH_JOB
+        _, saved_kwargs = GenAIGeminiCreateBatchJobTrigger(
+            project_id=GCP_PROJECT,
+            location=GCP_LOCATION,
+            model=GEMINI_MODEL,
+            gemini_api_key=GEMINI_API_KEY,
+            job_name=BATCH_JOB_NAME,
+        ).serialize()
+
+        event = await GenAIGeminiCreateBatchJobTrigger(**saved_kwargs).run().asend(None)
+
+        assert event.payload["job_name"] == BATCH_JOB_NAME
+        mock_async_hook.return_value.get_batch_job.assert_called_once_with(job_name=BATCH_JOB_NAME)
+        mock_async_hook.return_value.create_batch_job.assert_not_called()
 
     @mock.patch("airflow.providers.google.cloud.triggers.gen_ai.GenAIGeminiAPIAsyncHook")
     def test_get_async_hook_with_vertexai(self, mock_async_hook):
@@ -217,9 +238,29 @@ class TestGenAIGeminiCreateEmbeddingsBatchJobTrigger:
                 "retrieve_result": True,
                 "polling_interval": 30,
                 "results_folder": RESULTS_FOLDER,
+                "job_name": None,
             },
         )
         assert actual_data == expected_data
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.google.cloud.triggers.gen_ai.GenAIGeminiAPIAsyncHook", autospec=True)
+    async def test_run_with_job_name_polls_without_creating_job(self, mock_async_hook):
+        mock_async_hook.return_value.get_batch_job.return_value = SUCCEEDED_BATCH_JOB
+        _, saved_kwargs = GenAIGeminiCreateEmbeddingsBatchJobTrigger(
+            project_id=GCP_PROJECT,
+            location=GCP_LOCATION,
+            model=GEMINI_MODEL,
+            input_source=None,
+            gemini_api_key=GEMINI_API_KEY,
+            job_name=BATCH_JOB_NAME,
+        ).serialize()
+
+        event = await GenAIGeminiCreateEmbeddingsBatchJobTrigger(**saved_kwargs).run().asend(None)
+
+        assert event.payload["job"] == SUCCEEDED_BATCH_JOB.model_dump()
+        mock_async_hook.return_value.get_batch_job.assert_called_once_with(job_name=BATCH_JOB_NAME)
+        mock_async_hook.return_value.create_embeddings_batch_job.assert_not_called()
 
     @pytest.mark.asyncio
     @mock.patch(
