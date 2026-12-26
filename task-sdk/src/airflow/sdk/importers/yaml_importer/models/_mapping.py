@@ -40,6 +40,7 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     _get_marker_tag,
     _MarkerRef,
     _Misplaced,
+    resolve_untyped_markers,
 )
 
 if TYPE_CHECKING:
@@ -97,7 +98,7 @@ class LiteralListSource(RootModel):
 
     def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> list[Any]:
         """Return each item, coerced as the argument it is expanded into."""
-        return [coerce(item.as_operator_argument(ctx, rendered=False)) for item in self.root]
+        return [item.as_field_argument(ctx, coerce, rendered=False) for item in self.root]
 
 
 class KwargsListSource(RootModel):
@@ -174,7 +175,8 @@ class ZipRef(_MarkerRef):
     def as_xcom_arg(self, ctx: ArgumentContext) -> XComArg:
         first, *rest = (source.as_xcom_arg(ctx) for source in self.sources)
         if self.has_default:
-            return first.zip(*rest, fillvalue=self.default)
+            default = resolve_untyped_markers(self.default, reject_others=False)
+            return first.zip(*rest, fillvalue=default)
         return first.zip(*rest)
 
     def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:

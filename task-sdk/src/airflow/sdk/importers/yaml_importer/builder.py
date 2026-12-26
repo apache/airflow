@@ -50,10 +50,10 @@ from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
-from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer, coerce_temporal
+from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer
+from airflow.sdk.importers.yaml_importer.envsub import EnvsubConversionError, EnvsubValue
 from airflow.sdk.importers.yaml_importer.models import (
     DAG_CALLBACK_KEYS,
-    IMPORT_KEY,
     TASK_ASSET_IO_KEYS,
     TASK_CALLBACK_KEYS,
     ExpandPlaceholder,
@@ -61,11 +61,12 @@ from airflow.sdk.importers.yaml_importer.models import (
     FileRef,
     ImportRef,
     TimetableSchedule,
-    is_marker_key,
+    resolve_untyped_argument,
+    resolve_untyped_markers,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from typing import Self, TypeVar
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
@@ -100,12 +101,12 @@ log = structlog.get_logger(__name__)
 
 def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBundle) -> DAG:
     """Build a validated document into a :class:`DAG`."""
-    _reject_reserved_extra_keys(doc.model_extra or {})
+    dag_args = _build_untyped_arguments(doc.model_extra or {}, DAG, where="Dag", reject_markers=True)
     builder = _Builder(definition=definition)
     with DAG(
         dag_id=doc.dag_id,
         schedule=_build_schedule(doc.schedule),
-        **coerce_temporal(doc.model_extra or {}, DAG),
+        **dag_args,
         **builder.build_callbacks(doc, DAG_CALLBACK_KEYS),
     ) as dag:
         _set_doc_md(dag, doc.doc_md, builder=builder)
@@ -127,10 +128,15 @@ def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBun
 
 def _build_schedule(schedule: Any) -> Any:
     """Build *schedule* into a schedule construct for :class:`DAG`."""
-    if isinstance(schedule, TimetableSchedule):
-        timetable_cls = import_string(schedule.uses)
-        return timetable_cls(**coerce_temporal(schedule.with_, timetable_cls))
-    return schedule
+    if not isinstance(schedule, TimetableSchedule):
+        return schedule
+    timetable_args = _build_untyped_arguments(
+        schedule.with_,
+        timetable_cls := import_string(schedule.uses),
+        where=f"timetable {schedule.uses!r}",
+        reject_markers=False,
+    )
+    return timetable_cls(**timetable_args)
 
 
 def _set_doc_md(target: DAG | TaskGroup, doc_md: DocMd | None, *, builder: _Builder) -> None:
@@ -308,10 +314,10 @@ class _Builder:
             obj = import_string(ref.target)
         if not ref.called:
             return obj
-        args = [value.as_operator_argument(self, rendered=False) for value in ref.args or ()]
+        # Not coerced here: coerce_call() does it once it knows which parameter each argument fills.
+        args = [v.as_field_argument(self, lambda x: x, rendered=False) for v in ref.args or ()]
         kwargs = {
-            name: value.as_operator_argument(self, rendered=False)
-            for name, value in (ref.kwargs or {}).items()
+            k: v.as_field_argument(self, lambda x: x, rendered=False) for k, v in (ref.kwargs or {}).items()
         }
         # Not cached: a nested $import's result need not be hashable.
         call_args, call_kwargs = FieldCoercer.build_for(obj).coerce_call(args, kwargs)
@@ -407,10 +413,13 @@ class _TaskBuilder(_DagBoundBuilder):
     def build(self, task: Task, *, task_group: TaskGroup | None) -> None:
         """Build *task* into the Dag and *task_group*; the operator registers itself with both."""
         _check_task_level_args(task)
-        if (args := task.run) is not None:
-            self._build_run_task(task, args, task_group=task_group)
-        else:
-            self._build_uses_task(task, task_group=task_group)
+        try:
+            if (args := task.run) is not None:
+                self._build_run_task(task, args, task_group=task_group)
+            else:
+                self._build_uses_task(task, task_group=task_group)
+        except EnvsubConversionError as exc:
+            raise YamlDagBuildError(f"task {task.task_id!r}: {exc}") from exc
 
     def _build_uses_task(self, task: Task, *, task_group: TaskGroup | None) -> None:
         """Build a ``uses:`` task (or a bodyless one) as the operator it names."""
@@ -440,8 +449,7 @@ class _TaskBuilder(_DagBoundBuilder):
             raise YamlDagBuildError(
                 f"task {task.task_id!r}: markers are only allowed on templated fields, not {off_template}"
             )
-        if task.model_extra:  # Merge in task-level arguments (never templated).
-            kwargs.update(coerce_temporal(task.model_extra, BaseOperator))
+        kwargs.update(_build_task_level_args(task, op_cls))  # Never templated.
         kwargs.update(self.build_callbacks(task, TASK_CALLBACK_KEYS))
         kwargs.update(self.build_python_objects(task, TASK_ASSET_IO_KEYS))
 
@@ -492,18 +500,19 @@ class _TaskBuilder(_DagBoundBuilder):
                 raise YamlDagBuildError(f"task {task_id!r}: run argument cannot be named {name!r}")
             match value:
                 case ExpandRef():
-                    check = functools.partial(_check_run_literal, task_id, name)
-                    expanded[name] = value.as_expand_argument(self, check)
+                    coerce = functools.partial(_coerce_run_item, task_id, name)
+                    expanded[name] = value.as_expand_argument(self, coerce)
                 case ExpandPlaceholder():
                     if value.has_default:
-                        defaults[name] = _check_run_literal(task_id, name, value.default)
+                        default = resolve_untyped_markers(value.default, reject_others=False)
+                        defaults[name] = _check_run_literal(task_id, name, default)
                 case _:
                     partial_kwargs[name] = self._build_run_argument(task_id, name, value)
 
         deco = task_decos.stub(
             task_id=task.id_,
             task_group=task_group,
-            **coerce_temporal(task.model_extra or {}, BaseOperator),
+            **_build_task_level_args(task, BaseOperator),
         )
         stub = deco(self._stub_callable(tuple(args), defaults))
         if expanded:
@@ -599,6 +608,16 @@ class _LiteralRowBuilder(_DagBoundBuilder):
         return LiteralKeysXComArg(task, ref.key, litkeys=self._litkeys)
 
 
+def _coerce_run_item(task_id: str, name: str, value: Any) -> Any:
+    """
+    Coerce one item a ``run:`` argument expands over.
+
+    The handler must be able to bind it. A string from ``$envsub`` stays a
+    string, as there is no Python type to convert it to.
+    """
+    return _check_run_literal(task_id, name, value.value if isinstance(value, EnvsubValue) else value)
+
+
 def _check_run_literal(task_id: str, name: str, value: _T) -> _T:
     """
     Return *value* if a ``run:`` handler can bind it.
@@ -656,29 +675,37 @@ def _check_task_level_args(task: Task) -> None:
         raise YamlDagBuildError(f"task {task.task_id!r}: {misplaced} go at task level, not under 'with'")
     if unknown := sorted(k for k in (task.model_extra or {}) if k not in _BASE_TASK_ARGS):
         raise YamlDagBuildError(f"task {task.task_id!r}: {unknown} are not task-level; put them under 'with'")
-    _reject_reserved_extra_keys(task.model_extra or {})
 
 
-def _reject_reserved_extra_keys(extras: Any) -> None:
+def _build_untyped_arguments(
+    arguments: Mapping[str, Any],
+    target: type,
+    *,
+    where: str,
+    reject_markers: bool,
+) -> dict[str, Any]:
     """
-    Reject a marker key nested in Dag- or task-level arguments.
+    Build arguments for *target* that are not in the value grammar.
 
-    A marker key is one such as ``$x`` or ``$expand``.
-
-    These arguments pass straight to ``DAG`` or the operator, never through the
-    value grammar, so a marker written there (e.g. ``params: {p: {$f: x}}``)
-    would be taken as a literal dict rather than flagged. Only marker keys are
-    rejected, so a genuine ``$`` key such as a JSON Schema ``$ref`` in a param
-    default is kept.
+    They pass straight to ``DAG``, the operator or the timetable. Only
+    ``$envsub`` and ``$const`` are resolved in them. A marker such as ``$f`` in
+    ``params: {p: {$f: x}}`` would be taken as a literal dict rather than
+    flagged, so it is an error if *reject_markers* is set.
     """
-    if isinstance(extras, dict):
-        for key, val in extras.items():
-            # An $import mapping is a literal here. Rejecting it would change
-            # what an existing document means, which needs a format version
-            # change (YAML ADR-0002).
-            if is_marker_key(key) and key != IMPORT_KEY:
-                raise YamlDagBuildError(f"marker key {key!r} may only be used in 'with:' or 'run:'")
-            _reject_reserved_extra_keys(val)
-    elif isinstance(extras, list):
-        for item in extras:
-            _reject_reserved_extra_keys(item)
+    coercer = FieldCoercer.for_class(target)
+    try:
+        return {
+            name: coercer.coerce(name, resolve_untyped_argument(value, reject_others=reject_markers))
+            for name, value in arguments.items()
+        }
+    except ValueError as exc:
+        raise YamlDagBuildError(f"{where}: {exc}") from exc
+
+
+def _build_task_level_args(task: Task, target: Any) -> dict[str, Any]:
+    """Build the task-level arguments of *task*, which *target* builds the operator of."""
+    if not (isinstance(target, type) and issubclass(target, BaseOperator)):
+        target = BaseOperator
+    return _build_untyped_arguments(
+        task.model_extra or {}, target, where=f"task {task.task_id!r}", reject_markers=True
+    )

@@ -29,6 +29,7 @@ from pydantic import (
     Discriminator,
     Field,
     PrivateAttr,
+    StrictBool,
     StrictStr,
     Tag,
     ValidationInfo,
@@ -37,6 +38,8 @@ from pydantic import (
 )
 
 from airflow.sdk.bases.xcom import BaseXCom
+from airflow.sdk.definitions.taskgroup import TaskGroup
+from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer
 from airflow.sdk.importers.yaml_importer.models._mapping import (
     ExpandPlaceholder,
     ExpandRef,
@@ -50,19 +53,25 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     IMPORT_KEY,
     ArgRef,
     ConstRef,
+    DocumentString,
+    EnvsubRef,
     FileRef,
     ImportRef,
     Literal,
+    NonEmptyDocumentString,
     TemplateRef,
     Value,
     XComRef,
     _as_exclusive_union,
+    _ExclusiveUnionSchema,
     _get_marker_key,
     _get_marker_tag,
     _is_reserved_key,
     _iter_value_xcom_refs,
     _Misplaced,
+    _resolve_document_string,
     _value_discriminator,
+    resolve_untyped_argument,
 )
 
 if TYPE_CHECKING:
@@ -112,6 +121,7 @@ def _handler_argument_discriminator(v: Any) -> str:
 OperatorArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[EnvsubRef, Tag(EnvsubRef._marker_keys[0])]
     | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
@@ -126,6 +136,7 @@ OperatorArgumentValue = Annotated[
 HandlerArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[EnvsubRef, Tag(EnvsubRef._marker_keys[0])]
     | Annotated[ExpandPlaceholder, Tag(ExpandPlaceholder._marker_keys[0])]
     | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
@@ -145,6 +156,7 @@ def _group_argument_discriminator(v: Any) -> str:
 GroupArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[EnvsubRef, Tag(EnvsubRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
@@ -211,13 +223,13 @@ class Task(BaseModel):
     ``EmptyOperator``. Unknown keys pass through untyped as operator arguments.
     """
 
-    id_: str = Field(alias="id", min_length=1, title="Task ID", json_schema_extra={"pattern": r"^[^.]"})
-    needs: list[str] = Field(default_factory=list)
-    extends: list[str] = Field(default_factory=list, title="Template names")
+    id_: NonEmptyDocumentString = Field(alias="id", title="Task ID", json_schema_extra={"pattern": r"^[^.]"})
+    needs: list[DocumentString] = Field(default_factory=list)
+    extends: list[DocumentString] = Field(default_factory=list, title="Template names")
     with_: dict[str, OperatorArgumentValue] = Field(
         default_factory=dict, alias="with", title="Operator arguments"
     )
-    uses: str | None = Field(default=None, min_length=1, title="Operator class")
+    uses: NonEmptyDocumentString | None = Field(default=None, title="Operator class")
     run: dict[str, HandlerArgumentValue] | None = Field(default=None, title="Task handler arguments")
     expand_kwargs: KwargsSource | None = Field(
         default=None,
@@ -375,7 +387,7 @@ class Task(BaseModel):
         schema = handler(core_schema)
         schema["not"] = {
             "allOf": [
-                {"required": ["uses"], "properties": {"uses": {"type": "string"}}},
+                {"required": ["uses"], "properties": {"uses": {"type": ["string", "object"]}}},
                 {"required": ["run"], "properties": {"run": {"type": "object"}}},
             ]
         }
@@ -393,8 +405,7 @@ class Task(BaseModel):
         }
         properties["uses"] = {
             "title": properties["uses"]["title"],
-            "type": ["string", "null"],
-            "minLength": 1,
+            "oneOf": _as_exclusive_union(properties["uses"])["oneOf"],
         }
         properties["run"] = {
             "additionalProperties": properties["run"]["anyOf"][0]["additionalProperties"],
@@ -403,15 +414,20 @@ class Task(BaseModel):
             "title": properties["run"]["title"],
             "type": ["object", "null"],
         }
-        properties["extends"] = _EXTENDS_SCHEMA | {"title": properties["extends"]["title"]}
+        _allow_single_extends(properties)
         properties["group"] = False  # An item with group: is a group, so the two are disjoint.
 
         return schema
 
 
-_EXTENDS_SCHEMA: JsonSchemaValue = {
-    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
-}
+def _allow_single_extends(properties: dict[str, JsonSchemaValue]) -> None:
+    """Accept one bare template name as ``extends`` in *properties*, besides a list."""
+    names = properties["extends"]["items"]
+    properties["extends"] = {
+        "title": properties["extends"]["title"],
+        "oneOf": [*names["oneOf"], {"type": "array", "items": names}],
+    }
+
 
 GROUP_DISPLAY_ARGS = ("tooltip", "group_display_name", "doc_md", "ui_color", "ui_fgcolor", "prefix_group_id")
 
@@ -426,9 +442,11 @@ _REJECTED_GROUP_KEYS = {
 
 
 def _check_doc_md(value: Any) -> Any:
-    """Reject a marker other than ``$f`` as a ``doc_md``."""
-    if (key := _get_marker_key(value)) is not None and key not in FileRef._marker_keys:
-        raise ValueError(f"doc_md is a string or a $f, not {key}")
+    """Resolve ``$envsub`` and ``$const`` as a ``doc_md``, and reject another marker than ``$f``."""
+    if (key := _get_marker_key(value)) in (*EnvsubRef._marker_keys, *ConstRef._marker_keys):
+        return _resolve_document_string(value)
+    if key is not None and key not in FileRef._marker_keys:
+        raise ValueError(f"doc_md takes a string, $f, $envsub or $const, not {key}")
     return value
 
 
@@ -440,9 +458,51 @@ def _doc_md_discriminator(v: Any) -> str:
 DocMd = Annotated[
     Annotated[FileRef, Tag(FileRef._marker_keys[0])] | Annotated[StrictStr, Tag(_LITERAL_TAG)],
     Discriminator(_doc_md_discriminator),
-    BeforeValidator(_check_doc_md),
+    BeforeValidator(
+        _check_doc_md,
+        json_schema_input_type=Annotated[DocumentString | FileRef, _ExclusiveUnionSchema],
+    ),
 ]
 """The Dag's or a group's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
+
+_GROUP_ID_PATTERN = r"^[\w-]+$"
+
+GroupId = Annotated[
+    str,
+    Field(min_length=1, pattern=_GROUP_ID_PATTERN),
+    BeforeValidator(
+        _resolve_document_string,
+        json_schema_input_type=Annotated[
+            Annotated[str, Field(min_length=1, pattern=_GROUP_ID_PATTERN)] | EnvsubRef | ConstRef,
+            _ExclusiveUnionSchema,
+        ],
+    ),
+]
+
+
+def _resolve_display_arg(value: Any, info: ValidationInfo) -> Any:
+    """Resolve ``$envsub`` and ``$const`` in a display argument, as ``TaskGroup`` types it."""
+    if info.field_name is None:  # Never: this only validates fields.
+        raise TypeError("a display argument is a field of a group")
+    return FieldCoercer.for_class(TaskGroup).coerce(
+        info.field_name, resolve_untyped_argument(value, reject_others=True)
+    )
+
+
+DisplayString = Annotated[
+    StrictStr,
+    BeforeValidator(
+        _resolve_display_arg,
+        json_schema_input_type=Annotated[str | EnvsubRef | ConstRef, _ExclusiveUnionSchema],
+    ),
+]
+DisplayBool = Annotated[
+    StrictBool,
+    BeforeValidator(
+        _resolve_display_arg,
+        json_schema_input_type=Annotated[bool | EnvsubRef | ConstRef, _ExclusiveUnionSchema],
+    ),
+]
 
 
 class Group(BaseModel):
@@ -453,17 +513,17 @@ class Group(BaseModel):
     Unlike a task, a group passes nothing through, so any other key is an error.
     """
 
-    group_id: str = Field(alias="group", min_length=1, pattern=r"^[\w-]+$", title="Group ID")
+    group_id: GroupId = Field(alias="group", title="Group ID")
     tasks: list[TaskItem] = Field(default_factory=list, title="Tasks and groups")
-    needs: list[str] = Field(default_factory=list)
-    extends: list[str] = Field(default_factory=list, title="Template names")
+    needs: list[DocumentString] = Field(default_factory=list)
+    extends: list[DocumentString] = Field(default_factory=list, title="Template names")
     with_: dict[str, GroupArgumentValue] = Field(default_factory=dict, alias="with", title="Group arguments")
-    tooltip: str = Field(default="", strict=True)
-    group_display_name: str = Field(default="", strict=True)
+    tooltip: DisplayString = ""
+    group_display_name: DisplayString = ""
     doc_md: DocMd = ""
-    ui_color: str = Field(default="CornflowerBlue", strict=True)
-    ui_fgcolor: str = Field(default="#000", strict=True)
-    prefix_group_id: bool = Field(default=True, strict=True)
+    ui_color: DisplayString = "CornflowerBlue"
+    ui_fgcolor: DisplayString = "#000"
+    prefix_group_id: DisplayBool = True
 
     _dag_group_id: str | None = PrivateAttr(default=None)
 
@@ -522,7 +582,7 @@ class Group(BaseModel):
     ) -> JsonSchemaValue:
         schema = handler(core_schema)
         properties = schema["properties"]
-        properties["extends"] = _EXTENDS_SCHEMA | {"title": properties["extends"]["title"]}
+        _allow_single_extends(properties)
         properties["with"]["propertyNames"] = {"not": {"pattern": r"^\$"}}
         _as_exclusive_union(properties["tasks"]["items"])
         return schema
@@ -572,13 +632,13 @@ class TaskTemplate(BaseModel):
 class TimetableSchedule(BaseModel):
     """A constructed timetable."""
 
-    uses: str = Field(min_length=1, title="Timetable class")
+    uses: NonEmptyDocumentString = Field(title="Timetable class")
     with_: dict[str, Any] = Field(default_factory=dict, alias="with", title="Timetable arguments")
 
     model_config = ConfigDict(extra="forbid")
 
 
-Schedule = str | None | TimetableSchedule
+Schedule = Annotated[DocumentString | None | TimetableSchedule, BeforeValidator(_resolve_document_string)]
 
 
 class DagDocument(BaseModel):
@@ -589,7 +649,7 @@ class DagDocument(BaseModel):
     """
 
     schema_: str = Field(alias="$schema", title="Dag format schema URL")
-    dag_id: str = Field(min_length=1, title="Dag ID")
+    dag_id: NonEmptyDocumentString = Field(title="Dag ID")
     schedule: Schedule = None
     templates: dict[str, TaskTemplate] = Field(default_factory=dict)
     tasks: list[TaskItem] = Field(default_factory=list)

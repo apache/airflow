@@ -23,6 +23,7 @@ import inspect
 import textwrap
 import zipfile
 from types import SimpleNamespace
+from typing import Any
 
 import pendulum
 import pytest
@@ -719,13 +720,13 @@ def test_import_dag_doc_md_file_ref_reads_next_to_document(mock_bundle, marker):
     assert result.dags[0].doc_md == "# Notes"
 
 
-@pytest.mark.parametrize("marker", ["{$t: x}", "{$x: a}", "{$const: x}"])
+@pytest.mark.parametrize("marker", ["{$t: x}", "{$x: a}"])
 def test_import_dag_doc_md_rejects_other_marker(mock_bundle, marker):
     definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a}", extra=f"doc_md: {marker}\nschedule: 5\n"))
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
     assert not result.dags
     messages = [e.message for e in result.errors]
-    assert any("doc_md is a string or a $f" in m for m in messages)
+    assert any("doc_md takes a string, $f, $envsub or $const, not" in m for m in messages)
     assert any("schedule" in m for m in messages), messages
 
 
@@ -1641,3 +1642,313 @@ def test_import_task_group_argument_points_to_group_items(mock_bundle, where):
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
     (error,) = result.errors
     assert "put the task in the 'tasks:' of a 'group:' item" in error.message
+
+
+class _TypedOperator(BaseOperator):
+    """An operator with typed and untyped arguments, and a templated one."""
+
+    template_fields = ("payload",)
+
+    def __init__(
+        self,
+        *,
+        count: int | None = None,
+        flag: bool = False,
+        wait: datetime.timedelta | float = 0,
+        payload: str | dict | None = None,
+        untyped=None,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.count = count
+        self.flag = flag
+        self.wait = wait
+        self.payload = payload
+        self.untyped = untyped
+
+
+OP_TYPED = f"{__name__}.{_TypedOperator.__name__}"
+
+
+def _add(first: int, *, second: int | str):
+    return first, second
+
+
+@pytest.fixture
+def _environment(monkeypatch):
+    for name, value in {"N": "3", "YES": "True", "WAIT": "1h", "TPL": "{{ ds }}", "WORD": "abc"}.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_converts_whole_operator_arguments(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - id: t
+          uses: {OP_TYPED}
+          with:
+            count: {{$envsub: "${{N}}"}}
+            flag: {{$envsub: "${{YES}}"}}
+            wait: {{$envsub: "${{WAIT}}"}}
+            untyped: {{$envsub: "${{N}}"}}
+            payload: {{a: {{$envsub: "${{N}}"}}}}
+        """,
+    )
+    assert result.success, result.errors
+    t = result.dags[0].get_task("t")
+    assert (t.count, t.flag, t.wait) == (3, True, datetime.timedelta(hours=1))
+    assert t.untyped == "3"
+    assert t.payload == {"a": "3"}
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_is_literal_unless_wrapped_in_template(mock_bundle):
+    envsub = '{$envsub: "${TPL}"}'
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - {{id: plain, uses: {OP_TYPED}, with: {{payload: {envsub}}}}}
+        - {{id: beside, uses: {OP_TYPED}, with: {{payload: {{a: {{$t: x}}, b: {envsub}}}}}}}
+        - {{id: template, uses: {OP_TYPED}, with: {{payload: {{$t: {envsub}}}}}}}
+        """,
+    )
+    assert result.success, result.errors
+    dag = result.dags[0]
+    assert dag.get_task("plain").payload == "{{ ds }}"
+    assert "payload" not in dag.get_task("plain").template_fields
+    beside = dag.get_task("beside").payload["b"]
+    assert isinstance(beside, LiteralValue)
+    assert beside.value == "{{ ds }}"
+    assert dag.get_task("template").payload == "{{ ds }}"
+    assert "payload" in dag.get_task("template").template_fields
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_dag_and_task_level_arguments(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - id: t
+          uses: {OP_TYPED}
+          retries: {{$envsub: "${{N}}"}}
+          retry_delay: {{$envsub: "${{WAIT}}"}}
+          owner: {{$envsub: "${{WORD}}"}}
+          execution_timeout: {{$const: 1h}}
+          executor_config: {{$const: {{$envsub: x}}}}
+        - {{id: r, run: {{a: {{$envsub: "${{N}}"}}}}, retries: {{$envsub: "${{N}}"}}}}
+        """,
+        extra="""max_active_runs: {$envsub: "${N}"}
+fail_fast: {$envsub: "${YES}"}
+dagrun_timeout: {$envsub: "${WAIT}"}
+tags: [a, {$envsub: "${WORD}"}]
+params: {p: {$const: {$x: 1}}, q: {$ref: x}, r: {$envsub: "${N}"}}
+""",
+    )
+    assert result.success, result.errors
+    dag = result.dags[0]
+    assert (dag.max_active_runs, dag.fail_fast) == (3, True)
+    assert dag.dagrun_timeout == datetime.timedelta(hours=1)
+    assert dag.tags == {"a", "abc"}
+    assert dag.params.dump() == {"p": {"$x": 1}, "q": {"$ref": "x"}, "r": "3"}
+    t = dag.get_task("t")
+    assert (t.retries, t.retry_delay, t.owner) == (3, datetime.timedelta(hours=1), "abc")
+    assert t.execution_timeout == datetime.timedelta(hours=1)
+    assert t.executor_config == {"$envsub": "x"}
+    assert dag.get_task("r").retries == 3
+    assert dag.get_task("r").op_kwargs == {"a": "3"}  # A handler takes the string.
+
+
+def _build_typed_operator(**kwargs):
+    return _TypedOperator(**kwargs)
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_task_level_argument_when_uses_is_a_function(mock_bundle):
+    result = _import_one(
+        mock_bundle, f'- {{id: t, uses: {__name__}._build_typed_operator, retries: {{$envsub: "${{N}}"}}}}'
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").retries == 3
+
+
+class _TypedTimetable(OnceTimetable):
+    def __init__(self, count: int, other: Any = None):
+        super().__init__()
+        self.count = count
+        self.other = other
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_timetable_arguments(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        "- {id: a}",
+        extra=f"""schedule:
+  uses: {__name__}._TypedTimetable
+  with:
+    count: {{$envsub: "${{N}}"}}
+    other: [{{$const: {{$envsub: x}}}}, {{$f: x}}]
+""",
+    )
+    assert result.success, result.errors
+    timetable = result.dags[0].timetable
+    assert timetable.count == 3
+    assert timetable.other == [{"$envsub": "x"}, {"$f": "x"}]  # Another marker is a literal here.
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_import_arguments(mock_bundle):
+    call = (
+        f'{{$import: {M}._add, args: [{{$envsub: "${{N}}"}}], kwargs: {{second: {{$envsub: "${{TPL}}"}}}}}}'
+    )
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP_TYPED}, with: {{untyped: {call}}}}}")
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").untyped == (3, "{{ ds }}")
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_expansion(mock_bundle):
+    n = '{$envsub: "${N}"}'
+    t = _import_mapped(
+        mock_bundle, f"- {{id: t, uses: {OP_TYPED}, with: {{count: {{$expand: [1, {n}]}}, untyped: {n}}}}}"
+    )
+    assert t.expand_input.value == {"count": [1, 3]}
+    assert t.partial_kwargs["untyped"] == "3"
+    t = _import_mapped(
+        mock_bundle, f"- {{id: t, uses: {OP_TYPED}, with: {{$expand: [{{count: {n}, payload: {n}}}]}}}}"
+    )
+    ((row),) = t.expand_input.value
+    assert row["count"] == 3
+    assert isinstance(row["payload"], LiteralValue)
+    assert row["payload"].value == "3"
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_run_expansion(mock_bundle):
+    n = '{$envsub: "${N}"}'
+    t = _import_mapped(mock_bundle, f"- {{id: t, run: {{a: {{$expand: [1, {n}]}}}}}}")
+    assert t.op_kwargs_expand_input.value == {"a": [1, "3"]}
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_zip_and_placeholder_defaults(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, run: {{}}}}
+        - id: t
+          uses: {OP}
+          with: {{payload: {{$expand: {{$zip: [{{$x: up}}, {{$x: up}}], default: {{$envsub: "${{WORD}}"}}}}}}}}
+        """,
+    )
+    assert t.expand_input.value["payload"].fillvalue == "abc"
+    t = _import_mapped(
+        mock_bundle,
+        """
+        - {id: up, run: {}}
+        - {id: t, run: {a: {$: expand}, b: {$: expand, default: {$envsub: "${WORD}"}}, $expand: {$x: up}}}
+        """,
+    )
+    assert _stub_params(t)[1] == ("b", inspect.Parameter.KEYWORD_ONLY, "abc")
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_dag_doc_md_from_envsub(mock_bundle, monkeypatch):
+    monkeypatch.setenv("DOC", "notes.md")
+    (mock_bundle.path / "notes.md").write_text("# Notes")
+    for value, expected in {
+        '{$envsub: "${DOC}"}': "notes.md",  # A string, even one ending in .md, is not a path.
+        '{$f: {$envsub: "${DOC}"}}': "# Notes",
+        "{$const: notes.md}": "notes.md",
+    }.items():
+        result = _import_one(mock_bundle, "- {id: a}", extra=f"doc_md: {value}\n")
+        assert result.success, result.errors
+        assert result.dags[0].doc_md == expected
+
+
+@pytest.mark.usefixtures("_environment")
+@pytest.mark.parametrize(
+    ("task", "extra", "message"),
+    [
+        pytest.param(
+            f'{{id: t, uses: {OP_TYPED}, with: {{count: {{$envsub: "${{WORD}}"}}}}}}',
+            "",
+            "task 't': argument 'count' takes int | None, but $envsub gave 'abc'",
+            id="with",
+        ),
+        pytest.param(
+            '{id: t, retries: {$envsub: "${WORD}"}}',
+            "",
+            "task 't': argument 'retries' takes",
+            id="task-level",
+        ),
+        pytest.param(
+            "{id: t}", 'fail_fast: {$envsub: "${N}"}\n', "Dag: argument 'fail_fast' takes", id="dag"
+        ),
+        pytest.param(
+            "{id: t}", 'tags: [{$envsub: "${NO}"}]\n', "'NO' used in $envsub is not set", id="unset"
+        ),
+        pytest.param("{id: t, doc_md: {$f: x}}", "", "marker key '$f' may only be used", id="other-marker"),
+        pytest.param(
+            '{id: t, params: {p: {$const: 1, $envsub: "${N}"}}}', "", "only one '$' marker", id="two-markers"
+        ),
+    ],
+)
+def test_import_envsub_errors(mock_bundle, monkeypatch, task, extra, message):
+    monkeypatch.delenv("NO", raising=False)
+    result = _import_one(mock_bundle, f"- {task}", extra=extra)
+    assert not result.dags
+    assert any(message in e.message for e in result.errors), result.errors
+
+
+def test_import_envsub_mapping_stays_literal_in_older_version(mock_bundle):
+    body = _doc(
+        f"- {{id: t, uses: {OP}, executor_config: {{$envsub: '${{NO}}'}}}}",
+        schema="https://airflow.apache.org/schemas/dag/2026-10-30.json",
+    )
+    result = YamlDagImporter().import_definition(_def(mock_bundle, "dag.yaml", body), bundle=mock_bundle)
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").executor_config == {"$envsub": "${NO}"}
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_group(mock_bundle):
+    mock_bundle.path.joinpath("abc.md").write_text("# From a file")
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - group: {{$envsub: "g_${{WORD}}"}}
+          tooltip: {{$envsub: "${{WORD}}"}}
+          doc_md: {{$f: {{$envsub: "${{WORD}}.md"}}}}
+          with:
+            n: {{$envsub: "${{N}}"}}
+            many: {{items: [{{$envsub: "${{N}}"}}]}}
+          tasks:
+            - {{id: typed, uses: {OP_TYPED}, with: {{count: {{$arg: n}}, untyped: {{$arg: n}}}}}}
+            - {{id: part, uses: {OP_TYPED}, with: {{count: {{$arg: many, at: [items, 0]}}}}}}
+            - {{id: code, run: {{a: {{$arg: n}}}}}}
+        - {{group: h, doc_md: {{$envsub: "${{WORD}}.md"}}, tasks: [{{id: a}}]}}
+        """,
+    )
+    group = dag.task_group.children["g_abc"]
+    assert (group.tooltip, group.doc_md) == ("abc", "# From a file")
+    assert dag.task_group.children["h"].doc_md == "abc.md"  # Used as written, as a plain string is.
+    typed = dag.get_task("g_abc.typed")
+    assert (typed.count, typed.untyped) == (3, "3")
+    assert dag.get_task("g_abc.part").count == 3
+    assert dag.get_task("g_abc.code").op_kwargs == {"a": "3"}
+
+
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_conversion_error_names_task_in_group(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - group: g
+          with: {{n: {{$envsub: "${{WORD}}"}}}}
+          tasks: [{{id: t, uses: {OP_TYPED}, with: {{count: {{$arg: n}}}}}}]
+        """,
+    )
+    (error,) = result.errors
+    assert "task 'g.t': argument 'count' takes" in error.message

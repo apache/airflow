@@ -34,6 +34,7 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     KEYWORD_KEY,
     XCOM_KEYS,
     _get_marker_key,
+    _resolve_document_string,
 )
 
 if TYPE_CHECKING:
@@ -62,12 +63,16 @@ def validate_extends(value: Any, *, where: str) -> list[str]:
     """
     Return *value* as the list of template names it must be, or raise a clear ``ValueError``.
 
-    A bare string is accepted as shorthand for a single-element list.
+    A bare string is accepted as shorthand for a single-element list. A name
+    may be given with ``$envsub`` or ``$const``.
     """
+    value = _resolve_document_string(value)
     if value is None:
         return []
     if isinstance(value, str):
         return [value]
+    if isinstance(value, list):
+        value = [_resolve_document_string(name) for name in value]
     if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
         raise ValueError(f"{where}: 'extends' must be a list of template names, got {value!r}")
     return value
@@ -85,6 +90,15 @@ def get_placeholder_names(args: dict[str, Any]) -> set[str]:
     }
 
 
+def _read_raw_string(value: Any) -> str | None:
+    """Return the string raw *value* gives, or None for one that validation will report."""
+    try:
+        value = _resolve_document_string(value)
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
+
+
 def _iter_raw_xcom_targets(value: Any) -> Iterator[str]:
     """Yield the target of each ``$x`` in a raw value; a ``$const`` operand is literal."""
     if isinstance(value, list):
@@ -92,8 +106,8 @@ def _iter_raw_xcom_targets(value: Any) -> Iterator[str]:
             yield from _iter_raw_xcom_targets(item)
     elif isinstance(value, dict) and CONST_KEY not in value:
         for key, item in value.items():
-            if key in XCOM_KEYS and isinstance(item, str):
-                yield item
+            if key in XCOM_KEYS and (target := _read_raw_string(item)) is not None:
+                yield target
             else:
                 yield from _iter_raw_xcom_targets(item)
 
@@ -101,7 +115,7 @@ def _iter_raw_xcom_targets(value: Any) -> Iterator[str]:
 def _iter_raw_references(item: dict[str, Any]) -> Iterator[str]:
     """Yield what a raw task or group refers to, in ``needs:`` and as ``$x``."""
     if isinstance(needs := item.get("needs"), list):
-        yield from (ref for ref in needs if isinstance(ref, str))
+        yield from (ref for item in needs if (ref := _read_raw_string(item)) is not None)
     for key in ("with", "run"):
         yield from _iter_raw_xcom_targets(item.get(key))
 
@@ -114,7 +128,7 @@ def _iter_raw_ids(items: Any) -> Iterator[str]:
         if not isinstance(item, dict):
             continue
         for key in ("id", "group"):
-            if isinstance(value := item.get(key), str):
+            if (value := _read_raw_string(item.get(key))) is not None:
                 yield value
         yield from _iter_raw_ids(item.get("tasks"))
 
