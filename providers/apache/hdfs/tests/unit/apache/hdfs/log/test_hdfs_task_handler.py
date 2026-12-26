@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -388,17 +389,57 @@ class TestHdfsTaskHandler:
         assert messages == [os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")]
         assert [list(stream) for stream in streams] == [["task"]]
 
-    def test_hdfs_stream_lets_an_unreadable_file_raise(self, hdfs_hook):
+    def test_hdfs_stream_yields_an_error_line_when_a_file_cannot_be_opened(self, hdfs_hook, caplog):
+        file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
         hdfs_hook.get_conn.return_value.list.return_value = [("1.log", {"type": "FILE"})]
         hdfs_hook.get_conn.return_value.read.side_effect = HdfsError("Permission denied")
         hdfs_hook.read_file.side_effect = HdfsError("Permission denied")
 
         _, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
 
-        with pytest.raises(HdfsError, match="Permission denied"):
-            list(streams[0])
+        with caplog.at_level(logging.ERROR):
+            lines = list(streams[0])
+
+        assert len(lines) == 1
+        assert lines[0].startswith("Could not read logs from ")
+        assert file_path in lines[0]
+        assert "Permission denied" in lines[0]
+        errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert errors[0].getMessage() == f"Could not read logs from {file_path}"
         with pytest.raises(HdfsError, match="Permission denied"):
             self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+    def test_hdfs_stream_yields_earlier_lines_and_an_error_when_a_read_fails_partway(self, hdfs_hook):
+        first_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
+        error = HdfsError("connection reset")
+
+        def failing_chunks():
+            yield b"task\nline 2\n"
+            raise error
+
+        def read(path, chunk_size):
+            if os.path.basename(path) == "1.log":
+                reader = mock.MagicMock()
+                reader.__enter__.return_value = failing_chunks()
+                reader.__exit__.return_value = False
+                return reader
+            return self._chunk_reader(b"trigger\n")
+
+        hdfs_hook.get_conn.return_value.list.return_value = [
+            ("1.log", {"type": "FILE"}),
+            ("1.log.trigger.4.log", {"type": "FILE"}),
+        ]
+        hdfs_hook.get_conn.return_value.read.side_effect = read
+
+        _, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
+
+        assert list(streams[0]) == [
+            "task",
+            "line 2",
+            f"Could not read logs from {first_path}: {error}",
+        ]
+        assert list(streams[1]) == ["trigger"]
 
     def test_hdfs_stream_keeps_multibyte_characters_intact_across_chunks(self, hdfs_hook):
         log = "첫 번째 줄\n두 번째 줄\n".encode()

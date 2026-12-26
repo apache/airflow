@@ -177,8 +177,12 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
         Lines are split exactly like :func:`~airflow.utils.log.file_task_handler._stream_lines_by_chunk`
         does for local logs: on ``"\n"`` only, with the trailing newline stripped.
         """
-        with self.hook.get_conn().read(path, chunk_size=CHUNK_SIZE) as reader:
-            yield from _iter_log_lines(reader)
+        try:
+            with self.hook.get_conn().read(path, chunk_size=CHUNK_SIZE) as reader:
+                yield from _iter_log_lines(reader)
+        except Exception as e:
+            self.log.exception("Could not read logs from %s", path)
+            yield f"Could not read logs from {path}: {e}"
 
     def _list_files(self, directory: str) -> list[str]:
         """Return the files in ``directory``, recursing into subdirectories."""
