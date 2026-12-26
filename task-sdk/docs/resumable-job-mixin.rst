@@ -29,8 +29,8 @@ or the host is preempted, the next retry reconnects to the already running job i
 a duplicate.
 
 The mixin works with both synchronous and deferrable operators. A synchronous operator calls
-``execute_resumable``. A deferrable operator calls two smaller methods before ``defer()``, see
-:ref:`sdk-resumable-job-mixin-deferrable`.
+``execute_resumable``. A deferrable operator calls ``start_or_reconnect_job`` before ``defer()`` and
+``record_deferred_job_outcome`` once the trigger fires, see :ref:`sdk-resumable-job-mixin-deferrable`.
 
 For guidance on choosing between deferrable, resumable, and async approaches, see
 :ref:`apache-airflow:concepts-resumable-tasks`.
@@ -174,8 +174,8 @@ Durable execution banner
 When a retry reconnects to a running job, uses the result of a job that already finished, or resumes
 a failed job with ``resume_failed_job``, the task logs page shows a banner saying so. The mixin records what each try did under the
 ``__airflow_durable__`` task state store key, and the banner reads it. A deferrable operator that
-reconnects shows the banner without a job status, because the outcome is known only after the
-Triggerer fires and nothing records it there. Deployments that set ``[workers] state_store_backend``
+reconnects shows the job's status and the time saved only if it calls ``record_deferred_job_outcome``
+once the trigger fires. Deployments that set ``[workers] state_store_backend``
 do not show the banner, because the record is offloaded with every other value and the banner reads
 only what is stored in the metadata database.
 
@@ -227,7 +227,34 @@ Deferrable operators
 --------------------
 
 A deferrable operator can't use ``execute_resumable``, because the Triggerer does the polling.
-Call these methods before ``defer()`` instead:
+It calls two methods instead:
+
+* ``start_or_reconnect_job(context)``, before ``defer()``. It does everything ``execute_resumable``
+  does except poll: it reconnects to the stored job, resumes a failed one, or submits and stores a new
+  one, and records the try for the :ref:`durable execution banner <sdk-resumable-job-mixin-banner>`.
+  It returns a :class:`~airflow.sdk.StartedJob`. Defer on its ``external_id``, unless its ``decision`` is
+  ``"already_succeeded"``: then the job is done, so take its result instead.
+* ``record_deferred_job_outcome(context, succeeded=...)``, in the method the trigger resumes. It
+  records how the job ended, so the banner shows the job's status and the time a reconnect saved.
+
+.. code-block:: python
+
+    def execute(self, context):
+        job = self.start_or_reconnect_job(context)
+        if job.decision == "already_succeeded":
+            return self.get_job_result(job.external_id, context)
+        self.defer(trigger=MyBatchTrigger(job_id=job.external_id), method_name="execute_complete")
+
+
+    def execute_complete(self, context, event):
+        succeeded = event["status"] == "success"
+        self.record_deferred_job_outcome(context, succeeded=succeeded)
+        if not succeeded:
+            raise RuntimeError(event["message"])
+        return self.get_job_result(event["job_id"], context)
+
+An operator that needs a step between the decision and the submit, such as skipping a cleanup when
+it reconnects, can call the smaller methods ``start_or_reconnect_job`` is built from:
 
 * ``get_resume_decision(context)`` checks the stored job and returns a
   :class:`~airflow.sdk.ResumeDecision`. Its ``action`` is ``"submit"``, ``"reconnect"``,
@@ -239,24 +266,6 @@ Call these methods before ``defer()`` instead:
   returns the id to wait on, or ``None`` when you should submit a new job. It records the resume for
   the banner.
 * ``persist_job_id(context, job_id)`` saves a new job's id so a retry can find it.
-
-.. code-block:: python
-
-    def execute(self, context):
-        decision = self.get_resume_decision(context)
-        if decision.action == "already_succeeded":
-            return self.get_job_result(decision.external_id, context)
-
-        job_id = None
-        if decision.action == "reconnect":
-            job_id = decision.external_id
-        elif decision.action == "resume":
-            job_id = self.resume_stored_job(context, decision)
-        if job_id is None:
-            job_id = self.submit_job(context)
-            self.persist_job_id(context, job_id)
-
-        self.defer(trigger=MyBatchTrigger(job_id=job_id), method_name="execute_complete")
 
 .. _sdk-resumable-job-mixin-resume-on-retry:
 

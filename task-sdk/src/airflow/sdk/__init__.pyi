@@ -38,6 +38,7 @@ from airflow.sdk.bases.operatorlink import BaseOperatorLink as BaseOperatorLink
 from airflow.sdk.bases.resumablejobmixin import (
     ResumableJobMixin as ResumableJobMixin,
     ResumeDecision as ResumeDecision,
+    StartedJob as StartedJob,
 )
 from airflow.sdk.bases.sensor import (
     BaseSensorOperator as BaseSensorOperator,
@@ -222,6 +223,7 @@ __all__ = [
     "StartOfQuarterMapper",
     "StartOfWeekMapper",
     "StartOfYearMapper",
+    "StartedJob",
     "SyncCallback",
     "TaskGroup",
     "TaskInstanceState",
