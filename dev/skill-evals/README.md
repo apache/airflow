@@ -29,6 +29,7 @@
   - [Adding cases](#adding-cases)
   - [How it works](#how-it-works)
   - [Eval-run hash gate](#eval-run-hash-gate)
+  - [Tool upgrades: run the eval periodically](#tool-upgrades-run-the-eval-periodically)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
@@ -259,3 +260,15 @@ updated hash file together with your change.
 - Run the eval on Linux or macOS. The hash is over file bytes, so a
   Windows checkout with CRLF line endings records a hash CI never
   matches.
+
+## Tool upgrades: run the eval periodically
+
+`upgrade-important-versions` bumps the promptfoo, Claude Agent SDK and
+Codex SDK pins in `.pre-commit-config.yaml` automatically, and the gate
+above does not fire for them — the eval never runs in CI. Results are
+therefore only eventually consistent with the tool versions: the script
+prints a reminder when it moves these pins, and maintainers should run
+both eval hooks after such an upgrade, or at least periodically.
+
+If an eval fails in a way your `AGENTS.md` change cannot explain, check
+`git log -p .pre-commit-config.yaml` for a recent pin bump first.
