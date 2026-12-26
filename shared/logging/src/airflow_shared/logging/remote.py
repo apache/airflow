@@ -56,8 +56,14 @@ class RemoteLogIO(Protocol):
         """
         ...
 
-    def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
-        """Upload the given log path to the remote storage."""
+    def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> bool | None:
+        """
+        Upload the given log path to the remote storage.
+
+        Return whether the file was stored: ``False`` when the handler failed to store it and only logged the
+        error. ``None`` means the handler does not say, so a caller that must know has to judge from the
+        local file.
+        """
         ...
 
     def read(self, relative_path: str, ti: RuntimeTI | None) -> LogResponse:
