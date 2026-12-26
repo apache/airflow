@@ -85,12 +85,14 @@ def prompt_with_timeout(question: str, timeout: int, default: bool | None = None
     def handler(signum, frame):
         raise AirflowException(f"Timeout {timeout}s reached")
 
-    signal.signal(signal.SIGALRM, handler)
+    previous_handler = signal.signal(signal.SIGALRM, handler)
     signal.alarm(timeout)
     try:
         return ask_yesno(question, default, output_fn=output_fn)
     finally:
         signal.alarm(0)
+        if previous_handler is not None:
+            signal.signal(signal.SIGALRM, previous_handler)
 
 
 @overload
