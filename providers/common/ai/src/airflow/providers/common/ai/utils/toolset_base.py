@@ -23,7 +23,7 @@ import logging
 import threading
 from abc import abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.exceptions import (
@@ -38,9 +38,9 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.toolsets import DynamicToolset
 from pydantic_ai.toolsets.abstract import AbstractToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
-from typing_extensions import ParamSpec
 
 from airflow.providers.common.ai.tools._from_toolset import airflow_tools_from_toolset
+from airflow.providers.common.ai.utils.attempt_failure import fails_attempt, mark_attempt_failing
 from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.tool_metrics import record_tool_call
 
@@ -155,15 +155,17 @@ def _strip(error: Exception) -> Exception:
             stripped = RuntimeError(f"{type(error).__name__}: {masked}")
     except Exception:
         stripped = RuntimeError(f"{type(error).__name__}: details withheld, they could not be masked")
+    if stripped is not error and fails_attempt(error):
+        # The replacement is no longer the type that told the attempt to fail.
+        mark_attempt_failing(stripped)
     setattr(stripped, _STRIPPED, True)
     return stripped
 
 
 def _mask_attributes(error: Exception) -> Exception:
-    group = getattr(error, "exceptions", None)
-    if isinstance(group, tuple) and hasattr(error, "derive"):
+    if isinstance(error, ExceptionGroup):
         # An exception group's own message and arguments are set when it is built.
-        return type(error)(mask_secrets(getattr(error, "message", "")), [_strip(e) for e in group])
+        return type(error)(mask_secrets(error.message), [_strip(e) for e in error.exceptions])
     error.args = mask_secrets(error.args)
     for attribute, value in vars(error).items():
         # Only text and containers: turning a model into a dict could break the __str__ that reads it.

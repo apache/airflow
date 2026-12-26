@@ -16,13 +16,13 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import create_autospec
 
 from airflow.providers.cncf.kubernetes.callbacks import KubernetesPodOperatorCallback
 
 
 class MockWrapper:
-    mock_callbacks = MagicMock()
+    mock_callbacks = create_autospec(KubernetesPodOperatorCallback, instance=True)
 
     @classmethod
     def reset(cls):

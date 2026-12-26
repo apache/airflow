@@ -30,16 +30,16 @@ import os
 import subprocess
 import sys
 import traceback
-from collections.abc import Collection, Mapping, MutableMapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, MutableMapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from functools import cache
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 from celery import Celery, states as celery_states
-from celery.backends.base import BaseKeyValueStoreBackend
+from celery.backends.base import BaseBackend, BaseKeyValueStoreBackend
 from celery.backends.database import DatabaseBackend, Task as TaskDb, session_cleanup
-from celery.signals import import_modules as celery_import_modules, worker_ready
+from celery.signals import import_modules as celery_import_modules
 from sqlalchemy import select
 from sqlalchemy.exc import DatabaseError, InterfaceError, InvalidRequestError
 from sqlalchemy.orm.exc import StaleDataError
@@ -129,9 +129,17 @@ def get_celery_configuration() -> dict[str, Any]:
 @providers_configuration_loaded
 def _get_celery_app() -> Celery:
     """Init providers before importing the configuration, so the _SECRET and _CMD options work."""
-    celery_app_name = conf.get("celery", "CELERY_APP_NAME")
+    from airflow.providers.celery.executors.default_celery import (
+        DEFAULT_CELERY_CONFIG,
+        drop_unverifiable_amqp_server_hostname,
+    )
 
-    return Celery(celery_app_name, config_source=get_celery_configuration())
+    celery_app_name = conf.get("celery", "CELERY_APP_NAME")
+    config = get_celery_configuration()
+    if config is not DEFAULT_CELERY_CONFIG:
+        config = drop_unverifiable_amqp_server_hostname(config)
+
+    return Celery(celery_app_name, config_source=config)
 
 
 def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
@@ -143,6 +151,7 @@ def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
     """
     from airflow.providers.celery.executors.default_celery import (
         DEFAULT_CELERY_CONFIG,
+        drop_unverifiable_amqp_server_hostname,
         get_default_celery_config,
     )
 
@@ -166,6 +175,7 @@ def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
         user_config = getattr(import_module(module_path), attr_name)
         if user_config is not DEFAULT_CELERY_CONFIG and isinstance(user_config, dict):
             config.update(user_config)
+            config = drop_unverifiable_amqp_server_hostname(config)
 
     celery_app = Celery(celery_app_name, config_source=config)
 
@@ -227,14 +237,9 @@ def on_celery_import_modules(*args, **kwargs):
     with contextlib.suppress(ImportError):
         import kubernetes.client  # noqa: F401
 
-    # To prevent memory increase by COW in celery's ForkPoolWorker.
+    # To prevent memory increase by COW in celery's ForkPoolWorker. Kept frozen for the worker's lifetime: pool
+    # processes forked later (replacing a recycled one, or added by autoscaling) would otherwise copy these objects.
     gc.freeze()
-
-
-@worker_ready.connect
-def on_celery_worker_ready(*args, **kwargs):
-    # Unfreeze the objects from gc freeze when the ForkPoolWorker is all loaded.
-    gc.unfreeze()
 
 
 # Once Celery 5.5 is out of beta, we can pass `pydantic=True` to the decorator and it will handle the validation
@@ -439,6 +444,35 @@ class ExceptionWithTraceback:
         self.traceback = exception_traceback
 
 
+_NOT_SET = object()
+
+
+def _return_unchanged(stored_exception: Any) -> Any:
+    return stored_exception
+
+
+@contextlib.contextmanager
+def _disable_exception_rebuild(backend: BaseBackend) -> Iterator[None]:
+    """
+    Make ``backend`` return FAILURE, RETRY and REVOKED results in their stored form inside the block.
+
+    The executor only uses the task state, so it has no need for Celery to rebuild the stored
+    exception. The backend is shared by everything using its Celery app, so the change is undone
+    on exit.
+    """
+    previous = vars(backend).get("exception_to_python", _NOT_SET)
+    backend.exception_to_python = _return_unchanged  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        # Restore what was there before, so nested blocks on one backend leave it patched
+        # until the outermost block exits.
+        if previous is _NOT_SET:
+            vars(backend).pop("exception_to_python", None)
+        else:
+            backend.exception_to_python = previous  # type: ignore[method-assign]
+
+
 def send_workload_to_executor(
     workload_tuple: WorkloadInCelery,
 ) -> WorkloadInCeleryResult:
@@ -486,7 +520,9 @@ def send_workload_to_executor(
         import redis.client  # noqa: F401
 
     try:
-        with timeout(seconds=OPERATION_TIMEOUT):
+        # With a Redis result backend, publishing subscribes to the task's result and, after a
+        # lost connection, reads the stored results of every subscribed task.
+        with _disable_exception_rebuild(celery_app.backend), timeout(seconds=OPERATION_TIMEOUT):
             result = celery_task.apply_async(args=args, queue=queue, task_id=celery_task_id)
     except (Exception, AirflowTaskTimeout) as e:
         exception_traceback = f"Celery Task ID: {key}\n{traceback.format_exc()}"
@@ -515,7 +551,7 @@ def fetch_celery_task_state(async_result: AsyncResult) -> tuple[str, str | Excep
         import redis.client  # noqa: F401
 
     try:
-        with timeout(seconds=OPERATION_TIMEOUT):
+        with _disable_exception_rebuild(async_result.backend), timeout(seconds=OPERATION_TIMEOUT):
             # Accessing state property of celery task (workload execution) triggers a network request
             # to get the current state of the task.
             info = async_result.info if hasattr(async_result, "info") else None
@@ -559,7 +595,8 @@ class BulkStateFetcher(LoggingMixin):
         task_ids = self._tasks_list_to_task_ids(async_tasks)
         keys = [self.celery_app.backend.get_key_for_task(k) for k in task_ids]
         values = self.celery_app.backend.mget(keys)
-        task_results = [self.celery_app.backend.decode_result(v) for v in values if v]
+        # Not ``decode_result``, which also rebuilds stored exceptions (see _disable_exception_rebuild).
+        task_results = [self.celery_app.backend.decode(v) for v in values if v]
         task_results_by_task_id = {task_result["task_id"]: task_result for task_result in task_results}
 
         return self._prepare_state_and_info_by_task_dict(task_ids, task_results_by_task_id)
@@ -574,15 +611,17 @@ class BulkStateFetcher(LoggingMixin):
         session = self.celery_app.backend.ResultSession()
         task_cls = getattr(self.celery_app.backend, "task_cls", TaskDb)
         with session_cleanup(session):
-            return session.scalars(select(task_cls).where(task_cls.task_id.in_(task_ids))).all()
+            # Only the state is used, so the ``result`` column is not loaded.
+            return session.execute(
+                select(task_cls.task_id, task_cls.status).where(task_cls.task_id.in_(task_ids))
+            ).all()
 
     def _get_many_from_db_backend(
         self, async_tasks: Collection[AsyncResult]
     ) -> Mapping[str, EventBufferValueType]:
         task_ids = self._tasks_list_to_task_ids(async_tasks)
-        tasks = self._query_task_cls_from_db_backend(task_ids)
-        task_results = [self.celery_app.backend.meta_from_decoded(task.to_dict()) for task in tasks]
-        task_results_by_task_id = {task_result["task_id"]: task_result for task_result in task_results}
+        rows = self._query_task_cls_from_db_backend(task_ids)
+        task_results_by_task_id = {task_id: {"status": status} for task_id, status in rows}
 
         return self._prepare_state_and_info_by_task_dict(task_ids, task_results_by_task_id)
 

@@ -30,6 +30,7 @@ from airflow.providers.amazon.aws.operators.mwaa_serverless import (
     MwaaServerlessUpdateWorkflowOperator,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 WORKFLOW_ARN = "arn:aws:mwaa-serverless:us-east-1:123456789012:workflow/test-workflow"
@@ -44,21 +45,19 @@ class TestMwaaServerlessStartWorkflowRunOperator:
             workflow_arn=WORKFLOW_ARN,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.start_workflow_run.return_value = {
+        mock_conn.start_workflow_run.return_value = {
             "RunId": RUN_ID,
             "Status": "STARTING",
         }
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
-        mock_client.start_workflow_run.assert_called_once_with(WorkflowArn=WORKFLOW_ARN)
+        mock_conn.start_workflow_run.assert_called_once_with(WorkflowArn=WORKFLOW_ARN)
         assert result == RUN_ID
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_with_overrides(self, mock_conn):
         op = MwaaServerlessStartWorkflowRunOperator(
             task_id="start_workflow",
@@ -66,16 +65,14 @@ class TestMwaaServerlessStartWorkflowRunOperator:
             override_parameters={"bucket": "my-bucket"},
             workflow_version="2",
         )
-        mock_client = mock.MagicMock()
-        mock_client.start_workflow_run.return_value = {
+        mock_conn.start_workflow_run.return_value = {
             "RunId": RUN_ID,
             "Status": "STARTING",
         }
-        mock_conn.return_value = mock_client
 
         result = op.execute({})
 
-        mock_client.start_workflow_run.assert_called_once_with(
+        mock_conn.start_workflow_run.assert_called_once_with(
             WorkflowArn=WORKFLOW_ARN,
             OverrideParameters={"bucket": "my-bucket"},
             WorkflowVersion="2",
@@ -122,28 +119,25 @@ class TestMwaaServerlessCreateWorkflowOperator:
             role_arn=ROLE_ARN,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.create_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
 
         result = self.operator.execute({})
 
-        mock_client.create_workflow.assert_called_once_with(
+        mock_conn.create_workflow.assert_called_once_with(
             Name=WORKFLOW_NAME,
             DefinitionS3Location=S3_LOCATION,
             RoleArn=ROLE_ARN,
         )
         assert result == WORKFLOW_ARN
 
-    @mock.patch.object(AwsBaseHook, "account_id", new_callable=mock.PropertyMock)
-    @mock.patch.object(AwsBaseHook, "conn_region_name", new_callable=mock.PropertyMock)
-    @mock.patch.object(AwsBaseHook, "conn_partition", new_callable=mock.PropertyMock)
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
-    def test_execute_skip_existing(self, mock_conn, mock_partition, mock_region, mock_account):
-        mock_client = mock.MagicMock()
-        mock_client.create_workflow.side_effect = ClientError(
+    @mock.patch.object(AwsBaseHook, "account_id", "123456789012")
+    @mock.patch.object(AwsBaseHook, "conn_region_name", "us-east-1")
+    @mock.patch.object(AwsBaseHook, "conn_partition", "aws")
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
+    def test_execute_skip_existing(self, mock_conn):
+        mock_conn.create_workflow.side_effect = ClientError(
             {
                 "Error": {"Code": "ConflictException", "Message": "Already exists"},
                 "ResourceId": "test-workflow-aBcDeFgHiJ",
@@ -151,15 +145,11 @@ class TestMwaaServerlessCreateWorkflowOperator:
             },
             "CreateWorkflow",
         )
-        mock_conn.return_value = mock_client
-        mock_partition.return_value = "aws"
-        mock_region.return_value = "us-east-1"
-        mock_account.return_value = "123456789012"
 
         result = self.operator.execute({})
         assert result == "arn:aws:airflow-serverless:us-east-1:123456789012:workflow/test-workflow-aBcDeFgHiJ"
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_fail_on_conflict(self, mock_conn):
         op = MwaaServerlessCreateWorkflowOperator(
             task_id="create_workflow",
@@ -168,17 +158,15 @@ class TestMwaaServerlessCreateWorkflowOperator:
             role_arn=ROLE_ARN,
             if_exists="fail",
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_workflow.side_effect = ClientError(
+        mock_conn.create_workflow.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateWorkflow",
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError, match="ConflictException"):
             op.execute({})
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_with_code_version_id(self, mock_conn):
         code = {"S3Location": {**CODE["S3Location"], "VersionId": "abc123"}}
         op = MwaaServerlessCreateWorkflowOperator(
@@ -188,18 +176,16 @@ class TestMwaaServerlessCreateWorkflowOperator:
             code=code,
             role_arn=ROLE_ARN,
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.create_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
 
         result = op.execute({})
 
-        mock_client.create_workflow.assert_called_once_with(
+        mock_conn.create_workflow.assert_called_once_with(
             Name=WORKFLOW_NAME, DefinitionS3Location=S3_LOCATION, Code=code, RoleArn=ROLE_ARN
         )
         assert result == WORKFLOW_ARN
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_with_create_workflow_kwargs(self, mock_conn):
         op = MwaaServerlessCreateWorkflowOperator(
             task_id="create_workflow",
@@ -208,13 +194,11 @@ class TestMwaaServerlessCreateWorkflowOperator:
             role_arn=ROLE_ARN,
             create_workflow_kwargs=CREATE_WORKFLOW_KWARGS,
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.create_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
 
         result = op.execute({})
 
-        mock_client.create_workflow.assert_called_once_with(
+        mock_conn.create_workflow.assert_called_once_with(
             Name=WORKFLOW_NAME,
             DefinitionS3Location=S3_LOCATION,
             RoleArn=ROLE_ARN,
@@ -222,7 +206,7 @@ class TestMwaaServerlessCreateWorkflowOperator:
         )
         assert result == WORKFLOW_ARN
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_with_environment_variables(self, mock_conn):
         op = MwaaServerlessCreateWorkflowOperator(
             task_id="create_workflow",
@@ -231,13 +215,11 @@ class TestMwaaServerlessCreateWorkflowOperator:
             role_arn=ROLE_ARN,
             environment_variables=ENVIRONMENT_VARIABLES,
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.create_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
 
         result = op.execute({})
 
-        mock_client.create_workflow.assert_called_once_with(
+        mock_conn.create_workflow.assert_called_once_with(
             Name=WORKFLOW_NAME,
             DefinitionS3Location=S3_LOCATION,
             RoleArn=ROLE_ARN,
@@ -258,26 +240,24 @@ class TestMwaaServerlessUpdateWorkflowOperator:
             role_arn=ROLE_ARN,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.update_workflow.return_value = {
+        mock_conn.update_workflow.return_value = {
             "WorkflowArn": WORKFLOW_ARN,
             "WorkflowVersion": "abc123",
             "ModifiedAt": "2026-05-12T00:00:00Z",
         }
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
-        mock_client.update_workflow.assert_called_once_with(
+        mock_conn.update_workflow.assert_called_once_with(
             WorkflowArn=WORKFLOW_ARN,
             DefinitionS3Location=S3_LOCATION,
             RoleArn=ROLE_ARN,
         )
         assert result == WORKFLOW_ARN
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_with_description(self, mock_conn):
         op = MwaaServerlessUpdateWorkflowOperator(
             task_id="update_workflow",
@@ -286,17 +266,15 @@ class TestMwaaServerlessUpdateWorkflowOperator:
             role_arn=ROLE_ARN,
             description="Updated workflow",
         )
-        mock_client = mock.MagicMock()
-        mock_client.update_workflow.return_value = {
+        mock_conn.update_workflow.return_value = {
             "WorkflowArn": WORKFLOW_ARN,
             "WorkflowVersion": "def456",
             "ModifiedAt": "2026-05-12T00:00:00Z",
         }
-        mock_conn.return_value = mock_client
 
         result = op.execute({})
 
-        mock_client.update_workflow.assert_called_once_with(
+        mock_conn.update_workflow.assert_called_once_with(
             WorkflowArn=WORKFLOW_ARN,
             DefinitionS3Location=S3_LOCATION,
             RoleArn=ROLE_ARN,
@@ -304,7 +282,7 @@ class TestMwaaServerlessUpdateWorkflowOperator:
         )
         assert result == WORKFLOW_ARN
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     @pytest.mark.parametrize("environment_variables", [ENVIRONMENT_VARIABLES, {}])
     def test_execute_with_environment_variables(self, mock_conn, environment_variables):
         op = MwaaServerlessUpdateWorkflowOperator(
@@ -314,17 +292,15 @@ class TestMwaaServerlessUpdateWorkflowOperator:
             role_arn=ROLE_ARN,
             environment_variables=environment_variables,
         )
-        mock_client = mock.MagicMock()
-        mock_client.update_workflow.return_value = {
+        mock_conn.update_workflow.return_value = {
             "WorkflowArn": WORKFLOW_ARN,
             "WorkflowVersion": "ghi789",
             "ModifiedAt": "2026-05-12T00:00:00Z",
         }
-        mock_conn.return_value = mock_client
 
         result = op.execute({})
 
-        mock_client.update_workflow.assert_called_once_with(
+        mock_conn.update_workflow.assert_called_once_with(
             WorkflowArn=WORKFLOW_ARN,
             DefinitionS3Location=S3_LOCATION,
             RoleArn=ROLE_ARN,
@@ -332,18 +308,16 @@ class TestMwaaServerlessUpdateWorkflowOperator:
         )
         assert result == WORKFLOW_ARN
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_not_found(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.update_workflow.side_effect = ClientError(
+        mock_conn.update_workflow.side_effect = ClientError(
             {"Error": {"Code": "ResourceNotFoundException", "Message": "not found"}}, "UpdateWorkflow"
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError):
             self.operator.execute({})
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_with_code(self, mock_conn):
         op = MwaaServerlessUpdateWorkflowOperator(
             task_id="update_workflow",
@@ -352,17 +326,15 @@ class TestMwaaServerlessUpdateWorkflowOperator:
             code=CODE,
             role_arn=ROLE_ARN,
         )
-        mock_client = mock.MagicMock()
-        mock_client.update_workflow.return_value = {
+        mock_conn.update_workflow.return_value = {
             "WorkflowArn": WORKFLOW_ARN,
             "WorkflowVersion": "abc123",
             "ModifiedAt": "2026-05-12T00:00:00Z",
         }
-        mock_conn.return_value = mock_client
 
         result = op.execute({})
 
-        mock_client.update_workflow.assert_called_once_with(
+        mock_conn.update_workflow.assert_called_once_with(
             WorkflowArn=WORKFLOW_ARN,
             DefinitionS3Location=S3_LOCATION,
             Code=CODE,
@@ -370,7 +342,7 @@ class TestMwaaServerlessUpdateWorkflowOperator:
         )
         assert result == WORKFLOW_ARN
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_with_update_workflow_kwargs(self, mock_conn):
         op = MwaaServerlessUpdateWorkflowOperator(
             task_id="update_workflow",
@@ -379,17 +351,15 @@ class TestMwaaServerlessUpdateWorkflowOperator:
             role_arn=ROLE_ARN,
             update_workflow_kwargs=UPDATE_WORKFLOW_KWARGS,
         )
-        mock_client = mock.MagicMock()
-        mock_client.update_workflow.return_value = {
+        mock_conn.update_workflow.return_value = {
             "WorkflowArn": WORKFLOW_ARN,
             "WorkflowVersion": "abc123",
             "ModifiedAt": "2026-05-12T00:00:00Z",
         }
-        mock_conn.return_value = mock_client
 
         result = op.execute({})
 
-        mock_client.update_workflow.assert_called_once_with(
+        mock_conn.update_workflow.assert_called_once_with(
             WorkflowArn=WORKFLOW_ARN,
             DefinitionS3Location=S3_LOCATION,
             RoleArn=ROLE_ARN,
@@ -408,46 +378,40 @@ class TestMwaaServerlessDeleteWorkflowOperator:
             workflow_arn=WORKFLOW_ARN,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.delete_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.delete_workflow.return_value = {"WorkflowArn": WORKFLOW_ARN}
 
         result = self.operator.execute({})
 
-        mock_client.delete_workflow.assert_called_once_with(WorkflowArn=WORKFLOW_ARN)
+        mock_conn.delete_workflow.assert_called_once_with(WorkflowArn=WORKFLOW_ARN)
         assert result is None
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_with_version(self, mock_conn):
         op = MwaaServerlessDeleteWorkflowOperator(
             task_id="delete_workflow",
             workflow_arn=WORKFLOW_ARN,
             workflow_version="abc123def456abc123def456abc123de",
         )
-        mock_client = mock.MagicMock()
-        mock_client.delete_workflow.return_value = {
+        mock_conn.delete_workflow.return_value = {
             "WorkflowArn": WORKFLOW_ARN,
             "WorkflowVersion": "abc123def456abc123def456abc123de",
         }
-        mock_conn.return_value = mock_client
 
         result = op.execute({})
 
-        mock_client.delete_workflow.assert_called_once_with(
+        mock_conn.delete_workflow.assert_called_once_with(
             WorkflowArn=WORKFLOW_ARN,
             WorkflowVersion="abc123def456abc123def456abc123de",
         )
         assert result is None
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_not_found(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.delete_workflow.side_effect = ClientError(
+        mock_conn.delete_workflow.side_effect = ClientError(
             {"Error": {"Code": "ResourceNotFoundException", "Message": "not found"}}, "DeleteWorkflow"
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError, match="ResourceNotFoundException"):
             self.operator.execute({})
@@ -464,30 +428,26 @@ class TestMwaaServerlessStopWorkflowRunOperator:
             run_id=RUN_ID,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.stop_workflow_run.return_value = {
+        mock_conn.stop_workflow_run.return_value = {
             "WorkflowArn": WORKFLOW_ARN,
             "RunId": RUN_ID,
             "Status": "STOPPING",
         }
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
-        mock_client.stop_workflow_run.assert_called_once_with(WorkflowArn=WORKFLOW_ARN, RunId=RUN_ID)
+        mock_conn.stop_workflow_run.assert_called_once_with(WorkflowArn=WORKFLOW_ARN, RunId=RUN_ID)
         assert result == "STOPPING"
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_execute_not_found(self, mock_conn):
         from botocore.exceptions import ClientError
 
-        mock_client = mock.MagicMock()
-        mock_client.stop_workflow_run.side_effect = ClientError(
+        mock_conn.stop_workflow_run.side_effect = ClientError(
             {"Error": {"Code": "ResourceNotFoundException", "Message": "not found"}}, "StopWorkflowRun"
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError):
             self.operator.execute({})

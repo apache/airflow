@@ -19,12 +19,16 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
+from azure.mgmt.containerinstance.aio import ContainerInstanceManagementClient
+from azure.mgmt.containerinstance.aio.operations import ContainerGroupsOperations
 from azure.mgmt.containerinstance.models import (
     Container,
     ContainerGroup,
+    ContainerGroupProperties,
+    ContainerProperties,
     ContainerPropertiesInstanceView,
     ContainerState,
 )
@@ -48,25 +52,25 @@ def _make_cg_state(state: str, exit_code: int = 0, detail_status: str = "test") 
     container_state.detail_status = detail_status  # type: ignore[assignment]
     instance_view = ContainerPropertiesInstanceView()
     instance_view.current_state = container_state  # type: ignore[assignment]
-    container = Container(name="test", image="test", resources="test")  # type: ignore[arg-type]
+    container = Container(name="test", properties=ContainerProperties(image="test"))
     container.instance_view = instance_view  # type: ignore[assignment]
-    cg = ContainerGroup(containers=[container], os_type="Linux")
+    cg = ContainerGroup(properties=ContainerGroupProperties(containers=[container], os_type="Linux"))
     cg.provisioning_state = state  # type: ignore[assignment]
     return cg
 
 
 def _make_provisioning_state(state: str) -> ContainerGroup:
     """Build a ContainerGroup where instance_view is None (provisioning phase)."""
-    container = Container(name="test", image="test", resources="test")  # type: ignore[arg-type]
+    container = Container(name="test", properties=ContainerProperties(image="test"))
     container.instance_view = None  # type: ignore[assignment]
-    cg = ContainerGroup(containers=[container], os_type="Linux")
+    cg = ContainerGroup(properties=ContainerGroupProperties(containers=[container], os_type="Linux"))
     cg.provisioning_state = state  # type: ignore[assignment]
     return cg
 
 
 def _make_mock_hook(mock_client):
     """Create a mock hook whose get_async_conn yields the given mock client."""
-    mock_hook = MagicMock()
+    mock_hook = MagicMock(spec=["get_async_conn"])
 
     @asynccontextmanager
     async def _get_async_conn():
@@ -97,10 +101,12 @@ class TestAzureContainerInstanceTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook")
+    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook", autospec=True)
     async def test_run_yields_success_on_terminated_with_exit_code_zero(self, mock_hook_cls):
-        mock_client = MagicMock()
-        mock_client.container_groups.get = AsyncMock(return_value=_make_cg_state("Terminated", exit_code=0))
+        mock_client = MagicMock(
+            spec=ContainerInstanceManagementClient, container_groups=MagicMock(spec=ContainerGroupsOperations)
+        )
+        mock_client.container_groups.get.return_value = _make_cg_state("Terminated", exit_code=0)
         mock_hook_cls.return_value = _make_mock_hook(mock_client)
 
         trigger = AzureContainerInstanceTrigger(
@@ -117,10 +123,12 @@ class TestAzureContainerInstanceTrigger:
         assert events[0].payload["exit_code"] == 0
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook")
+    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook", autospec=True)
     async def test_run_yields_success_on_succeeded_state(self, mock_hook_cls):
-        mock_client = MagicMock()
-        mock_client.container_groups.get = AsyncMock(return_value=_make_cg_state("Succeeded", exit_code=0))
+        mock_client = MagicMock(
+            spec=ContainerInstanceManagementClient, container_groups=MagicMock(spec=ContainerGroupsOperations)
+        )
+        mock_client.container_groups.get.return_value = _make_cg_state("Succeeded", exit_code=0)
         mock_hook_cls.return_value = _make_mock_hook(mock_client)
 
         trigger = AzureContainerInstanceTrigger(
@@ -133,10 +141,12 @@ class TestAzureContainerInstanceTrigger:
         assert events[0].payload["status"] == "success"
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook")
+    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook", autospec=True)
     async def test_run_yields_error_on_terminated_with_nonzero_exit_code(self, mock_hook_cls):
-        mock_client = MagicMock()
-        mock_client.container_groups.get = AsyncMock(return_value=_make_cg_state("Terminated", exit_code=1))
+        mock_client = MagicMock(
+            spec=ContainerInstanceManagementClient, container_groups=MagicMock(spec=ContainerGroupsOperations)
+        )
+        mock_client.container_groups.get.return_value = _make_cg_state("Terminated", exit_code=1)
         mock_hook_cls.return_value = _make_mock_hook(mock_client)
 
         trigger = AzureContainerInstanceTrigger(
@@ -150,11 +160,13 @@ class TestAzureContainerInstanceTrigger:
         assert events[0].payload["exit_code"] == 1
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook")
+    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook", autospec=True)
     @pytest.mark.parametrize("terminal_state", ["Failed", "Unhealthy"])
     async def test_run_yields_error_on_failed_states(self, mock_hook_cls, terminal_state):
-        mock_client = MagicMock()
-        mock_client.container_groups.get = AsyncMock(return_value=_make_cg_state(terminal_state, exit_code=1))
+        mock_client = MagicMock(
+            spec=ContainerInstanceManagementClient, container_groups=MagicMock(spec=ContainerGroupsOperations)
+        )
+        mock_client.container_groups.get.return_value = _make_cg_state(terminal_state, exit_code=1)
         mock_hook_cls.return_value = _make_mock_hook(mock_client)
 
         trigger = AzureContainerInstanceTrigger(
@@ -167,17 +179,17 @@ class TestAzureContainerInstanceTrigger:
         assert events[0].payload["status"] == "error"
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook")
+    @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook", autospec=True)
     async def test_run_polls_through_non_terminal_states(self, mock_hook_cls, mock_sleep):
-        mock_client = MagicMock()
-        mock_client.container_groups.get = AsyncMock(
-            side_effect=[
-                _make_provisioning_state("Creating"),
-                _make_cg_state("Running", exit_code=0),
-                _make_cg_state("Terminated", exit_code=0),
-            ]
+        mock_client = MagicMock(
+            spec=ContainerInstanceManagementClient, container_groups=MagicMock(spec=ContainerGroupsOperations)
         )
+        mock_client.container_groups.get.side_effect = [
+            _make_provisioning_state("Creating"),
+            _make_cg_state("Running", exit_code=0),
+            _make_cg_state("Terminated", exit_code=0),
+        ]
         mock_hook_cls.return_value = _make_mock_hook(mock_client)
 
         trigger = AzureContainerInstanceTrigger(
@@ -194,10 +206,12 @@ class TestAzureContainerInstanceTrigger:
         assert events[0].payload["status"] == "success"
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook")
+    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook", autospec=True)
     async def test_run_yields_error_event_on_exception(self, mock_hook_cls):
-        mock_client = MagicMock()
-        mock_client.container_groups.get = AsyncMock(side_effect=Exception("Azure API error"))
+        mock_client = MagicMock(
+            spec=ContainerInstanceManagementClient, container_groups=MagicMock(spec=ContainerGroupsOperations)
+        )
+        mock_client.container_groups.get.side_effect = Exception("Azure API error")
         mock_hook_cls.return_value = _make_mock_hook(mock_client)
 
         trigger = AzureContainerInstanceTrigger(
@@ -212,17 +226,17 @@ class TestAzureContainerInstanceTrigger:
         assert "Azure API error" in events[0].payload["message"]
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook")
+    @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+    @mock.patch(f"{MODULE}.AzureContainerInstanceAsyncHook", autospec=True)
     async def test_run_provisioning_state_does_not_yield_until_terminal(self, mock_hook_cls, mock_sleep):
         """Container in 'Creating' (no instance_view) should keep polling."""
-        mock_client = MagicMock()
-        mock_client.container_groups.get = AsyncMock(
-            side_effect=[
-                _make_provisioning_state("Creating"),
-                _make_cg_state("Terminated", exit_code=0),
-            ]
+        mock_client = MagicMock(
+            spec=ContainerInstanceManagementClient, container_groups=MagicMock(spec=ContainerGroupsOperations)
         )
+        mock_client.container_groups.get.side_effect = [
+            _make_provisioning_state("Creating"),
+            _make_cg_state("Terminated", exit_code=0),
+        ]
         mock_hook_cls.return_value = _make_mock_hook(mock_client)
 
         trigger = AzureContainerInstanceTrigger(

@@ -399,7 +399,7 @@ class TestAzureAnalysisServicesHook:
             *sorted(AzureAnalysisServicesRefreshStatus.FAILURE_STATUSES),
         ],
     )
-    @mock.patch(f"{MODULE}.asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
     @mock.patch.object(AzureAnalysisServicesHook, "get_refresh_status", autospec=True)
     async def test_wait_for_refresh_returns_terminal_status(self, get_refresh_status, sleep, status):
         get_refresh_status.return_value = status
@@ -418,7 +418,7 @@ class TestAzureAnalysisServicesHook:
         sleep.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
     @mock.patch.object(AzureAnalysisServicesHook, "get_refresh_status", autospec=True)
     async def test_wait_for_refresh_polls_until_terminal_status(self, get_refresh_status, sleep):
         get_refresh_status.side_effect = [

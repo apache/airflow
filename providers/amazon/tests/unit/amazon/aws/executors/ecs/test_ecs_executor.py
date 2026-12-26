@@ -28,7 +28,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, wait
 from functools import partial
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -37,6 +37,7 @@ import yaml
 from botocore.exceptions import ClientError
 from inflection import camelize
 from semver import VersionInfo
+from sqlalchemy.orm import Session
 
 from airflow.executors.base_executor import BaseExecutor
 from airflow.models import TaskInstance
@@ -70,6 +71,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
 )
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
@@ -139,8 +141,8 @@ def mock_queue():
 
 
 def _generate_mock_cmd():
-    _mock = mock.Mock(spec=list)
-    _mock.__len__ = mock.Mock(return_value=3)  # Simply some int greater than 1
+    _mock = mock.MagicMock(spec=list)
+    _mock.__len__.return_value = 3  # Simply some int greater than 1
     return _mock
 
 
@@ -397,7 +399,9 @@ class TestAwsEcsExecutor:
     def test_supports_multi_team(self):
         assert AwsEcsExecutor.supports_multi_team
 
-    @mock.patch("airflow.providers.amazon.aws.executors.ecs.ecs_executor.AwsEcsExecutor.change_state")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.ecs.ecs_executor.AwsEcsExecutor.change_state", autospec=True
+    )
     def test_execute(self, change_state_mock, mock_airflow_key, mock_executor, mock_cmd):
         """Test execution from end-to-end."""
         airflow_key = mock_airflow_key()
@@ -425,11 +429,13 @@ class TestAwsEcsExecutor:
         assert len(mock_executor.active_workers) == 1
         assert ARN1 in mock_executor.active_workers.task_by_key(airflow_key).task_arn
         change_state_mock.assert_called_once_with(
-            airflow_key, TaskInstanceState.RUNNING, ARN1, remove_running=False
+            ANY, airflow_key, TaskInstanceState.RUNNING, ARN1, remove_running=False
         )
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3+")
-    @mock.patch("airflow.providers.amazon.aws.executors.ecs.ecs_executor.AwsEcsExecutor.change_state")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.ecs.ecs_executor.AwsEcsExecutor.change_state", autospec=True
+    )
     def test_task_sdk(self, change_state_mock, mock_airflow_key, mock_executor, mock_cmd):
         """Test task sdk execution from end-to-end."""
         from airflow.executors.workloads import ExecuteTask
@@ -455,7 +461,7 @@ class TestAwsEcsExecutor:
         executor_key = (
             TaskInstanceUuid(workload.ti.id) if mock_executor.supports_task_instance_uuid else workload.ti.key
         )
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         mock_executor.ecs.run_task.return_value = {
             "tasks": [
@@ -528,10 +534,12 @@ class TestAwsEcsExecutor:
         assert len(mock_executor.active_workers) == 1
         assert ARN1 in mock_executor.active_workers.task_by_key(executor_key).task_arn
         change_state_mock.assert_called_once_with(
-            executor_key, TaskInstanceState.RUNNING, ARN1, remove_running=False
+            ANY, executor_key, TaskInstanceState.RUNNING, ARN1, remove_running=False
         )
 
-    @mock.patch.object(ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_success_execute_api_exception(self, mock_backoff, mock_executor, mock_cmd):
         """Test what happens when ECS throws an exception, but ultimately runs the task."""
         run_task_exception = Exception("Test exception")
@@ -592,7 +600,9 @@ class TestAwsEcsExecutor:
             # Task is not stored in active workers.
             assert len(mock_executor.active_workers) == 0
 
-    @mock.patch.object(ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_attempt_workload_runs_attempts_when_tasks_fail(self, _, mock_executor):
         """
         Test case when all tasks fail to run.
@@ -652,7 +662,9 @@ class TestAwsEcsExecutor:
                 ("ecs task submit failure", "task_b", 1),
             ]
 
-    @mock.patch.object(ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_attempt_workload_runs_attempts_when_some_tasks_fal(self, _, mock_executor):
         """
         Test case when one task fail to run, and a new task gets queued.
@@ -732,7 +744,9 @@ class TestAwsEcsExecutor:
             events = [(x.event, x.task_id, x.try_number) for x in mock_executor._task_event_logs]
             assert events == [("ecs task submit failure", "task_a", 1)]
 
-    @mock.patch.object(ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_task_retry_on_api_failure_all_tasks_fail(self, _, mock_executor, caplog):
         """
         Test API failure retries.
@@ -838,8 +852,8 @@ class TestAwsEcsExecutor:
                 in caplog.messages[i]
             )
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync(self, success_mock, fail_mock, mock_executor):
         """Test sync from end-to-end."""
         self._mock_sync(mock_executor)
@@ -853,9 +867,9 @@ class TestAwsEcsExecutor:
         success_mock.assert_called_once()
         fail_mock.assert_not_called()
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
-    @mock.patch.object(EcsTaskCollection, "get_all_arns", return_value=[])
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
+    @mock.patch.object(EcsTaskCollection, "get_all_arns", return_value=[], autospec=True)
     def test_sync_short_circuits_with_no_arns(self, _, success_mock, fail_mock, mock_executor):
         self._mock_sync(mock_executor)
 
@@ -865,8 +879,8 @@ class TestAwsEcsExecutor:
         fail_mock.assert_not_called()
         success_mock.assert_not_called()
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_failed_sync(self, success_mock, fail_mock, mock_executor):
         """Test success and failure states."""
         mock_executor.max_run_task_attempts = "1"
@@ -881,8 +895,8 @@ class TestAwsEcsExecutor:
         fail_mock.assert_called_once()
         success_mock.assert_not_called()
 
-    @mock.patch.object(BaseExecutor, "success")
-    @mock.patch.object(BaseExecutor, "fail")
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
     def test_removed_sync(self, fail_mock, success_mock, mock_executor):
         """A removed task will be treated as a failed task."""
         mock_executor.max_run_task_attempts = "1"
@@ -896,9 +910,11 @@ class TestAwsEcsExecutor:
         fail_mock.assert_called_once()
         success_mock.assert_not_called()
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
-    @mock.patch.object(ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
+    @mock.patch.object(
+        ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_failed_sync_cumulative_fail(
         self, _, success_mock, fail_mock, mock_airflow_key, mock_executor, mock_cmd
     ):
@@ -910,7 +926,6 @@ class TestAwsEcsExecutor:
                 {"arn": ARN1, "reason": "Sample Failure", "detail": "UnitTest Failure - Please ignore"}
             ],
         }
-        mock_executor._calculate_next_attempt_time = MagicMock(return_value=timezone.utcnow())
         task_key = mock_airflow_key()
         mock_executor.execute_async(task_key, mock_cmd)
         for _ in range(2):
@@ -981,9 +996,11 @@ class TestAwsEcsExecutor:
         mock_executor.sync()
         assert "Failed to sync" in caplog.messages[0]
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
-    @mock.patch.object(ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
+    @mock.patch.object(
+        ecs_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_failed_sync_api(self, _, success_mock, fail_mock, mock_executor, mock_cmd):
         """Test what happens when ECS sync fails for certain tasks repeatedly."""
         airflow_key = TaskInstanceKey("dag", "task", "run", 1, -1)
@@ -1059,7 +1076,7 @@ class TestAwsEcsExecutor:
 
         mock_executor.end(heartbeat_interval=0)
 
-    @mock.patch.object(time, "sleep", return_value=None)
+    @mock.patch.object(time, "sleep", return_value=None, autospec=True)
     def test_end_with_queued_tasks_will_wait(self, _, mock_executor):
         """Test that executor can end successfully; waiting for all tasks to naturally exit."""
         sync_call_count = 0
@@ -1134,7 +1151,7 @@ class TestAwsEcsExecutor:
 
         assert len(mock_executor.pending_workloads) == 0
 
-    @mock.patch.object(ecs_executor_config, "build_task_kwargs")
+    @mock.patch.object(ecs_executor_config, "build_task_kwargs", autospec=True)
     def test_container_not_found(self, mock_build_task_kwargs, mock_executor):
         mock_build_task_kwargs.return_value({"overrides": {"containerOverrides": [{"name": "foo"}]}})
 
@@ -1330,14 +1347,16 @@ class TestAwsEcsExecutor:
             task.hostname = None
             task.queued_dttm = dt.datetime.now()
             # Set up nested attributes for BundleInfo
-            task.dag_model = mock.Mock()
+            task.dag_model = mock.Mock(spec=["bundle_name", "relative_fileloc"])
             task.dag_model.bundle_name = "test_bundle"
             task.dag_model.relative_fileloc = "test_dag.py"
-            task.dag_version = mock.Mock(version_data=None)
-            task.dag_run = mock.Mock()
+            task.dag_version = mock.Mock(spec=["version_data"], version_data=None)
+            task.dag_run = mock.Mock(spec=["bundle_version", "context_carrier", "created_dag_version"])
             task.dag_run.bundle_version = "1.0.0"
             # ExecuteTask.make() sources version_data from the run's pinned version.
-            task.dag_run.created_dag_version = mock.Mock(version_data=None)
+            task.dag_run.created_dag_version = mock.Mock(
+                spec=["bundle_version", "version_data"], bundle_version="1.0.0", version_data=None
+            )
             task.dag_run.context_carrier = {}
 
             # Mock command generation based on Airflow version
@@ -1398,7 +1417,7 @@ class TestAwsEcsExecutor:
             ),
         ],
     )
-    @mock.patch.object(ecs_executor.Stats, "timer")
+    @mock.patch.object(ecs_executor.Stats, "timer", autospec=True)
     def test_try_adopt_task_instances_emits_team_name_tag(
         self, mock_timer, mock_executor, team_name, expected_tags
     ):
@@ -1527,7 +1546,7 @@ class TestRunTaskConcurrency:
         assert started.acquire(timeout=10)
         threading.Timer(0.2, release.set).start()
 
-        with mock.patch.object(concurrent_executor, "end"):
+        with mock.patch.object(concurrent_executor, "end", autospec=True):
             concurrent_executor.terminate()
 
         assert concurrent_executor.ecs.run_task.call_count == 2
@@ -1560,7 +1579,7 @@ class TestRunTaskConcurrency:
         release.set()
         wait(list(concurrent_executor._run_task_futures), timeout=10)
 
-        with mock.patch.object(concurrent_executor, "end"):
+        with mock.patch.object(concurrent_executor, "end", autospec=True):
             concurrent_executor.terminate()
 
         concurrent_executor.ecs.stop_task.assert_called_once_with(
@@ -1575,7 +1594,7 @@ class TestRunTaskConcurrency:
             "containers": [{"name": "some-ecs-container"}],
         }
         concurrent_executor.ecs.run_task.return_value = {"tasks": [task], "failures": []}
-        with mock.patch.object(concurrent_executor, "end"):
+        with mock.patch.object(concurrent_executor, "end", autospec=True):
             concurrent_executor.terminate()
         key = TaskInstanceKey("dag", "task", "run", 1, -1)
         concurrent_executor.execute_async(key, ["airflow", "tasks", "run"])
@@ -1657,13 +1676,13 @@ class TestRunTaskThrottling:
         assert delays == [2, 4, 8, 16, 32, 4]
         assert mock_executor.pending_workloads[0].attempt_number == 2
 
-    @mock.patch.object(ecs_executor, "Stats")
-    def test_run_task_duration_is_timed(self, stats_mock, mock_executor):
+    @mock.patch.object(ecs_executor.Stats, "timer", autospec=True)
+    def test_run_task_duration_is_timed(self, mock_timer, mock_executor):
         mock_executor.execute_async(TaskInstanceKey("dag", "task", "run", 1, -1), ["airflow", "tasks", "run"])
 
         mock_executor.attempt_workload_runs()
 
-        stats_mock.timer.assert_called_once_with("ecs_executor.run_task.duration", tags={})
+        mock_timer.assert_called_once_with("ecs_executor.run_task.duration", tags={})
 
 
 class TestEcsExecutorConfig:
@@ -1856,7 +1875,7 @@ class TestEcsExecutorConfig:
         task_kwargs = ecs_executor_config.build_task_kwargs(conf)
         assert task_kwargs["platformVersion"] == templated_version
 
-    @mock.patch.object(EcsHook, "conn")
+    @mock.patch.object(EcsHook, "conn", spec=get_client_class("ecs"))
     def test_count_can_not_be_modified_by_the_user(
         self, _, assign_subnets, assign_container_name, monkeypatch
     ):
@@ -2020,7 +2039,7 @@ class TestEcsExecutorConfig:
             assert "launchType" not in task_kwargs
             assert task_kwargs["capacityProviderStrategy"] == valid_capacity_provider
 
-    @mock.patch.object(EcsHook, "conn")
+    @mock.patch.object(EcsHook, "conn", spec=get_client_class("ecs"))
     def test_providing_no_capacity_provider_no_lunch_type_with_cluster_default(self, mock_conn, set_env_vars):
         # If no capacity provider strategy is supplied and no launch type, but the
         # cluster has a default capacity provider strategy, use the cluster's default.
@@ -2035,7 +2054,7 @@ class TestEcsExecutorConfig:
             assert "capacityProviderStrategy" not in task_kwargs
             mock_conn.describe_clusters.assert_called_once()
 
-    @mock.patch.object(EcsHook, "conn")
+    @mock.patch.object(EcsHook, "conn", spec=get_client_class("ecs"))
     def test_providing_no_capacity_provider_no_lunch_type_no_cluster_default(self, mock_conn, set_env_vars):
         # If no capacity provider strategy is supplied and no launch type, and the cluster
         # does not have a default capacity provider strategy, use the FARGATE launch type.
@@ -2284,12 +2303,12 @@ class TestEcsExecutorConfig:
         workload.model_dump_json.assert_called_once()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3+")
-    @mock.patch("airflow.executors.workloads.ExecuteTask")
+    @mock.patch("airflow.executors.workloads.ExecuteTask", autospec=True)
     def test_build_task_command_airflow3(self, mock_execute_task_class, mock_executor):
         """Test _build_task_command for Airflow 3.x+ using Task SDK."""
         mock_ti = mock.Mock(spec=TaskInstance)
-        mock_workload = mock.Mock()
         ser_workload = json.dumps({"task": "data"})
+        mock_workload = mock.Mock(spec=["model_dump_json"])
         mock_workload.model_dump_json.return_value = ser_workload
         mock_execute_task_class.make.return_value = mock_workload
 
@@ -2433,6 +2452,99 @@ class TestEcsExecutorCallbackSupport:
         assert len(collection) == 2
         assert collection.key_to_arn[task_key] == ARN1
         assert collection.key_to_arn[callback_key] == ARN2
+
+
+class TestEcsExecutorConnectionTestSupport:
+    @pytest.fixture
+    def connection_test_workload(self):
+        from airflow.executors.workloads import TestConnection
+
+        return TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_declares_connection_test_support(self, mock_executor):
+        if AIRFLOW_V_3_4_PLUS:
+            from airflow.executors.workloads.base import WorkloadType
+
+            assert WorkloadType.TEST_CONNECTION in mock_executor.supported_workload_types
+        else:
+            assert mock_executor.supports_connection_test is True
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_process_connection_test_workload(self, mock_executor, connection_test_workload):
+        key = connection_test_workload.key
+        if AIRFLOW_V_3_4_PLUS:
+            from airflow.executors.workloads.base import WorkloadType
+
+            queued = mock_executor.executor_queues[WorkloadType.TEST_CONNECTION]
+        else:
+            queued = mock_executor.queued_connection_tests
+
+        mock_executor.queue_workload(connection_test_workload, session=None)
+        assert queued[key] is connection_test_workload
+
+        mock_executor._process_workloads([connection_test_workload])
+
+        assert key not in queued
+        assert key in mock_executor.running
+        assert len(mock_executor.pending_workloads) == 1
+        pending = mock_executor.pending_workloads[0]
+        assert pending.key == key
+        assert pending.queue == "ct-queue"
+        assert pending.command == [
+            "python",
+            "-m",
+            "airflow.sdk.execution_time.execute_workload",
+            "--json-string",
+            connection_test_workload.model_dump_json(),
+        ]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_drops_pending_workload(self, mock_executor, connection_test_workload):
+        key = connection_test_workload.key
+        mock_executor.queue_workload(connection_test_workload, session=None)
+        mock_executor._process_workloads([connection_test_workload])
+        assert len(mock_executor.pending_workloads) == 1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.pending_workloads) == 0
+        assert key not in mock_executor.running
+        mock_executor.attempt_workload_runs()
+        mock_executor.ecs.run_task.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_forgets_launched_task(self, mock_executor, connection_test_workload):
+        key = connection_test_workload.key
+        mock_executor.ecs.run_task.return_value = {
+            "tasks": [
+                {
+                    "taskArn": ARN1,
+                    "lastStatus": "",
+                    "desiredStatus": "",
+                    "containers": [{"name": "some-ecs-container"}],
+                }
+            ],
+            "failures": [],
+        }
+        mock_executor.queue_workload(connection_test_workload, session=None)
+        mock_executor._process_workloads([connection_test_workload])
+        mock_executor.attempt_workload_runs()
+        assert mock_executor.active_workers.key_to_arn[key] == ARN1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.active_workers) == 0
+        assert key not in mock_executor.running
+        mock_executor.sync_running_workloads()
+        mock_executor.ecs.describe_tasks.assert_not_called()
+        assert len(mock_executor.pending_workloads) == 0
 
 
 @pytest.mark.skipif(not hasattr(BaseExecutor, "get_task_key"), reason="Requires executor UUID capability")

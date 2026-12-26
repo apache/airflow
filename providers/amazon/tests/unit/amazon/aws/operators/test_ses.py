@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.ses import SesHook
 from airflow.providers.amazon.aws.operators.ses import SesEmailOperator
 
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
@@ -79,7 +80,7 @@ class TestSesEmailOperator:
         assert op.reply_to == "reply@example.com"
         assert op.return_path == "return@example.com"
 
-    @mock.patch.object(SesEmailOperator, "hook")
+    @mock.patch.object(SesEmailOperator, "hook", spec=SesHook)
     def test_execute_basic(self, mocked_hook):
         """Test basic email sending execution."""
         hook_response = {"MessageId": "test-message-id-123"}
@@ -104,7 +105,7 @@ class TestSesEmailOperator:
             custom_headers=None,
         )
 
-    @mock.patch.object(SesEmailOperator, "hook")
+    @mock.patch.object(SesEmailOperator, "hook", spec=SesHook)
     def test_execute_with_all_params(self, mocked_hook):
         """Test email sending with all optional parameters."""
         hook_response = {"MessageId": "test-message-id-456"}
@@ -142,7 +143,7 @@ class TestSesEmailOperator:
             custom_headers=custom_headers,
         )
 
-    @mock.patch.object(SesEmailOperator, "hook")
+    @mock.patch.object(SesEmailOperator, "hook", spec=SesHook)
     def test_execute_with_string_to(self, mocked_hook):
         """Test email sending with 'to' as a string instead of list."""
         hook_response = {"MessageId": "test-message-id-789"}

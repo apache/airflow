@@ -17,12 +17,22 @@
  * under the License.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -41,6 +51,8 @@ const GOLDEN_BUNDLE = fileURLToPath(new URL("fixtures/bundle-v1.min.mjs", import
 const NOISY_ENTRY = fileURLToPath(new URL("fixtures/noisy-entry.ts", import.meta.url));
 const EMPTY_ENTRY = fileURLToPath(new URL("fixtures/empty-entry.ts", import.meta.url));
 const SDK_INDEX = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
+const TS_SDK_DIR = fileURLToPath(new URL("../..", import.meta.url));
+const CLI_MAIN = path.join(TS_SDK_DIR, "src/cli/main.ts");
 
 // Shaped like what airflow-ts-pack ships: a code region nobody could read, and a source region
 // that needs escaping. Real esbuild output is not used here because the assertion is byte-exact
@@ -110,6 +122,14 @@ describe("parsePackArgs", () => {
     expect(parsePackArgs(["src/main.ts", "--outfile", "out/sales.min.mjs"])).toEqual({
       entry: "src/main.ts",
       outfile: "out/sales.min.mjs",
+    });
+  });
+
+  it("parses --print-manifest", () => {
+    expect(parsePackArgs(["src/main.ts", "--print-manifest"])).toEqual({
+      entry: "src/main.ts",
+      outfile: path.join("dist", "bundle.min.mjs"),
+      printManifest: true,
     });
   });
 
@@ -416,12 +436,12 @@ describe("runPack", () => {
         supervisor_schema_version: SUPERVISOR_API_VERSION,
       },
       // The entry file is always embedded, so its path is recorded for fallback.
-      entrypoint_path: expect.stringMatching(/entry\.ts$/) as unknown as string,
+      entrypoint_path: expect.stringMatching(/entry\.ts$/),
       // The one native Dag declared in the entry file gets its source path
       // recorded. Task-handler-only Dags (`fixture_dag`) live in Python and are
       // absent here.
       dag_source_paths: {
-        other_dag: expect.stringMatching(/entry\.ts$/) as unknown as string,
+        other_dag: expect.stringMatching(/entry\.ts$/),
       },
       task_handlers: {
         fixture_dag: { tasks: ["extract", "transform"] },
@@ -517,6 +537,32 @@ describe("runPack", () => {
     expect(JSON.parse(readEmbeddedMetadata(target))).toHaveProperty("task_handlers.fixture_dag");
   });
 
+  it("prints only the manifest on stdout with --print-manifest, and still writes the bundle", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const stdout: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+      stdout.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf-8"));
+      return true;
+    });
+    const stderr = captureStderr();
+
+    await runPack([FIXTURE_ENTRY, "--outdir", outdir, "--print-manifest"]);
+
+    const bundlePath = path.join(outdir, "bundle.min.mjs");
+    expect(JSON.parse(stdout.join(""))).toEqual({
+      supervisor_schema_version: SUPERVISOR_API_VERSION,
+      dag_source_paths: {
+        other_dag: expect.stringMatching(/entry\.ts$/),
+      },
+      task_handlers: {
+        fixture_dag: { tasks: ["extract", "transform"] },
+        other_dag: { tasks: ["solo"] },
+      },
+    });
+    expect(stderr()).toContain(`Wrote ${bundlePath}`);
+    expect(existsSync(bundlePath)).toBe(true);
+  });
+
   it("keeps a shebang entry runnable and reads the manifest past import-time logging", async () => {
     outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
     await runPack([NOISY_ENTRY, "--outdir", outdir]);
@@ -538,6 +584,53 @@ describe("runPack", () => {
     execFileSync(process.execPath, [bundlePath, "--airflow-metadata"], { encoding: "utf-8" });
   });
 
+  it("maps a stack trace from the bundle back to the author's files", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const entry = path.join(outdir, "entry.ts");
+    const failing = path.join(outdir, "failing.ts");
+    writeFileSync(
+      entry,
+      [
+        // Dropped from the code region, which moves every line the map points at.
+        "#!/usr/bin/env node",
+        `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
+        'import { failWhenAsked } from "./failing.js";',
+        "failWhenAsked();",
+        'const dag = new Dag("mapped_dag");',
+        'dag.task("solo", async () => undefined);',
+        // Line breaks V8 counts besides "\n", embedded above the code with the rest of this file.
+        "/* \r \u2028 \u2029 \r\n */",
+        "await new Bundle(dag).serve();",
+      ].join("\n"),
+    );
+    writeFileSync(
+      failing,
+      [
+        "export function failWhenAsked(): void {",
+        "  if (process.env.AIRFLOW_TS_PACK_TEST_FAIL) {",
+        '    throw new Error("asked to fail");',
+        "  }",
+        "}",
+      ].join("\n"),
+    );
+    await runPack([entry, "--outdir", path.join(outdir, "dist")]);
+    // Deployed somewhere else than where it was packed, as in a Dags folder.
+    const deployed = path.join(outdir, "dags", "deeper", "bundle.min.mjs");
+    mkdirSync(path.dirname(deployed), { recursive: true });
+    copyFileSync(path.join(outdir, "dist", "bundle.min.mjs"), deployed);
+
+    const result = spawnSync(process.execPath, ["--enable-source-maps", deployed], {
+      encoding: "utf-8",
+      env: { ...process.env, AIRFLOW_TS_PACK_TEST_FAIL: "1" },
+    });
+
+    const projectPath = (file: string) =>
+      path.relative(process.cwd(), realpathSync(file)).split(path.sep).join("/");
+    expect(result.stderr).toContain(`ts-project:${projectPath(failing)}:3:`);
+    expect(result.stderr).toContain(`ts-project:${projectPath(entry)}:4:`);
+    expect(existsSync(path.join(outdir, "dist", "bundle.pack-staging.mjs.map"))).toBe(false);
+  });
+
   it("leaves no bundle behind when the metadata exceeds the embedded size limit", async () => {
     outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
     const entry = path.join(outdir, "huge-entry.ts");
@@ -546,7 +639,7 @@ describe("runPack", () => {
       [
         `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
         'const bigDag = new Dag("big_dag");',
-        'for (let i = 0; i < 5000; i += 1) bigDag.task(String(i).padStart(240, "t"), async () => undefined)();',
+        'for (let i = 0; i < 5000; i += 1) bigDag.task(String(i).padStart(240, "t"), async () => undefined);',
         "await new Bundle(bigDag).serve();",
       ].join("\n"),
     );
@@ -591,7 +684,7 @@ describe("runPack", () => {
       [
         `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
         `const suspiciousDag = new Dag(${JSON.stringify(dagId)});`,
-        `suspiciousDag.task(${JSON.stringify(taskId)}, async () => undefined)();`,
+        `suspiciousDag.task(${JSON.stringify(taskId)}, async () => undefined);`,
         "await new Bundle(suspiciousDag).serve();",
       ].join("\n"),
     );
@@ -617,6 +710,85 @@ describe("runPack", () => {
     );
     expect(existsSync(path.join(outdir, "bundle.min.mjs"))).toBe(false);
     expect(existsSync(path.join(outdir, "bundle.pack-staging.mjs"))).toBe(false);
+  });
+
+  it("reports the error from a bundle that fails on a minified line over 64 KiB", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const entry = path.join(outdir, "long-line-entry.ts");
+    writeFileSync(
+      entry,
+      [
+        `(globalThis as Record<string, unknown>).padding = ${JSON.stringify("x".repeat(70_000))};`,
+        'throw new Error("final failure");',
+      ].join("\n"),
+    );
+    const stderr = captureStderr();
+
+    await expect(runPack([entry, "--outdir", outdir])).rejects.toHaveProperty(
+      "message",
+      "Error: final failure",
+    );
+    expect(stderr()).toBe("");
+  });
+
+  it("passes on what a working bundle writes to stderr", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const entry = path.join(outdir, "warning-entry.ts");
+    writeFileSync(
+      entry,
+      [
+        `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
+        'console.warn("heads up");',
+        'const warningDag = new Dag("warning_dag");',
+        'warningDag.task("solo", async () => undefined);',
+        "await new Bundle(warningDag).serve();",
+      ].join("\n"),
+    );
+    const stderr = captureStderr();
+
+    await runPack([entry, "--outdir", outdir]);
+
+    expect(stderr()).toBe("heads up\n");
+    expect(existsSync(path.join(outdir, "bundle.min.mjs"))).toBe(true);
+  });
+
+  it("passes on only the last MiB of a working bundle's stderr", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const entry = path.join(outdir, "noisy-entry.ts");
+    writeFileSync(
+      entry,
+      [
+        `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
+        'process.stderr.write("x".repeat(1_100_000) + "\\nlast warning\\n");',
+        'const noisyDag = new Dag("noisy_dag");',
+        'noisyDag.task("solo", async () => undefined);',
+        "await new Bundle(noisyDag).serve();",
+      ].join("\n"),
+    );
+    const stderr = captureStderr();
+
+    await runPack([entry, "--outdir", outdir]);
+
+    const omitted = 1_100_000 + "\nlast warning\n".length - 1024 * 1024;
+    expect(stderr()).toMatch(
+      new RegExp(
+        `^\\[first ${omitted} bytes of the bundle's stderr omitted\\]\\nx+\\nlast warning\\n$`,
+      ),
+    );
+    expect(stderr().length).toBeLessThan(1024 * 1024 + 100);
+  });
+
+  it("reports the end of stderr from a bundle that fails without an error line", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const entry = path.join(outdir, "exit-entry.ts");
+    writeFileSync(
+      entry,
+      'process.stderr.write("x".repeat(5000) + "\\nlast words\\n");\nprocess.exit(1);',
+    );
+
+    await expect(runPack([entry, "--outdir", outdir])).rejects.toThrow(
+      /^Running the bundle with --airflow-metadata failed: [^]*\nx{1,1999}\nlast words$/,
+    );
   });
 
   // A bundle can print the sentinel itself, so nothing on that line is trusted.
@@ -682,7 +854,7 @@ describe("runPack", () => {
       [
         `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
         'const salesDag = new Dag("sales_dag");',
-        'salesDag.task("extract", async () => undefined)();',
+        'salesDag.task("extract", async () => undefined);',
         'await new Bundle(salesDag, new Dag("empty_dag")).serve();',
       ].join("\n"),
     );
@@ -705,9 +877,9 @@ describe("runPack", () => {
       [
         `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
         'const salesDag = new Dag("sales_dag");',
-        "salesDag.task(async function extractRows() {})();",
+        "salesDag.task(async function extractRows() {});",
         "async function loadRows() {}",
-        "salesDag.task(loadRows, { retries: 2 })();",
+        "salesDag.task(loadRows, undefined, { retries: 2 });",
         "await new Bundle(salesDag).serve();",
       ].join("\n"),
     );
@@ -732,7 +904,7 @@ describe("runPack", () => {
       [
         `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
         'const salesDag = new Dag("sales_dag");',
-        "salesDag.task(async () => undefined)();",
+        "salesDag.task(async () => undefined);",
         "await new Bundle(salesDag).serve();",
       ].join("\n"),
     );
@@ -751,8 +923,8 @@ describe("runPack", () => {
         `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
         'const salesDag = new Dag("sales_dag");',
         'const region = "north";',
-        "salesDag.task(`extract_${region}`, async () => undefined)();",
-        'salesDag.task("load_".concat(region), async () => undefined)();',
+        "salesDag.task(`extract_${region}`, async () => undefined);",
+        'salesDag.task("load_".concat(region), async () => undefined);',
         "await new Bundle(salesDag).serve();",
       ].join("\n"),
     );
@@ -784,7 +956,7 @@ describe("runPack", () => {
         `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
         'import { dagId } from "cjs-dependency";',
         "const dag = new Dag(dagId);",
-        'dag.task("extract", async () => undefined)();',
+        'dag.task("extract", async () => undefined);',
         "await new Bundle(dag).serve();",
       ].join("\n"),
     );
@@ -804,9 +976,9 @@ describe("runPack", () => {
       [
         `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
         'const salesDag = new Dag("sales_dag");',
-        'salesDag.task("extract", async () => undefined)();',
+        'salesDag.task("extract", async () => undefined);',
         'const billingDag = new Dag("billing_dag");',
-        'billingDag.task("charge", async () => undefined)();',
+        'billingDag.task("charge", async () => undefined);',
         "await new Bundle(salesDag).serve();",
       ].join("\n"),
     );
@@ -868,7 +1040,7 @@ describe("runPack", () => {
         'import { reportsDag } from "./dags/reports.js";',
         "",
         'const ordersDag = new Dag("orders_dag");',
-        'ordersDag.task("record_order", async () => undefined)();',
+        'ordersDag.task("record_order", async () => undefined);',
         "",
         "await new Bundle(ordersDag, reportsDag).serve();",
       ].join("\n"),
@@ -879,7 +1051,7 @@ describe("runPack", () => {
         `import { Dag } from ${JSON.stringify(SDK_INDEX)};`,
         "",
         'export const reportsDag = new Dag("reports_dag");',
-        'reportsDag.task("generate", async () => undefined)();',
+        'reportsDag.task("generate", async () => undefined);',
       ].join("\n"),
     );
 
@@ -919,5 +1091,42 @@ describe("runPack", () => {
         expect(content).toContain('new Dag("reports_dag")');
       }
     }
+  });
+});
+
+describe("airflow-ts-pack", () => {
+  let cliDir: string;
+
+  afterEach(() => {
+    if (cliDir) rmSync(cliDir, { recursive: true, force: true });
+  });
+
+  // On macOS a piped stderr is written asynchronously, so exiting straight away dropped the
+  // error printed after a bundle's long warnings. Under tsx the drop does not happen, so run
+  // the CLI bundled, with plain node.
+  it("keeps the error after a bundle's long warnings when stderr is a pipe", async () => {
+    cliDir = mkdtempSync(path.join(TS_SDK_DIR, ".cli-test-"));
+    const cli = path.join(cliDir, "main.mjs");
+    await build({
+      entryPoints: [CLI_MAIN],
+      outfile: cli,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      packages: "external",
+      logLevel: "silent",
+    });
+    const entry = path.join(cliDir, "warns-without-serving.ts");
+    writeFileSync(entry, 'console.warn("w".repeat(500_000));');
+
+    const result = spawnSync(process.execPath, [cli, entry, "--outdir", cliDir], {
+      cwd: TS_SDK_DIR,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("w".repeat(500_000));
+    expect(result.stderr.trimEnd()).toMatch(/^Bundle produced no --airflow-metadata output$/m);
   });
 });

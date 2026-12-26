@@ -71,7 +71,7 @@ class TestVespaFeedTrigger:
         }
         trigger = VespaFeedTrigger(docs=docs, conn_info=conn_info)
 
-        with patch("airflow.providers.vespa.hooks.vespa.VespaHook") as mock_hook_class:
+        with patch("airflow.providers.vespa.hooks.vespa.VespaHook", autospec=True) as mock_hook_class:
             mock_hook = Mock(spec=["feed_iterable"])
             mock_hook_class.from_resolved_connection.return_value = mock_hook
 
@@ -112,7 +112,7 @@ class TestVespaFeedTrigger:
             feed_kwargs={"auto_assign": False, "create": True},
         )
 
-        with patch("airflow.providers.vespa.hooks.vespa.VespaHook") as mock_hook_class:
+        with patch("airflow.providers.vespa.hooks.vespa.VespaHook", autospec=True) as mock_hook_class:
             mock_hook = Mock(spec=["feed_iterable"])
             mock_hook.feed_iterable.return_value = {"sent": 1, "errors": 0, "error_details": []}
             mock_hook_class.from_resolved_connection.return_value = mock_hook
@@ -132,7 +132,7 @@ class TestVespaFeedTrigger:
             conn_info={"host": "invalid", "namespace": "test", "schema": "doc", "extra": {}},
         )
 
-        with patch("airflow.providers.vespa.hooks.vespa.VespaHook") as mock_hook_class:
+        with patch("airflow.providers.vespa.hooks.vespa.VespaHook", autospec=True) as mock_hook_class:
             mock_hook_class.from_resolved_connection.side_effect = ValueError("Invalid host URL")
 
             events = []
@@ -150,7 +150,7 @@ class TestVespaFeedTrigger:
             conn_info={"host": "https://vespa.test:8080", "namespace": "test", "schema": "doc", "extra": {}},
         )
 
-        with patch("airflow.providers.vespa.hooks.vespa.VespaHook") as mock_hook_class:
+        with patch("airflow.providers.vespa.hooks.vespa.VespaHook", autospec=True) as mock_hook_class:
             mock_hook = Mock(spec=["feed_iterable"])
             mock_hook.feed_iterable.side_effect = ConnectionError("Unable to connect")
             mock_hook_class.from_resolved_connection.return_value = mock_hook
@@ -168,7 +168,7 @@ class TestVespaFeedTrigger:
         conn_info = {"host": "https://vespa.test:8080", "namespace": "test", "schema": "doc", "extra": {}}
         trigger = VespaFeedTrigger(docs=docs, conn_info=conn_info)
 
-        with patch("airflow.providers.vespa.hooks.vespa.VespaHook") as mock_hook_class:
+        with patch("airflow.providers.vespa.hooks.vespa.VespaHook", autospec=True) as mock_hook_class:
             mock_hook = Mock(spec=["feed_iterable"])
             mock_hook.feed_iterable.return_value = {
                 "sent": 3,
@@ -194,7 +194,7 @@ class TestVespaFeedTrigger:
         conn_info = {"host": "https://vespa.test:8080", "namespace": "test", "schema": "doc", "extra": {}}
         trigger = VespaFeedTrigger(docs=docs, conn_info=conn_info, operation_type="update")
 
-        with patch("airflow.providers.vespa.hooks.vespa.VespaHook") as mock_hook_class:
+        with patch("airflow.providers.vespa.hooks.vespa.VespaHook", autospec=True) as mock_hook_class:
             mock_hook = Mock(spec=["feed_iterable"])
             mock_hook.feed_iterable.return_value = {"sent": 1, "errors": 0, "error_details": []}
             mock_hook_class.from_resolved_connection.return_value = mock_hook
@@ -212,7 +212,7 @@ class TestVespaFeedTrigger:
         conn_info = {"host": "https://vespa.test:8080", "namespace": "test", "schema": "doc", "extra": {}}
         trigger = VespaFeedTrigger(docs=docs, conn_info=conn_info, operation_type="delete")
 
-        with patch("airflow.providers.vespa.hooks.vespa.VespaHook") as mock_hook_class:
+        with patch("airflow.providers.vespa.hooks.vespa.VespaHook", autospec=True) as mock_hook_class:
             mock_hook = Mock(spec=["feed_iterable"])
             mock_hook.feed_iterable.return_value = {"sent": 2, "errors": 0, "error_details": []}
             mock_hook_class.from_resolved_connection.return_value = mock_hook
@@ -230,7 +230,7 @@ class TestVespaFeedTrigger:
         conn_info = {"host": "https://vespa.test:8080", "namespace": "test", "schema": "doc", "extra": {}}
         trigger = VespaFeedTrigger(docs=docs, conn_info=conn_info)
 
-        with patch("airflow.providers.vespa.hooks.vespa.VespaHook") as mock_hook_class:
+        with patch("airflow.providers.vespa.hooks.vespa.VespaHook", autospec=True) as mock_hook_class:
             mock_hook = Mock(spec=["feed_iterable"])
             mock_hook.feed_iterable.return_value = {"sent": 1, "errors": 0, "error_details": []}
             mock_hook_class.from_resolved_connection.return_value = mock_hook

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import builtins
 import importlib
+import inspect
 import json
 import logging
 import re
@@ -42,10 +43,14 @@ from airflow.providers.common.ai.sandbox.base import (
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
 from unit.common.ai.sandbox.fake_modal import (
+    FakeImage,
     FakeProcess,
     FileInfo,
     build_fake_modal,
 )
+
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
 
 _BOUND_TO_MODAL = (
     "airflow.providers.common.ai.sandbox.modal",
@@ -118,9 +123,15 @@ class TestVendorContract:
         return pytest.importorskip("modal", reason="needs the 'modal' extra")
 
     def test_create_accepts_every_argument_the_backend_passes(self, real_modal):
-        import inspect
-
-        parameters = inspect.signature(real_modal.Sandbox.create).parameters
+        if sys.version_info >= (3, 14):
+            # Modal's Sandbox.list shadows the built-in list used in create's annotations.
+            parameters = inspect.signature(
+                real_modal.Sandbox.create, annotation_format=Format.STRING
+            ).parameters
+        else:
+            parameters = inspect.signature(real_modal.Sandbox.create).parameters
+        # The command goes in as positional arguments.
+        assert any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters.values())
         for name in (
             "app",
             "image",
@@ -142,8 +153,6 @@ class TestVendorContract:
             assert name in parameters, f"Sandbox.create no longer takes {name!r}"
 
     def test_the_calls_behind_the_tools_still_exist(self, real_modal):
-        import inspect
-
         # Not imported: the private module path changed in modal 1.6.2.
         _SandboxFilesystem = inspect.signature(real_modal.Sandbox.filesystem.fget).return_annotation
 
@@ -229,6 +238,12 @@ class TestInit:
         [
             ({"image": ""}, "image"),
             ({"app_name": ""}, "app_name"),
+            ({"command": "sleep infinity"}, "command"),
+            ({"command": []}, "command"),
+            ({"command": iter(())}, "command"),
+            ({"command": [""]}, "command"),
+            ({"command": ("sleep", 5)}, "command"),
+            ({"command": b"sleep"}, "command"),
             ({"sandbox_timeout": 0}, "sandbox_timeout"),
             ({"sandbox_timeout": -5}, "sandbox_timeout"),
             ({"idle_timeout": 0}, "idle_timeout"),
@@ -255,6 +270,27 @@ class TestInit:
         _, sandbox = _created(backend, fake, SandboxSpec())
 
         assert sandbox.create_kwargs["idle_timeout"] is None
+
+    def test_default_command_keeps_the_sandbox_alive(self, backend_class, fake):
+        """Modal ends a sandbox when its command exits, and many images' own command does."""
+        _, sandbox = _created(backend_class(), fake)
+
+        assert sandbox.command == ("sleep", "infinity")
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            pytest.param(["tail", "-f", "/dev/null"], ("tail", "-f", "/dev/null"), id="own-command"),
+            pytest.param(
+                iter(["tail", "-f", "/dev/null"]), ("tail", "-f", "/dev/null"), id="one-shot-iterator"
+            ),
+            pytest.param(None, (), id="image-default"),
+        ],
+    )
+    def test_command_replaces_or_defers_to_the_image_default(self, backend_class, fake, command, expected):
+        _, sandbox = _created(backend_class(command=command), fake)
+
+        assert sandbox.command == expected
 
     def test_construction_touches_nothing_remote(self, backend_class, fake):
         """Constructors run at Dag-parse time, so nothing may be looked up or authenticated."""
@@ -600,7 +636,7 @@ class TestCreate:
         A default sandbox has the standard library and no DNS, so installing a package at
         run time cannot work; baking it into the image means it does not have to.
         """
-        prepared = object()
+        prepared = FakeImage("prepared")
         backend = backend_class(image=prepared)
 
         _, sandbox = _created(backend, fake, SandboxSpec())
@@ -685,8 +721,13 @@ class TestConnection:
         (client,) = fake.Client.built
         assert client.credentials == ("ak-test", "as-test")
         assert sandbox.create_kwargs["client"] is client
-        assert fake.App.apps[0].client is client
-        assert fake.App.apps[0].environment_name == "staging"
+        (app,) = fake.App.apps
+        assert app.client is client
+        assert app.environment_name == "staging"
+        # Modal resolves an unbuilt image in its default environment when the sandbox is
+        # created, which a token scoped to one environment cannot read, so the image is built
+        # first under the app that names the connection's environment.
+        assert sandbox.create_kwargs["image"].built_under == [app]
 
     def test_construction_reads_no_connection(self, backend_class, fake):
         """Constructors run at Dag-parse time, where a missing connection must not fail the parse."""
@@ -751,7 +792,7 @@ class TestConnection:
         modal_connection()
         fake.Sandbox.create_error = fake.exception.AuthError("token revoked")
 
-        with pytest.raises(SandboxTerminalError, match="token on connection 'my_modal'") as raised:
+        with pytest.raises(SandboxTerminalError, match="credentials on connection 'my_modal'") as raised:
             backend_class(modal_conn_id="my_modal").create(spec=SandboxSpec())
         assert "MODAL_TOKEN_ID" not in str(raised.value)
 
@@ -1126,6 +1167,55 @@ class TestRunCommand:
         sandbox.poll_result = 137
 
         with pytest.raises(SandboxTerminalError, match="no longer running"):
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+
+    @pytest.mark.parametrize(
+        ("error", "exit_code"),
+        [
+            pytest.param("NotFoundError", 2, id="already-gone"),
+            pytest.param("NotFoundError", 0, id="exited-cleanly"),
+            pytest.param("ConflictError", 2, id="shutting-down"),
+            pytest.param("ConnectionError", 2, id="ambiguous"),
+        ],
+    )
+    def test_sandbox_whose_command_exited_names_the_exit_code(self, backend, fake, error, exit_code):
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = getattr(fake.exception, error)("what Modal said")
+        sandbox.poll_result = exit_code
+
+        with pytest.raises(SandboxTerminalError) as caught:
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+
+        message = str(caught.value)
+        assert f"it stopped with exit code {exit_code}" in message
+        assert "command=None" in message
+        assert "what Modal said" in message
+
+    @pytest.mark.parametrize("poll_result", [None, 124, 137])
+    def test_gone_sandbox_keeps_the_generic_message_when_poll_has_no_exit_code_of_a_command(
+        self, backend, fake, poll_result
+    ):
+        """Still polling as running, or one of the two codes the SDK reports for a timeout or a kill."""
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = fake.exception.NotFoundError("gone")
+        sandbox.poll_result = poll_result
+
+        with pytest.raises(
+            SandboxTerminalError, match="terminated, or it reached its sandbox_timeout"
+        ) as caught:
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+        assert "stopped with exit code" not in str(caught.value)
+
+    def test_gone_sandbox_keeps_the_generic_message_when_poll_raises(self, backend, fake, monkeypatch):
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = fake.exception.NotFoundError("gone")
+
+        def fail_to_poll():
+            raise fake.exception.ConnectionError("unreachable")
+
+        monkeypatch.setattr(sandbox, "poll", fail_to_poll)
+
+        with pytest.raises(SandboxTerminalError, match="terminated, or it reached its sandbox_timeout"):
             backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
 
     def test_looks_up_a_handle_it_did_not_create(self, backend, backend_class, fake):

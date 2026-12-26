@@ -21,8 +21,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.emr import EmrServerlessHook
 from airflow.providers.amazon.aws.sensors.emr import EmrServerlessApplicationSensor
 from airflow.providers.common.compat.sdk import AirflowException
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 
 class TestEmrServerlessApplicationSensor:
@@ -36,7 +39,8 @@ class TestEmrServerlessApplicationSensor:
         )
 
     def set_get_application_return_value(self, return_value: dict[str, str]):
-        self.mock_hook = MagicMock()
+        self.mock_hook = MagicMock(spec=EmrServerlessHook)
+        self.mock_hook.conn = MagicMock(spec=get_client_class("emr-serverless"))
         self.mock_hook.conn.get_application.return_value = return_value
         self.sensor.hook = self.mock_hook
 

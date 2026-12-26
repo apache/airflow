@@ -18,20 +18,24 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest import mock
-from unittest.mock import Mock, call
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 import requests
 from authlib.jose import JsonWebKey, jwt as authlib_jwt
 from authlib.jose.errors import InvalidClaimError
+from cachetools import TTLCache
 from flask import Flask
 from flask_appbuilder import const
+from limits import RateLimitItemPerDay, RateLimitItemPerSecond
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
+from airflow.providers.common.compat.sdk import AirflowConfigException
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.auth_manager.models import (
     Action,
-    Group,
     Permission,
     Resource,
     Role,
@@ -446,27 +450,94 @@ class TestFabAirflowSecurityManagerOverride:
         check_password.return_value = False
         assert not sm.check_password("test_user", "test_password")
 
+    @pytest.mark.parametrize(
+        ("rate_limit", "expected"),
+        [
+            ("5 per 40 second", [RateLimitItemPerSecond(5, 40)]),
+            ("5 per 40 second; 100 per day", [RateLimitItemPerSecond(5, 40), RateLimitItemPerDay(100)]),
+        ],
+    )
+    def test_parse_auth_rate_limit(self, rate_limit, expected):
+        sm = EmptySecurityManager()
+        app = Flask(__name__)
+        app.config.update(AUTH_RATE_LIMITED=True, AUTH_RATE_LIMIT=rate_limit)
+
+        with app.app_context():
+            assert sm._parse_auth_rate_limit() == expected
+
+    def test_parse_auth_rate_limit_rejects_an_invalid_limit(self):
+        sm = EmptySecurityManager()
+        app = Flask(__name__)
+        app.config.update(AUTH_RATE_LIMITED=True, AUTH_RATE_LIMIT="5 per 40 secs")
+
+        with (
+            app.app_context(),
+            pytest.raises(AirflowConfigException, match=r"\[fab\] auth_rate_limit '5 per 40 secs'"),
+        ):
+            sm._parse_auth_rate_limit()
+
+    def test_parse_auth_rate_limit_ignores_the_limit_when_rate_limiting_is_off(self):
+        sm = EmptySecurityManager()
+        app = Flask(__name__)
+        app.config.update(AUTH_RATE_LIMITED=False, AUTH_RATE_LIMIT="5 per 40 secs")
+
+        with app.app_context():
+            assert sm._parse_auth_rate_limit() == []
+
+    @mock.patch.object(EmptySecurityManager, "update_user_auth_stat", autospec=True)
+    @mock.patch.object(EmptySecurityManager, "find_user", autospec=True)
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.check_password_hash", autospec=True
+    )
+    def test_auth_user_db_fails_user_without_password_without_counting_a_failed_login(
+        self, mock_check_password_hash, mock_find_user, mock_update_user_auth_stat
+    ):
+        sm = EmptySecurityManager()
+        user = Mock(spec=User, password=None, is_active=True)
+        mock_find_user.return_value = user
+        app = Flask(__name__)
+        app.config["AUTH_DB_FAKE_PASSWORD_HASH_CHECK"] = "fake-hash"
+
+        with app.app_context():
+            assert sm.auth_user_db("test_user", "test_password") is None
+
+        mock_check_password_hash.assert_called_once_with("fake-hash", "password")
+        mock_update_user_auth_stat.assert_not_called()
+
     def test_update_user_clears_cached_permissions(self):
         sm = EmptySecurityManager()
-        user = Mock(
-            spec=User,
-            id=1,
-            roles=[Mock(spec=Role, id=2)],
-            groups=[Mock(spec=Group, id=3)],
-            _perms={("can_read", "DAG")},
-        )
-        existing_user = Mock(spec=User, roles=[Mock(spec=Role, id=4)], groups=[Mock(spec=Group, id=5)])
-        mock_merged_user = Mock(spec=User, _perms={("can_edit", "DAG")})
-        mock_session = Mock(spec=Session)
-        mock_session.get.return_value = existing_user
-        mock_session.merge.return_value = mock_merged_user
+        user = User(id=1)
+        user._perms = {("can_read", "DAG")}
+        merged_user = User(id=1)
+        merged_user._perms = {("can_edit", "DAG")}
+        mock_session = MagicMock(spec=Session)
+        mock_session.merge.return_value = merged_user
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             assert sm.update_user(user)
 
         assert user._perms == {("can_read", "DAG")}
-        assert mock_merged_user._perms is None
+        assert merged_user._perms is None
         mock_session.commit.assert_called_once_with()
+
+    @mock.patch("airflow.providers.fab.www.utils.get_auth_manager", autospec=True)
+    @mock.patch.object(FabAuthManager, "cache", new_callable=lambda: TTLCache(maxsize=1, ttl=60))
+    @mock.patch.object(EmptySecurityManager, "session", new_callable=lambda: MagicMock(spec=Session))
+    def test_update_user_drops_cached_user_without_needing_fab_auth_manager(
+        self, mock_session, cache, mock_get_auth_manager
+    ):
+        """
+        ``update_user`` drops the user from ``FabAuthManager.cache`` even when the configured auth
+        manager is not a ``FabAuthManager``, instead of failing after the change is committed.
+        """
+        mock_get_auth_manager.return_value = Mock(spec=BaseAuthManager)
+        user = User(id=1)
+        mock_session.merge.return_value = user
+        cache[user.id] = Mock(spec=User)
+
+        assert EmptySecurityManager().update_user(user)
+
+        assert user.id not in cache
 
     @pytest.mark.parametrize(
         ("provider", "resp", "user_info"),

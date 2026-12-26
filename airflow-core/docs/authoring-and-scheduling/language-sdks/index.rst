@@ -106,31 +106,31 @@ Each tab below declares the same Dag, ``orders_daily``:
 
             // A task group: its task ids are "extract.eu" and "extract.us".
             const extract = dag.taskGroup("extract");
-            const eu = extract.task("eu", async (): Promise<number> => 120)();
-            const us = extract.task("us", async (): Promise<number> => 80)();
+            const eu = extract.task("eu", async (): Promise<number> => 120);
+            const us = extract.task("us", async (): Promise<number> => 80);
 
             // Passing a task's result draws the dependency and delivers the value.
-            const summarize = dag.task("summarize", async ({ eu, us }: { eu: number; us: number }) => eu + us);
-            const total = summarize({ eu, us });
+            const summarize = async ({ eu, us }: { eu: number; us: number }) => eu + us;
+            const total = dag.task("summarize", summarize, { eu, us });
 
-            const load = dag.task("load", async ({ total, table }: { total: number; table: string }) => {
+            const load = async ({ total, table }: { total: number; table: string }) => {
               console.log(`Loading ${total} orders into ${table}`);
-            });
-            const loaded = load({ total, table: "warehouse.orders" });
-            const alerted = dag.task("alert", async () => console.log("No orders today"))();
+            };
+            const loaded = dag.task("load", load, { total, table: "warehouse.orders" });
+            const alerted = dag.task("alert", async () => console.log("No orders today"));
 
-            // if / else: the side not taken is skipped.
+            // if, with whenTrue / whenFalse: the side not taken is skipped.
             const hasOrders = async ({ total }: { total: number }) => total > 0;
-            dag.if(hasOrders, { total }, { taskId: "has_orders" }).then(loaded).else(alerted);
+            dag.if("has_orders", hasOrders, { total }).whenTrue(loaded).whenFalse(alerted);
 
             // switch / case: the decider returns the task to run.
-            const full = dag.task("report_full", async () => console.log("Full report"))();
-            const brief = dag.task("report_brief", async () => console.log("Brief report"))();
+            const full = dag.task("report_full", async () => console.log("Full report"));
+            const brief = dag.task("report_brief", async () => console.log("Brief report"));
             const pickReport = async ({ total }: { total: number }) => (total > 1000 ? full : brief);
-            dag.switch(pickReport, { total }, { taskId: "pick_report" }).case(full).case(brief);
+            dag.switch("pick_report", pickReport, { total }).case(full).case(brief);
 
             // Trigger another Dag after the load, on a labeled edge.
-            const triggered = dag.task("trigger_finance", triggerDagRun({ dagId: "finance_close" }))();
+            const triggered = dag.task("trigger_finance", triggerDagRun({ dagId: "finance_close" }));
             loaded.before(Label.of("hand off").on(triggered));
 
             await new Bundle(dag).serve();
@@ -370,10 +370,22 @@ defined in the Python Dag file. The scheduler treats a stub like any other task.
 The ``queue`` parameter determines which coordinator handles the task. Any other ``@task`` keyword argument is
 stored on the task instance and honored by Airflow's scheduler and worker as usual.
 
+A stub task that sets no ``execution_timeout`` uses the
+:ref:`[core] default_task_execution_timeout <config:core__default_task_execution_timeout>` of the worker that
+runs it, as a Python task does. Set ``execution_timeout=None`` for no timeout.
+
 XCom values produced by a stub task are visible to downstream Python tasks and vice-versa. However, although
 XCom references should be defined inside the Python Dag (they are task dependencies), you still need to
 actually read the values out in the language implementation, and vice versa. See specific language SDK
 documentation on how to do this correctly.
+
+To make the ``/wait`` API return a stub task's value, put :func:`@result <airflow.sdk.result>` on top of
+``@task.stub``. The ``dag-result`` row of the "Python Dag with stub TaskHandler" table in the
+:ref:`compatibility matrix <language-sdks/compat-matrix>` shows which language SDKs support it. If a runtime
+does not, the task still runs and succeeds, but ``/wait`` returns no result for it and reports no error. To
+get the value in that case, name the task in the request: ``/wait?interval=1&result=<task_id>``. The API
+server and the worker's Task SDK must both be on a version that supports ``@result``, because older clients
+do not receive the flag. See :ref:`dag-result`.
 
 .. note::
 
@@ -441,16 +453,25 @@ Both settings can be supplied as environment variables using the standard Airflo
     AIRFLOW__SDK__COORDINATORS='{"my-coordinator": {...}}'
     AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{"jdk17": "my-coordinator"}'
 
+.. _language-sdks/compat-matrix:
+
 Compatibility matrix
 --------------------
 
 Language SDKs mature independently, so they do not all support the same features yet. The tables below show
-what each Language SDK supports: the features common to both authoring modes, the features of a
-:ref:`Dag definition <language-sdks/dag-definition>`, and the features of a
-:ref:`Python Dag with stub TaskHandler <language-sdks/stub-taskhandler>`. A supported feature shows the SDK
-release that shipped it. See the legend below the tables for what each mark means.
+the minimum Airflow version of each Language SDK, then what it supports in a
+:ref:`Dag definition <language-sdks/dag-definition>`, in a
+:ref:`Python Dag with stub TaskHandler <language-sdks/stub-taskhandler>`, and in both. A supported feature
+shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY) is defined in the
+`Language SDK conformance spec <https://github.com/apache/airflow/blob/main/contributing-docs/30_new_language_sdk.rst#conformance>`__.
+
+..
+   Generated from each SDK's capabilities.yaml by the update-lang-sdk-central-matrix prek hook: edit the
+   manifests, not the tables.
 
 .. BEGIN AUTO-GENERATED LANG-SDK COMPAT MATRIX
+
+*Marks:* ``✓`` supported (with the SDK release that shipped it, when known) · ``✗`` not supported · ``n/a`` not applicable · ``n/p`` not published. Tiers: MUST is required, SHOULD is expected, MAY is optional. A tier marked ``†`` applies only when ``dag-definition-authoring`` is supported.
 
 .. list-table:: Language SDK versions
    :header-rows: 1
@@ -469,6 +490,148 @@ release that shipped it. See the legend below the tables for what each mark mean
      - 2027-02-28
      - 2027-02-28
 
+.. list-table:: Dag definition
+   :header-rows: 1
+   :widths: 30 15 15 15
+
+   * - Dimension
+     - Go
+     - Java
+     - TypeScript
+   * - ``dag-definition-authoring`` (SHOULD)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``dag-args`` (MUST †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``timetable`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``task-args`` (MUST †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``dag-params`` (MUST †)
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+   * - ``dag-callbacks`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``explicit-dependencies`` (MUST †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``edge-labels`` (MAY †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``taskflow-dependencies`` (MUST †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``task-group`` (MAY †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``task-loops`` (MAY †)
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+   * - ``setup-teardown`` (MAY †)
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+   * - ``if-else-branching`` (SHOULD †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``switch-case-branching`` (SHOULD †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``trigger-dag-run`` (MAY †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``dynamic-dag-generation`` (MAY †)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``human-in-the-loop`` (MAY †)
+     - ✗
+     - ✗
+     - ✓ 1.0.0
+   * - ``task-test`` (SHOULD †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``dag-test`` (SHOULD †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``asset-definition`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``asset-scheduling`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``mapped-tasks`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``asset-inlets-outlets`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``task-callbacks`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``dag-result`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+
+.. list-table:: Python Dag with stub TaskHandler
+   :header-rows: 1
+   :widths: 30 15 15 15
+
+   * - Dimension
+     - Go
+     - Java
+     - TypeScript
+   * - ``mixed-lang-stub-target`` (MUST)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``taskflow-binding`` (MUST)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``mapped-tasks`` (MAY)
+     - ✗
+     - ✗
+     - ✗
+   * - ``asset-inlets-outlets`` (MAY)
+     - ✗
+     - ✗
+     - ✗
+   * - ``task-callbacks`` (MAY)
+     - ✗
+     - ✗
+     - ✗
+   * - ``dag-result`` (MAY)
+     - ✗
+     - ✗
+     - ✗
+
 .. list-table:: Common to both authoring modes
    :header-rows: 1
    :widths: 30 15 15 15
@@ -477,42 +640,6 @@ release that shipped it. See the legend below the tables for what each mark mean
      - Go
      - Java
      - TypeScript
-   * - **TaskInstance states**
-     -
-     -
-     -
-   * - ``success`` (MUST)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``failed`` (MUST)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``up_for_retry`` (MUST)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``skipped`` (SHOULD)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``deferred`` (MAY)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``up_for_reschedule`` (MAY)
-     - ✗
-     - ✗
-     - ✗
-   * - ``awaiting_input`` (MAY)
-     - ✗
-     - ✗
-     - ✓ 1.0.0
-   * - ``removed`` (MAY)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
    * - **Task runtime**
      -
      -
@@ -569,130 +696,42 @@ release that shipped it. See the legend below the tables for what each mark mean
      - ✗
      - ✗
      - ✗
-
-.. list-table:: Dag definition
-   :header-rows: 1
-   :widths: 30 15 15 15
-
-   * - Dimension
-     - Go
-     - Java
-     - TypeScript
-   * - ``dag-definition-authoring`` (SHOULD)
+   * - **TaskInstance states**
+     -
+     -
+     -
+   * - ``success`` (MUST)
      - ✓ 1.0.0
      - ✓ 1.0.0
      - ✓ 1.0.0
-   * - ``dag-args`` (MUST †)
+   * - ``failed`` (MUST)
      - ✓ 1.0.0
      - ✓ 1.0.0
      - ✓ 1.0.0
-   * - ``task-args`` (MUST †)
+   * - ``up_for_retry`` (MUST)
      - ✓ 1.0.0
      - ✓ 1.0.0
      - ✓ 1.0.0
-   * - ``dag-params`` (MUST †)
+   * - ``skipped`` (SHOULD)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``deferred`` (MAY)
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+     - ✓ 1.0.0
+   * - ``up_for_reschedule`` (MAY)
      - ✗
      - ✗
      - ✗
-   * - ``dag-callbacks`` (MAY †)
-     - ✗
-     - ✗
-     - ✗
-   * - ``explicit-dependencies`` (MUST †)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``edge-labels`` (MAY †)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``taskflow-dependencies`` (MUST †)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``task-group`` (MAY †)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``task-loops`` (MAY †)
-     - ✗
-     - ✗
-     - ✗
-   * - ``if-else-branching`` (SHOULD †)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``switch-case-branching`` (SHOULD †)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``trigger-dag-run`` (MAY †)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``dynamic-dag-generation`` (MAY †)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``human-in-the-loop`` (MAY †)
+   * - ``awaiting_input`` (MAY)
      - ✗
      - ✗
      - ✓ 1.0.0
-   * - ``dag-test`` (SHOULD †)
-     - ✗
-     - ✗
-     - ✗
-   * - ``asset-definition`` (MAY †)
-     - ✗
-     - ✗
-     - ✗
-   * - ``asset-scheduling`` (MAY †)
-     - ✗
-     - ✗
-     - ✗
-   * - ``mapped-tasks`` (MAY †)
-     - ✗
-     - ✗
-     - ✗
-   * - ``asset-inlets-outlets`` (MAY †)
-     - ✗
-     - ✗
-     - ✗
-   * - ``task-callbacks`` (MAY †)
-     - ✗
-     - ✗
-     - ✗
-
-.. list-table:: Python Dag with stub TaskHandler
-   :header-rows: 1
-   :widths: 30 15 15 15
-
-   * - Dimension
-     - Go
-     - Java
-     - TypeScript
-   * - ``mixed-lang-stub-target`` (MUST)
+   * - ``removed`` (MAY)
      - ✓ 1.0.0
      - ✓ 1.0.0
      - ✓ 1.0.0
-   * - ``taskflow-binding`` (MUST)
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-     - ✓ 1.0.0
-   * - ``mapped-tasks`` (MAY)
-     - ✗
-     - ✗
-     - ✗
-   * - ``asset-inlets-outlets`` (MAY)
-     - ✗
-     - ✗
-     - ✗
-   * - ``task-callbacks`` (MAY)
-     - ✗
-     - ✗
-     - ✗
-
-*Marks:* ``✓`` supported (with the SDK release that shipped it, when known) · ``✗`` not supported · ``n/a`` not applicable · ``n/p`` not published. A tier marked ``†`` applies only when ``dag-definition-authoring`` is supported.
 
 .. END AUTO-GENERATED LANG-SDK COMPAT MATRIX
 

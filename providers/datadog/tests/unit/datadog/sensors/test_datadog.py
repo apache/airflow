@@ -21,47 +21,51 @@ import json
 from unittest.mock import patch
 
 import pytest
+import time_machine
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.datadog.hooks.datadog import DatadogApiError
 from airflow.providers.datadog.sensors.datadog import DatadogSensor
 
-at_least_one_event = [
-    {
-        "alert_type": "info",
-        "comments": [],
-        "date_happened": 1419436860,
-        "device_name": None,
-        "host": None,
-        "id": 2603387619536318140,
-        "is_aggregate": False,
-        "priority": "normal",
-        "resource": "/api/v1/events/2603387619536318140",
-        "source": "My Apps",
-        "tags": ["application:web", "version:1"],
-        "text": "And let me tell you all about it here!",
-        "title": "Something big happened!",
-        "url": "/event/jump_to?event_id=2603387619536318140",
-    },
-    {
-        "alert_type": "info",
-        "comments": [],
-        "date_happened": 1419436865,
-        "device_name": None,
-        "host": None,
-        "id": 2603387619536318141,
-        "is_aggregate": False,
-        "priority": "normal",
-        "resource": "/api/v1/events/2603387619536318141",
-        "source": "My Apps",
-        "tags": ["application:web", "version:1"],
-        "text": "And let me tell you all about it here!",
-        "title": "Something big happened!",
-        "url": "/event/jump_to?event_id=2603387619536318141",
-    },
-]
+at_least_one_event = {
+    "events": [
+        {
+            "alert_type": "info",
+            "comments": [],
+            "date_happened": 1419436860,
+            "device_name": None,
+            "host": None,
+            "id": 2603387619536318140,
+            "is_aggregate": False,
+            "priority": "normal",
+            "resource": "/api/v1/events/2603387619536318140",
+            "source": "My Apps",
+            "tags": ["application:web", "version:1"],
+            "text": "And let me tell you all about it here!",
+            "title": "Something big happened!",
+            "url": "/event/jump_to?event_id=2603387619536318140",
+        },
+        {
+            "alert_type": "info",
+            "comments": [],
+            "date_happened": 1419436865,
+            "device_name": None,
+            "host": None,
+            "id": 2603387619536318141,
+            "is_aggregate": False,
+            "priority": "normal",
+            "resource": "/api/v1/events/2603387619536318141",
+            "source": "My Apps",
+            "tags": ["application:web", "version:1"],
+            "text": "And let me tell you all about it here!",
+            "title": "Something big happened!",
+            "url": "/event/jump_to?event_id=2603387619536318141",
+        },
+    ]
+}
 
-zero_events: list = []
+zero_events: dict = {"events": []}
 
 
 class TestDatadogSensor:
@@ -77,11 +81,9 @@ class TestDatadogSensor:
             )
         )
 
-    @patch("airflow.providers.datadog.hooks.datadog.api.Event.query")
-    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query")
-    def test_sensor_ok(self, api1, api2):
-        api1.return_value = at_least_one_event
-        api2.return_value = at_least_one_event
+    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query", autospec=True)
+    def test_sensor_ok(self, mock_query):
+        mock_query.return_value = at_least_one_event
 
         sensor = DatadogSensor(
             task_id="test_datadog",
@@ -96,11 +98,9 @@ class TestDatadogSensor:
 
         assert sensor.poke({})
 
-    @patch("airflow.providers.datadog.hooks.datadog.api.Event.query")
-    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query")
-    def test_sensor_fail(self, api1, api2):
-        api1.return_value = zero_events
-        api2.return_value = zero_events
+    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query", autospec=True)
+    def test_sensor_fail(self, mock_query):
+        mock_query.return_value = zero_events
 
         sensor = DatadogSensor(
             task_id="test_datadog",
@@ -115,11 +115,9 @@ class TestDatadogSensor:
 
         assert not sensor.poke({})
 
-    @patch("airflow.providers.datadog.hooks.datadog.api.Event.query")
-    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query")
-    def test_sensor_fail_with_exception(self, api1, api2):
-        api1.return_value = zero_events
-        api2.return_value = {"status": "error"}
+    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query", autospec=True)
+    def test_sensor_fail_with_exception(self, mock_query):
+        mock_query.return_value = {"status": "error"}
 
         sensor = DatadogSensor(
             task_id="test_datadog",
@@ -132,4 +130,38 @@ class TestDatadogSensor:
             response_check=None,
         )
         with pytest.raises(AirflowException):
+            sensor.poke({})
+
+    @time_machine.travel("2026-12-14 12:00:00+00:00", tick=False)
+    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query", autospec=True)
+    def test_sensor_queries_window_before_now(self, mock_query):
+        mock_query.return_value = at_least_one_event
+        sensor = DatadogSensor(
+            task_id="test_datadog",
+            datadog_conn_id="datadog_default",
+            from_seconds_ago=600,
+            up_to_seconds_from_now=60,
+        )
+
+        sensor.poke({})
+
+        now = 1797249600
+        mock_query.assert_called_once_with(
+            start=now - 600, end=now - 60, priority=None, sources=None, tags=None
+        )
+
+    @pytest.mark.parametrize(
+        "errors",
+        [
+            ["end param must be greater than start param"],
+            ["This organization is not enabled for the v1 events API."],
+            ["Forbidden"],
+        ],
+    )
+    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query", autospec=True)
+    def test_sensor_raises_when_datadog_answers_with_errors(self, mock_query, errors):
+        mock_query.return_value = {"errors": errors}
+        sensor = DatadogSensor(task_id="test_datadog", datadog_conn_id="datadog_default")
+
+        with pytest.raises(DatadogApiError, match=errors[0]):
             sensor.poke({})

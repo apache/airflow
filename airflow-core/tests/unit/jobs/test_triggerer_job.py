@@ -22,6 +22,7 @@ import contextlib
 import copy
 import datetime
 import errno
+import importlib.util
 import itertools
 import json
 import logging
@@ -29,13 +30,17 @@ import os
 import random
 import selectors
 import shutil
+import signal
+import sys
 import threading
 import time
 import typing
 import uuid
 from collections.abc import AsyncIterator
+from concurrent.futures import Future, wait
 from pathlib import Path
-from socket import socket, socketpair
+from socket import MSG_WAITALL, socket, socketpair
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest import mock
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -46,6 +51,7 @@ import msgspec
 import pendulum
 import pytest
 import pytest_asyncio
+import structlog
 from asgiref.sync import async_to_sync, sync_to_async
 from opentelemetry import trace as otel_trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -61,14 +67,22 @@ from structlog.typing import FilteringBoundLogger
 
 from airflow import settings
 from airflow._shared.timezones import timezone
-from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import DagRun as DRDataModel
+from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER, _configure_in_process_auth
 from airflow.executors import workloads
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.executors.workloads.trigger import RunTrigger
 from airflow.jobs.job import Job
 from airflow.jobs.triggerer_job_runner import (
+    _CANCEL_REDELIVERY_DELAY,
+    _PAUSED_CANCEL_MSG,
     _REASSIGNED_CANCEL_MSG,
     _USER_ACTION_CANCEL_MSG,
+    RUNNER_SOCKET_DRAIN_BUDGET_SECONDS,
+    TRIGGER_BATCH_BUDGET_SECONDS,
+    TRIGGER_BATCH_SIZE,
+    TRIGGER_MAINTENANCE_INTERVAL_SECONDS,
     TRIGGER_RECOVERY_UPTIME,
     ToTriggerRunner,
     ToTriggerSupervisor,
@@ -80,12 +94,16 @@ from airflow.jobs.triggerer_job_runner import (
     TriggerRunner,
     TriggerRunnerSupervisor,
     WatcherLoggingFactory,
+    _create_log_upload_executor,
+    _handling_trigger_ti_id,
     _make_trigger_span,
     format_trigger_error,
     messages,
 )
+from airflow.logging.remote import RemoteLogIO
 from airflow.models import Connection, DagModel, DagRun, Trigger, Variable
-from airflow.models.asset import AssetEvent, AssetModel
+from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
+from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagbundle import DagBundleModel
@@ -96,14 +114,16 @@ from airflow.models.trigger import RecordedFailure
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.sensors.date_time import DateTimeSensorAsync
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger, TimeDeltaTrigger
-from airflow.sdk import DAG, Asset, BaseHook, BaseOperator, task_group
-from airflow.sdk.api.client import Client
+from airflow.sdk import DAG, Asset, BaseHook, BaseOperator, CallbackMeta, CallbackSource, Param, task_group
+from airflow.sdk.api.client import Client, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import AssetStateStoreResponse
 from airflow.sdk.bases.xcom import _current_trigger_ti
 from airflow.sdk.definitions._internal.loop import create_loop
-from airflow.sdk.exceptions import ErrorType
+from airflow.sdk.definitions.callback import AsyncCallback
+from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
 from airflow.sdk.execution_time import supervisor
 from airflow.sdk.execution_time.comms import (
     AssetStateStoreResult,
@@ -119,8 +139,10 @@ from airflow.sdk.execution_time.comms import (
     OKResponse,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
+    SetRenderedFields,
     ToSupervisor,
     ToTask,
+    VariableResult,
     XComSequenceSliceResult,
     _new_encoder,
     _RequestFrame,
@@ -128,8 +150,11 @@ from airflow.sdk.execution_time.comms import (
 )
 from airflow.sdk.execution_time.context import AssetStateStoreAccessors
 from airflow.sdk.log import init_log_file as create_log_file
+from airflow.sdk.plugins_manager import AirflowPlugin
+from airflow.sdk.serde import serialize
 from airflow.sdk.types import RuntimeTaskInstanceProtocol
-from airflow.serialization.serialized_objects import LazyDeserializedDAG
+from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.triggers.base import (
     AssetTriggerEvent,
     BaseEventTrigger,
@@ -139,11 +164,19 @@ from airflow.triggers.base import (
     TaskSuccessEvent,
     TriggerEvent,
 )
+from airflow.triggers.callback import CallbackTrigger
 from airflow.triggers.shared_stream import SharedStreamProducer
 from airflow.triggers.testing import FailureTrigger, SuccessTrigger
-from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_relative_path
+from airflow.utils.log.trigger_log import (
+    get_trigger_log_dir,
+    get_trigger_log_held_path,
+    get_trigger_log_part_path,
+    get_trigger_log_relative_path,
+    list_trigger_log_files,
+)
 from airflow.utils.log.watcher_log import WatcherLogs
-from airflow.utils.state import State, TaskInstanceState
+from airflow.utils.session import create_session
+from airflow.utils.state import CallbackState, State, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.config import conf_vars
@@ -158,6 +191,8 @@ from tests_common.test_utils.db import (
     clear_db_variables,
     clear_db_xcom,
 )
+from tests_common.test_utils.markers import skip_if_not_installed
+from tests_common.test_utils.mock_plugins import mock_plugin_manager
 from tests_common.test_utils.taskinstance import create_task_instance
 from unit.utils.log.test_watcher_log import WatcherLogFileHelpers
 
@@ -334,6 +369,19 @@ def test_capacity_decode():
             TriggererJobRunner(job=job, capacity=input_str)
 
 
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30.5"})
+def test_health_check_threshold_accepts_float():
+    # The threshold is read when the class body runs, so execute a fresh copy of the module.
+    # importlib.reload() would rebind the classes that the rest of this module imported and patches.
+    spec = importlib.util.find_spec("airflow.jobs.triggerer_job_runner")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.TriggerRunnerSupervisor.health_check_threshold == 30.5
+
+
 @pytest.mark.parametrize("team_name", ["team_a", None])
 @patch.object(TriggerRunnerSupervisor, "start")
 def test_execute_passes_job_team_name_to_supervisor(mock_supervisor_start, team_name):
@@ -418,10 +466,10 @@ def supervisor_builder(mocker, session):
             session.flush()
 
         process = mocker.Mock(spec=psutil.Process, pid=10 * job.id + 1)
-        # Create a mock stdin that has both write and sendall methods
+        # Create a mock stdin that has both write and send methods
         mock_stdin = mocker.Mock(spec=socket)
         mock_stdin.write = mocker.Mock()
-        mock_stdin.sendall = mocker.Mock()
+        mock_stdin.send.side_effect = len
 
         proc = TriggerRunnerSupervisor(
             process_log=mocker.Mock(spec=FilteringBoundLogger),
@@ -461,15 +509,25 @@ class InProcessTriggerComms:
         self._request_decoder = msgspec.msgpack.Decoder(_RequestFrame)
         self._response_decoder = msgspec.msgpack.Decoder(_ResponseFrame)
         self._body_decoder: TypeAdapter[ToTriggerRunner] = TypeAdapter(ToTriggerRunner)
+        self._error_decoder: TypeAdapter[ErrorResponse] = TypeAdapter(ErrorResponse)
 
     async def asend(self, msg: ToTriggerSupervisor) -> ToTriggerRunner | None:
-        frame = _RequestFrame(id=next(self._ids), body=msg.model_dump())
-        self._stdin.sendall.reset_mock()
+        # Stamped the way TriggerCommsDecoder.asend does it: with no TI in scope the
+        # SetRenderedFields handler skips its write and still answers OK, which a test that
+        # asserts only on the send cannot see.
+        trigger_ti = _current_trigger_ti.get()
+        frame = _RequestFrame(
+            id=next(self._ids), body=msg.model_dump(), ti_id=trigger_ti.id if trigger_ti else None
+        )
+        self._stdin.send.reset_mock()
         self._requests.send(self._request_decoder.decode(frame.as_bytes()[4:]))
-        (raw,), _ = self._stdin.sendall.call_args
+        (raw,), _ = self._stdin.send.call_args
         response = self._response_decoder.decode(raw[4:])
         assert response.id == frame.id
-        assert response.error is None, response.error
+        if response.error is not None:
+            # Raised, not asserted, so a caller meets the exception CommsDecoder._from_frame
+            # raises for the same response.
+            raise AirflowRuntimeError(error=self._error_decoder.validate_python(response.error))
         return self._body_decoder.validate_python(response.body)
 
 
@@ -638,6 +696,149 @@ def test_run_context_exits_when_subprocess_dies(supervisor_builder, mocker):
     assert events == ["enter", "tick", "exit"]
 
 
+def _patch_run_once_database_work(mocker):
+    for name in (
+        "load_triggers",
+        "handle_events",
+        "handle_recovered_triggers",
+        "handle_failed_triggers",
+        "clean_unused",
+        "heartbeat",
+        "emit_metrics",
+    ):
+        mocker.patch.object(TriggerRunnerSupervisor, name, autospec=True)
+
+
+@pytest.fixture
+def triggerer_clock(mocker):
+    return mocker.Mock(spec=time.monotonic, return_value=0.0)
+
+
+@pytest.fixture
+def watcher_clock(mocker):
+    mock_time = mocker.patch("airflow.utils.log.watcher_log.time", autospec=True)
+    mock_time.time.side_effect = time.time
+    mock_time.monotonic.return_value = 0.0
+    return mock_time.monotonic
+
+
+@pytest.mark.parametrize("queue", ["events", "failed_triggers"])
+@pytest.mark.parametrize("ready_reads", [0, 3])
+def test_run_once_does_not_wait_between_batches(
+    jobless_supervisor, mocker, triggerer_clock, queue, ready_reads
+):
+    jobless_supervisor.clock = triggerer_clock
+    _patch_run_once_database_work(mocker)
+    if queue == "events":
+        jobless_supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), None))
+    else:
+        jobless_supervisor.failed_triggers.append((1, None))
+    jobless_supervisor.selector.select.side_effect = [[(None, None)]] * ready_reads + [[]]
+    service = mocker.patch.object(TriggerRunnerSupervisor, "_service_subprocess", autospec=True)
+    check_exit = mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True)
+
+    jobless_supervisor.run_once()
+
+    assert jobless_supervisor.selector.select.call_args_list == [mock.call(timeout=0)] * (ready_reads + 1)
+    assert service.call_args_list == [mock.call(jobless_supervisor, 0)] * ready_reads
+    if not ready_reads:
+        check_exit.assert_called_once_with(jobless_supervisor)
+    TriggerRunnerSupervisor.heartbeat.assert_called_once()
+
+
+def test_backlog_limits_database_maintenance(jobless_supervisor, mocker, triggerer_clock):
+    jobless_supervisor.clock = triggerer_clock
+    _patch_run_once_database_work(mocker)
+    jobless_supervisor.failed_triggers.append((1, None))
+    jobless_supervisor.selector.select.return_value = []
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True)
+
+    for fraction, expected in [(0, 1), (0.5, 1), (1, 2)]:
+        triggerer_clock.return_value = fraction * TRIGGER_MAINTENANCE_INTERVAL_SECONDS
+        jobless_supervisor.run_once()
+        assert TriggerRunnerSupervisor.load_triggers.call_count == expected
+        assert TriggerRunnerSupervisor.clean_unused.call_count == expected
+
+    assert TriggerRunnerSupervisor.handle_failed_triggers.call_count == 3
+    assert TriggerRunnerSupervisor.heartbeat.call_count == 3
+
+
+@pytest.mark.parametrize("runner_died", [False, True], ids=["deadline", "runner-exit"])
+def test_run_once_stops_draining_busy_sockets(jobless_supervisor, mocker, triggerer_clock, runner_died):
+    """Return to queued work even when the runner keeps writing logs."""
+    jobless_supervisor.clock = triggerer_clock
+    _patch_run_once_database_work(mocker)
+    jobless_supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), None))
+    # An extra poll fails the test instead of hanging if the loop loses its bound.
+    expected_reads = 1 if runner_died else 2
+    jobless_supervisor.selector.select.side_effect = [[(None, None)]] * expected_reads
+
+    def service_log_line(supervisor, timeout):
+        assert timeout == 0
+        if runner_died:
+            supervisor._exit_code = 1
+        else:
+            triggerer_clock.return_value += RUNNER_SOCKET_DRAIN_BUDGET_SECONDS / 2
+
+    service = mocker.patch.object(
+        TriggerRunnerSupervisor, "_service_subprocess", autospec=True, side_effect=service_log_line
+    )
+
+    jobless_supervisor.run_once()
+
+    assert service.call_count == expected_reads
+    TriggerRunnerSupervisor.handle_events.assert_called_once()
+    TriggerRunnerSupervisor.heartbeat.assert_called_once()
+
+
+def test_run_once_keeps_servicing_runner_activity_for_a_second(jobless_supervisor, mocker, triggerer_clock):
+    """Log lines and requests from the runner don't each start another pass of database work."""
+    jobless_supervisor.clock = triggerer_clock
+    _patch_run_once_database_work(mocker)
+    triggerer_clock.return_value = 100.0
+
+    def service_log_line(self, _):
+        triggerer_clock.return_value += 0.3
+
+    service = mocker.patch.object(
+        TriggerRunnerSupervisor, "_service_subprocess", autospec=True, side_effect=service_log_line
+    )
+
+    jobless_supervisor.run_once()
+
+    assert [c.args[1] for c in service.call_args_list] == pytest.approx([1.0, 0.7, 0.4, 0.1])
+    TriggerRunnerSupervisor.clean_unused.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "runner_activity",
+    [
+        pytest.param(
+            lambda self: self.events.append(
+                TriggerEventEntry(trigger_id=1, event=TriggerEvent(True), persist_seq=None)
+            ),
+            id="event",
+        ),
+        pytest.param(lambda self: self.failed_triggers.append((1, None)), id="failure"),
+        pytest.param(lambda self: setattr(self, "_exit_code", 1), id="runner-exit"),
+    ],
+)
+def test_run_once_stops_waiting_when_the_runner_needs_handling(jobless_supervisor, mocker, runner_activity):
+    """Events, failures and a runner exit are handled without waiting out the second."""
+    _patch_run_once_database_work(mocker)
+    service = mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "_service_subprocess",
+        autospec=True,
+        side_effect=lambda self, _: runner_activity(self),
+    )
+
+    jobless_supervisor.run_once()
+
+    service.assert_called_once()
+    TriggerRunnerSupervisor.clean_unused.assert_called_once()
+
+
 @pytest.fixture
 def jobless_supervisor(mocker):
     """Build a TriggerRunnerSupervisor with ``job=None`` for testing the optional-job path."""
@@ -646,7 +847,7 @@ def jobless_supervisor(mocker):
     process = mocker.Mock(spec=psutil.Process, pid=42)
     mock_stdin = mocker.Mock(spec=socket)
     mock_stdin.write = mocker.Mock()
-    mock_stdin.sendall = mocker.Mock()
+    mock_stdin.send.side_effect = len
 
     supervisor = TriggerRunnerSupervisor(
         process_log=mocker.Mock(spec=FilteringBoundLogger),
@@ -660,7 +861,65 @@ def jobless_supervisor(mocker):
     mock_selector = mocker.Mock(spec=selectors.DefaultSelector)
     mock_selector.select.return_value = []
     supervisor.selector = mock_selector
-    return supervisor
+    yield supervisor
+    # Drain any log uploads submitted during the test so a failing test cannot
+    # leak the pool's threads into the next test.
+    supervisor._log_upload_executor.shutdown(wait=True)
+
+
+@pytest.fixture
+def blocked_log_upload_pool(jobless_supervisor):
+    """Occupy every log upload worker, with one trigger log upload queued behind them."""
+    release_uploads = threading.Event()
+    max_workers = jobless_supervisor._log_upload_executor._max_workers
+    workers_started = [threading.Event() for _ in range(max_workers)]
+
+    def blocked_upload(started: threading.Event) -> None:
+        started.set()
+        release_uploads.wait(timeout=10)
+
+    # One worker runs a real pending upload, so a forced kill reports it in flight.
+    in_flight_factory = MagicMock(spec=TriggerLoggingFactory)
+    in_flight_factory.log_path = "inflight/path.log"
+    in_flight_factory.upload_to_remote.side_effect = lambda: blocked_upload(workers_started[0])
+    jobless_supervisor.logger_cache[9] = in_flight_factory
+    jobless_supervisor.finalize_trigger_log(9)
+    workers = [
+        jobless_supervisor._log_upload_executor.submit(blocked_upload, started)
+        for started in workers_started[1:]
+    ]
+    for started in workers_started:
+        assert started.wait(timeout=10)
+    factory = MagicMock(spec=TriggerLoggingFactory)
+    factory.log_path = "some/path.log"
+    jobless_supervisor.logger_cache[7] = factory
+    jobless_supervisor.finalize_trigger_log(7)
+    (queued,) = jobless_supervisor._pending_log_uploads[factory.log_path]
+    try:
+        yield SimpleNamespace(workers=workers, factory=factory, queued=queued)
+    finally:
+        release_uploads.set()
+        for worker in workers:
+            worker.result(timeout=10)
+
+
+def _wait_for_log_uploads(supervisor, timeout: float = 10.0) -> None:
+    """Block until every log upload submitted so far has finished.
+
+    Unlike ``shutdown(wait=True)`` this leaves the pool usable, so it is the
+    sync point for assertions that need uploads to have completed mid-test;
+    the ``jobless_supervisor`` fixture shuts the pool down at teardown.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        with supervisor._pending_log_uploads_lock:
+            futures = [future for pending in supervisor._pending_log_uploads.values() for future in pending]
+        if not futures:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError("timed out waiting for pending log uploads to finish")
+        wait(futures, timeout=remaining)
 
 
 def test_start_without_job_generates_uuid_id(mocker):
@@ -682,6 +941,149 @@ def test_start_without_job_generates_uuid_id(mocker):
     assert isinstance(captured["id"], uuid.UUID)
     assert captured["job"] is None
     fake_proc.send_msg.assert_called_once()
+
+
+@pytest.mark.parametrize("channel", ["logs", "stdout", "stderr"])
+def test_send_msg_drains_output_while_runner_is_blocked_writing_it(jobless_supervisor, mocker, channel):
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
+    mocker.patch("airflow.sdk.log.configure_logging", autospec=True)
+    jobless_supervisor.process_log = structlog.get_logger(logger_name="test")
+    parents, children = {}, {}
+    for name in ("stdout", "stderr", "requests", "logs"):
+        parents[name], children[name] = socketpair()
+    jobless_supervisor.stdin = parents["requests"]
+    selector = selectors.DefaultSelector()
+    jobless_supervisor.selector = selector
+    jobless_supervisor._register_pipe_readers(
+        parents["stdout"], parents["stderr"], parents["requests"], parents["logs"], data={}
+    )
+    # Both payloads are far larger than any socket buffer, so each side blocks until the other reads.
+    output = b'{"level": "debug", "event": "' + b"x" * 1000 + b'"}\n'
+    value = "v" * (4 * 1024 * 1024)
+    received = bytearray()
+
+    def runner():
+        # Like a runner whose event loop is stuck writing output: it reads the response only after
+        # that output has been drained.
+        children[channel].sendall(output * 4096)
+        length = int.from_bytes(children["requests"].recv(4, MSG_WAITALL), byteorder="big")
+        while len(received) < length:
+            received.extend(children["requests"].recv(65536))
+
+    runner_thread = threading.Thread(target=runner, daemon=True)
+    sender_thread = threading.Thread(
+        target=jobless_supervisor.send_msg,
+        args=(VariableResult(key="k", value=value),),
+        kwargs={"request_id": 1},
+        daemon=True,
+    )
+    try:
+        runner_thread.start()
+        sender_thread.start()
+        sender_thread.join(timeout=10)
+        runner_thread.join(timeout=10)
+
+        assert not sender_thread.is_alive()
+        assert not runner_thread.is_alive()
+        frame = msgspec.msgpack.Decoder(_ResponseFrame).decode(received)
+        assert frame.body["value"] == value
+        assert parents["requests"].gettimeout() is None
+
+        # A select taken before the send can still list the drained socket as readable.
+        drained = parents[channel]
+        assert not drained.getblocking()
+        with contextlib.suppress(BlockingIOError):
+            while drained.recv(65536):
+                pass
+        stale_events = [(selector.get_key(drained), selectors.EVENT_READ)]
+        with mock.patch.object(selector, "select", autospec=True, return_value=stale_events):
+            jobless_supervisor._service_subprocess(0)
+    finally:
+        selector.close()
+        for sock in (*parents.values(), *children.values()):
+            sock.close()
+
+
+def test_send_msg_completes_response_when_output_handler_fails(jobless_supervisor, mocker):
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
+    value = "v" * (4 * 1024 * 1024)
+    mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "_handle_request",
+        autospec=True,
+        side_effect=lambda self, msg, log, req_id: self.send_msg(
+            VariableResult(key="k", value=value), request_id=req_id
+        ),
+    )
+    request_parent, request_child = socketpair()
+    log_parent, log_child = socketpair()
+    jobless_supervisor.stdin = request_parent
+    selector = selectors.DefaultSelector()
+    jobless_supervisor.selector = selector
+    selector.register(
+        request_parent,
+        selectors.EVENT_READ,
+        supervisor.length_prefixed_frame_reader(
+            jobless_supervisor.handle_requests(mocker.Mock(spec=FilteringBoundLogger)),
+            on_close=selector.unregister,
+        ),
+    )
+    handler_error = OSError("No space left on device")
+
+    def read_log_lines():
+        # Like the real log readers: the error leaves the generator, which cannot read again after it.
+        for _ in range(3):
+            yield
+        raise handler_error
+
+    selector.register(
+        log_parent,
+        selectors.EVENT_READ,
+        supervisor.make_buffered_socket_reader(read_log_lines(), on_close=selector.unregister),
+    )
+    received = bytearray()
+    raised: list[Exception] = []
+
+    def runner():
+        request = _RequestFrame(id=1, body=MaskSecret(value="secret").model_dump())
+        request_child.sendall(request.as_bytes())
+        # Blocks until the supervisor drains it, so the log reader fails while the response is sent.
+        # One 4 KiB read holds at most two lines, so the third line is always read during the send.
+        log_child.sendall((b"x" * 2047 + b"\n") * 2048)
+        length = int.from_bytes(request_child.recv(4, MSG_WAITALL), byteorder="big")
+        while len(received) < length:
+            received.extend(request_child.recv(65536))
+
+    def service():
+        try:
+            jobless_supervisor._service_subprocess(5)
+        except OSError as e:
+            raised.append(e)
+
+    runner_thread = threading.Thread(target=runner, daemon=True)
+    service_thread = threading.Thread(target=service, daemon=True)
+    try:
+        runner_thread.start()
+        service_thread.start()
+        service_thread.join(timeout=10)
+        runner_thread.join(timeout=10)
+
+        assert not service_thread.is_alive()
+        assert not runner_thread.is_alive()
+        frame = msgspec.msgpack.Decoder(_ResponseFrame).decode(received)
+        assert frame.id == 1
+        assert frame.body["value"] == value
+        # No error frame follows the response; the error stops the supervisor loop instead.
+        request_child.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            request_child.recv(1)
+        assert raised == [handler_error]
+        # The error is raised once: kill() services the subprocess again while the triggerer stops.
+        jobless_supervisor._service_subprocess(0)
+    finally:
+        selector.close()
+        for sock in (request_parent, request_child, log_parent, log_child):
+            sock.close()
 
 
 def test_heartbeat_raises_without_job(jobless_supervisor, mocker):
@@ -739,6 +1141,78 @@ def test_heartbeat_watchdog_disabled_when_threshold_is_zero(supervisor_builder, 
 
     supervisor.heartbeat()
 
+    perform_heartbeat_mock.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("unread_socket", "heartbeat_expected"),
+    [
+        pytest.param("requests", True, id="unread-request"),
+        pytest.param("logs", False, id="unread-logs-only"),
+    ],
+)
+def test_heartbeat_watchdog_counts_unread_runner_request(
+    supervisor_builder, mocker, unread_socket, heartbeat_expected
+):
+    """A request the runner sent while the loop was busy with other work shows that the runner is alive."""
+    supervisor = supervisor_builder()
+    perform_heartbeat_mock = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.perform_heartbeat", autospec=True
+    )
+    runner_requests, requests = socketpair()
+    runner_logs, logs = socketpair()
+
+    with runner_requests, requests, runner_logs, logs, selectors.DefaultSelector() as selector:
+        selector.register(requests, selectors.EVENT_READ)
+        selector.register(logs, selectors.EVENT_READ)
+        supervisor.selector = selector
+        supervisor.stdin = requests
+        # The work after the last read of the sockets took longer than the threshold.
+        supervisor._last_runner_comms = time.monotonic() - 31.0
+        {"requests": runner_requests, "logs": runner_logs}[unread_socket].sendall(b"sent in that time")
+
+        supervisor.heartbeat()
+
+    assert perform_heartbeat_mock.called is heartbeat_expected
+
+
+@pytest.mark.parametrize("request_fails", [False, True], ids=["answered", "failed"])
+def test_heartbeat_watchdog_does_not_count_time_spent_on_runner_request(
+    supervisor_builder, mocker, request_fails, triggerer_clock
+):
+    """The runner waits for the reply to its request, so that time says nothing about its event loop."""
+    supervisor = supervisor_builder()
+    supervisor.clock = triggerer_clock
+    over_threshold = supervisor.runner_health_check_threshold + 1
+    perform_heartbeat_mock = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.perform_heartbeat", autospec=True
+    )
+    mocker.patch.object(TriggerRunnerSupervisor, "make_client", autospec=True)
+
+    def get_xcom_for_longer_than_threshold(client, msg):
+        triggerer_clock.return_value += over_threshold
+        if request_fails:
+            raise RuntimeError("API server did not answer")
+        return OKResponse(ok=True), {}
+
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.handle_get_xcom",
+        autospec=True,
+        side_effect=get_xcom_for_longer_than_threshold,
+    )
+    requests = supervisor.handle_requests(log=mocker.Mock(spec=FilteringBoundLogger))
+    next(requests)
+    # The runner's previous request was handled just before this one arrived.
+    supervisor._last_runner_comms = triggerer_clock.return_value
+
+    requests.send(
+        _RequestFrame(id=1, body=GetXCom(key="k", dag_id="d", run_id="r", task_id="t").model_dump())
+    )
+    supervisor.heartbeat()
+    perform_heartbeat_mock.assert_called_once()
+
+    triggerer_clock.return_value += over_threshold
+    supervisor.heartbeat()
     perform_heartbeat_mock.assert_called_once()
 
 
@@ -831,8 +1305,8 @@ def test_emit_metrics_uses_metric_tags_override(jobless_supervisor, mocker):
 
     jobless_supervisor.emit_metrics()
 
-    # Two triggerer gauges, and the failing-triggers gauge once per trigger kind
-    assert gauge.call_count == 2 + 3
+    # Three triggerer gauges, and the failing-triggers gauge once per trigger kind
+    assert gauge.call_count == 3 + 3
     for call in gauge.call_args_list:
         tags = {k: v for k, v in call.kwargs["tags"].items() if k != "trigger_kind"}
         assert tags == {"hostname": "astro-host", "deployment": "demo"}
@@ -1033,6 +1507,8 @@ def test_create_workload_sets_up_logging_for_callback_trigger(jobless_supervisor
     factory = jobless_supervisor.logger_cache[trigger.id]
     assert factory.log_path == f"triggerer_callbacks/test_dag/manual__2024-01-01/{callback_id}/callback.log"
     assert factory.ti is None
+    assert workload.dag_run_data is None
+    assert workload.dag_data is None
 
 
 def test_create_workload_sets_watched_assets_for_asset_only_trigger(jobless_supervisor, mocker):
@@ -1085,6 +1561,82 @@ def test_create_workload_watched_assets_none_when_no_assets(jobless_supervisor, 
     assert workload.watched_assets is None
 
 
+@pytest.mark.parametrize(
+    "expected_watched_assets",
+    [{"my_asset": "s3://bucket/key"}, None],
+    ids=["watcher-records-assets", "no-assets-clears-entry"],
+)
+def test_create_workload_sets_watched_assets(jobless_supervisor, mocker, expected_watched_assets):
+    """_create_workload() should record a watcher's assets and clear a stale entry when there are none."""
+    asset = mocker.Mock(spec=Asset)
+    asset.name = "my_asset"
+    asset.uri = "s3://bucket/key"
+
+    trigger = mocker.Mock(spec=BaseEventTrigger)
+    trigger.id = 42
+    trigger.classpath = "some.path.Trigger"
+    trigger.encrypted_kwargs = "encrypted"
+    trigger.task_instance = None
+    trigger.assets = [asset] if expected_watched_assets else []
+    trigger.consecutive_failures = None  # nothing recorded on the row
+
+    jobless_supervisor.watched_assets[42] = {"stale": "s3://bucket/stale"}
+
+    workload = jobless_supervisor._create_workload(
+        trigger=trigger,
+        dag_bag=mocker.Mock(spec=DBDagBag),
+        render_log_fname=lambda *, ti: "trigger.log",
+        session=mocker.Mock(spec=Session),
+    )
+
+    assert workload is not None
+    if expected_watched_assets is None:
+        assert 42 not in jobless_supervisor.watched_assets
+    else:
+        assert jobless_supervisor.watched_assets[42] == expected_watched_assets
+
+
+def test_process_log_messages_adds_trigger_id_and_watched_assets(jobless_supervisor, mocker):
+    """The supervisor should re-attach trigger_id and a watcher's assets to lines going to its output."""
+    fallback = mocker.Mock(spec=FilteringBoundLogger)
+    mocker.patch("airflow.sdk.log.configure_logging", autospec=True)
+    mocker.patch("airflow.sdk.log.logging_processors", autospec=True, return_value=[])
+    mocker.patch.object(structlog, "get_logger", autospec=True, return_value=fallback)
+
+    jobless_supervisor.watched_assets[42] = {"my_asset": "s3://bucket/key"}
+
+    gen = jobless_supervisor._process_log_messages_from_subprocess()
+    next(gen)  # prime the generator
+    gen.send(json.dumps({"trigger_id": 42, "level": "info", "event": "watcher poll"}).encode())
+
+    fallback.log.assert_called_once()
+    _, kwargs = fallback.log.call_args
+    assert kwargs["trigger_id"] == 42
+    assert kwargs["watched_assets"] == {"my_asset": "s3://bucket/key"}
+
+
+def test_process_log_messages_leaves_trigger_id_to_the_trigger_log_factory(jobless_supervisor, mocker):
+    """A line with a log file gets its trigger_id from the factory, not passed along twice."""
+    fallback = mocker.Mock(spec=FilteringBoundLogger)
+    trigger_log = mocker.Mock(spec=TriggerLoggingFactory)
+    jobless_supervisor.logger_cache[42] = mocker.Mock(spec=TriggerLoggingFactory, return_value=trigger_log)
+    jobless_supervisor.watched_assets[42] = {"my_asset": "s3://bucket/key"}
+
+    mocker.patch("airflow.sdk.log.configure_logging", autospec=True)
+    mocker.patch("airflow.sdk.log.logging_processors", autospec=True, return_value=[])
+    mocker.patch.object(structlog, "get_logger", autospec=True, return_value=fallback)
+
+    gen = jobless_supervisor._process_log_messages_from_subprocess()
+    next(gen)  # prime the generator
+    gen.send(json.dumps({"trigger_id": 42, "level": "info", "event": "watcher poll"}).encode())
+
+    fallback.log.assert_not_called()
+    trigger_log.log.assert_called_once()
+    _, kwargs = trigger_log.log.call_args
+    assert "trigger_id" not in kwargs
+    assert kwargs["watched_assets"] == {"my_asset": "s3://bucket/key"}
+
+
 def test_run_trigger_workload_includes_watched_assets_field():
     """RunTrigger workload should accept and store watched_assets."""
     workload = RunTrigger(
@@ -1104,6 +1656,320 @@ def test_run_trigger_workload_watched_assets_defaults_to_none():
         encrypted_kwargs="fake",
     )
     assert workload.watched_assets is None
+
+
+async def _noop_async_callback():
+    pass
+
+
+_received_kwargs: dict[str, Any] = {}
+
+
+async def _record_kwargs_async_callback(**kwargs):
+    _received_kwargs.clear()
+    _received_kwargs.update(kwargs)
+
+
+def _queue_triggerer_callback(session, dag_id, run_id, callback=_noop_async_callback, kwargs=None):
+    callback = TriggererCallback(
+        AsyncCallback(callback, kwargs=kwargs), dag_id=dag_id, **{DEADLINE_CONTEXT_KEY: {"run_id": run_id}}
+    )
+    callback.queue(session=session)
+    session.add(callback)
+    session.flush()
+    return callback
+
+
+CALLBACK_DAG_RUN_DATA: dict[str, Any] = {
+    "dag_id": "ctx_dag",
+    "run_id": "ctx_run",
+    "logical_date": "2024-06-15T12:30:00+00:00",
+    "data_interval_start": None,
+    "data_interval_end": None,
+    "run_after": "2024-06-16T00:00:00+00:00",
+    "start_date": None,
+    "end_date": None,
+    "run_type": "scheduled",
+    "state": "running",
+    "consumed_asset_events": [],
+    "partition_key": None,
+}
+
+
+def _render_task_log_fname(*, ti) -> str:
+    raise AssertionError("A callback trigger has no task log")
+
+
+class TestCreateWorkloadCallbackContext:
+    @mock.patch.object(DagRun, "team_name", new=property(lambda self: "team_a"))
+    def test_workload_has_the_dag_run_serialized_dag_and_deadline(
+        self, jobless_supervisor, session, dag_maker, mocker
+    ):
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run", triggering_user_name="alice")
+        session.flush()
+        trigger = mocker.Mock(spec=Trigger, id=77, classpath="x.Trigger", encrypted_kwargs="e")
+        trigger.task_instance = None
+        trigger.assets = []
+        trigger.callback.data = {
+            "dag_id": dr.dag_id,
+            DEADLINE_CONTEXT_KEY: {
+                "run_id": dr.run_id,
+                "deadline_id": "abc-123",
+                "deadline_time": "2024-01-01T01:00:00+00:00",
+            },
+        }
+
+        workload = jobless_supervisor._create_workload(
+            trigger=trigger, dag_bag=DBDagBag(), render_log_fname=_render_task_log_fname, session=session
+        )
+
+        assert DagSerialization.from_dict(workload.dag_data).dag_id == dr.dag_id
+        data = workload.dag_run_data
+        assert data.keys() <= DRDataModel.model_fields.keys()
+        assert (data["dag_id"], data["run_id"]) == (dr.dag_id, dr.run_id)
+        assert (data["team_name"], data["triggering_user_name"]) == ("team_a", "alice")
+        assert workload.deadline_data == {"id": "abc-123", "deadline_time": "2024-01-01T01:00:00+00:00"}
+        log_path = jobless_supervisor.logger_cache[trigger.id].log_path
+        assert log_path == f"triggerer_callbacks/{dr.dag_id}/{dr.run_id}/{trigger.callback.id}/callback.log"
+
+    def test_workload_dag_run_has_the_note(self, jobless_supervisor, session, dag_maker):
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run")
+        dr.note = "Check the upstream feed"
+        trigger_id = _queue_triggerer_callback(session, dr.dag_id, dr.run_id).trigger.id
+        # Nothing loaded on the run yet, as in the triggerer's own session.
+        session.expunge_all()
+
+        workload = jobless_supervisor._create_workload(
+            trigger=session.get(Trigger, trigger_id),
+            dag_bag=DBDagBag(),
+            render_log_fname=_render_task_log_fname,
+            session=session,
+        )
+        context = TriggerRunner._build_callback_context(
+            workload.dag_run_data, workload.dag_data, workload.deadline_data
+        )
+
+        assert context["dag_run"].note == "Check the upstream feed"
+
+    def test_workload_dag_run_has_the_consumed_asset_events(self, jobless_supervisor, session, dag_maker):
+        clear_db_assets()
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run")
+        asset = AssetModel(name="upstream", uri="s3://bucket/upstream", group="asset", extra={})
+        session.add(asset)
+        session.flush()
+        dr.consumed_asset_events.append(
+            AssetEvent(asset_id=asset.id, source_dag_id="src", source_run_id="r1")
+        )
+        trigger_id = _queue_triggerer_callback(session, dr.dag_id, dr.run_id).trigger.id
+        session.expunge_all()
+
+        workload = jobless_supervisor._create_workload(
+            trigger=session.get(Trigger, trigger_id),
+            dag_bag=DBDagBag(),
+            render_log_fname=_render_task_log_fname,
+            session=session,
+        )
+        context = TriggerRunner._build_callback_context(
+            workload.dag_run_data, workload.dag_data, workload.deadline_data
+        )
+
+        [event] = context["triggering_asset_events"][Asset(name="upstream", uri="s3://bucket/upstream")]
+        assert (event.source_dag_id, event.source_run_id) == ("src", "r1")
+
+    def test_callback_failed_when_dagrun_missing(self, jobless_supervisor, session):
+        """A retry would not find the Dag run either, so the callback fails."""
+        callback = _queue_triggerer_callback(session, "no_such_dag", "no_such_run")
+
+        workload = jobless_supervisor._create_workload(
+            trigger=callback.trigger,
+            dag_bag=mock.Mock(spec=DBDagBag),
+            render_log_fname=_render_task_log_fname,
+            session=session,
+        )
+        session.flush()
+
+        assert workload is None
+        assert callback.state == CallbackState.FAILED
+        assert callback.output == "Dag run no_such_dag/no_such_run not found"
+        assert callback.trigger_id is None
+
+    def test_callback_failed_when_dag_run_does_not_load(self, jobless_supervisor, session, dag_maker):
+        """A run row the Dag run model rejects fails its callback instead of stopping the triggerer."""
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run")
+        dr.conf = [1, 2, 3]
+        callback = _queue_triggerer_callback(session, dr.dag_id, dr.run_id)
+
+        workload = jobless_supervisor._create_workload(
+            trigger=callback.trigger,
+            dag_bag=DBDagBag(),
+            render_log_fname=_render_task_log_fname,
+            session=session,
+        )
+        session.flush()
+
+        assert workload is None
+        assert callback.state == CallbackState.FAILED
+        assert callback.output.startswith("1 validation error for DagRun\nconf\n")
+        assert callback.trigger_id is None
+
+
+def team_a_macro():
+    return "team-a"
+
+
+class TeamAPlugin(AirflowPlugin):
+    name = "team_a_macros"
+    team_name = "team-a"
+    macros = [team_a_macro]
+
+
+@pytest.mark.parametrize(("team_name", "reachable"), [("team-a", True), (None, False)])
+@conf_vars({("core", "multi_team"): "True"})
+def test_callback_context_macros_are_scoped_to_the_runs_team(team_name, reachable):
+    with mock_plugin_manager(plugins=[TeamAPlugin]):
+        context = TriggerRunner._build_callback_context(
+            {**CALLBACK_DAG_RUN_DATA, "team_name": team_name}, None, None
+        )
+
+        assert hasattr(context["macros"], "team_a_macros") is reachable
+
+
+@pytest.mark.asyncio
+@patch("airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath", autospec=True)
+async def test_create_triggers_sets_callback_context_from_dag_run_data(mock_get_classpath, session):
+    injected_instances: list[CallbackTrigger] = []
+
+    class RecordingCallbackTrigger(CallbackTrigger):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            injected_instances.append(self)
+
+        async def run(self):
+            yield TriggerEvent("done")
+
+    mock_get_classpath.return_value = RecordingCallbackTrigger
+    dag_data = LazyDeserializedDAG.from_dag(DAG("ctx_dag", params={"x": 1, "y": "a"})).data
+
+    runner = TriggerRunner()
+    runner.to_create.append(
+        workloads.RunTrigger.model_construct(
+            id=20,
+            ti=None,
+            classpath="fake.CallbackTrigger",
+            encrypted_kwargs=Trigger.encrypt_kwargs({"callback_path": "x.y", "callback_kwargs": {}}),
+            dag_run_data={**CALLBACK_DAG_RUN_DATA, "conf": {"x": 2}},
+            dag_data=dag_data,
+            deadline_data={"id": "abc", "deadline_time": "2024-06-15T13:00:00+00:00"},
+        )
+    )
+
+    await runner.create_triggers()
+
+    context = injected_instances[0].context_builder()
+    assert context["run_id"] == "ctx_run"
+    assert context["ds"] == "2024-06-15"
+    assert context["deadline"] == {"id": "abc", "deadline_time": timezone.datetime(2024, 6, 15, 13)}
+    assert type(context["deadline"]["deadline_time"]) is type(context["logical_date"])
+    assert context["callback"] == CallbackMeta(source=CallbackSource.DEADLINE)
+    assert isinstance(context["dag"], SerializedDAG)
+    assert context["params"] == {"x": 2, "y": "a"}
+
+    runner.triggers[20]["task"].cancel()
+    await runner.cleanup_finished_triggers()
+
+
+@pytest.mark.asyncio
+async def test_callback_failed_when_context_fails_to_build(session):
+    """A context that fails to build fails the callback, not the trigger or the runner."""
+    callback = _queue_triggerer_callback(session, "ctx_dag", "ctx_run")
+    trigger = callback.trigger
+
+    runner = TriggerRunner()
+    runner.to_create.append(
+        workloads.RunTrigger.model_construct(
+            id=trigger.id,
+            ti=None,
+            classpath=trigger.classpath,
+            encrypted_kwargs=trigger.encrypted_kwargs,
+            dag_run_data={**CALLBACK_DAG_RUN_DATA, "run_type": "not-a-run-type"},
+            dag_data=LazyDeserializedDAG.from_dag(DAG("ctx_dag")).data,
+            deadline_data={"id": "abc", "deadline_time": "2024-06-15T13:00:00+00:00"},
+        )
+    )
+    await runner.create_triggers()
+    await runner.triggers[trigger.id]["task"]
+    await runner.cleanup_finished_triggers()
+
+    assert not runner.failed_triggers
+    for entry in runner.events:
+        Trigger.submit_event(trigger_id=entry.trigger_id, event=entry.event, session=session)
+    session.flush()
+    session.refresh(callback)
+
+    assert callback.state == CallbackState.FAILED
+    assert callback.output.startswith("Failed to build the callback context")
+    assert "ValidationError" in callback.output
+    assert callback.trigger_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("param", "run_conf", "expected_params", "error"),
+    [
+        pytest.param(
+            Param(1, type="integer"), {"x": "a"}, {"x": "a"}, "'a' is not of type 'integer'", id="wrong-type"
+        ),
+        pytest.param(
+            Param(type="integer"),
+            {},
+            {"x": None},
+            "No value passed and Param has no default value",
+            id="missing",
+        ),
+    ],
+)
+async def test_callback_runs_with_unvalidated_params_when_they_do_not_validate(
+    session, cap_structlog, param, run_conf, expected_params, error
+):
+    callback = _queue_triggerer_callback(
+        session, "ctx_dag", "ctx_run", _record_kwargs_async_callback, kwargs={"n": "{{ params.x }}"}
+    )
+    trigger = callback.trigger
+
+    runner = TriggerRunner()
+    runner.to_create.append(
+        workloads.RunTrigger.model_construct(
+            id=trigger.id,
+            ti=None,
+            classpath=trigger.classpath,
+            encrypted_kwargs=trigger.encrypted_kwargs,
+            dag_run_data={**CALLBACK_DAG_RUN_DATA, "conf": run_conf},
+            dag_data=LazyDeserializedDAG.from_dag(DAG("ctx_dag", params={"x": param})).data,
+            deadline_data={"id": "abc", "deadline_time": "2024-06-15T13:00:00+00:00"},
+        )
+    )
+    await runner.create_triggers()
+    await runner.triggers[trigger.id]["task"]
+    await runner.cleanup_finished_triggers()
+    for entry in runner.events:
+        Trigger.submit_event(trigger_id=entry.trigger_id, event=entry.event, session=session)
+    session.flush()
+    session.refresh(callback)
+
+    assert callback.state == CallbackState.SUCCESS
+    assert _received_kwargs["n"] == str(expected_params["x"])
+    assert _received_kwargs["context"]["params"] == expected_params
+    (warning,) = [log for log in cap_structlog if log["event"].startswith("The Dag's params don't validate")]
+    assert warning["log_level"] == "warning"
+    assert warning["error"].startswith(f"Invalid input for param x: {error}")
 
 
 @pytest.fixture
@@ -1300,6 +2166,43 @@ async def test_create_triggers_asset_state_store_accessor_reads_and_writes(
     await runner.cleanup_finished_triggers()
 
 
+@pytest.mark.asyncio
+@patch("airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath", autospec=True)
+async def test_create_triggers_asset_state_store_shared_by_several_assets(
+    mock_get_classpath, session, mock_supervisor_comms, make_watcher_trigger
+):
+    injected_instances = []
+    mock_get_classpath.return_value = make_watcher_trigger(injected_instances)
+
+    runner = TriggerRunner()
+    runner.to_create.append(
+        workloads.RunTrigger.model_construct(
+            id=15,
+            ti=None,
+            classpath="fake.WatcherTrigger",
+            encrypted_kwargs="{}",
+            watched_assets={"asset_b": "s3://bucket/b", "asset_a": "s3://bucket/a"},
+        )
+    )
+
+    await runner.create_triggers()
+    state_store = injected_instances[0].asset_state_store
+
+    stored = {"asset_a": "etag-a", "asset_b": "etag-b"}
+    mock_supervisor_comms.send.side_effect = lambda msg: AssetStateStoreResult(value=stored[msg.name])
+    assert state_store.get("etag") == "etag-a"
+
+    mock_supervisor_comms.send.reset_mock(side_effect=True)
+    state_store.set("etag", "etag-2")
+    assert mock_supervisor_comms.send.call_args_list == [
+        mock.call(SetAssetStateStoreByName(name="asset_a", key="etag", value="etag-2")),
+        mock.call(SetAssetStateStoreByName(name="asset_b", key="etag", value="etag-2")),
+    ]
+
+    runner.triggers[15]["task"].cancel()
+    await runner.cleanup_finished_triggers()
+
+
 class TestTriggerSupervisorAssetStateStore:
     """Supervisor side of the asset-state-store round trip.
 
@@ -1468,16 +2371,22 @@ async def test_trigger_lifecycle(session, supervisor_builder):
         (FileDeleteTrigger("/tmp/foo.txt", poke_interval=1), 1, 0),
     ],
 )
-@patch("time.monotonic", side_effect=itertools.count(start=1, step=60))
-def test_trigger_log(mock_monotonic, trigger, watcher_count, trigger_count, session, capsys):
+def test_trigger_log(triggerer_clock, trigger, watcher_count, trigger_count, session, capsys):
     """
     Checks that the triggerer will log watcher and trigger in separate lines.
     """
+
+    class LogTestSupervisor(TriggerRunnerSupervisor):
+        @classmethod
+        def run_in_process(cls):
+            triggerer_clock.side_effect = itertools.count(start=time.monotonic(), step=60)
+            TriggerRunner(clock=triggerer_clock).run()
+
     create_trigger_in_db(session, trigger)
     trigger_line = f"{trigger_count} triggers currently running"
     watcher_line = f"{watcher_count} watchers currently running"
 
-    trigger_runner_supervisor = TriggerRunnerSupervisor.start(job=Job(id=123456), capacity=10)
+    trigger_runner_supervisor = LogTestSupervisor.start(job=Job(id=123456), capacity=10)
     try:
         trigger_runner_supervisor.load_triggers()
 
@@ -1553,11 +2462,99 @@ def test_trigger_logger_fd_closed_when_upload_to_remote_raises(jobless_superviso
 
     msg = messages.TriggerStateChanges(finished=[42])
     jobless_supervisor._handle_request(msg, log=MagicMock(spec=FilteringBoundLogger), req_id=0)
+    _wait_for_log_uploads(jobless_supervisor)
 
     factory.upload_to_remote.assert_called_once()
     factory.close.assert_called_once()
     assert 42 not in jobless_supervisor.logger_cache
     assert 42 not in jobless_supervisor.running_triggers
+
+
+SHUT_RD_KEEPS_QUEUED_DATA = sys.platform != "darwin"
+
+
+@pytest.mark.skipif(not SHUT_RD_KEEPS_QUEUED_DATA, reason="the lines written while stopping are lost")
+@mock.patch("airflow.sdk.log.load_remote_log_handler", autospec=True)
+def test_trigger_log_uploaded_when_triggerer_stops_before_trigger_finishes(
+    mock_load_remote_log_handler, session, tmp_path
+):
+    """The log a still-running trigger wrote before shutdown reaches remote storage."""
+    trigger = TimeDeltaTrigger(datetime.timedelta(hours=1))
+    _, _, trigger_orm, _ = create_trigger_in_db(session, trigger)
+    uploaded: dict[str, bytes] = {}
+
+    def fake_upload(path, ti):
+        uploaded[str(path)] = (tmp_path / path).read_bytes()
+
+    remote_handler = MagicMock(spec=RemoteLogIO, processors=())
+    remote_handler.upload.side_effect = fake_upload
+    mock_load_remote_log_handler.return_value = remote_handler
+    with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+        trigger_runner_supervisor = TriggerRunnerSupervisor.start(job=Job(id=123456), capacity=10)
+        try:
+            trigger_runner_supervisor.load_triggers()
+            # Wait until the runner has started the trigger and its first log line has been written.
+            for _ in range(300):
+                trigger_runner_supervisor._service_subprocess(0.1)
+                factory = trigger_runner_supervisor.logger_cache.get(trigger_orm.id)
+                if factory is not None and hasattr(factory, "bound_logger"):
+                    break
+            else:
+                pytest.fail("the runner never started the trigger")
+        finally:
+            trigger_runner_supervisor.kill(force=False)
+        trigger_runner_supervisor._shutdown_socket_reads()
+        trigger_runner_supervisor.cleanup_sockets_after_kill()
+        trigger_runner_supervisor.close_trigger_log_files()
+
+    assert len(uploaded) == 1
+    (path, content) = next(iter(uploaded.items()))
+    assert path.endswith(".trigger.123456.log")
+    assert b"starting" in content
+    assert b"trigger completed" in content
+    assert trigger_runner_supervisor.logger_cache == {}
+
+
+def test_drain_after_kill_ends_while_a_trigger_child_keeps_writing(jobless_supervisor):
+    """A process that inherited the runner's stdout and keeps writing must not keep the drain going."""
+    read_sock, write_sock = socketpair()
+    selector = selectors.DefaultSelector()
+    jobless_supervisor.selector = selector
+    lines: list[bytes] = []
+
+    def collect():
+        while True:
+            lines.append(bytes((yield)))
+
+    def on_close(sock):
+        selector.unregister(sock)
+        jobless_supervisor._open_sockets.pop(sock, None)
+
+    read, on_close = supervisor.make_buffered_socket_reader(collect(), on_close=on_close)
+    reads = 0
+
+    def read_while_the_child_writes(sock):
+        nonlocal reads
+        reads += 1
+        if reads > 1000:
+            pytest.fail("the drain kept reading from a socket that never runs empty")
+        with contextlib.suppress(OSError):
+            write_sock.send(b"still writing\n")
+        return read(sock)
+
+    jobless_supervisor._open_sockets[read_sock] = "stdout"
+    selector.register(read_sock, selectors.EVENT_READ, (read_while_the_child_writes, on_close))
+    write_sock.sendall(b"written before the kill\n")
+    try:
+        jobless_supervisor._shutdown_socket_reads()
+        jobless_supervisor.cleanup_sockets_after_kill()
+
+        assert not jobless_supervisor._open_sockets
+        if SHUT_RD_KEEPS_QUEUED_DATA:
+            assert lines == [b"written before the kill\n"]
+    finally:
+        write_sock.close()
+        selector.close()
 
 
 class TestWatcherLogFile(WatcherLogFileHelpers):
@@ -1699,16 +2696,17 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         factory.close.assert_called()
         assert 42 not in jobless_supervisor.logger_cache
 
-    def test_close_trigger_log_files_uploads_only_watcher_logs(self, jobless_supervisor, mocker):
+    def test_close_trigger_log_files_uploads_every_trigger_log(self, jobless_supervisor, mocker):
         own_file = mocker.MagicMock(spec=WatcherLoggingFactory)
         task_log = mocker.MagicMock(spec=TriggerLoggingFactory)
         jobless_supervisor.logger_cache.update({2: own_file, 3: task_log})
 
         jobless_supervisor.close_trigger_log_files()
 
-        own_file.upload_to_remote.assert_called_once()
-        task_log.upload_to_remote.assert_not_called()
-        assert jobless_supervisor.logger_cache == {3: task_log}
+        for factory in (own_file, task_log):
+            factory.upload_to_remote.assert_called_once()
+            factory.close.assert_called()
+        assert jobless_supervisor.logger_cache == {}
 
     def test_with_remote_logging_every_rotated_file_is_uploaded(self, jobless_supervisor, mocker, tmp_path):
         # A watcher stays on one triggerer for days: a rotated file replaced before it is uploaded is lost.
@@ -2081,6 +3079,100 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         ]
         copies.assert_not_called()
 
+    @pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "storing-files"])
+    def test_a_rotation_for_a_handler_that_keeps_no_copy_is_marked_next_to_the_live_file(
+        self, jobless_supervisor, mocker, tmp_path, streaming
+    ):
+        # With delete_local_logs, a streaming handler removes the rotated file once uploaded, before the store can
+        # have its lines: the mark stays, so a reader knows the live file is not all the watcher logged here.
+        if streaming:
+            handler = mocker.Mock(
+                spec=["processors", "upload", "delete_local_copy"],
+                processors=(object(),),
+                delete_local_copy=True,
+            )
+            handler.upload.side_effect = lambda path, ti: shutil.rmtree(tmp_path / Path(path).parent)
+            uploads = lambda: handler.upload.call_count
+        else:
+            store = self.S3RemoteLogIO(tmp_path, delete_local_copy=True)
+            handler, uploads = store, lambda: store.attempts
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", autospec=True, return_value=handler)
+        with self._capped(tmp_path):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            self._log_until_rotated(jobless_supervisor, uploads)
+
+        job_dir = tmp_path / get_trigger_log_dir(42, jobless_supervisor.id)
+        assert not (job_dir / "rotated").exists()
+        assert (job_dir / "trigger.rotated").exists() == streaming
+        assert (job_dir / "trigger.log").is_file()
+
+    @staticmethod
+    def _keeping_local_files(mocker, tmp_path, processors):
+        """A handler whose local files hold lines it sends nowhere, as CloudWatch's with these options."""
+        return mocker.Mock(
+            spec=["processors", "upload", "base_log_folder", "delete_local_copy", "keeps_local_files"],
+            processors=processors,
+            base_log_folder=tmp_path,
+            delete_local_copy=False,
+            keeps_local_files=True,
+        )
+
+    @staticmethod
+    def _lines_on_disk(producer_dir):
+        return [
+            json.loads(line)["n"]
+            for path in list_trigger_log_files(producer_dir)
+            if path.is_file()
+            for line in path.read_text().splitlines()
+        ]
+
+    @skip_if_not_installed("airflow.providers.amazon")
+    def test_a_handler_that_writes_nowhere_keeps_every_rotated_file(
+        self, jobless_supervisor, mocker, tmp_path
+    ):
+        # Something else ships the local files: a rotated file it has not read yet must not be replaced.
+        from airflow.providers.amazon.aws.log.cloudwatch_task_handler import CloudWatchRemoteLogIO
+
+        handler = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn="arn:aws:logs:us-east-1:111111111111:log-group:airflow",
+            write_to_cloudwatch=False,
+        )
+        uploads = mocker.spy(CloudWatchRemoteLogIO, "upload")
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", autospec=True, return_value=handler)
+        with self._capped(tmp_path):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            self._log(jobless_supervisor, 42, range(200))
+
+        job_dir = get_trigger_log_dir(42, jobless_supervisor.id)
+        parts = [c.args[1] for c in uploads.call_args_list]
+        assert len(parts) >= 8
+        assert parts == [f"{job_dir}/rotated/trigger.{n:06d}.log" for n in range(1, len(parts) + 1)]
+        assert self._lines_on_disk(tmp_path / job_dir) == list(range(200))
+
+    @pytest.mark.parametrize("release", [False, True], ids=["rotates", "released"])
+    @pytest.mark.parametrize(
+        "processors",
+        [pytest.param((), id="writes-nowhere"), pytest.param((object(),), id="lines-below-log-level")],
+    )
+    def test_a_handler_that_keeps_the_local_files_keeps_every_rotated_file(
+        self, jobless_supervisor, mocker, tmp_path, processors, release
+    ):
+        handler = self._keeping_local_files(mocker, tmp_path, processors)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", autospec=True, return_value=handler)
+        with self._capped(tmp_path):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            self._log(jobless_supervisor, 42, range(200))
+            if release:
+                self._release(jobless_supervisor)
+
+        producer_dir = tmp_path / get_trigger_log_dir(42, jobless_supervisor.id)
+        names = sorted(path.name for path in (producer_dir / "rotated").iterdir())
+        assert len(names) >= 8
+        assert names == [f"trigger.{n:06d}.log" for n in range(1, len(names) + 1)]
+        assert self._lines_on_disk(producer_dir) == list(range(200))
+        assert not (producer_dir / "trigger.rotated").exists()
+
     def test_a_rotation_only_queues_its_upload(self, jobless_supervisor, mocker, tmp_path):
         # The line that rotated the file was read from the runner's log socket: nothing more is done there.
         store = self._Store(tmp_path)
@@ -2186,9 +3278,12 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
         job_runner._execute()
 
-        assert [c[0] for c in supervisor.method_calls if c[0] in ("kill", "close_trigger_log_files")] == [
+        assert [c[0] for c in supervisor.method_calls if c[0] != "run"] == [
             "kill",
+            "_shutdown_socket_reads",
+            "cleanup_sockets_after_kill",
             "close_trigger_log_files",
+            "drain_log_uploads",
         ]
 
     def test_orphaned_files_of_triggerers_that_are_not_alive_are_uploaded(
@@ -2303,14 +3398,13 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert not orphan.parent.exists()
 
     def test_orphans_are_looked_for_at_start_and_once_more_after_the_health_threshold(
-        self, jobless_supervisor, mocker
+        self, jobless_supervisor, mocker, watcher_clock
     ):
-        clock = mocker.patch("airflow.utils.log.watcher_log.time.monotonic", return_value=1000.0)
         upload = mocker.patch.object(WatcherLogs, "handle_orphaned_trigger_logs", autospec=True)
 
         with conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"}):
             for now in (1000.0, 1010.0, 1031.0, 1100.0):
-                clock.return_value = now
+                watcher_clock.return_value = now
                 jobless_supervisor.watcher_logs.maybe_handle_orphaned_trigger_logs(None)
                 if jobless_supervisor.watcher_logs._orphan_scan_thread is not None:
                     jobless_supervisor.watcher_logs._orphan_scan_thread.join()
@@ -2382,12 +3476,12 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert {"trigger_id": 3, "error": "[Errno 28] No space left on device"} in cap_structlog
         assert jobless_supervisor.logger_cache == {}
 
-    @mock.patch("airflow.jobs.triggerer_job_runner.time.monotonic")
     def test_a_log_file_error_is_reported_at_most_once_a_minute(
-        self, clock, jobless_supervisor, cap_structlog
+        self, triggerer_clock, jobless_supervisor, cap_structlog
     ):
+        jobless_supervisor.clock = triggerer_clock
         for now in (100.0, 130.0, 161.0):
-            clock.return_value = now
+            triggerer_clock.return_value = now
             jobless_supervisor._warn_trigger_log_error(5, OSError(28, "No space left on device"))
 
         assert [e.get("trigger_id") for e in cap_structlog if e.get("error")] == [5, 5]
@@ -2568,6 +3662,38 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert [p for p in paths if (tmp_path / p).exists()] == [paths[1]]
         assert not list(tmp_path.glob("triggers/*/*/.uploading"))
 
+    @pytest.mark.parametrize(
+        "processors",
+        [pytest.param((), id="writes-nowhere"), pytest.param((object(),), id="lines-below-log-level")],
+    )
+    def test_files_a_handler_keeps_locally_are_never_removed(
+        self, supervisor_builder, session, mocker, tmp_path, processors
+    ):
+        # Their lines are nowhere else: files of dead triggerers and of deleted triggers stay as they are.
+        own = supervisor_builder()
+        older, newer, trigger = self._add_rows(session, 2, 1, triggers=1)
+        gone = trigger.id + 1000
+        live = [
+            get_trigger_log_relative_path(trigger.id, older.id),
+            get_trigger_log_relative_path(trigger.id, newer.id),
+            get_trigger_log_relative_path(gone, newer.id),
+        ]
+        paths = [
+            *live,
+            get_trigger_log_part_path(live[0], 1),
+            get_trigger_log_held_path(live[0]),
+            get_trigger_log_part_path(live[2], 1),
+        ]
+        for n, path in enumerate(paths):
+            self._write(tmp_path, path, text=f"{n}\n", mtime=time.time() - 3600 + n)
+        handler = self._keeping_local_files(mocker, tmp_path, processors)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", autospec=True, return_value=handler)
+
+        self._scan(own, tmp_path)
+
+        assert [(tmp_path / path).read_text() for path in paths] == [f"{n}\n" for n in range(len(paths))]
+        handler.upload.assert_not_called()
+
     def test_files_a_failed_upload_left_are_kept_for_a_later_start(
         self, supervisor_builder, session, mocker, tmp_path
     ):
@@ -2666,7 +3792,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         ]
 
     def test_files_a_stopped_scan_left_claimed_are_uploaded_once_the_claim_is_stale(
-        self, supervisor_builder, session, mocker, tmp_path
+        self, supervisor_builder, session, mocker, tmp_path, watcher_clock
     ):
         # Stopped mid-scan, its container restarted at once: both scans of the new triggerer see the claim.
         own = supervisor_builder()
@@ -2675,8 +3801,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         claim = tmp_path / f"{get_trigger_log_dir(1, dead.id)}/.uploading"
         claim.touch()
         store = self.S3RemoteLogIO(tmp_path)
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
-        clock = mocker.patch("airflow.utils.log.watcher_log.time.monotonic", return_value=1000.0)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", autospec=True, return_value=store)
         watcher_logs = own.watcher_logs
 
         with conf_vars(
@@ -2688,7 +3813,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
             for now in (1000.0, 1031.0, 1700.0):
                 if now == 1700.0:
                     os.utime(claim, (time.time() - 601, time.time() - 601))
-                clock.return_value = now
+                watcher_clock.return_value = now
                 watcher_logs.maybe_handle_orphaned_trigger_logs(own.job.id)
                 if watcher_logs._orphan_scan_thread is not None:
                     watcher_logs._orphan_scan_thread.join()
@@ -2923,7 +4048,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
         assert store.lines() == list(range(50))
 
-    @pytest.mark.parametrize("store", [None, "s3", "failed-upload"])
+    @pytest.mark.parametrize("store", [None, "s3", "failed-upload", "keeps-local-files"])
     @pytest.mark.parametrize("moved", [False, True], ids=["gone", "moved-then-gone"])
     def test_files_of_a_watcher_that_left_are_removed_once_its_trigger_no_longer_exists(
         self, supervisor_builder, session, mocker, tmp_path, store, moved
@@ -2933,6 +4058,8 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         if remote is not None:
             remote = remote(tmp_path)
             remote.raised_failures = int(store == "failed-upload")
+        elif store == "keeps-local-files":
+            remote = self._keeping_local_files(mocker, tmp_path, ())
         mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=remote)
         supervisor = supervisor_builder()
         trigger = Trigger(classpath="some.path.Trigger", kwargs={})
@@ -2955,9 +4082,11 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
                 session.commit()
             supervisor.heartbeat_callback()
 
-        assert trigger_dir.exists() is (store == "failed-upload")
+        assert trigger_dir.exists() is (store in ("failed-upload", "keeps-local-files"))
         if store == "s3":
             assert remote.lines() == list(range(3))
+        if store == "keeps-local-files":
+            assert self._lines_on_disk(next(trigger_dir.iterdir())) == list(range(3))
 
     def test_watchers_that_left_are_looked_up_once_a_heartbeat_in_chunks(
         self, supervisor_builder, mocker, tmp_path
@@ -2999,6 +4128,364 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert not both.broken
         for factory in factories.values():
             factory.close.assert_called_once()
+
+    def test_recovery_is_written_to_the_watchers_file(self, jobless_supervisor, tmp_path, cap_structlog):
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            jobless_supervisor.logger_cache[5] = WatcherLoggingFactory(
+                log_path=get_trigger_log_relative_path(5, 1), trigger_id=5, to_stdout=True
+            )
+            jobless_supervisor.trigger_kinds[5] = "asset_watcher"
+
+            jobless_supervisor.failure_tracker.record_failure(5, now=0)
+            jobless_supervisor.record_trigger_success(5)
+            jobless_supervisor.close_trigger_log_files()
+
+        line = json.loads((tmp_path / get_trigger_log_relative_path(5, 1)).read_text())
+        assert {k: line[k] for k in ("event", "trigger_id", "trigger_kind", "after_failures")} == {
+            "event": "Trigger recovered",
+            "trigger_id": 5,
+            "trigger_kind": "asset_watcher",
+            "after_failures": 1,
+        }
+        # Once on stdout, from the triggerer's own logger.
+        assert [e["event"] for e in cap_structlog].count("Trigger recovered") == 1
+
+
+@pytest.mark.execution_timeout(30)
+def test_finished_trigger_logs_upload_off_the_main_loop(jobless_supervisor):
+    """A batch of finished triggers must not block _handle_request behind slow uploads.
+
+    Every upload blocks on an event that is only set after _handle_request has
+    returned, so if the uploads ran inline on the main loop the request could
+    never complete; the uploads timing out instead keeps a failure bounded.
+    """
+    trigger_ids = list(range(40))
+    uploaded: list[int] = []
+    closed: list[int] = []
+    release_uploads = threading.Event()
+    workers_busy = threading.Event()
+    started = 0
+    started_lock = threading.Lock()
+
+    def make_factory(trigger_id: int) -> MagicMock:
+        factory = MagicMock(spec=TriggerLoggingFactory)
+
+        def upload() -> None:
+            nonlocal started
+            with started_lock:
+                started += 1
+                if started == jobless_supervisor._log_upload_executor._max_workers:
+                    workers_busy.set()
+            release_uploads.wait(timeout=10)
+            uploaded.append(trigger_id)
+
+        factory.upload_to_remote.side_effect = upload
+        factory.close.side_effect = lambda: closed.append(trigger_id)
+        return factory
+
+    jobless_supervisor.logger_cache.update({tid: make_factory(tid) for tid in trigger_ids})
+    jobless_supervisor.running_triggers.update(trigger_ids)
+
+    msg = messages.TriggerStateChanges(finished=trigger_ids)
+    jobless_supervisor._handle_request(msg, log=MagicMock(spec=FilteringBoundLogger), req_id=0)
+
+    # _handle_request returned while every pool worker is still blocked in an
+    # upload and none has finished: the uploads are running off the main loop.
+    assert workers_busy.wait(timeout=5)
+    assert not uploaded
+
+    release_uploads.set()
+    _wait_for_log_uploads(jobless_supervisor)
+    assert sorted(uploaded) == trigger_ids
+    assert sorted(closed) == trigger_ids
+    assert not jobless_supervisor.logger_cache
+
+
+def _callback_trigger(mocker, callback_id: uuid.UUID, trigger_id: int):
+    """Build a Mock callback trigger whose log path is derived from ``callback_id``."""
+    callback = mocker.Mock(spec=Callback)
+    callback.id = callback_id
+    callback.data = {
+        "dag_id": "test_dag",
+        "kwargs": {"context": {"dag_run": {"dag_id": "test_dag", "dag_run_id": "manual__2024-01-01"}}},
+    }
+    trigger = mocker.Mock(spec=Trigger)
+    trigger.id = trigger_id
+    trigger.classpath = "airflow.triggers.callback.CallbackTrigger"
+    trigger.encrypted_kwargs = ""
+    trigger.consecutive_failures = None
+    trigger.task_instance = None
+    trigger.assets = None
+    trigger.callback = callback
+    return trigger
+
+
+def test_create_workload_defers_while_previous_log_upload_pending(jobless_supervisor, mocker):
+    """A new trigger reusing a log path is deferred until the previous upload of it finishes.
+
+    The new logger truncates the file on open and the remote handler may delete it after
+    upload, so neither may race a still-running upload of the same path. The previous
+    upload may belong to a different trigger id: a task that resumed and deferred again
+    gets a new trigger row but writes to the same log path.
+    """
+    callback_id = uuid.uuid4()
+    log_path = f"triggerer_callbacks/test_dag/manual__2024-01-01/{callback_id}/callback.log"
+
+    factory = MagicMock(spec=TriggerLoggingFactory)
+    factory.log_path = log_path
+    upload_started = threading.Event()
+    release_upload = threading.Event()
+
+    def upload() -> None:
+        upload_started.set()
+        release_upload.wait(timeout=10)
+
+    factory.upload_to_remote.side_effect = upload
+    jobless_supervisor.logger_cache[7] = factory
+    jobless_supervisor.finalize_trigger_log(7)
+    assert upload_started.wait(timeout=5)
+
+    trigger = _callback_trigger(mocker, callback_id, trigger_id=8)
+
+    workload = jobless_supervisor._create_workload(
+        trigger=trigger,
+        dag_bag=mocker.Mock(spec=DBDagBag),
+        render_log_fname=lambda *, ti: "trigger.log",
+        session=mocker.Mock(spec=Session),
+    )
+    assert workload is None
+    assert trigger.id not in jobless_supervisor.logger_cache
+
+    release_upload.set()
+    _wait_for_log_uploads(jobless_supervisor)
+    assert log_path not in jobless_supervisor._pending_log_uploads
+    factory.close.assert_called_once()
+
+    workload = jobless_supervisor._create_workload(
+        trigger=trigger,
+        dag_bag=mocker.Mock(spec=DBDagBag),
+        render_log_fname=lambda *, ti: "trigger.log",
+        session=mocker.Mock(spec=Session),
+    )
+    assert workload is not None
+    assert jobless_supervisor.logger_cache[trigger.id].log_path == log_path
+
+
+@pytest.mark.parametrize("release_first", ["first", "second"])
+def test_create_workload_defers_until_all_uploads_of_a_path_finish(jobless_supervisor, mocker, release_first):
+    """Creation defers until every pending upload of a log path has finished.
+
+    Two triggers can reuse one log path, so tracking a single future per path
+    lost the first upload when a second one was submitted for the same path
+    and creation could proceed while it was still running. Both completion
+    orders matter: releasing the newer upload first is the case where the
+    single-future implementation wrongly stopped deferring.
+    """
+    callback_id = uuid.uuid4()
+    log_path = f"triggerer_callbacks/test_dag/manual__2024-01-01/{callback_id}/callback.log"
+
+    def make_blocked_factory() -> tuple[MagicMock, threading.Event, threading.Event]:
+        factory = MagicMock(spec=TriggerLoggingFactory)
+        factory.log_path = log_path
+        started = threading.Event()
+        release = threading.Event()
+
+        def upload() -> None:
+            started.set()
+            release.wait(timeout=10)
+
+        factory.upload_to_remote.side_effect = upload
+        return factory, started, release
+
+    factory_a, started_a, release_a = make_blocked_factory()
+    factory_b, started_b, release_b = make_blocked_factory()
+    jobless_supervisor.logger_cache[7] = factory_a
+    jobless_supervisor.logger_cache[9] = factory_b
+    jobless_supervisor.finalize_trigger_log(7)
+    jobless_supervisor.finalize_trigger_log(9)
+    assert started_a.wait(timeout=5)
+    assert started_b.wait(timeout=5)
+    assert len(jobless_supervisor._pending_log_uploads[log_path]) == 2
+
+    trigger = _callback_trigger(mocker, callback_id, trigger_id=8)
+    create_kwargs = {
+        "trigger": trigger,
+        "dag_bag": mocker.Mock(spec=DBDagBag),
+        "render_log_fname": lambda *, ti: "trigger.log",
+        "session": mocker.Mock(spec=Session),
+    }
+    assert jobless_supervisor._create_workload(**create_kwargs) is None
+
+    if release_first == "first":
+        release, released_factory, other_release = release_a, factory_a, release_b
+        released_future = jobless_supervisor._pending_log_uploads[log_path][0]
+    else:
+        release, released_factory, other_release = release_b, factory_b, release_a
+        released_future = jobless_supervisor._pending_log_uploads[log_path][1]
+    release.set()
+    done, _ = wait([released_future], timeout=5)
+    assert done, "first upload of the shared path did not finish"
+    # The other upload is still running, so creation must still defer, whether
+    # or not the finished upload's done callback has removed it yet.
+    assert jobless_supervisor._create_workload(**create_kwargs) is None
+    released_factory.close.assert_called_once()
+
+    other_release.set()
+    _wait_for_log_uploads(jobless_supervisor)
+    assert jobless_supervisor._create_workload(**create_kwargs) is not None
+    assert jobless_supervisor.logger_cache[trigger.id].log_path == log_path
+
+
+def test_drain_log_uploads_waits_for_pending_uploads(jobless_supervisor, mocker):
+    """drain_log_uploads() waits for pending uploads to finish, then shuts the pool down."""
+    # The fixture's mocked child exits immediately once signalled.
+    jobless_supervisor._process.wait.return_value = 0
+    factory = MagicMock(spec=TriggerLoggingFactory)
+    factory.log_path = "some/path.log"
+    upload_started = threading.Event()
+    release_upload = threading.Event()
+
+    def upload() -> None:
+        upload_started.set()
+        release_upload.wait(timeout=10)
+
+    factory.upload_to_remote.side_effect = upload
+    jobless_supervisor.logger_cache[7] = factory
+    jobless_supervisor.finalize_trigger_log(7)
+    assert upload_started.wait(timeout=5)
+
+    jobless_supervisor.kill()
+    # kill() returned while the upload is still blocked: it did not drain.
+    factory.close.assert_not_called()
+
+    drain_thread = threading.Thread(target=jobless_supervisor.drain_log_uploads)
+    drain_thread.start()
+    drain_thread.join(timeout=2)
+    # The drain is still waiting: it cannot return while the upload is blocked.
+    assert drain_thread.is_alive()
+    release_upload.set()
+    drain_thread.join(timeout=10)
+    assert not drain_thread.is_alive()
+
+    factory.upload_to_remote.assert_called_once()
+    factory.close.assert_called_once()
+    with pytest.raises(RuntimeError):
+        jobless_supervisor._log_upload_executor.submit(lambda: None)
+
+
+def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, blocked_log_upload_pool, mocker):
+    """A forced kill drops queued uploads instead of draining the pool."""
+    # The fixture's mocked child exits immediately once signalled.
+    jobless_supervisor._process.wait.return_value = 0
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log", spec=FilteringBoundLogger)
+    shutdown = mocker.patch.object(jobless_supervisor._log_upload_executor, "shutdown", autospec=True)
+
+    jobless_supervisor.kill(signal.SIGKILL)
+
+    # kill() returned while every worker was still blocked: it did not wait for the pool.
+    assert not any(worker.done() for worker in blocked_log_upload_pool.workers)
+    assert blocked_log_upload_pool.queued.cancelled()
+    # shutdown() is never called: its lock is held by a submit() this kill could interrupt.
+    shutdown.assert_not_called()
+    # The dropped upload is named in a warning: it is the only trace it was never uploaded.
+    mock_log.warning.assert_called_once_with(
+        "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
+        count=1,
+        log_paths=["some/path.log"],
+        in_flight_uploads=1,
+    )
+    blocked_log_upload_pool.factory.upload_to_remote.assert_not_called()
+
+
+@pytest.mark.execution_timeout(30)
+def test_kill_with_sigkill_while_main_thread_holds_pending_uploads_lock(
+    jobless_supervisor, blocked_log_upload_pool, mocker
+):
+    """kill(SIGKILL) must not deadlock when it interrupts the lock holder."""
+    # The fixture's mocked child exits immediately once signalled.
+    jobless_supervisor._process.wait.return_value = 0
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log", spec=FilteringBoundLogger)
+
+    with jobless_supervisor._pending_log_uploads_lock:
+        jobless_supervisor.kill(signal.SIGKILL)
+
+    assert blocked_log_upload_pool.queued.cancelled()
+    mock_log.warning.assert_called_once_with(
+        "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
+        count=1,
+        log_paths=["some/path.log"],
+        in_flight_uploads=1,
+    )
+
+
+def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_supervisor, mocker):
+    """A forced kill that drops nothing must not warn about dropped uploads."""
+    # The fixture's mocked child exits immediately once signalled.
+    jobless_supervisor._process.wait.return_value = 0
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log", spec=FilteringBoundLogger)
+
+    jobless_supervisor.kill(signal.SIGKILL)
+
+    mock_log.warning.assert_not_called()
+
+
+def test_log_upload_workers_must_be_at_least_one(monkeypatch):
+    """A non-positive log_upload_workers fails with a message naming the option."""
+    monkeypatch.setattr("airflow.jobs.triggerer_job_runner._LOG_UPLOAD_MAX_WORKERS", 0)
+
+    with pytest.raises(ValueError, match="log_upload_workers must be at least 1"):
+        _create_log_upload_executor()
+
+
+def test_finished_trigger_message_during_kill_still_uploads(jobless_supervisor, mocker):
+    """A finished-trigger message arriving while kill() services the child still uploads.
+
+    The main loop has already exited, so the pool must still be usable until
+    kill() returns; draining it any earlier would make finalize_trigger_log
+    submit to a shut-down executor and lose the log.
+    """
+    # The fixture's mocked child exits immediately once signalled.
+    jobless_supervisor._process.wait.return_value = 0
+    factory = MagicMock(spec=TriggerLoggingFactory)
+    factory.log_path = "some/path.log"
+    jobless_supervisor.logger_cache[7] = factory
+
+    with jobless_supervisor.run_context():
+        pass
+
+    msg = messages.TriggerStateChanges(finished=[7])
+    selector = jobless_supervisor.selector
+
+    def select_once(timeout=None):
+        selector.select.side_effect = None
+        jobless_supervisor._handle_request(msg, log=MagicMock(spec=FilteringBoundLogger), req_id=0)
+        return []
+
+    selector.select.side_effect = select_once
+    jobless_supervisor.kill()
+
+    _wait_for_log_uploads(jobless_supervisor)
+    factory.upload_to_remote.assert_called_once()
+    factory.close.assert_called_once()
+    jobless_supervisor.drain_log_uploads()
+    with pytest.raises(RuntimeError):
+        jobless_supervisor._log_upload_executor.submit(lambda: None)
+
+
+def test_log_upload_done_logs_unexpected_future_exception(jobless_supervisor, mocker):
+    """An exception escaping the upload worker must be logged, not swallowed."""
+    boom = RuntimeError("boom")
+    future: Future[None] = Future()
+    future.set_exception(boom)
+    jobless_supervisor._pending_log_uploads["some/path.log"] = [future]
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log", spec=FilteringBoundLogger)
+
+    jobless_supervisor._on_log_upload_done("some/path.log", future)
+
+    assert "some/path.log" not in jobless_supervisor._pending_log_uploads
+    mock_log.exception.assert_called_once_with(
+        "Trigger log upload raised an unexpected exception", log_path="some/path.log", exc_info=boom
+    )
 
 
 class TestTriggerRunner:
@@ -3055,23 +4542,28 @@ class TestTriggerRunner:
             trigger_runner.get_trigger_by_classpath("subprocess.check_output")
         assert "subprocess.check_output" not in trigger_runner.trigger_cache
 
-    @pytest.mark.asyncio
-    async def test_block_watchdog_does_not_log_when_threshold_is_not_exceeded(self) -> None:
+    @pytest.fixture
+    def watchdog(self, mocker, triggerer_clock):
         with conf_vars({("triggerer", "blocked_main_thread_warning_threshold"): "0.5"}):
-            trigger_runner = TriggerRunner()
-
-        trigger_runner.log = AsyncMock()
+            runner = TriggerRunner(clock=triggerer_clock)
+        runner.log = AsyncMock(spec=FilteringBoundLogger)
 
         async def fake_sleep(_):
-            trigger_runner.stop = True
+            runner.stop = True
 
-        with (
-            patch("airflow.jobs.triggerer_job_runner.asyncio.sleep", side_effect=fake_sleep),
-            patch("airflow.jobs.triggerer_job_runner.time.monotonic", side_effect=[1.0, 1.4]),
-            patch("airflow.jobs.triggerer_job_runner.stats.incr") as mock_stats_incr,
-        ):
-            await trigger_runner.block_watchdog()
+        mock_asyncio = mocker.patch("airflow.jobs.triggerer_job_runner.asyncio", autospec=True)
+        mock_asyncio.sleep.side_effect = fake_sleep
+        stats_incr = mocker.patch("airflow.jobs.triggerer_job_runner.stats.incr", autospec=True)
+        return runner, stats_incr
 
+    @pytest.mark.asyncio
+    async def test_block_watchdog_does_not_log_when_threshold_is_not_exceeded(self, watchdog) -> None:
+        trigger_runner, mock_stats_incr = watchdog
+        trigger_runner.clock.side_effect = [1.0, 1.4]
+
+        await trigger_runner.block_watchdog()
+
+        assert trigger_runner.clock.call_count == 2
         trigger_runner.log.ainfo.assert_not_called()
         mock_stats_incr.assert_not_called()
 
@@ -3083,22 +4575,14 @@ class TestTriggerRunner:
             pytest.param(None, {}, id="without_team"),
         ],
     )
-    async def test_block_watchdog_logs_when_threshold_is_exceeded(self, team_name, expected_tags) -> None:
-        with conf_vars({("triggerer", "blocked_main_thread_warning_threshold"): "0.5"}):
-            trigger_runner = TriggerRunner()
-
+    async def test_block_watchdog_logs_when_threshold_is_exceeded(
+        self, team_name, expected_tags, watchdog
+    ) -> None:
+        trigger_runner, mock_stats_incr = watchdog
         trigger_runner.team_name = team_name
-        trigger_runner.log = AsyncMock()
+        trigger_runner.clock.side_effect = [1.0, 1.6]
 
-        async def fake_sleep(_):
-            trigger_runner.stop = True
-
-        with (
-            patch("airflow.jobs.triggerer_job_runner.asyncio.sleep", side_effect=fake_sleep),
-            patch("airflow.jobs.triggerer_job_runner.time.monotonic", side_effect=[1.0, 1.6]),
-            patch("airflow.jobs.triggerer_job_runner.stats.incr") as mock_stats_incr,
-        ):
-            await trigger_runner.block_watchdog()
+        await trigger_runner.block_watchdog()
 
         trigger_runner.log.ainfo.assert_awaited_once()
         log_message, elapsed, threshold = trigger_runner.log.ainfo.await_args.args
@@ -3200,42 +4684,192 @@ class TestTriggerRunner:
             "name": "mock_name",
         } in cap_structlog
 
+    def test_run_trigger_skips_on_kill_and_runs_cleanup_when_trigger_paused(
+        self, session, cap_structlog
+    ) -> None:
+        """A paused trigger releases local resources through cleanup() without cancelling external work."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError(_PAUSED_CANCEL_MSG)
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
+        mock_trigger.task_instance.map_index = -1
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        mock_trigger.on_kill.assert_not_called()
+        mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "Trigger paused or unassigned, dropping it without on_kill",
+            "log_level": "info",
+            "name": "mock_name",
+        } in cap_structlog
+
     @pytest.mark.asyncio
     async def test_cancel_triggers_uses_distinct_messages_for_user_action_and_reassignment(self) -> None:
         trigger_runner = TriggerRunner()
         user_task = MagicMock(spec=asyncio.Task)
         reassigned_task = MagicMock(spec=asyncio.Task)
+        paused_task = MagicMock(spec=asyncio.Task)
         trigger_runner.triggers = {
             1: {"task": user_task, "is_watcher": False, "name": "user", "events": 0},
             2: {"task": reassigned_task, "is_watcher": False, "name": "moved", "events": 0},
+            3: {"task": paused_task, "is_watcher": False, "name": "paused", "events": 0},
         }
         trigger_runner.to_cancel.append(1)
         trigger_runner.to_release.append(2)
-        # An id the runner no longer knows about is ignored on both queues.
-        trigger_runner.to_cancel.append(3)
-        trigger_runner.to_release.append(4)
+        trigger_runner.to_pause.append(3)
+        # An id the runner no longer knows about is ignored on all queues.
+        trigger_runner.to_cancel.append(4)
+        trigger_runner.to_release.append(5)
+        trigger_runner.to_pause.append(6)
 
         await trigger_runner.cancel_triggers()
 
         user_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
         reassigned_task.cancel.assert_called_once_with(_REASSIGNED_CANCEL_MSG)
+        paused_task.cancel.assert_called_once_with(_PAUSED_CANCEL_MSG)
         assert not trigger_runner.to_cancel
         assert not trigger_runner.to_release
+        assert not trigger_runner.to_pause
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("queue_name", "cancel_msg"),
+        [("to_cancel", _USER_ACTION_CANCEL_MSG), ("to_release", _REASSIGNED_CANCEL_MSG)],
+    )
+    async def test_cancel_triggers_repeats_cancellation_only_after_grace(
+        self, triggerer_clock, queue_name, cancel_msg
+    ) -> None:
+        """A repeat cancel/release is delivered only once _CANCEL_REDELIVERY_DELAY has passed."""
+        trigger_runner = TriggerRunner(clock=triggerer_clock)
+        task = MagicMock(spec=asyncio.Task)
+        trigger_runner.triggers = {1: {"task": task, "is_watcher": False, "name": "t", "events": 0}}
+        queue = getattr(trigger_runner, queue_name)
+
+        for now in (100.0, 101.0, 100.0 + _CANCEL_REDELIVERY_DELAY - 0.5):
+            triggerer_clock.return_value = now
+            queue.append(1)
+            await trigger_runner.cancel_triggers()
+        task.cancel.assert_called_once_with(cancel_msg)
+
+        triggerer_clock.return_value = 100.0 + _CANCEL_REDELIVERY_DELAY
+        queue.append(1)
+        await trigger_runner.cancel_triggers()
+        assert task.cancel.call_args_list == [mock.call(cancel_msg), mock.call(cancel_msg)]
+
+    @pytest.mark.asyncio
+    async def test_cancel_triggers_retries_cancel_of_not_yet_created_trigger(self) -> None:
+        """A cancel arriving before the trigger task exists does not count as delivered: the
+        supervisor's next re-send cancels the trigger once it is running, and only that one."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.to_cancel.append(1)
+        await trigger_runner.cancel_triggers()
+
+        task = MagicMock(spec=asyncio.Task)
+        trigger_runner.triggers = {1: {"task": task, "is_watcher": False, "name": "t", "events": 0}}
+        for _ in range(2):
+            trigger_runner.to_cancel.append(1)
+            await trigger_runner.cancel_triggers()
+
+        task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
+
+    @pytest.mark.asyncio
+    async def test_cleanup_finished_triggers_forgets_delivered_cancel(self) -> None:
+        """A trigger reusing a finished trigger's id is cancelled on its first sync."""
+        trigger_runner = TriggerRunner()
+        done_task = MagicMock(spec=asyncio.Task)
+        done_task.done.return_value = True
+        done_task.result.side_effect = asyncio.CancelledError()
+        trigger_runner.triggers = {1: {"task": done_task, "is_watcher": False, "name": "t", "events": 0}}
+        for _ in range(2):
+            trigger_runner.to_cancel.append(1)
+            await trigger_runner.cancel_triggers()
+        done_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
+
+        assert await trigger_runner.cleanup_finished_triggers() == [1]
+
+        new_task = MagicMock(spec=asyncio.Task)
+        trigger_runner.triggers = {1: {"task": new_task, "is_watcher": False, "name": "t2", "events": 0}}
+        trigger_runner.to_cancel.append(1)
+        await trigger_runner.cancel_triggers()
+
+        new_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
+
+    @pytest.mark.asyncio
+    @pytest.mark.execution_timeout(15)
+    async def test_repeated_cancel_syncs_do_not_abort_on_kill(self) -> None:
+        """A cancel re-sent while on_kill() runs does not cut on_kill() short."""
+        run_started = asyncio.Event()
+        on_kill_started = asyncio.Event()
+        release_on_kill = asyncio.Event()
+        on_kill_completed = asyncio.Event()
+
+        class _SlowCleanupTrigger(BaseTrigger):
+            def serialize(self):
+                return (f"{type(self).__module__}.{type(self).__qualname__}", {})
+
+            async def run(self):
+                run_started.set()
+                await asyncio.sleep(3600)
+                yield TriggerEvent(True)  # pragma: no cover
+
+            async def on_kill(self):
+                on_kill_started.set()
+                await release_on_kill.wait()
+                on_kill_completed.set()
+
+        trigger_runner = TriggerRunner()
+        task = asyncio.create_task(trigger_runner.run_trigger(1, _SlowCleanupTrigger()))
+        trigger_runner.triggers = {1: {"task": task, "is_watcher": False, "name": "slow", "events": 0}}
+        await asyncio.wait_for(run_started.wait(), timeout=5)
+
+        trigger_runner.to_cancel.append(1)
+        await trigger_runner.cancel_triggers()
+        await asyncio.wait_for(on_kill_started.wait(), timeout=5)
+
+        trigger_runner.to_cancel.append(1)
+        await trigger_runner.cancel_triggers()
+        release_on_kill.set()
+
+        await asyncio.wait([task], timeout=10)
+        assert task.done()
+        assert on_kill_completed.is_set()
+        assert await trigger_runner.cleanup_finished_triggers() == [1]
 
     @pytest.mark.asyncio
     async def test_sync_state_to_supervisor_queues_released_triggers(self) -> None:
         trigger_runner = TriggerRunner()
         trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
         trigger_runner.comms_decoder.asend.return_value = messages.TriggerStateSync(
-            to_create=[], to_cancel={1}, to_release={2}
+            to_create=[], to_cancel={1}, to_release={2}, to_pause={3}
         )
 
         await trigger_runner.sync_state_to_supervisor([])
 
         assert list(trigger_runner.to_cancel) == [1]
         assert list(trigger_runner.to_release) == [2]
+        assert list(trigger_runner.to_pause) == [3]
 
-    def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(self, session) -> None:
+    @pytest.mark.asyncio
+    async def test_sync_state_to_supervisor_passes_discarded_events_to_shared_streams(self) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+        trigger_runner.comms_decoder.asend.return_value = messages.TriggerStateSync(
+            to_create=[], to_cancel=set(), events_discarded=[4, 8]
+        )
+
+        with mock.patch.object(trigger_runner._shared_streams, "mark_discarded", autospec=True) as mark:
+            await trigger_runner.sync_state_to_supervisor([])
+
+        mark.assert_called_once_with([4, 8])
+
+    def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(
+        self, session, cap_structlog, mocker
+    ) -> None:
         """CancelledError propagates even if on_kill() raises."""
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {
@@ -3248,11 +4882,52 @@ class TestTriggerRunner:
         mock_trigger.on_kill = AsyncMock(side_effect=RuntimeError("external API down"))
         mock_trigger.cleanup = AsyncMock()
 
+        spy_awarning = mocker.spy(trigger_runner.log, "awarning")
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
 
         mock_trigger.on_kill.assert_awaited_once()
         mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "on_kill() raised an exception",
+            "log_level": "warning",
+            "name": "mock_name",
+        } in cap_structlog
+        spy_awarning.assert_called_once()
+        assert spy_awarning.call_args.args == ("on_kill() raised an exception",)
+        assert spy_awarning.call_args.kwargs["name"] == "mock_name"
+        assert isinstance(spy_awarning.call_args.kwargs["exc_info"], RuntimeError)
+        assert str(spy_awarning.call_args.kwargs["exc_info"]) == "external API down"
+
+    def test_run_trigger_cleanup_exception_logged_and_not_reraised(
+        self, session, cap_structlog, mocker
+    ) -> None:
+        """cleanup() exceptions are logged as a warning with traceback and not re-raised."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError()
+        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance.map_index = -1
+        mock_trigger.cleanup = AsyncMock(side_effect=RuntimeError("cleanup boom"))
+
+        spy_awarning = mocker.spy(trigger_runner.log, "awarning")
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "cleanup() raised an exception",
+            "log_level": "warning",
+            "name": "mock_name",
+        } in cap_structlog
+        spy_awarning.assert_called_once()
+        assert spy_awarning.call_args.args == ("cleanup() raised an exception",)
+        assert spy_awarning.call_args.kwargs["name"] == "mock_name"
+        assert isinstance(spy_awarning.call_args.kwargs["exc_info"], RuntimeError)
+        assert str(spy_awarning.call_args.kwargs["exc_info"]) == "cleanup boom"
 
     def test_run_trigger_routes_shared_stream_trigger_through_manager(self, session) -> None:
         """A BaseEventTrigger that opts into a shared stream consumes filter_shared_stream()."""
@@ -3615,10 +5290,11 @@ class TestTriggerRunner:
             pytest.param(None, {}, id="without_team"),
         ],
     )
-    @patch("airflow.jobs.triggerer_job_runner.stats.timing")
-    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs")
+    @patch("airflow.jobs.triggerer_job_runner.stats.timing", autospec=True)
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs", autospec=True)
     @patch(
         "airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath",
+        autospec=True,
         return_value=DateTimeTrigger,
     )
     async def test_create_triggers_emits_queue_delay_metric(
@@ -3626,6 +5302,7 @@ class TestTriggerRunner:
         mock_get_trigger_by_classpath,
         mock_decrypt_kwargs,
         mock_timing,
+        triggerer_clock,
         team_name,
         expected_tags,
     ):
@@ -3638,15 +5315,12 @@ class TestTriggerRunner:
             queued_at=100.0,
         )
 
-        runner = TriggerRunner()
+        runner = TriggerRunner(clock=triggerer_clock)
         runner.team_name = team_name
         runner.to_create.append(workload)
 
-        with (
-            patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=101.5),
-            patch("airflow.jobs.triggerer_job_runner.time.time", return_value=90.0),
-        ):
-            await runner.create_triggers()
+        triggerer_clock.return_value = 101.5
+        await runner.create_triggers()
 
         mock_timing.assert_any_call(
             "triggerer.trigger_queue_delay",
@@ -3662,10 +5336,11 @@ class TestTriggerRunner:
             pytest.param(None, {}, id="without_team"),
         ],
     )
-    @patch("airflow.jobs.triggerer_job_runner.stats.timing")
-    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs")
+    @patch("airflow.jobs.triggerer_job_runner.stats.timing", autospec=True)
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs", autospec=True)
     @patch(
         "airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath",
+        autospec=True,
         return_value=DateTimeTrigger,
     )
     async def test_create_triggers_emits_creation_duration_metric(
@@ -3673,6 +5348,7 @@ class TestTriggerRunner:
         mock_get_trigger_by_classpath,
         mock_decrypt_kwargs,
         mock_timing,
+        triggerer_clock,
         team_name,
         expected_tags,
     ):
@@ -3684,7 +5360,8 @@ class TestTriggerRunner:
             encrypted_kwargs="fake",
         )
 
-        runner = TriggerRunner()
+        runner = TriggerRunner(clock=triggerer_clock)
+        triggerer_clock.side_effect = [1.0, 1.5]
         runner.team_name = team_name
         runner.to_create.append(workload)
 
@@ -3695,10 +5372,7 @@ class TestTriggerRunner:
         metric_name, metric_value = mock_timing.call_args.args
 
         assert metric_name == "triggerer.batch_trigger_creation_duration"
-
-        # Specific metric_value is not being asserted here as time.monotonic is difficult
-        # to mock deterministically.
-        assert metric_value >= 0
+        assert metric_value == 500
         assert mock_timing.call_args.kwargs == {"tags": expected_tags}
 
         task = runner.triggers[workload.id]["task"]
@@ -4000,6 +5674,33 @@ async def test_trigger_failing():
             info["task"].cancel()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_asset_watcher", "expected_failure"),
+    [pytest.param(False, False, id="deferred_task"), pytest.param(True, True, id="asset_watcher")],
+)
+async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
+    """A watcher failure after an event is recorded, but a deferred task failure is not."""
+
+    async def fail_after_event():
+        raise ValueError("Deliberate trigger failure")
+
+    runner = TriggerRunner()
+    task = asyncio.create_task(fail_after_event())
+    runner.triggers[1] = {
+        "task": task,
+        "is_watcher": True,
+        "is_asset_watcher": is_asset_watcher,
+        "name": "test_trigger",
+        "events": 1,
+    }
+
+    await asyncio.sleep(0)
+    await runner.cleanup_finished_triggers()
+
+    assert bool(runner.failed_triggers) is expected_failure
+
+
 def test_failed_trigger(session, dag_maker, supervisor_builder):
     """
     Checks that the triggerer will correctly fail task instances that depend on
@@ -4209,8 +5910,12 @@ def run_dummy_supervisor_until_events_handled(job: Job) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.execution_timeout(20)
-async def test_trigger_can_call_variables_connections_and_xcoms_methods(session, dag_maker):
+@mock.patch("airflow.jobs.triggerer_job_runner.InProcessExecutionAPI", autospec=True)
+async def test_trigger_can_call_variables_connections_and_xcoms_methods(
+    mock_in_process_api, session, dag_maker, in_process_execution_api
+):
     """Checks that the trigger will successfully call Variables, Connections and XComs methods."""
+    mock_in_process_api.return_value = in_process_execution_api
     # Create the test DAG and task
     with dag_maker(dag_id="trigger_accessing_variable_connection_and_xcom", session=session):
         EmptyOperator(task_id="dummy1")
@@ -4271,6 +5976,7 @@ async def test_trigger_can_call_variables_connections_and_xcoms_methods(session,
     session.add(job)
     session.commit()
 
+    _configure_in_process_auth(in_process_execution_api.app, triggerer_id=job.id)
     run_dummy_supervisor_until_events_handled(job)
 
     task_instance.refresh_from_db()
@@ -4514,12 +6220,24 @@ def test_update_triggers_prevents_duplicate_creation_queue_entries(session, supe
     assert not any(trigger_id == trigger_orm.id for trigger_id, _ in supervisor.failed_triggers)
 
 
-def test_update_triggers_delegates_workload_creation(supervisor_builder, mocker):
+def test_supervisor_clock_defaults_to_monotonic(jobless_supervisor):
+    assert jobless_supervisor.clock is time.monotonic
+
+
+def test_runner_clock_is_per_instance(triggerer_clock):
+    runner = TriggerRunner(clock=triggerer_clock)
+    other = TriggerRunner()
+
+    assert runner.clock is triggerer_clock
+    assert other.clock is time.monotonic
+
+
+def test_update_triggers_delegates_workload_creation(supervisor_builder, mocker, triggerer_clock):
     supervisor = supervisor_builder()
     supervisor.running_triggers = {1, 3}
     workload = workloads.RunTrigger(id=2, classpath="some.trigger", encrypted_kwargs="", ti=None)
-    monotonic = mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=100.0)
-    mocker.patch("airflow.jobs.triggerer_job_runner.time.time", return_value=90.0)
+    supervisor.clock = triggerer_clock
+    triggerer_clock.return_value = 100.0
     build_trigger_workloads = mocker.patch.object(
         TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[workload]
     )
@@ -4529,7 +6247,7 @@ def test_update_triggers_delegates_workload_creation(supervisor_builder, mocker)
     build_trigger_workloads.assert_called_once_with(supervisor, {2})
     assert list(supervisor.creating_triggers) == [workload]
     assert workload.queued_at == 100.0
-    monotonic.assert_called_once_with()
+    triggerer_clock.assert_called_once_with()
     assert supervisor.cancelling_triggers == {1}
 
 
@@ -4724,13 +6442,39 @@ def test_update_triggers_splits_cancel_set_by_row_existence(supervisor_builder, 
     fetch_assignments.assert_called_once()
 
 
+def test_update_triggers_distinguishes_pause_from_reassignment_log(supervisor_builder, mocker, cap_structlog):
+    supervisor = supervisor_builder()
+    supervisor.running_triggers = {1, 2, 3, 4}
+    mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "fetch_trigger_assignments",
+        autospec=True,
+        return_value={2: 99, 3: None},
+    )
+
+    supervisor.update_triggers({4})
+
+    assert supervisor.releasing_triggers == {2}
+    assert supervisor.pausing_triggers == {3}
+    assert supervisor.cancelling_triggers == {1}
+    assert {
+        "event": "Triggers were reassigned to another triggerer, releasing them without on_kill",
+        "new_owners": {2: 99},
+    } in cap_structlog
+    assert {
+        "event": "Triggers were paused or unassigned, dropping them without on_kill",
+        "triggers": [3],
+    } in cap_structlog
+
+
 def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_builder, mocker):
     supervisor = supervisor_builder()
     send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
     log = MagicMock(spec=FilteringBoundLogger)
-    supervisor.running_triggers = {1, 2}
+    supervisor.running_triggers = {1, 2, 3}
     supervisor.cancelling_triggers = {1}
     supervisor.releasing_triggers = {2}
+    supervisor.pausing_triggers = {3}
 
     supervisor._handle_request(messages.TriggerStateChanges(), log=log, req_id=1)
 
@@ -4738,11 +6482,13 @@ def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_b
     assert isinstance(resp, messages.TriggerStateSync)
     assert resp.to_cancel == {1}
     assert resp.to_release == {2}
+    assert resp.to_pause == {3}
 
-    # The runner reporting them finished clears both tracking sets.
-    supervisor._handle_request(messages.TriggerStateChanges(finished=[1, 2]), log=log, req_id=2)
+    # The runner reporting them finished clears all tracking sets.
+    supervisor._handle_request(messages.TriggerStateChanges(finished=[1, 2, 3]), log=log, req_id=2)
     assert supervisor.cancelling_triggers == set()
     assert supervisor.releasing_triggers == set()
+    assert supervisor.pausing_triggers == set()
     assert supervisor.running_triggers == set()
 
 
@@ -4883,9 +6629,13 @@ class TestTriggererMessageTypes:
             "DeleteTaskStateStore",
             "ClearTaskStateStore",
             "UpdateDagRunNote",
+            # A language SDK runtime asks its supervisor's Python sidecar to resolve a mapped task.
+            "ResolveArgBindings",
         }
 
         in_task_but_not_in_trigger_runner = {
+            "ArgBindingsFailed",
+            "ArgBindingsResult",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",
@@ -5289,6 +7039,67 @@ def test_handle_events_records_persist_confirmations(jobless_supervisor, event_c
     assert len(jobless_supervisor.events) == 0
 
 
+def test_handle_events_does_not_confirm_seq_of_event_discarded_by_paused_watcher(
+    jobless_supervisor, asset_watcher_trigger_id
+):
+    """An event queued before its only watcher was paused is reported discarded, not confirmed, and held."""
+    jobless_supervisor.events.append(TriggerEventEntry(asset_watcher_trigger_id, TriggerEvent(True), 7))
+    with create_session() as session:
+        session.execute(
+            update(AssetWatcherModel)
+            .where(AssetWatcherModel.trigger_id == asset_watcher_trigger_id)
+            .values(is_paused=True)
+        )
+
+    jobless_supervisor.handle_events()
+
+    assert list(jobless_supervisor.persisted_event_seqs) == []
+    assert list(jobless_supervisor.discarded_event_seqs) == [7]
+    assert jobless_supervisor.held_discarded_seqs == {asset_watcher_trigger_id: [7]}
+    assert _count_committed_asset_events() == 0
+
+
+@pytest.mark.parametrize(
+    ("still_paused", "running_here", "confirmed", "held"),
+    [
+        pytest.param(False, True, [7, 8], {}, id="resumed-without-leaving"),
+        pytest.param(True, True, [], {"trigger": [7, 8]}, id="still-paused"),
+        pytest.param(False, False, [], {"trigger": [7, 8]}, id="left-this-triggerer"),
+    ],
+)
+def test_release_resumed_discards_confirms_seqs_of_a_watcher_resumed_without_leaving(
+    jobless_supervisor, asset_watcher_trigger_id, still_paused, running_here, confirmed, held
+):
+    """A pause and resume within one loop keep the trigger here, so its discarded seqs must not wait."""
+    jobless_supervisor.held_discarded_seqs[asset_watcher_trigger_id] = [7, 8]
+    with create_session() as session:
+        session.execute(
+            update(AssetWatcherModel)
+            .where(AssetWatcherModel.trigger_id == asset_watcher_trigger_id)
+            .values(is_paused=still_paused)
+        )
+
+    jobless_supervisor.release_resumed_discards({asset_watcher_trigger_id} if running_here else set())
+
+    assert list(jobless_supervisor.persisted_event_seqs) == confirmed
+    assert jobless_supervisor.held_discarded_seqs == {
+        asset_watcher_trigger_id: seqs for seqs in held.values()
+    }
+
+
+def test_finished_trigger_forgets_its_discarded_seqs(jobless_supervisor):
+    jobless_supervisor.held_discarded_seqs[5] = [7]
+
+    with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True):
+        jobless_supervisor._handle_request(
+            messages.TriggerStateChanges(events=None, failures=None, finished=[5]),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=1,
+        )
+
+    assert jobless_supervisor.held_discarded_seqs == {}
+
+
 def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_supervisor):
     """A seq whose event failed to persist is never confirmed, so the broker advance fails out."""
     jobless_supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), 7))
@@ -5303,6 +7114,200 @@ def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_superviso
             jobless_supervisor.handle_events()
 
     assert list(jobless_supervisor.persisted_event_seqs) == []
+
+
+@pytest.mark.parametrize("runner_died", [False, True], ids=["stop", "runner-exit"])
+def test_run_drains_queued_batches_on_exit(supervisor_builder, mocker, triggerer_clock, runner_died):
+    """Keep heartbeating through both queues even after the runner has gone silent."""
+    supervisor = supervisor_builder()
+    supervisor.clock = triggerer_clock
+    ids = range(TRIGGER_BATCH_SIZE + 1)
+    supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), None) for i in ids)
+    supervisor.failed_triggers.extend((i, None) for i in ids)
+    events = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+    failures = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
+    heartbeats = []
+
+    def record_heartbeat(*args, **kwargs):
+        heartbeats.append((events.call_count, failures.call_count))
+
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.perform_heartbeat", autospec=True, side_effect=record_heartbeat
+    )
+    supervisor._last_runner_comms = triggerer_clock() - supervisor.runner_health_check_threshold - 1
+    if runner_died:
+        supervisor._exit_code = 1
+    else:
+        supervisor.stop = True
+
+    supervisor.run()
+
+    assert heartbeats == [(0, 0), (TRIGGER_BATCH_SIZE, TRIGGER_BATCH_SIZE)]
+    assert [call.kwargs["trigger_id"] for call in events.call_args_list] == list(ids)
+    assert [call.kwargs["trigger_id"] for call in failures.call_args_list] == list(ids)
+
+
+@pytest.mark.parametrize("runner_died", [False, True], ids=["stop", "runner-exit"])
+def test_shutdown_leaves_unconfirmed_events_for_redelivery(
+    jobless_supervisor, mocker, triggerer_clock, runner_died, cap_structlog
+):
+    """Only dispatch events that don't require another runner sync once shutdown starts."""
+    supervisor = jobless_supervisor
+    supervisor.clock = triggerer_clock
+    dispatch = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+    mocker.patch.object(TriggerRunnerSupervisor, "heartbeat", autospec=True)
+    supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), 7))
+    supervisor.handle_events()
+    supervisor.events.extend(
+        TriggerEventEntry(i, TriggerEvent(True), seq) for i, seq in [(2, None), (3, 0), (4, None), (5, 8)]
+    )
+    if runner_died:
+        supervisor._exit_code = 1
+    else:
+        supervisor.stop = True
+
+    supervisor.run()
+
+    assert not supervisor.events
+    assert [call.kwargs["trigger_id"] for call in dispatch.call_args_list] == [1, 2, 4]
+    assert list(supervisor.persisted_event_seqs) == [7]
+    assert {"event": "Leaving shared-stream events for redelivery", "count": 2} in cap_structlog
+
+
+@conf_vars({("triggerer", "shutdown_drain_timeout"): "0"})
+def test_zero_timeout_skips_drain_on_runner_exit(supervisor_builder, mocker, triggerer_clock):
+    supervisor = supervisor_builder()
+    supervisor.clock = triggerer_clock
+    supervisor._exit_code = 1
+    supervisor.failed_triggers.append((1, None))
+    failure = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
+
+    supervisor.run()
+
+    failure.assert_not_called()
+    assert list(supervisor.failed_triggers) == [(1, None)]
+
+
+@conf_vars({("triggerer", "shutdown_drain_timeout"): "2.5"})
+def test_shutdown_deadline_is_shared_across_queues(
+    supervisor_builder, mocker, triggerer_clock, cap_structlog
+):
+    supervisor = supervisor_builder()
+    supervisor.clock = triggerer_clock
+    supervisor.events.extend(
+        TriggerEventEntry(i, TriggerEvent(True), seq) for i, seq in enumerate([0, None, 2])
+    )
+    supervisor.failed_triggers.append((3, None))
+
+    def finish_at_deadline(*args, **kwargs):
+        triggerer_clock.return_value = 2.5
+
+    mocker.patch.object(
+        TriggerRunnerSupervisor, "on_trigger_event", autospec=True, side_effect=finish_at_deadline
+    )
+    failure = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
+    mocker.patch.object(TriggerRunnerSupervisor, "heartbeat", autospec=True)
+    supervisor.request_stop()
+    triggerer_clock.return_value = 2.5 - TRIGGER_BATCH_BUDGET_SECONDS / 2
+    supervisor.run()
+
+    failure.assert_not_called()
+    assert [entry.trigger_id for entry in supervisor.events] == [2]
+    assert {
+        "event": "Trigger shutdown drain timed out",
+        "remaining_events": 1,
+        "remaining_failures": 1,
+    } in cap_structlog
+    assert {"event": "Leaving shared-stream events for redelivery", "count": 2} in cap_structlog
+
+
+def test_handle_events_enforces_count_limit(jobless_supervisor, mocker, triggerer_clock):
+    """Dispatch in FIFO order and retain persistence confirmations across batches."""
+    jobless_supervisor.clock = triggerer_clock
+    ids = range(TRIGGER_BATCH_SIZE + 1)
+    jobless_supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), i) for i in ids)
+    dispatch = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+
+    jobless_supervisor.handle_events()
+
+    assert len(jobless_supervisor.events) == 1
+    assert dispatch.call_count == TRIGGER_BATCH_SIZE
+    assert list(jobless_supervisor.persisted_event_seqs) == list(range(TRIGGER_BATCH_SIZE))
+
+    jobless_supervisor.handle_events()
+
+    assert not jobless_supervisor.events
+    assert [call.kwargs["trigger_id"] for call in dispatch.call_args_list] == list(ids)
+    assert list(jobless_supervisor.persisted_event_seqs) == list(ids)
+
+
+def test_trigger_batches_enforce_time_budget(jobless_supervisor, mocker, triggerer_clock):
+    """Each queue gets its own time budget even if the first dispatch exhausts it."""
+    jobless_supervisor.clock = triggerer_clock
+    jobless_supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), i) for i in range(2))
+    jobless_supervisor.failed_triggers.extend((i, None) for i in range(2))
+
+    def slow_dispatch(*args, **kwargs):
+        triggerer_clock.return_value += TRIGGER_BATCH_BUDGET_SECONDS
+
+    for method in ("on_trigger_event", "on_trigger_failure"):
+        mocker.patch.object(TriggerRunnerSupervisor, method, autospec=True, side_effect=slow_dispatch)
+
+    jobless_supervisor.handle_events()
+    jobless_supervisor.handle_failed_triggers()
+
+    assert len(jobless_supervisor.events) == 1
+    assert len(jobless_supervisor.failed_triggers) == 1
+
+
+@pytest.fixture
+def asset_watcher_trigger_id(session):
+    trigger_model = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger_model)
+    session.flush()
+    asset = AssetModel("listener-after-commit")
+    asset.add_trigger(trigger_model, "listener-after-commit-watcher")
+    session.add(asset)
+    session.commit()
+    yield trigger_model.id
+    clear_db_assets()
+
+
+def _count_committed_asset_events() -> int:
+    with create_session(scoped=False) as other_session:
+        return other_session.execute(select(func.count()).select_from(AssetEvent)).scalar_one()
+
+
+@mock.patch("airflow.assets.manager.AssetManager.notify_asset_changed", autospec=True)
+@mock.patch("airflow.assets.manager.AssetManager.nofity_asset_event_emitted", autospec=True)
+def test_on_trigger_event_runs_asset_listeners_after_commit(
+    mock_event_emitted, mock_asset_changed, jobless_supervisor, asset_watcher_trigger_id
+):
+    committed_counts: list[int] = []
+    mock_asset_changed.side_effect = lambda **_: committed_counts.append(_count_committed_asset_events())
+    mock_event_emitted.side_effect = lambda **_: committed_counts.append(_count_committed_asset_events())
+
+    jobless_supervisor.on_trigger_event(trigger_id=asset_watcher_trigger_id, event=TriggerEvent("payload"))
+
+    assert committed_counts == [1, 1]
+
+
+@mock.patch("airflow.assets.manager.AssetManager._queue_dagruns", autospec=True)
+@mock.patch("airflow.assets.manager.AssetManager.notify_asset_changed", autospec=True)
+@mock.patch("airflow.assets.manager.AssetManager.nofity_asset_event_emitted", autospec=True)
+def test_on_trigger_event_skips_asset_listeners_when_transaction_fails(
+    mock_event_emitted, mock_asset_changed, mock_queue_dagruns, jobless_supervisor, asset_watcher_trigger_id
+):
+    mock_queue_dagruns.side_effect = OperationalError("SELECT 1", {}, Exception("deadlock"))
+
+    with pytest.raises(OperationalError):
+        jobless_supervisor.on_trigger_event(
+            trigger_id=asset_watcher_trigger_id, event=TriggerEvent("payload")
+        )
+
+    mock_asset_changed.assert_not_called()
+    mock_event_emitted.assert_not_called()
+    assert _count_committed_asset_events() == 0
 
 
 @pytest.mark.parametrize(
@@ -5407,6 +7412,7 @@ def test_emit_metrics_includes_team_name(supervisor_builder, mocker, team_name, 
 def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor):
     """The state-sync response carries pending confirmations once, then None when there are none."""
     jobless_supervisor.persisted_event_seqs.extend([3, 9])
+    jobless_supervisor.discarded_event_seqs.append(4)
 
     with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True) as mock_send:
         jobless_supervisor._handle_request(
@@ -5419,7 +7425,9 @@ def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor)
     response = mock_send.call_args.args[1]
     assert isinstance(response, messages.TriggerStateSync)
     assert response.events_persisted == [3, 9]
+    assert response.events_discarded == [4]
     assert len(jobless_supervisor.persisted_event_seqs) == 0
+    assert len(jobless_supervisor.discarded_event_seqs) == 0
 
     # The next sync has nothing pending and carries None.
     with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True) as mock_send:
@@ -5432,6 +7440,7 @@ def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor)
     response = mock_send.call_args.args[1]
     assert isinstance(response, messages.TriggerStateSync)
     assert response.events_persisted is None
+    assert response.events_discarded is None
 
 
 def test_run_trigger_appends_none_seq_for_non_shared_trigger():
@@ -5630,11 +7639,8 @@ class TestTriggerFailureRecording:
         assert format_trigger_error(exc) == expected
 
     @pytest.fixture
-    def clock(self, mocker):
-        return mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=1000.0)
-
-    @pytest.fixture
-    def supervisor(self, jobless_supervisor, mocker, clock):
+    def supervisor(self, jobless_supervisor, mocker, triggerer_clock):
+        jobless_supervisor.clock = triggerer_clock
         mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
         return jobless_supervisor
 
@@ -5725,37 +7731,37 @@ class TestTriggerFailureRecording:
             clear.assert_not_called()
             assert supervisor.failure_tracker.consecutive(1) == 1
 
-    def test_a_trigger_that_stays_up_recovers(self, supervisor, mocker, clock, cap_structlog):
+    def test_a_trigger_that_stays_up_recovers(self, supervisor, mocker, triggerer_clock, cap_structlog):
         mocker.patch.object(Trigger, "submit_failure", autospec=True)
         clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
         self._fail(supervisor, 1)
         supervisor.handle_failed_triggers()
         self._start(supervisor, 1, req_id=2)
 
-        clock.return_value = 1000.0 + TRIGGER_RECOVERY_UPTIME - 1
+        triggerer_clock.return_value = TRIGGER_RECOVERY_UPTIME - 1
         supervisor.handle_recovered_triggers()
         clear.assert_not_called()
         assert supervisor.failure_tracker.consecutive(1) == 1
 
-        clock.return_value = 1000.0 + TRIGGER_RECOVERY_UPTIME
+        triggerer_clock.return_value = TRIGGER_RECOVERY_UPTIME
         supervisor.handle_recovered_triggers()
         clear.assert_called_once_with({1}, triggerer_id=None)
         assert supervisor.failure_tracker.consecutive(1) == 0
         assert "Trigger recovered" in cap_structlog
 
-    def test_a_trigger_that_has_not_been_restarted_yet_does_not_recover(self, supervisor, clock):
+    def test_a_trigger_that_has_not_been_restarted_yet_does_not_recover(self, supervisor, triggerer_clock):
         self._fail(supervisor, 1)
-        clock.return_value = 1000.0 + 10 * TRIGGER_RECOVERY_UPTIME
+        triggerer_clock.return_value = 10 * TRIGGER_RECOVERY_UPTIME
 
-        assert supervisor.failure_tracker.pop_recovered(clock.return_value) == {}
+        assert supervisor.failure_tracker.pop_recovered(triggerer_clock.return_value) == {}
 
-    def test_a_crash_after_staying_up_starts_a_new_count(self, supervisor, mocker, clock):
+    def test_a_crash_after_staying_up_starts_a_new_count(self, supervisor, mocker, triggerer_clock):
         submit = mocker.patch.object(Trigger, "submit_failure", autospec=True)
         supervisor.failure_tracker.continue_from(1, 5)
         self._start(supervisor, 1)
 
         # Fails before the loop got to notice it had recovered.
-        clock.return_value = 1000.0 + TRIGGER_RECOVERY_UPTIME + 1
+        triggerer_clock.return_value = TRIGGER_RECOVERY_UPTIME + 1
         self._fail(supervisor, 1, req_id=2)
         supervisor.handle_failed_triggers()
 
@@ -6085,6 +8091,7 @@ class TestCheckForUnhandledTriggers:
         jobless_supervisor.running_triggers = {42}
 
         jobless_supervisor.check_for_unhandled_triggers(set())
+        _wait_for_log_uploads(jobless_supervisor)
 
         factory.upload_to_remote.assert_called_once()
         factory.close.assert_called_once()
@@ -6102,6 +8109,7 @@ class TestCheckForUnhandledTriggers:
         jobless_supervisor.running_triggers = {1, 2}
 
         jobless_supervisor.check_for_unhandled_triggers(set())
+        _wait_for_log_uploads(jobless_supervisor)
 
         assert not jobless_supervisor.logger_cache
         assert all(factory.close.called for factory in factories.values())
@@ -6195,3 +8203,274 @@ class TestCreationFailureInFinished:
         runner.process_trigger_events(finished_ids=finished_ids)
 
         assert finished_ids == [10]
+
+
+class TestEncryptPlaintextTriggerKwargs:
+    """Tests that plaintext trigger kwargs are encrypted in place when picked up by the triggerer."""
+
+    @staticmethod
+    def _attach_trigger_to_asset(session, trigger: Trigger, suffix: str) -> int:
+
+        session.add(trigger)
+        session.flush()
+
+        asset = AssetModel(name=f"test_asset_{suffix}", uri=f"test://{suffix}")
+        session.add(asset)
+        session.flush()
+        session.add(AssetWatcherModel(name=f"watcher_{suffix}", asset_id=asset.id, trigger_id=trigger.id))
+        session.commit()
+        return trigger.id
+
+    def test_build_trigger_workloads_encrypts_plaintext_kwargs(self, session, jobless_supervisor):
+        plaintext = '{"__type": "dict", "__var": {"foo": "bar"}}'
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        trigger.encrypted_kwargs = plaintext
+        trigger_id = self._attach_trigger_to_asset(session, trigger, "encrypt_kwargs")
+
+        workloads_to_create = jobless_supervisor.build_trigger_workloads({trigger_id})
+
+        assert len(workloads_to_create) == 1
+        assert not workloads_to_create[0].encrypted_kwargs.startswith("{")
+
+        session.expire_all()
+        refreshed = session.get(Trigger, trigger_id)
+        assert refreshed is not None
+        assert not refreshed.encrypted_kwargs.startswith("{")
+        assert refreshed.kwargs == {"foo": "bar"}
+
+    def test_build_trigger_workloads_encrypts_serde_format_payload(self, session, jobless_supervisor):
+        """Deferred-task triggers stored via Execution API use serde format."""
+
+        serde_payload = json.dumps(serialize({"timeout": 30, "poke_interval": 5}))
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        trigger.encrypted_kwargs = serde_payload
+        trigger_id = self._attach_trigger_to_asset(session, trigger, "serde_kwargs")
+
+        workloads_to_create = jobless_supervisor.build_trigger_workloads({trigger_id})
+
+        assert len(workloads_to_create) == 1
+        assert not workloads_to_create[0].encrypted_kwargs.startswith("{")
+
+        session.expire_all()
+        refreshed = session.get(Trigger, trigger_id)
+        assert refreshed is not None
+        assert not refreshed.encrypted_kwargs.startswith("{")
+        assert refreshed.kwargs == {"timeout": 30, "poke_interval": 5}
+
+    def test_build_trigger_workloads_encrypts_undeserializable_row(self, session, jobless_supervisor):
+        """Plaintext rows that fail deserialization must still be encrypted without raising."""
+        undeserializable_plaintext = '{"__classname__": "nonexistent.module.DisallowedClass", "__version__": 1, "__data__": {"secret": "val"}}'
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        trigger.encrypted_kwargs = undeserializable_plaintext
+        trigger_id = self._attach_trigger_to_asset(session, trigger, "undeserializable_kwargs")
+
+        workloads_to_create = jobless_supervisor.build_trigger_workloads({trigger_id})
+
+        assert len(workloads_to_create) == 1
+        assert not workloads_to_create[0].encrypted_kwargs.startswith("{")
+
+        session.expire_all()
+        refreshed = session.get(Trigger, trigger_id)
+        assert refreshed is not None
+        assert not refreshed.encrypted_kwargs.startswith("{")
+
+    def test_build_trigger_workloads_leaves_already_encrypted_row_unchanged(
+        self, session, jobless_supervisor
+    ):
+        """Already encrypted rows must not be re-encrypted or modified."""
+
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={"foo": "bar"})
+        original_encrypted = trigger.encrypted_kwargs
+        assert not original_encrypted.startswith("{")
+
+        trigger_id = self._attach_trigger_to_asset(session, trigger, "already_encrypted_kwargs")
+
+        with patch.object(
+            Trigger, "_encrypt_serialized_kwargs", wraps=Trigger._encrypt_serialized_kwargs
+        ) as mock_encrypt:
+            workloads_to_create = jobless_supervisor.build_trigger_workloads({trigger_id})
+
+        mock_encrypt.assert_not_called()
+        assert len(workloads_to_create) == 1
+        assert workloads_to_create[0].encrypted_kwargs == original_encrypted
+
+        session.expire_all()
+        refreshed = session.get(Trigger, trigger_id)
+        assert refreshed is not None
+        assert refreshed.encrypted_kwargs == original_encrypted
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("testing_dag_bundle")
+async def test_start_from_trigger_task_records_its_rendered_fields(session, supervisor_builder, mocker):
+    """
+    A task that runs entirely in the triggerer still has its rendered fields recorded.
+
+    Driven through the supervisor and the serialized Dag, so the operator is the
+    ``SerializedBaseOperator`` production builds rather than an SDK one, and only the operator
+    fields carried in ``start_trigger_args.trigger_kwargs`` are recorded.
+    """
+
+    target_time = "{{ data_interval_end }}"
+    sensor = DateTimeSensorAsync(
+        task_id="test_ti",
+        target_time=target_time,
+        start_from_trigger=True,
+        end_from_trigger=True,
+    )
+    _, _, trigger_orm, ti = create_trigger_in_db(
+        session,
+        DateTimeTrigger(target_time=target_time, end_from_trigger=True),
+        operator=sensor,
+    )
+
+    supervisor = supervisor_builder()
+    runner = TriggerRunner()
+    runner.comms_decoder = InProcessTriggerComms(supervisor)
+    set_rtif = mocker.patch.object(
+        TaskInstanceOperations, "set_rtif", autospec=True, return_value=OKResponse(ok=True)
+    )
+
+    supervisor.load_triggers()
+    await runner.sync_state_to_supervisor(finished_ids=[])
+    await runner.create_triggers()
+    await asyncio.wait([runner.triggers[trigger_orm.id]["task"]], timeout=10)
+
+    # Asserted on the API call, not the send, so the TI the supervisor resolves is covered too.
+    set_rtif.assert_called_once_with(mocker.ANY, ti.id, {"target_time": "2023-01-01 00:00:00+00:00"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("testing_dag_bundle")
+async def test_a_trigger_of_an_attempt_a_worker_started_records_nothing(session, supervisor_builder, mocker):
+    """A trigger a worker deferred to must not replace the fields that worker recorded.
+
+    Every trigger of a ``start_from_trigger`` task is built with the serialized Dag, so one the
+    worker defers to from ``next_method`` is rendered here as well. Its values are its own — the
+    next page's link for an operator that re-defers per page — and the row the worker wrote holds
+    the task's own fields, so this one stays out of it.
+    """
+
+    target_time = "{{ data_interval_end }}"
+    sensor = DateTimeSensorAsync(
+        task_id="test_ti",
+        target_time=target_time,
+        start_from_trigger=True,
+    )
+    _, _, trigger_orm, ti = create_trigger_in_db(
+        session,
+        DateTimeTrigger(target_time=target_time),
+        operator=sensor,
+    )
+    # What a worker writes when it starts the attempt, before deferring again.
+    ti.hostname = "worker-1"
+    session.commit()
+
+    supervisor = supervisor_builder()
+    runner = TriggerRunner()
+    runner.comms_decoder = InProcessTriggerComms(supervisor)
+    set_rtif = mocker.patch.object(
+        TaskInstanceOperations, "set_rtif", autospec=True, return_value=OKResponse(ok=True)
+    )
+
+    supervisor.load_triggers()
+    await runner.sync_state_to_supervisor(finished_ids=[])
+    await runner.create_triggers()
+    await asyncio.wait([runner.triggers[trigger_orm.id]["task"]], timeout=10)
+
+    set_rtif.assert_not_called()
+    assert not runner.failed_triggers
+    assert [entry.trigger_id for entry in runner.events] == [trigger_orm.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("testing_dag_bundle")
+async def test_a_rejected_rendered_fields_write_does_not_end_the_trigger(
+    session, supervisor_builder, mocker, cap_structlog
+):
+    """A write the supervisor rejects is logged, and the trigger still fires its event.
+
+    The task instance can be cleared between the trigger starting and the write landing, which
+    answers that write with a 410. The fields are only ever displayed, so losing them must not
+    cost the task its run.
+    """
+
+    target_time = "{{ data_interval_end }}"
+    sensor = DateTimeSensorAsync(
+        task_id="test_ti",
+        target_time=target_time,
+        start_from_trigger=True,
+        end_from_trigger=True,
+    )
+    _, _, trigger_orm, _ = create_trigger_in_db(
+        session,
+        DateTimeTrigger(target_time=target_time, end_from_trigger=True),
+        operator=sensor,
+    )
+
+    supervisor = supervisor_builder()
+    runner = TriggerRunner()
+    runner.comms_decoder = InProcessTriggerComms(supervisor)
+    mocker.patch.object(
+        TaskInstanceOperations,
+        "set_rtif",
+        autospec=True,
+        side_effect=RuntimeError("task instance is gone"),
+    )
+
+    supervisor.load_triggers()
+    await runner.sync_state_to_supervisor(finished_ids=[])
+    await runner.create_triggers()
+    await asyncio.wait([runner.triggers[trigger_orm.id]["task"]], timeout=10)
+
+    assert not runner.failed_triggers
+    assert [entry.trigger_id for entry in runner.events] == [trigger_orm.id]
+    assert "Failed to record rendered template fields" in cap_structlog
+
+
+def test_supervisor_drops_rendered_fields_sent_outside_a_trigger_request(jobless_supervisor, mocker):
+    """Fields that arrive with no task instance in scope are dropped, and the drop is logged."""
+    jobless_supervisor.client = mocker.MagicMock(spec=Client)
+    send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
+    log = MagicMock(spec=FilteringBoundLogger)
+
+    jobless_supervisor._handle_request(
+        SetRenderedFields(rendered_fields={"target_time": "2026-01-01"}), log=log, req_id=7
+    )
+
+    jobless_supervisor.client.task_instances.set_rtif.assert_not_called()
+    log.warning.assert_called_once_with("Dropping rendered fields sent outside a trigger request")
+    send_msg.assert_called_once_with(jobless_supervisor, OKResponse(ok=True), request_id=7, error=None)
+
+
+@pytest.mark.asyncio
+async def test_record_rendered_fields_skips_a_trigger_with_no_template_fields(mocker):
+    """A trigger the task passed no template fields to has nothing to record."""
+    runner = TriggerRunner()
+    runner.comms_decoder = mocker.AsyncMock(spec=TriggerCommsDecoder)
+
+    await runner.record_rendered_fields(TimeDeltaTrigger(datetime.timedelta(days=1)))
+
+    runner.comms_decoder.asend.assert_not_awaited()
+
+
+def test_supervisor_records_rendered_fields_for_the_handled_trigger(jobless_supervisor, mocker):
+    """The supervisor records the fields against the task instance whose trigger sent them."""
+    jobless_supervisor.client = mocker.MagicMock(spec=Client)
+    send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
+    ti_id = uuid.uuid4()
+
+    token = _handling_trigger_ti_id.set(ti_id)
+    try:
+        jobless_supervisor._handle_request(
+            SetRenderedFields(rendered_fields={"target_time": "2026-01-01"}),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=7,
+        )
+    finally:
+        _handling_trigger_ti_id.reset(token)
+
+    jobless_supervisor.client.task_instances.set_rtif.assert_called_once_with(
+        ti_id, {"target_time": "2026-01-01"}
+    )
+    send_msg.assert_called_once_with(jobless_supervisor, OKResponse(ok=True), request_id=7, error=None)

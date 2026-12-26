@@ -18,13 +18,21 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
+import boto3
 import pytest
+from boto3.dynamodb.table import BatchWriter
+from boto3.resources.factory import ResourceMeta
 from botocore.exceptions import ClientError, WaiterError
+from botocore.paginate import Paginator
+from botocore.waiter import Waiter
 
 from airflow.providers.amazon.aws.hooks.dynamodb import DynamoDBHook
 from airflow.providers.amazon.aws.transfers.s3_to_dynamodb import S3ToDynamoDBOperator
 from airflow.providers.common.compat.sdk import AirflowException
+
+from unit.amazon.aws.utils.boto_specs import get_client_class, get_resource_class
 
 TASK_ID = "transfer_1"
 BUCKET = "test-bucket"
@@ -105,15 +113,15 @@ def exist_table_op():
 
 
 class TestS3ToDynamoDBOperator:
-    @mock.patch.object(DynamoDBHook, "get_waiter")
-    @mock.patch("botocore.client.BaseClient._make_api_call")
+    @mock.patch.object(DynamoDBHook, "get_waiter", autospec=True)
+    @mock.patch("botocore.client.BaseClient._make_api_call", autospec=True)
     def test_s3_to_dynamodb_new_table_wait_for_completion(self, mock_make_api_call, mock_wait, new_table_op):
         mock_make_api_call.return_value = SUCCESS_S3_RESPONSE
 
         res = new_table_op.execute(None)
 
-        mock_make_api_call.assert_called_once_with("ImportTable", IMPORT_TABLE_RESPONSE)
-        mock_wait.assert_called_once_with("import_table")
+        mock_make_api_call.assert_called_once_with(ANY, "ImportTable", IMPORT_TABLE_RESPONSE)
+        mock_wait.assert_called_once_with(ANY, "import_table")
         mock_wait.return_value.wait.assert_called_once_with(
             ImportArn="arn:aws:dynamodb:import", WaiterConfig={"Delay": 30, "MaxAttempts": 240}
         )
@@ -132,11 +140,13 @@ class TestS3ToDynamoDBOperator:
             ),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_dynamodb.DynamoDBHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_dynamodb.DynamoDBHook", spec=True)
     def test_s3_to_dynamodb_new_table_delete_on_error(self, mock_hook, new_table_op, delete_on_error):
-        mock_wait = mock.Mock()
-        mock_wait.side_effect = WaiterError(name="NetworkError", reason="unit test error", last_response={})
-        mock_hook.return_value.get_waiter.return_value.wait = mock_wait
+        mock_waiter = mock.Mock(spec=Waiter)
+        mock_waiter.wait.side_effect = WaiterError(
+            name="NetworkError", reason="unit test error", last_response={}
+        )
+        mock_hook.return_value.get_waiter.return_value = mock_waiter
         new_table_op.delete_on_error = delete_on_error
         mock_hook.return_value.get_import_status.return_value = "FAILED", "400", "General error"
 
@@ -148,7 +158,7 @@ class TestS3ToDynamoDBOperator:
         else:
             mock_hook.return_value.client.delete_table.assert_not_called()
 
-    @mock.patch("botocore.client.BaseClient._make_api_call")
+    @mock.patch("botocore.client.BaseClient._make_api_call", autospec=True)
     def test_s3_to_dynamodb_new_table_no_wait(self, mock_make_api_call):
         mock_make_api_call.return_value = SUCCESS_S3_RESPONSE
         op = S3ToDynamoDBOperator(
@@ -164,10 +174,10 @@ class TestS3ToDynamoDBOperator:
         )
         res = op.execute(None)
 
-        mock_make_api_call.assert_called_once_with("ImportTable", IMPORT_TABLE_RESPONSE)
+        mock_make_api_call.assert_called_once_with(ANY, "ImportTable", IMPORT_TABLE_RESPONSE)
         assert res == "arn:aws:dynamodb:import"
 
-    @mock.patch("botocore.client.BaseClient._make_api_call")
+    @mock.patch("botocore.client.BaseClient._make_api_call", autospec=True)
     def test_s3_to_dynamodb_new_table_client_error(self, mock_make_api_call, new_table_op):
         mock_make_api_call.side_effect = ClientError(
             error_response={"Error": {"Message": "Error message", "Code": "GeneralException"}},
@@ -179,7 +189,7 @@ class TestS3ToDynamoDBOperator:
             "Exception message not passed correctly"
         )
 
-    @mock.patch("botocore.client.BaseClient._make_api_call")
+    @mock.patch("botocore.client.BaseClient._make_api_call", autospec=True)
     def test_s3_to_dynamodb_new_table_job_startup_error(self, mock_make_api_call, new_table_op):
         mock_make_api_call.return_value = FAILURE_S3_RESPONSE
         exp_err_msg = "S3 into Dynamodb job creation failed. Code: 300. Failure: invalid csv format"
@@ -188,9 +198,10 @@ class TestS3ToDynamoDBOperator:
         assert str(excinfo.value) == exp_err_msg, "Exception message not passed correctly"
 
     @mock.patch(
-        "airflow.providers.amazon.aws.transfers.s3_to_dynamodb.S3ToDynamoDBOperator._load_into_new_table"
+        "airflow.providers.amazon.aws.transfers.s3_to_dynamodb.S3ToDynamoDBOperator._load_into_new_table",
+        autospec=True,
     )
-    @mock.patch.object(DynamoDBHook, "get_conn")
+    @mock.patch.object(DynamoDBHook, "get_conn", autospec=True)
     def test_s3_to_dynamodb_existing_table(self, mock_get_conn, new_table_load_mock, exist_table_op):
         response = [
             {
@@ -202,23 +213,27 @@ class TestS3ToDynamoDBOperator:
             }
         ]
         batch_writer_calls = [mock.call(Item=item) for item in response[0]["Items"]]
-        mock_paginator = mock.Mock()
+        mock_paginator = mock.Mock(spec=Paginator)
         mock_paginator.paginate.return_value = response
 
-        mock_conn = mock.MagicMock()
-        mock_client = mock.Mock()
-        mock_put_item = mock.Mock()
-
+        mock_client = mock.Mock(spec=get_client_class("dynamodb"))
         mock_client.get_paginator.return_value = mock_paginator
-        mock_conn.meta.client = mock_client
-        mock_conn.Table.return_value.batch_writer.return_value.__enter__.return_value.put_item = mock_put_item
-        mock_conn.Table.return_value.table_arn = "arn:aws:dynamodb"
+        mock_batch_writer = mock.MagicMock(spec=BatchWriter)
+        mock_batch_writer.__enter__.return_value = mock_batch_writer
+        mock_table = mock.Mock(
+            spec=type(boto3.resource("dynamodb", region_name="us-east-1").Table("test-table"))
+        )
+        mock_table.batch_writer.return_value = mock_batch_writer
+        mock_table.table_arn = "arn:aws:dynamodb"
+        mock_conn = mock.MagicMock(spec=get_resource_class("dynamodb"))
+        mock_conn.meta = mock.Mock(spec=ResourceMeta, client=mock_client)
+        mock_conn.Table.return_value = mock_table
         mock_get_conn.return_value = mock_conn
 
         res = exist_table_op.execute(None)
 
         new_table_load_mock.assert_called_once_with(
-            table_name=exist_table_op.tmp_table_name, delete_on_error=False
+            ANY, table_name=exist_table_op.tmp_table_name, delete_on_error=False
         )
         mock_client.get_paginator.assert_called_once_with("scan")
         mock_client.get_paginator.return_value.paginate.assert_called_once_with(
@@ -229,6 +244,6 @@ class TestS3ToDynamoDBOperator:
         )
         mock_conn.Table.assert_called_with("test-table")
         mock_conn.Table.return_value.batch_writer.assert_called_once_with(overwrite_by_pkeys=["attribute_a"])
-        mock_put_item.assert_has_calls(batch_writer_calls)
+        mock_batch_writer.put_item.assert_has_calls(batch_writer_calls)
         mock_client.delete_table.assert_called_once_with(TableName=exist_table_op.tmp_table_name)
         assert res == "arn:aws:dynamodb"

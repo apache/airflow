@@ -21,14 +21,25 @@ import contextlib
 import copy
 import warnings
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, cast
 
 import attrs
 import methodtools
 from lazy_object_proxy import Proxy
 
+from airflow.sdk._shared.dagnode.mapping.nodes import (
+    Concat,
+    ExpandValue,
+    Map,
+    NestedRefs,
+    Node,
+    Ref,
+    Value,
+    XComRef,
+    Zip,
+)
+from airflow.sdk._shared.dagnode.mapping.rules import check_return_value_keys, prevent_duplicates
 from airflow.sdk.api.datamodels._generated import DagAttributeTypes
-from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions._internal.abstractoperator import (
     DEFAULT_EXECUTOR,
     DEFAULT_IGNORE_FIRST_DEPENDS_ON_PAST,
@@ -65,18 +76,32 @@ if TYPE_CHECKING:
         OperatorExpandArgument,
         OperatorExpandKwargsArgument,
     )
+    from airflow.sdk.definitions.iterableoperator import IterableOperator
     from airflow.sdk.definitions.operator_resources import Resources
     from airflow.sdk.definitions.param import ParamsDict
     from airflow.sdk.definitions.retry_policy import RetryPolicy
     from airflow.sdk.types import WeightRuleParam
     from airflow.triggers.base import StartTriggerArgs
 
-ValidationSource = Literal["expand"] | Literal["partial"]
+ValidationSource = Literal["expand"] | Literal["iterate"] | Literal["partial"]
+
+# Raised wherever ``iteration_concurrency`` is given to something that is not iterated: a plain task,
+# ``.expand()`` or ``.expand_kwargs()``. It only has a meaning for ``.iterate()`` and
+# ``.iterate_kwargs()``, as the number of indexed tasks that run at once, and nothing else reads it,
+# so it is refused rather than accepted as a dead value.
+ITERATION_CONCURRENCY_REJECTED = (
+    "iteration_concurrency is only accepted by .iterate() and .iterate_kwargs(), where it sets how many "
+    "iterations run at once."
+)
 
 
 def validate_mapping_kwargs(op: type[BaseOperator], func: ValidationSource, value: dict[str, Any]) -> None:
     # use a dict so order of args is same as code order
     unknown_args = value.copy()
+    if func == "partial":
+        # Accepted by partial() for .iterate() to read, and rejected by .expand(), although it is not
+        # a BaseOperator parameter: see BaseOperator.__init__ for why it must not be one.
+        unknown_args.pop("iteration_concurrency", None)
     for klass in op.mro():
         init = klass.__init__  # type: ignore[misc]
         try:
@@ -85,14 +110,14 @@ def validate_mapping_kwargs(op: type[BaseOperator], func: ValidationSource, valu
             continue
         for name in param_names:
             value = unknown_args.pop(name, NOTSET)
-            if func != "expand":
+            if func not in ("expand", "iterate"):
                 continue
             if value is NOTSET:
                 continue
             if is_mappable(value):
                 continue
             type_name = type(value).__name__
-            error = f"{op.__name__}.expand() got an unexpected type {type_name!r} for keyword argument {name}"
+            error = f"{op.__name__}.{func}() got an unexpected type {type_name!r} for keyword argument {name}"
             raise ValueError(error)
         if not unknown_args:
             return  # If we have no args left to check: stop looking at the MRO chain.
@@ -115,21 +140,52 @@ def _is_container(obj: Any) -> bool:
     return hasattr(obj, "__iter__") and not isinstance(obj, str)
 
 
-def ensure_xcomarg_return_value(arg: Any) -> None:
+def _build_mapping_node(value: Any) -> Node:
+    """Describe *value*, an argument of a mapped task, for the shared mapped task rules."""
+    from airflow.sdk.definitions.xcom_arg import ConcatXComArg, MapXComArg, PlainXComArg, XComArg
+
+    def find_refs(value: Any) -> Node | None:
+        if isinstance(value, XComArg):
+            if isinstance(value, PlainXComArg):
+                return XComRef(value.operator.task_id, value.key, producer=str(value.operator))
+            if isinstance(value, MapXComArg):
+                return Map(cast("Ref", find_refs(value.arg)))
+            args = tuple(cast("Ref", find_refs(arg)) for arg in value.args)  # type: ignore[attr-defined]
+            return Concat(args) if isinstance(value, ConcatXComArg) else Zip(args)
+        if isinstance(value, Mapping):
+            items: Iterable[Any] = value.values()
+        # A class such as a Pydantic model defines __iter__ for its instances but is not iterable itself.
+        elif _is_container(value) and isinstance(value, Iterable):
+            items = value
+        else:
+            return None
+        refs = []
+        for item in items:
+            if (ref := find_refs(item)) is not None:
+                refs.append(ref)
+        return NestedRefs(tuple(refs)) if refs else None
+
+    return find_refs(value) or Value(value)
+
+
+def build_expand_node(value: Any) -> ExpandValue:
+    """Describe an ``expand()`` mapping or an ``expand_kwargs()`` input for the shared mapped task rules."""
     from airflow.sdk.definitions.xcom_arg import XComArg
 
-    if isinstance(arg, XComArg):
-        for operator, key in arg.iter_references():
-            if key != BaseXCom.XCOM_RETURN_KEY:
-                raise ValueError(f"cannot map over XCom with custom key {key!r} from {operator}")
-    elif not _is_container(arg):
-        return
-    elif isinstance(arg, Mapping):
-        for v in arg.values():
-            ensure_xcomarg_return_value(v)
-    elif isinstance(arg, Iterable):
-        for v in arg:
-            ensure_xcomarg_return_value(v)
+    if isinstance(value, Mapping):
+        return {name: _build_mapping_node(item) for name, item in value.items()}
+    if isinstance(value, XComArg):
+        return cast("Ref", _build_mapping_node(value))
+    return [
+        cast("Ref", _build_mapping_node(item))
+        if isinstance(item, XComArg)
+        else {name: _build_mapping_node(entry) for name, entry in item.items()}
+        for item in value
+    ]
+
+
+def ensure_xcomarg_return_value(arg: Any) -> None:
+    check_return_value_keys(_build_mapping_node(arg))
 
 
 def is_mappable_value(value: Any) -> TypeGuard[Collection]:
@@ -146,21 +202,6 @@ def is_mappable_value(value: Any) -> TypeGuard[Collection]:
     if isinstance(value, (bytearray, bytes, str)):
         return False
     return True
-
-
-def prevent_duplicates(kwargs1: dict[str, Any], kwargs2: Mapping[str, Any], *, fail_reason: str) -> None:
-    """
-    Ensure *kwargs1* and *kwargs2* do not contain common keys.
-
-    :raises TypeError: If common keys are found.
-    """
-    duplicated_keys = set(kwargs1).intersection(kwargs2)
-    if not duplicated_keys:
-        return
-    if len(duplicated_keys) == 1:
-        raise TypeError(f"{fail_reason} argument: {duplicated_keys.pop()}")
-    duplicated_keys_display = ", ".join(sorted(duplicated_keys))
-    raise TypeError(f"{fail_reason} arguments: {duplicated_keys_display}")
 
 
 @attrs.define(kw_only=True, repr=False)
@@ -195,15 +236,34 @@ class OperatorPartial:
             warnings.warn(f"Task {task_id} was never mapped!", category=UserWarning, stacklevel=1)
 
     def expand(self, **mapped_kwargs: OperatorExpandArgument) -> MappedOperator:
-        if not mapped_kwargs:
-            raise TypeError("no arguments to expand against")
-        validate_mapping_kwargs(self.operator_class, "expand", mapped_kwargs)
-        prevent_duplicates(self.kwargs, mapped_kwargs, fail_reason="unmappable or already specified")
+        # Set before validating: a call that raises reports its own error, not "never mapped".
+        self._expand_called = True
+        if self.kwargs.get("iteration_concurrency") is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
+        self._validate_expand_arguments("expand", mapped_kwargs)
         # Since the input is already checked at parse time, we can set strict
         # to False to skip the checks on execution.
         return self._expand(DictOfListsExpandInput(mapped_kwargs), strict=False)
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> MappedOperator:
+        self._expand_called = True
+        if self.kwargs.get("iteration_concurrency") is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
+        self._validate_expand_kwargs_argument(kwargs)
+        return self._expand(ListOfDictsExpandInput(kwargs), strict=strict)
+
+    def _validate_expand_arguments(
+        self, name: Literal["expand", "iterate"], mapped_kwargs: dict[str, OperatorExpandArgument]
+    ) -> None:
+        """Check the keyword arguments of ``expand()`` or ``iterate()``, which take the same input."""
+        if not mapped_kwargs:
+            raise TypeError(f"no arguments to {name} against")
+        validate_mapping_kwargs(self.operator_class, name, mapped_kwargs)
+        prevent_duplicates(self.kwargs, mapped_kwargs, fail_reason="unmappable or already specified")
+
+    @staticmethod
+    def _validate_expand_kwargs_argument(kwargs: OperatorExpandKwargsArgument) -> None:
+        """Check the argument of ``expand_kwargs()`` or ``iterate_kwargs()``: a list of dicts or an XComArg."""
         from airflow.sdk.definitions.xcom_arg import XComArg
 
         if isinstance(kwargs, Sequence):
@@ -212,13 +272,17 @@ class OperatorPartial:
                     raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
         elif not isinstance(kwargs, XComArg):
             raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
-        return self._expand(ListOfDictsExpandInput(kwargs), strict=strict)
 
-    def _expand(self, expand_input: ExpandInput, *, strict: bool) -> MappedOperator:
+    def _expand(
+        self,
+        expand_input: ExpandInput,
+        *,
+        strict: bool,
+        register_with_dag: bool = True,
+    ) -> MappedOperator:
         from airflow.sdk import BaseSensorOperator
         from airflow.sdk.bases.skipmixin import SkipMixin
 
-        self._expand_called = True
         ensure_xcomarg_return_value(expand_input.value)
 
         partial_kwargs = self.kwargs.copy()
@@ -243,7 +307,7 @@ class OperatorPartial:
         except AttributeError:
             operator_name = self.operator_class.__name__
 
-        op = MappedOperator(
+        return MappedOperator(
             operator_class=self.operator_class,
             expand_input=expand_input,
             partial_kwargs=partial_kwargs,
@@ -278,8 +342,39 @@ class OperatorPartial:
             # TODO: Move these to task SDK's BaseOperator and remove getattr
             start_trigger_args=start_trigger_args,
             start_from_trigger=start_from_trigger,
+            register_with_dag=register_with_dag,
         )
-        return op
+
+    def iterate(self, **mapped_kwargs: OperatorExpandArgument) -> IterableOperator:
+        """
+        Iterate the operator over ``mapped_kwargs`` inside a single task instance.
+
+        The counterpart of :meth:`expand` for Iterable Tasks: the same inputs, but processed by one
+        :class:`~airflow.sdk.definitions.iterableoperator.IterableOperator` instead of one task
+        instance per item.
+        """
+        self._expand_called = True
+        self._validate_expand_arguments("iterate", mapped_kwargs)
+        # Since the input is already checked at parse time, we can set strict
+        # to False to skip the checks on execution.
+        return self._iterate(DictOfListsExpandInput(mapped_kwargs), strict=False)
+
+    def iterate_kwargs(
+        self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True
+    ) -> IterableOperator:
+        """Iterate the operator over a list of dicts or an XComArg; see :meth:`iterate`."""
+        self._expand_called = True
+        self._validate_expand_kwargs_argument(kwargs)
+        return self._iterate(ListOfDictsExpandInput(kwargs), strict=strict)
+
+    def _iterate(self, expand_input: ExpandInput, *, strict: bool) -> IterableOperator:
+        # Imported here: iterableoperator imports this module.
+        from airflow.sdk.definitions.iterableoperator import IterableOperator
+
+        # The MappedOperator only drives the iteration in memory: it is never registered with the
+        # DAG, the IterableOperator is the single real task.
+        operator = self._expand(expand_input, strict=strict, register_with_dag=False)
+        return IterableOperator(operator=operator, expand_input=expand_input)
 
 
 @attrs.define(
@@ -330,6 +425,7 @@ class MappedOperator(AbstractOperator):
     end_date: pendulum.DateTime | None
     upstream_task_ids: set[str] = attrs.field(factory=set, init=False)
     downstream_task_ids: set[str] = attrs.field(factory=set, init=False)
+    _register_with_dag: bool = attrs.field(alias="register_with_dag", default=True)
 
     _disallow_kwargs_override: bool
     """Whether execution fails if ``expand_input`` has duplicates to ``partial_kwargs``.
@@ -351,19 +447,26 @@ class MappedOperator(AbstractOperator):
         return f"<Mapped({self.task_type}): {self.task_id}>"
 
     def __attrs_post_init__(self):
-        from airflow.sdk.definitions.xcom_arg import XComArg
+        # When _register_with_dag is False (i.e. IterableOperator), we intentionally
+        # skip the *entire* body — not just XComArg.apply_upstream_relationship.
+        # IterableOperator creates in-memory MappedOperator instances solely to drive task
+        # iteration; they must NOT be registered with the Dag or task group because Airflow
+        # treats the IterableOperator itself as the single real task instance in the DB.
+        # Calling dag.add_task() or task_group.add() here would raise duplicate-task errors.
+        if self._register_with_dag:
+            from airflow.sdk.definitions.xcom_arg import XComArg
 
-        if self.get_closest_mapped_task_group() is not None:
-            raise NotImplementedError("operator expansion in an expanded task group is not yet supported")
+            if self.get_closest_mapped_task_group() is not None:
+                raise NotImplementedError("operator expansion in an expanded task group is not yet supported")
 
-        if self.task_group:
-            self.task_group.add(self)
-        if self.dag:
-            self.dag.add_task(self)
-        XComArg.apply_upstream_relationship(self, self._get_specified_expand_input().value)
-        for k, v in self.partial_kwargs.items():
-            if k in self.template_fields:
-                XComArg.apply_upstream_relationship(self, v)
+            if self.task_group:
+                self.task_group.add(self)
+            if self.dag:
+                self.dag.add_task(self)
+            XComArg.apply_upstream_relationship(self, self._get_specified_expand_input().value)
+            for k, v in self.partial_kwargs.items():
+                if k in self.template_fields:
+                    XComArg.apply_upstream_relationship(self, v)
 
     @methodtools.lru_cache(maxsize=None)
     @classmethod
@@ -372,6 +475,7 @@ class MappedOperator(AbstractOperator):
         return frozenset(attrs.fields_dict(MappedOperator)) - {
             "_is_empty",
             "_can_skip_downstream",
+            "_register_with_dag",
             "dag",
             "deps",
             "expand_input",  # This is needed to be able to accept XComArg.
@@ -404,6 +508,20 @@ class MappedOperator(AbstractOperator):
     @property
     def task_display_name(self) -> str:
         return self.partial_kwargs.get("task_display_name") or self.task_id
+
+    @property
+    def task_id_without_group_prefix(self) -> str:
+        """
+        The task id without its task group's prefix.
+
+        ``partial()`` already gave this operator the prefixed id, and ``BaseOperator.__init__`` prefixes
+        the id it gets once more, so an IterableOperator wrapping this operator is handed this one to
+        keep the two equal. The same rule as ``label``, which returns the display name when there is one.
+        """
+        task_group = self.task_group
+        if task_group and task_group.node_id and task_group.prefix_group_id:
+            return self.task_id[len(task_group.node_id) + 1 :]
+        return self.task_id
 
     @property
     def owner(self) -> str:
@@ -745,12 +863,15 @@ class MappedOperator(AbstractOperator):
         """Implement DAGNode."""
         return DagAttributeTypes.OP, self.task_id
 
-    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         """
         Get the kwargs to create the unmapped operator.
 
         This exists because taskflow operators expand against op_kwargs, not the
         entire operator kwargs dict.
+
+        :return: The mapped kwargs, and the items among them whose values are
+            already resolved and must not render.
         """
         return self._get_specified_expand_input().resolve(context)
 
@@ -796,12 +917,20 @@ class MappedOperator(AbstractOperator):
         is_setup = kwargs.pop("is_setup", False)
         is_teardown = kwargs.pop("is_teardown", False)
         on_failure_fail_dagrun = kwargs.pop("on_failure_fail_dagrun", False)
+        # iteration_concurrency is iterable-task metadata (the indexed task worker count), not an operator
+        # init argument.
+        kwargs.pop("iteration_concurrency", None)
         kwargs["task_id"] = self.task_id
         op = self.operator_class(**kwargs, _airflow_from_mapped=True)
         op.is_setup = is_setup
         op.is_teardown = is_teardown
         op.on_failure_fail_dagrun = on_failure_fail_dagrun
         op.returns_dag_result = self.returns_dag_result
+        # Only when changed on the mapped operator: __init__ may set its own.
+        if self.template_ext != self.operator_class.template_ext:
+            op.template_ext = self.template_ext
+        if self.template_fields != self.operator_class.template_fields:
+            op.template_fields = self.template_fields
         op.downstream_task_ids = self.downstream_task_ids
         op.upstream_task_ids = self.upstream_task_ids
         return op
@@ -809,6 +938,16 @@ class MappedOperator(AbstractOperator):
     def _get_specified_expand_input(self) -> ExpandInput:
         """Input received from the expand call on the operator."""
         return getattr(self, self._expand_input_attr)
+
+    def deserialization_allowed_values(self) -> list[Any]:
+        """
+        Return the values of the fields the operator class names in ``deserialization_allowed_class_fields``.
+
+        Read from the partial kwargs: a mapped operator is not expanded yet, so the operator class's
+        ``__init__`` that would set them has not run.
+        """
+        fields = getattr(self.operator_class, "deserialization_allowed_class_fields", ())
+        return [self.partial_kwargs.get(field) for field in fields]
 
     def prepare_for_execution(self) -> MappedOperator:
         # Since a mapped operator cannot be used for execution, and an unmapped
@@ -823,6 +962,9 @@ class MappedOperator(AbstractOperator):
 
         for operator, _ in XComArg.iter_xcom_references(self._get_specified_expand_input()):
             yield operator
+
+    def iter_expansion_sources(self) -> Iterator[AbstractOperator]:
+        return self.iter_mapped_dependencies()
 
     def render_template_fields(
         self,
@@ -844,17 +986,43 @@ class MappedOperator(AbstractOperator):
         if not jinja_env:
             jinja_env = self.get_template_env()
 
-        mapped_kwargs, seen_oids = self._expand_mapped_kwargs(context)
+        mapped_kwargs, resolved_kwargs = self._expand_mapped_kwargs(context)
         unmapped_task = self.unmap(mapped_kwargs)
         context_update_for_unmapped(context, unmapped_task)
 
-        # Since the operators that extend `BaseOperator` are not subclasses of
-        # `MappedOperator`, we need to call `_do_render_template_fields` from
-        # the unmapped task in order to call the operator method when we override
-        # it to customize the parsing of nested fields.
+        self._render_unmapped_template_fields(
+            unmapped_task,
+            resolved_kwargs=resolved_kwargs,
+            context=context,
+            jinja_env=jinja_env,
+        )
+
+    def _render_unmapped_template_fields(
+        self,
+        unmapped_task: BaseOperator,
+        *,
+        resolved_kwargs: Mapping[str, Any],
+        context: Context,
+        jinja_env: jinja2.Environment,
+    ) -> None:
+        """
+        Render the template fields of the task returned by ``unmap()``.
+
+        :param resolved_kwargs: Items returned by ``_expand_mapped_kwargs``
+            whose values must not render.
+        """
+        # A field still holding its resolved value is skipped, even if a partial
+        # value holds the same object: equal constants in a Dag file are one object.
+        resolved_fields = {f for f, v in resolved_kwargs.items() if getattr(unmapped_task, f, None) is v}
+        # Others are skipped by identity, for an argument stored under another
+        # name, unless a partial value holds the same object.
+        partial_oids = {id(v) for v in self.partial_kwargs.values()}
+        seen_oids = {id(v) for v in resolved_kwargs.values()} - partial_oids
+        # Rendered through the unmapped task in one call for all fields, since
+        # operators override _do_render_template_fields expecting that.
         unmapped_task._do_render_template_fields(
             parent=unmapped_task,
-            template_fields=self.template_fields,
+            template_fields=[f for f in self.template_fields if f not in resolved_fields],
             context=context,
             jinja_env=jinja_env,
             seen_oids=seen_oids,
