@@ -20,6 +20,7 @@ import pytest
 
 from airflow.sdk.definitions.timetables._cron import CronMixin
 from airflow.sdk.definitions.timetables.interval import CronDataIntervalTimetable
+from airflow.sdk.definitions.timetables.trigger import MultipleCronTriggerTimetable
 from airflow.sdk.exceptions import AirflowTimetableInvalid
 
 SAMPLE_TZ = "UTC"
@@ -62,3 +63,23 @@ def test_cron_data_interval_timetable_quarterly_preset():
     timetable = CronDataIntervalTimetable(expression="@quarterly", timezone=SAMPLE_TZ)
     assert timetable.expression == "0 0 1 */3 *"
     timetable.validate()
+
+
+@pytest.mark.parametrize("timezone", ["Not/AZone", "America", ""])
+def test_invalid_timezone_raises(timezone):
+    cm = CronMixin(expression="0 0 * * *", timezone=timezone)
+    with pytest.raises(AirflowTimetableInvalid, match=f"invalid timezone: '{timezone}'"):
+        cm.validate()
+
+
+@pytest.mark.parametrize(
+    ("crons", "timezone"),
+    [
+        pytest.param(["0 0 * * *"], "Not/AZone", id="timezone"),
+        pytest.param(["0 0 * * *", "invalid"], SAMPLE_TZ, id="cron"),
+    ],
+)
+def test_multiple_cron_trigger_timetable_validates_each_timetable(crons, timezone):
+    timetable = MultipleCronTriggerTimetable(*crons, timezone=timezone)
+    with pytest.raises(AirflowTimetableInvalid):
+        timetable.validate()

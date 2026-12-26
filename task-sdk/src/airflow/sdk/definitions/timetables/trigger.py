@@ -116,6 +116,10 @@ class MultipleCronTriggerTimetable(BaseTimetable):
             ],
         )
 
+    def validate(self) -> None:
+        for timetable in self.timetables:
+            timetable.validate()
+
 
 @attrs.define
 class CronPartitionTimetable(CronTriggerTimetable):
