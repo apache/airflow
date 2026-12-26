@@ -27,6 +27,7 @@ This should generally only be called by internal methods such as
 
 from __future__ import annotations
 
+import itertools
 import traceback
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
@@ -35,7 +36,7 @@ import attrs
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, joinedload, load_only
+from sqlalchemy.orm import Session, joinedload, load_only, noload
 
 from airflow._shared.timezones.timezone import utcnow
 from airflow.assets.manager import asset_manager
@@ -45,6 +46,7 @@ from airflow.models.asset import (
     AssetActive,
     AssetAliasModel,
     AssetModel,
+    AssetWatcherDeclarationModel,
     DagScheduleAssetAliasReference,
     DagScheduleAssetNameReference,
     DagScheduleAssetReference,
@@ -1525,154 +1527,139 @@ class AssetModelOperation(NamedTuple):
         team_name: str | None = None,
         session: Session,
     ) -> None:
+        """
+        Record the watchers the Dags of this parse declare, and set the watchers of their assets.
+
+        An asset's watchers are the ones declared by every non-stale Dag that uses it, combined, so Dag
+        files sharing an asset don't undo each other's watchers. A reference to the asset that declares no
+        watcher declares nothing. When Dags give one trigger different names, the lowest ``dag_id`` wins.
+        """
         from airflow.serialization.encoders import encode_trigger
 
-        # Update references from assets being used
-        refs_to_add: dict[tuple[str, str], set[int]] = {}
-        refs_to_remove: dict[tuple[str, str], set[int]] = {}
+        dag_ids = set(self.schedule_asset_references)
+        # {(name, uri): {dag_id: {trigger_hash: watcher_name}}}
+        declared: dict[tuple[str, str], dict[str, dict[int, str]]] = {}
         triggers: dict[int, dict] = {}
-        # {(name, uri): {trigger_hash: watcher_name}}
-        watcher_names: dict[tuple[str, str], dict[int, str]] = {}
-
-        # Optimization: if no asset collected, skip fetching active assets
-        active_assets = _find_active_assets(self.assets, session=session) if self.assets else {}
-
-        for name_uri, asset in self.assets.items():
-            # If the asset belong to a DAG not active or paused, consider there is no watcher associated to it
-            asset_watcher_triggers = (
-                [
-                    {**encode_trigger(watcher.trigger), "watcher_name": watcher.name}
-                    for watcher in asset.watchers
-                ]
-                if name_uri in active_assets
-                else []
+        for dag_id in dag_ids:
+            dag_assets = itertools.chain(
+                self.schedule_asset_references[dag_id],
+                (asset for _, asset in self.inlet_references.get(dag_id, ())),
+                (asset for _, asset in self.outlet_references.get(dag_id, ())),
             )
-            trigger_hash_to_trigger_dict: dict[int, dict] = {
-                BaseEventTrigger.hash(trigger["classpath"], trigger["kwargs"]): trigger
-                for trigger in asset_watcher_triggers
-            }
-            triggers.update(trigger_hash_to_trigger_dict)
-            watcher_names[name_uri] = {
-                trigger_hash: trigger["watcher_name"]
-                for trigger_hash, trigger in trigger_hash_to_trigger_dict.items()
-            }
-            trigger_hash_from_asset: set[int] = set(trigger_hash_to_trigger_dict.keys())
+            for asset in dag_assets:
+                for watcher in asset.watchers:
+                    trigger = encode_trigger(watcher.trigger)
+                    trigger_hash = BaseEventTrigger.hash(trigger["classpath"], trigger["kwargs"])
+                    triggers.setdefault(trigger_hash, trigger)
+                    declared.setdefault((asset.name, asset.uri), {}).setdefault(dag_id, {}).setdefault(
+                        trigger_hash, watcher.name
+                    )
 
-            asset_model = assets[name_uri]
-            trigger_hash_from_asset_model: set[int] = set()
+        asset_models = {asset_model.id: asset_model for asset_model in assets.values()}
+        # Hashing a trigger decrypts and serializes its kwargs, and many declarations share one trigger.
+        trigger_hashes: dict[int, int] = {}
+
+        def get_trigger_hash(trigger: Trigger) -> int:
+            if trigger.id not in trigger_hashes:
+                trigger_hashes[trigger.id] = BaseEventTrigger.hash(trigger.classpath, trigger.kwargs)
+            return trigger_hashes[trigger.id]
+
+        # A trigger already used for an asset is reused for it: with a Fernet key, encrypted kwargs differ
+        # on every write, so the lookup by classpath and encrypted kwargs below never finds it.
+        trigger_for_asset: dict[tuple[int, int], Trigger] = {}
+        for asset_model in asset_models.values():
             for watcher in asset_model.watchers:
-                trigger_hash = BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
-                trigger_hash_from_asset_model.add(trigger_hash)
-                # Finished when nothing used it, then this watcher attached to it again: a finishing UPDATE
-                # that raced the new reference may have left it finished, so the next parse revives it.
-                if watcher.trigger.finished_at is not None:
-                    watcher.trigger.finished_at = None
-                # Record what a watcher's trigger is used by while the watcher still exists; the trigger
-                # outlives it when it failed, and the API needs the asset to keep showing it.
-                if watcher.trigger.used_by_ref is None:
-                    watcher.trigger.used_by_ref = {
-                        "kind": "asset_watcher",
-                        "asset_id": asset_model.id,
-                        "watcher_name": watcher.name,
-                    }
-                # Names are otherwise only written when a reference is created, so a watcher renamed
-                # in the Dag file (or a wrong name stored by an older version) would never be corrected.
-                watcher_name = watcher_names[name_uri].get(trigger_hash)
-                if watcher_name is not None and watcher.name != watcher_name:
-                    # Two Dags declaring the same asset and trigger under different watcher names make
-                    # the stored name flip on every sync, so surface the conflict.
-                    log.warning(
-                        "Changing asset watcher name",
-                        asset_name=name_uri[0],
-                        asset_uri=name_uri[1],
-                        old_name=watcher.name,
-                        new_name=watcher_name,
-                    )
-                    watcher.name = watcher_name
-
-            # Optimization: no diff between the DB and DAG definitions, no update needed
-            if trigger_hash_from_asset == trigger_hash_from_asset_model:
-                continue
-
-            diff_to_add = trigger_hash_from_asset - trigger_hash_from_asset_model
-            diff_to_remove = trigger_hash_from_asset_model - trigger_hash_from_asset
-            if diff_to_add:
-                refs_to_add[name_uri] = diff_to_add
-            if diff_to_remove:
-                refs_to_remove[name_uri] = diff_to_remove
-
-        if refs_to_add:
-            all_trigger_hashes: set[int] = {
-                trigger_hash for trigger_hashes in refs_to_add.values() for trigger_hash in trigger_hashes
-            }
-
-            all_trigger_keys: set[tuple[str, str]] = {
-                (
-                    triggers[trigger_hash]["classpath"],
-                    Trigger.encrypt_kwargs(triggers[trigger_hash]["kwargs"]),
+                trigger_for_asset[asset_model.id, get_trigger_hash(watcher.trigger)] = watcher.trigger
+        existing: dict[tuple[int, str, int], AssetWatcherDeclarationModel] = {}
+        if dag_ids:
+            declarations = session.scalars(
+                select(AssetWatcherDeclarationModel).where(
+                    AssetWatcherDeclarationModel.dag_id.in_(list(dag_ids))
                 )
-                for trigger_hashes in refs_to_add.values()
-                for trigger_hash in trigger_hashes
-            }
-            orm_triggers: dict[int, Trigger] = {
-                BaseEventTrigger.hash(trigger.classpath, trigger.kwargs): trigger
-                for trigger in session.scalars(
-                    select(Trigger).where(
-                        tuple_(Trigger.classpath, Trigger.encrypted_kwargs).in_(all_trigger_keys)
+            ).all()
+            # Most declared triggers are already loaded as watchers of the assets above.
+            triggers_by_id = {trigger.id: trigger for trigger in trigger_for_asset.values()}
+            if missing_trigger_ids := {d.trigger_id for d in declarations} - triggers_by_id.keys():
+                triggers_by_id.update(
+                    (trigger.id, trigger)
+                    for trigger in session.scalars(
+                        select(Trigger)
+                        .where(Trigger.id.in_(list(missing_trigger_ids)))
+                        .options(noload(Trigger.task_instance))
                     )
                 )
-            }
+            for declaration in declarations:
+                # Gone when its trigger was deleted and the database doesn't enforce the foreign key.
+                if (trigger := triggers_by_id.get(declaration.trigger_id)) is None:
+                    continue
+                trigger_hash = get_trigger_hash(trigger)
+                trigger_for_asset.setdefault((declaration.asset_id, trigger_hash), trigger)
+                existing[declaration.asset_id, declaration.dag_id, trigger_hash] = declaration
 
-            # Create new triggers
-            new_trigger_models = [
-                trigger
-                for trigger in [
-                    Trigger(
-                        classpath=triggers[trigger_hash]["classpath"],
-                        kwargs=triggers[trigger_hash]["kwargs"],
-                        team_name=team_name,
-                        queue=triggers[trigger_hash].get("queue"),
-                    )
-                    for trigger_hash in all_trigger_hashes
-                    if trigger_hash not in orm_triggers
-                ]
-            ]
-            session.add_all(new_trigger_models)
-            session.flush()  # Flush to get the IDs assigned
-            orm_triggers.update(
-                (BaseEventTrigger.hash(trigger.classpath, trigger.kwargs), trigger)
-                for trigger in new_trigger_models
+        # If the asset belongs to no active and unpaused Dag, consider there is no watcher associated to it.
+        active_assets = _find_active_assets(self.assets, session=session) if self.assets else set()
+
+        kept: set[tuple[int, str, int]] = set()
+        to_declare: list[tuple[int, str, int, str]] = []
+        for name_uri, declared_by_dag in declared.items():
+            asset_id = assets[name_uri].id
+            for dag_id, watcher_names in declared_by_dag.items():
+                for trigger_hash, watcher_name in watcher_names.items():
+                    key = (asset_id, dag_id, trigger_hash)
+                    if (existing_declaration := existing.get(key)) is not None:
+                        kept.add(key)
+                        existing_declaration.name = watcher_name
+                    # Triggers are only created for active assets, as an unused trigger would be cleaned up.
+                    elif name_uri in active_assets:
+                        to_declare.append(key + (watcher_name,))
+        removed_from: set[int] = set()
+        for key, declaration in existing.items():
+            if key not in kept:
+                session.delete(declaration)
+                removed_from.add(declaration.asset_id)
+
+        if to_declare:
+            orm_triggers = self._find_or_create_watcher_triggers(
+                {
+                    trigger_hash: triggers[trigger_hash]
+                    for asset_id, _, trigger_hash, _ in to_declare
+                    if (asset_id, trigger_hash) not in trigger_for_asset
+                },
+                team_name=team_name,
+                session=session,
             )
+            for asset_id, dag_id, trigger_hash, watcher_name in to_declare:
+                trigger = trigger_for_asset.get((asset_id, trigger_hash)) or orm_triggers[trigger_hash]
+                trigger_for_asset[asset_id, trigger_hash] = trigger
+                session.add(
+                    AssetWatcherDeclarationModel(
+                        asset_id=asset_id, trigger_id=trigger.id, dag_id=dag_id, name=watcher_name
+                    )
+                )
+        session.flush()
 
-            # Add new references
-            for name_uri, trigger_hashes in refs_to_add.items():
-                asset_model = assets[name_uri]
-
-                for trigger_hash in trigger_hashes:
-                    watcher_name = watcher_names[name_uri].get(trigger_hash)
-                    orm_trigger = orm_triggers.get(trigger_hash)
-                    if orm_trigger and watcher_name is not None:
-                        asset_model.add_trigger(orm_trigger, watcher_name)
-                        # The trigger was finished when nothing used it; this reference brings it back.
-                        orm_trigger.finished_at = None
-                        if orm_trigger.used_by_ref is None:
-                            orm_trigger.used_by_ref = {
-                                "kind": "asset_watcher",
-                                "asset_id": asset_model.id,
-                                "watcher_name": watcher_name,
-                            }
-
-        if refs_to_remove:
-            # Remove old references
-            for name_uri, trigger_hashes in refs_to_remove.items():
-                asset_model = assets[name_uri]
-                asset_model.watchers = [
-                    watcher
-                    for watcher in asset_model.watchers
-                    if watcher.trigger is not None
-                    and BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
-                    not in trigger_hashes
-                ]
+        # Assets that only lost a declaration of this parse's Dags, which no longer use them.
+        if other_asset_ids := removed_from - asset_models.keys():
+            other_assets = session.scalars(
+                select(AssetModel).where(AssetModel.id.in_(list(other_asset_ids)))
+            ).all()
+            asset_models.update((asset_model.id, asset_model) for asset_model in other_assets)
+            active_assets |= _find_active_assets(
+                [(asset_model.name, asset_model.uri) for asset_model in other_assets], session=session
+            )
+        self._sync_asset_watchers(
+            [
+                asset_model
+                for asset_model in asset_models.values()
+                if (asset_model.name, asset_model.uri) in active_assets
+            ],
+            [
+                asset_model
+                for asset_model in asset_models.values()
+                if (asset_model.name, asset_model.uri) not in active_assets
+            ],
+            session=session,
+        )
 
         # Remove references from assets no longer used
         orphan_assets = session.scalars(
@@ -1682,3 +1669,128 @@ class AssetModelOperation(NamedTuple):
             if (asset_model.name, asset_model.uri) not in self.assets:
                 # Delete all watchers for this orphaned asset
                 asset_model.watchers = []
+
+    @staticmethod
+    def _find_or_create_watcher_triggers(
+        triggers: dict[int, dict], *, team_name: str | None, session: Session
+    ) -> dict[int, Trigger]:
+        """Get a trigger row for each of ``triggers`` (by hash), creating the ones not stored yet."""
+        if not triggers:
+            return {}
+        trigger_keys = {
+            (trigger["classpath"], Trigger.encrypt_kwargs(trigger["kwargs"])) for trigger in triggers.values()
+        }
+        orm_triggers: dict[int, Trigger] = {
+            BaseEventTrigger.hash(trigger.classpath, trigger.kwargs): trigger
+            for trigger in session.scalars(
+                select(Trigger).where(tuple_(Trigger.classpath, Trigger.encrypted_kwargs).in_(trigger_keys))
+            )
+        }
+        new_triggers = {
+            trigger_hash: Trigger(
+                classpath=trigger["classpath"],
+                kwargs=trigger["kwargs"],
+                team_name=team_name,
+                queue=trigger.get("queue"),
+            )
+            for trigger_hash, trigger in triggers.items()
+            if trigger_hash not in orm_triggers
+        }
+        session.add_all(new_triggers.values())
+        session.flush()  # Flush to get the IDs assigned
+        orm_triggers.update(new_triggers)
+        return orm_triggers
+
+    @staticmethod
+    def _sync_asset_watchers(
+        active_assets: list[AssetModel], inactive_assets: list[AssetModel], *, session: Session
+    ) -> None:
+        """Make the watchers of active assets the combined declarations of non-stale Dags; remove the rest."""
+        for asset_model in inactive_assets:
+            asset_model.watchers = []
+        if not active_assets:
+            return
+
+        # {asset_id: {trigger_id: watcher_name}}, the name declared by the lowest dag_id. Grouped in the
+        # database: an asset used by many Dags has a declaration per Dag but few watchers.
+        wanted: dict[int, dict[int, str]] = {asset_model.id: {} for asset_model in active_assets}
+        lowest_declarers = session.execute(
+            select(
+                AssetWatcherDeclarationModel.asset_id,
+                AssetWatcherDeclarationModel.trigger_id,
+                func.min(AssetWatcherDeclarationModel.dag_id),
+            )
+            .join(DagModel, DagModel.dag_id == AssetWatcherDeclarationModel.dag_id)
+            .join(Trigger, Trigger.id == AssetWatcherDeclarationModel.trigger_id)
+            .where(AssetWatcherDeclarationModel.asset_id.in_(list(wanted)), ~DagModel.is_stale)
+            .group_by(AssetWatcherDeclarationModel.asset_id, AssetWatcherDeclarationModel.trigger_id)
+        ).all()
+        if lowest_declarers:
+            for asset_id, trigger_id, watcher_name in session.execute(
+                select(
+                    AssetWatcherDeclarationModel.asset_id,
+                    AssetWatcherDeclarationModel.trigger_id,
+                    AssetWatcherDeclarationModel.name,
+                ).where(
+                    tuple_(
+                        AssetWatcherDeclarationModel.asset_id,
+                        AssetWatcherDeclarationModel.trigger_id,
+                        AssetWatcherDeclarationModel.dag_id,
+                    ).in_([tuple(row) for row in lowest_declarers])
+                )
+            ):
+                wanted[asset_id][trigger_id] = watcher_name
+
+        new_trigger_ids = {
+            trigger_id
+            for asset_model in active_assets
+            for trigger_id in wanted[asset_model.id].keys()
+            - {watcher.trigger_id for watcher in asset_model.watchers}
+        }
+        new_triggers = (
+            {
+                trigger.id: trigger
+                for trigger in session.scalars(
+                    select(Trigger)
+                    .where(Trigger.id.in_(list(new_trigger_ids)))
+                    .options(noload(Trigger.task_instance))
+                )
+            }
+            if new_trigger_ids
+            else {}
+        )
+
+        for asset_model in active_assets:
+            watcher_names = wanted[asset_model.id]
+            if any(watcher.trigger_id not in watcher_names for watcher in asset_model.watchers):
+                asset_model.watchers = [
+                    watcher for watcher in asset_model.watchers if watcher.trigger_id in watcher_names
+                ]
+            current = {watcher.trigger_id: watcher for watcher in asset_model.watchers}
+            for trigger_id, watcher_name in watcher_names.items():
+                if (watcher := current.get(trigger_id)) is not None:
+                    trigger = watcher.trigger
+                    if watcher.name != watcher_name:
+                        log.warning(
+                            "Changing asset watcher name",
+                            asset_name=asset_model.name,
+                            asset_uri=asset_model.uri,
+                            old_name=watcher.name,
+                            new_name=watcher_name,
+                        )
+                        watcher.name = watcher_name
+                else:
+                    trigger = new_triggers[trigger_id]
+                    asset_model.add_trigger(trigger, watcher_name)
+                # Finished when nothing used it, then a watcher attached to it again: a finishing UPDATE
+                # that raced the new reference may have left it finished, so the next parse revives it.
+                if trigger.finished_at is not None:
+                    trigger.finished_at = None
+                # Record what a watcher's trigger is used by while the watcher still exists; the trigger
+                # outlives it when it failed, and the API needs the asset to keep showing it.
+                if trigger.used_by_ref is None:
+                    trigger.used_by_ref = {
+                        "kind": "asset_watcher",
+                        "asset_id": asset_model.id,
+                        "watcher_name": watcher_name,
+                    }

@@ -56,6 +56,7 @@ from airflow.models import DagModel, DagRun
 from airflow.models.asset import (
     AssetActive,
     AssetModel,
+    AssetWatcherDeclarationModel,
     AssetWatcherModel,
     DagScheduleAssetNameReference,
     DagScheduleAssetReference,
@@ -109,7 +110,7 @@ from airflow.utils.sqlalchemy import is_lock_not_available_error
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
-from tests_common.test_utils.asserts import capture_orm_selects
+from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
@@ -892,6 +893,119 @@ class TestAssetModelOperation:
         count_after_second = session.scalar(select(func.count(Trigger.id)))
 
         assert count_after_first == count_after_second
+
+    @staticmethod
+    def _parse_file(session, *dags: DAG) -> list[tuple[str, int]]:
+        """Write the Dags as one Dag file's parse does; return the watchers' names and trigger ids."""
+        SerializedDAG.bulk_write_to_db(
+            "testing", None, [LazyDeserializedDAG.from_dag(dag) for dag in dags], session=session
+        )
+        session.flush()
+        return session.execute(select(AssetWatcherModel.name, AssetWatcherModel.trigger_id)).all()
+
+    @staticmethod
+    def _watched_asset(name: str = "shared", watcher_name: str = "watcher") -> Asset:
+        return Asset(
+            name, watchers=[AssetWatcher(name=watcher_name, trigger=FileDeleteTrigger(filepath="/tmp/x"))]
+        )
+
+    @pytest.mark.parametrize("declaring_first", [True, False], ids=["declaring-first", "plain-first"])
+    @pytest.mark.parametrize("plain_use", ["schedule", "outlet"])
+    @conf_vars({("core", "dags_are_paused_at_creation"): "False"})
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_dag_without_the_watcher_keeps_another_dags_watcher(self, session, declaring_first, plain_use):
+        with DAG(dag_id="declaring", schedule=[self._watched_asset()]) as declaring:
+            EmptyOperator(task_id="mytask")
+        with DAG(dag_id="plain", schedule=[Asset("shared")] if plain_use == "schedule" else None) as plain:
+            EmptyOperator(task_id="mytask", outlets=[Asset("shared")] if plain_use == "outlet" else [])
+        order = (
+            [declaring, plain, declaring, plain] if declaring_first else [plain, declaring, plain, declaring]
+        )
+
+        watchers_after_each_parse = [self._parse_file(session, dag) for dag in order]
+
+        trigger_id = session.scalars(select(Trigger.id)).one()
+        expected = [("watcher", trigger_id)]
+        if declaring_first:
+            assert watchers_after_each_parse == [expected] * 4
+        else:
+            assert watchers_after_each_parse == [[], expected, expected, expected]
+
+    @conf_vars({("core", "dags_are_paused_at_creation"): "False"})
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_outlet_without_the_watcher_keeps_the_watcher_its_dag_schedules_on(self, session):
+        with DAG(dag_id="mydag", schedule=[self._watched_asset()]) as dag:
+            EmptyOperator(task_id="mytask", outlets=[Asset("shared")])
+
+        self._parse_file(session, dag)
+
+        assert self._parse_file(session, dag) == [("watcher", session.scalars(select(Trigger.id)).one())]
+
+    @conf_vars({("core", "dags_are_paused_at_creation"): "False"})
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_watcher_named_differently_by_two_dags_keeps_the_lowest_dag_ids_name(self, session, caplog):
+        with DAG(dag_id="a_dag", schedule=[self._watched_asset(watcher_name="from_a")]) as a_dag:
+            EmptyOperator(task_id="mytask")
+        with DAG(dag_id="b_dag", schedule=[self._watched_asset(watcher_name="from_b")]) as b_dag:
+            EmptyOperator(task_id="mytask")
+
+        watcher_names = [
+            [name for name, _ in self._parse_file(session, dag)] for dag in (b_dag, a_dag, b_dag, a_dag)
+        ]
+
+        assert watcher_names == [["from_b"], ["from_a"], ["from_a"], ["from_a"]]
+        assert [entry["event"] for entry in caplog].count("Changing asset watcher name") == 1
+
+    @conf_vars({("core", "dags_are_paused_at_creation"): "False"})
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_dag_that_stops_using_the_asset_drops_its_watcher(self, session):
+        with DAG(dag_id="declaring", schedule=[self._watched_asset()]) as declaring:
+            EmptyOperator(task_id="mytask")
+        with DAG(dag_id="plain", schedule=[Asset("shared")]) as plain:
+            EmptyOperator(task_id="mytask")
+        self._parse_file(session, plain)
+        self._parse_file(session, declaring)
+
+        with DAG(dag_id="declaring", schedule=[Asset("other")]) as moved_away:
+            EmptyOperator(task_id="mytask")
+
+        assert self._parse_file(session, moved_away) == []
+        assert session.scalars(select(AssetWatcherDeclarationModel)).all() == []
+
+    @pytest.mark.parametrize("other_declaring_dags", [1, 10])
+    @conf_vars({("core", "dags_are_paused_at_creation"): "False"})
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_reparse_queries_do_not_grow_with_the_dags_declaring_the_watcher(
+        self, session, other_declaring_dags
+    ):
+        for i in range(other_declaring_dags):
+            with DAG(dag_id=f"other_{i}", schedule=[self._watched_asset()]) as other:
+                EmptyOperator(task_id="mytask")
+            self._parse_file(session, other)
+        with DAG(dag_id="declaring", schedule=[self._watched_asset()]) as declaring:
+            EmptyOperator(task_id="mytask")
+        dags = {declaring.dag_id: LazyDeserializedDAG.from_dag(declaring)}
+        self._parse_file(session, declaring)
+        session.expire_all()
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+
+        with assert_queries_count(8, session=session):
+            asset_op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+
+    @conf_vars({("core", "dags_are_paused_at_creation"): "False"})
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_watcher_declared_only_by_a_stale_dag_is_removed(self, session):
+        with DAG(dag_id="declaring", schedule=[self._watched_asset()]) as declaring:
+            EmptyOperator(task_id="mytask")
+        with DAG(dag_id="plain", schedule=[Asset("shared")]) as plain:
+            EmptyOperator(task_id="mytask")
+        self._parse_file(session, declaring)
+        session.execute(update(DagModel).where(DagModel.dag_id == "declaring").values(is_stale=True))
+
+        assert self._parse_file(session, plain) == []
 
     @pytest.mark.parametrize(
         ("schedule", "model", "columns", "expected"),
