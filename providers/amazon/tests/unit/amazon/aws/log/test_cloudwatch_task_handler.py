@@ -677,6 +677,11 @@ class TestCloudRemoteLogIO:
             pytest.param("triggers/trigger_id=7/", ["7/3 rotated", "7/3", "7/30", "7/4"], id="watcher"),
             pytest.param("triggers/trigger_id=7/triggerer_job_id=3/", ["7/3 rotated", "7/3"], id="one-job"),
             pytest.param("triggers/trigger_id=8/", [], id="without-streams"),
+            pytest.param(
+                "dag_id=a/attempt=2.log.trigger.",
+                ["attempt 2/3", "attempt 2/4"],
+                id="task-trigger-prefix",
+            ),
         ],
     )
     def test_stream_of_a_directory_reads_the_streams_under_it(self, path, expected):
@@ -688,6 +693,9 @@ class TestCloudRemoteLogIO:
                 "triggers/trigger_id=7/triggerer_job_id=30/trigger.log": ["7/30"],
                 "triggers/trigger_id=7/triggerer_job_id=4/trigger.log": ["7/4"],
                 "triggers/trigger_id=70/triggerer_job_id=3/trigger.log": ["70/3"],
+                "dag_id=a/attempt=2.log.trigger.3.log": ["attempt 2/3"],
+                "dag_id=a/attempt=2.log.trigger.4.log": ["attempt 2/4"],
+                "dag_id=a/attempt=1.log.trigger.3.log": ["attempt 1/3"],
             },
         )
 
@@ -1382,6 +1390,33 @@ class TestCloudWatchPerStreamFlush:
 
         _, callback_logs = subject.stream(long_callback, None)
         assert _events(callback_logs) == ["callback-line"]
+
+    @pytest.mark.parametrize(
+        "long_task",
+        [
+            pytest.param(
+                f"dag_id={'d' * 200}/run_id={'r:' * 100}/task_id={'t' * 80}/attempt=1.log", id="hashed"
+            ),
+            pytest.param(
+                f"dag_id={'d' * 200}/run_id={'r' * 196}:x/task_id={'t' * 17}/attempt=1.log", id="455-chars"
+            ),
+        ],
+    )
+    def test_trigger_prefix_of_a_long_task_log_lists_its_trigger_streams(self, tmp_path, long_task):
+        subject = self._make_io(tmp_path)
+        triggers = [f"{long_task}.trigger.{job_id}.log" for job_id in (3, 4)]
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, long_task, "task-line")
+            for path in triggers:
+                self._emit(proc, tmp_path, path, path.rpartition(".trigger.")[2])
+            for path in (long_task, *triggers):
+                subject.upload(path, None)
+
+        _, logs = subject.stream(f"{long_task}.trigger.", None)
+
+        assert sorted(_events(logs)) == ["3.log", "4.log"]
 
     @pytest.mark.parametrize(
         "rel_path",
