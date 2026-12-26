@@ -81,8 +81,7 @@ const useSelectedVersion = (): number | undefined => {
     undefined,
     // Do not enable on a task instance summary. (mapped task but no mapIndex defined)
     {
-      enabled:
-        taskNode !== undefined && !Boolean(parsedMapIndex === -1 && isMapped) && !isNaN(parsedMapIndex),
+      enabled: taskNode !== undefined && !(parsedMapIndex === -1 && isMapped) && !isNaN(parsedMapIndex),
     },
   );
 

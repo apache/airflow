@@ -53,6 +53,30 @@ if TYPE_CHECKING:
 CHUNK_SIZE = 64 * 1024  # 64KB
 
 
+def _write_block_at(local_file: IO[bytes], offset: int, data: bytes) -> None:
+    local_file.seek(offset)
+    local_file.write(data)
+
+
+async def _iterate_remote_blocks(
+    remote_file: asyncssh.SFTPClientFile, chunk_size: int
+) -> AsyncGenerator[tuple[int, bytes], None]:
+    """Yield the ``(offset, data)`` blocks of an open remote file; they may come out of order."""
+    size = (await remote_file.stat()).size
+    if size:
+        # read_parallel keeps as many read requests in flight as ``sftp.get()`` does and yields
+        # each block as soon as it arrives.
+        async for block in await remote_file.read_parallel(size):
+            yield block
+        return
+    # The size is optional in the reply for an open file, and asyncssh takes a missing one as 0 and
+    # reads nothing. Read until the server reports the end of the file instead.
+    offset = 0
+    while data := cast("bytes", await remote_file.read(chunk_size)):
+        yield offset, data
+        offset += len(data)
+
+
 class SFTPOperation(str, Enum):
     """SFTP operation constants."""
 
@@ -1074,7 +1098,8 @@ class SFTPHookAsync(BaseHook):
         """
         Transfer the remote file to a local location asynchronously.
 
-        If local_full_path is a string or PathLike path, the file will be put at that location.
+        If local_full_path is a string or PathLike path, the file will be put at that location. If that
+        path is an existing directory, the file is put inside it under the remote file name.
         If it is a BytesIO or other binary file-like object, the file will be streamed into it.
 
         :param remote_full_path: Full path to the remote file.
@@ -1086,10 +1111,25 @@ class SFTPHookAsync(BaseHook):
         """
         sftp = self._get_open_conn()
         if isinstance(local_full_path, (str, os.PathLike)):
-            get_kwargs: dict[str, Any] = {"block_size": chunk_size}
+            # Stream the content rather than using ``sftp.get()``. Even with ``follow_symlinks=True``,
+            # ``get()`` doesn't download the content when the server's ``stat()`` reports the file as a
+            # symlink. This matches SFTPHook.retrieve_file, which only writes the file content.
+            if await asyncio.to_thread(os.path.isdir, local_full_path):
+                # Like ``sftp.get()``, an existing local directory receives the file under its remote name.
+                local_full_path = os.path.join(local_full_path, posixpath.basename(remote_full_path))
+            open_kwargs: dict[str, Any] = {"block_size": chunk_size}
             if not prefetch:
-                get_kwargs["max_requests"] = 1
-            await sftp.get(remote_full_path, os.fspath(local_full_path), **get_kwargs)
+                open_kwargs["max_requests"] = 1
+            async with sftp.open(remote_full_path, "rb", **open_kwargs) as remote_file:
+                blocks = _iterate_remote_blocks(remote_file, chunk_size)
+                # Wait for the first block before opening the local file, so a failing remote read leaves
+                # an existing local file untouched.
+                first_block = await anext(blocks, None)
+                with await asyncio.to_thread(open, local_full_path, "wb") as local_file:
+                    if first_block is not None:
+                        await asyncio.to_thread(_write_block_at, local_file, *first_block)
+                    async for offset, data in blocks:
+                        await asyncio.to_thread(_write_block_at, local_file, offset, data)
             return
 
         async with sftp.open(remote_full_path, "rb") as remote_file:

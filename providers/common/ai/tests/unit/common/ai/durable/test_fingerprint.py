@@ -402,6 +402,19 @@ class TestModelRequestFingerprint:
 
         assert no_timeout == float_timeout == httpx_timeout
 
+    @pytest.mark.parametrize("setting", [{"max_retries": 0}, {"request_timeout": 30.0}])
+    def test_request_retry_settings_excluded_from_fingerprint(self, setting):
+        """Changing how a failed request is retried must not re-run cached steps."""
+        without = fingerprint_model_request(
+            "m", make_messages(), {"temperature": 0.2}, ModelRequestParameters()
+        )
+        with_setting = fingerprint_model_request(
+            "m", make_messages(), {"temperature": 0.2, **setting}, ModelRequestParameters()
+        )
+
+        assert without is not None
+        assert without == with_setting
+
     def test_prompt_cache_settings_excluded_from_fingerprint(self):
         """Turning ``cache_prompt`` on or off between attempts must not re-run cached steps."""
         uncached = fingerprint_model_request(

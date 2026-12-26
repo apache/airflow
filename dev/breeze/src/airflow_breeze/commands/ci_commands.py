@@ -406,7 +406,6 @@ class WorkflowInfo(NamedTuple):
         yield get_ga_output(name="event_name", value=str(self.event_name))
         yield get_ga_output(name="runs-on", value=self.get_runs_on())
         yield get_ga_output(name="canary-run", value=self.is_canary_run())
-        yield get_ga_output(name="run-coverage", value=self.run_coverage())
         yield get_ga_output(name="head-ref", value=self.head_ref)
 
     def print_all_ga_outputs(self):
@@ -436,15 +435,6 @@ class WorkflowInfo(NamedTuple):
         ):
             return "true"
         if "canary" in self.pull_request_labels:
-            return "true"
-        return "false"
-
-    def run_coverage(self) -> str:
-        if (
-            self.event_name == GithubEvents.PUSH.value
-            and self.head_repo == "apache/airflow"
-            and self.ref == "refs/heads/main"
-        ):
             return "true"
         return "false"
 
@@ -1726,7 +1716,8 @@ def set_milestone(
 
 @ci_group.command(
     name="fork-ci-reconcile",
-    help="Reconcile pull requests whose CI runs in contributor forks (AIP-120). Run on a schedule.",
+    help="Reconcile pull requests whose CI runs in contributor forks (AIP-120). Run on a schedule, "
+    "and as a targeted run for the pull requests of a push.",
 )
 @click.option(
     "--config",
@@ -1750,6 +1741,12 @@ def set_milestone(
     "this run's items. Without it every item is reported on every run.",
 )
 @click.option(
+    "--retained-runs-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    envvar="RETAINED_RUNS_FILE",
+    help="Persistent record of retained gate-only workflow runs.",
+)
+@click.option(
     "--draft-changes-file",
     type=click.Path(dir_okay=False, path_type=Path),
     envvar="DRAFT_CHANGES_FILE",
@@ -1762,6 +1759,16 @@ def set_milestone(
     envvar="RUN_URL",
     help="URL of the workflow run, linked from the Slack message.",
 )
+@click.option(
+    "--pull-request",
+    "pull_requests",
+    type=click.IntRange(min=1),
+    multiple=True,
+    envvar="PULL_REQUESTS",
+    help="Make a targeted run, which reconciles only this pull request and labels it when it is newly "
+    "gated; can be repeated. Green fork runs, job statuses and the other pull requests are left to the "
+    "scheduled runs.",
+)
 @option_github_repository
 @option_verbose
 @option_dry_run
@@ -1769,8 +1776,10 @@ def fork_ci_reconcile(
     config_path: Path | None,
     output_file: Path,
     reported_file: Path | None,
+    retained_runs_file: Path | None,
     draft_changes_file: Path | None,
     run_url: str,
+    pull_requests: tuple[int, ...],
     github_repository: str,
 ):
     from datetime import UTC, datetime
@@ -1789,7 +1798,9 @@ def fork_ci_reconcile(
         output_file=output_file,
         workflows_dir=AIRFLOW_ROOT_PATH / ".github" / "workflows",
         reported_file=reported_file,
+        retained_runs_file=retained_runs_file,
         draft_changes_file=draft_changes_file,
+        pull_requests=pull_requests,
     )
     github_output = os.environ.get("GITHUB_OUTPUT")
     if github_output:

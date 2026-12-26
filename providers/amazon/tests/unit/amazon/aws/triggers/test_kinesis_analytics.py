@@ -45,11 +45,11 @@ class TestKinesisAnalyticsV2ApplicationOperationCompleteTrigger:
         assert kwargs.get("application_name") == self.APPLICATION_NAME
 
     @pytest.mark.asyncio
-    @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter")
-    @mock.patch.object(KinesisAnalyticsV2Hook, "get_async_conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter", autospec=True)
+    @mock.patch.object(KinesisAnalyticsV2Hook, "get_async_conn", autospec=True)
     async def test_run_success_with_application_start_complete_waiter(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = KinesisAnalyticsV2ApplicationOperationCompleteTrigger(
             application_name=self.APPLICATION_NAME, waiter_name="application_start_complete"
         )
@@ -59,14 +59,14 @@ class TestKinesisAnalyticsV2ApplicationOperationCompleteTrigger:
 
         assert response == TriggerEvent({"status": "success", "application_name": self.APPLICATION_NAME})
         assert_expected_waiter_type(mock_get_waiter, "application_start_complete")
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()
 
     @pytest.mark.asyncio
-    @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter")
-    @mock.patch.object(KinesisAnalyticsV2Hook, "get_async_conn")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter", autospec=True)
+    @mock.patch.object(KinesisAnalyticsV2Hook, "get_async_conn", autospec=True)
     async def test_run_success_with_application_stop_complete_waiter(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = KinesisAnalyticsV2ApplicationOperationCompleteTrigger(
             application_name=self.APPLICATION_NAME, waiter_name="application_stop_waiter"
         )
@@ -76,4 +76,4 @@ class TestKinesisAnalyticsV2ApplicationOperationCompleteTrigger:
 
         assert response == TriggerEvent({"status": "success", "application_name": self.APPLICATION_NAME})
         assert_expected_waiter_type(mock_get_waiter, "application_stop_waiter")
-        mock_get_waiter().wait.assert_called_once()
+        mock_get_waiter.return_value.wait.assert_called_once()

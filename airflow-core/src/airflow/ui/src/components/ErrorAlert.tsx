@@ -43,11 +43,11 @@ export const ErrorAlert = ({ closable, error: err }: Props) => {
   // React Query hands back a new error object per failed fetch, so identity is the signal.
   const isDismissed = dismissedError !== undefined && dismissedError === err;
 
-  const error = err as ExpandedApiError;
-
-  if (!Boolean(error) || isDismissed) {
+  if (!err || isDismissed) {
     return undefined;
   }
+
+  const error = err as ExpandedApiError;
 
   const detailMessage = getApiErrorDetail(error);
 

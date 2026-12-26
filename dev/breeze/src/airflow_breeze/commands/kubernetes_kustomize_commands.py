@@ -29,6 +29,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 import click
@@ -45,6 +46,7 @@ from airflow_breeze.commands.kubernetes_commands import (
     option_executor,
     option_kubernetes_version,
 )
+from airflow_breeze.global_constants import DOCKER_DEFAULT_PLATFORM
 from airflow_breeze.utils.console import console_print
 from airflow_breeze.utils.kubernetes_utils import (
     CHART_PATH,
@@ -459,14 +461,36 @@ def _preload_overlay_images(
         if pull_rc != 0:
             console_print(f"[error]docker pull {image} failed")
             return pull_rc
-        kind_load = run_command_with_k8s_env(
-            ["kind", "load", "docker-image", "--name", cluster_name, image],
-            python=python,
-            kubernetes_version=kubernetes_version,
-            check=False,
-        )
+        with TemporaryDirectory(prefix="overlay-image-") as temp_dir:
+            image_archive = Path(temp_dir) / "image.tar"
+            save_result = run_command(
+                [
+                    "docker",
+                    "image",
+                    "save",
+                    f"--platform={DOCKER_DEFAULT_PLATFORM}",
+                    "--output",
+                    str(image_archive),
+                    image,
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if save_result.returncode != 0:
+                error = f"{save_result.stderr or ''}{save_result.stdout or ''}"
+                console_print(
+                    f"[error]docker image save {image} for {DOCKER_DEFAULT_PLATFORM} failed: {error.strip()}"
+                )
+                return save_result.returncode
+            kind_load = run_command_with_k8s_env(
+                ["kind", "load", "image-archive", "--name", cluster_name, str(image_archive)],
+                python=python,
+                kubernetes_version=kubernetes_version,
+                check=False,
+            )
         if kind_load.returncode != 0:
-            console_print(f"[error]kind load docker-image {image} into {cluster_name} failed")
+            console_print(f"[error]kind load image-archive {image} into {cluster_name} failed")
             return kind_load.returncode
     return 0
 

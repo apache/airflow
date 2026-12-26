@@ -27,6 +27,7 @@ permissions:
 jobs:
   verify-improvement-proposals-wiki:
     name: "Verify AIP and ADIP wiki trees"
+    environment: slack-notify
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     runs-on: ["ubuntu-slim"]
     timeout-minutes: 15

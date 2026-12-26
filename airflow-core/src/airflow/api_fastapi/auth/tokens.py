@@ -558,7 +558,7 @@ def get_signing_key(section: str, key: str, make_secret_key_if_needed: bool = Tr
 
     If the config option is empty this will generate a random one and warn about the lack of it.
     """
-    from airflow.configuration import conf
+    from airflow.configuration import _generate_secret_key, conf
 
     sentinel = object()
     secret_key = conf.get(section, key, fallback=sentinel)
@@ -570,7 +570,7 @@ def get_signing_key(section: str, key: str, make_secret_key_if_needed: bool = Tr
                 section,
                 key,
             )
-            secret_key = base64url_encode(os.urandom(16))
+            secret_key = _generate_secret_key()
             # Set it back so any other callers get the same value for the duration of this process
             conf.set(section, key, secret_key)
         else:

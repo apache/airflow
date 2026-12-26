@@ -26,11 +26,14 @@ from ci.prek.common_prek_utils import (
     ConsoleDiff,
     changed_since_merge_base,
     check_list_sorted,
+    fetch_target_branch_ref,
+    get_changed_files,
     get_commit_base_ref,
     get_imports_from_file,
     get_provider_base_dir_from_path,
     get_provider_id_from_path,
     get_provider_namespace_from_path,
+    get_target_branch,
     initialize_breeze_prek,
     insert_documentation,
     is_duplicated_namespace_init,
@@ -853,3 +856,58 @@ class TestTemporaryWorktree:
             raise RuntimeError("boom")
         assert not worktree_path.exists()
         assert _git(git_repo, "worktree", "list").count("\n") == 1
+
+
+class TestGetTargetBranch:
+    @pytest.mark.parametrize(
+        ("github_base_ref", "default_branch", "expected"),
+        [
+            ("v3-1-test", "main", "v3-1-test"),
+            (None, "v3-0-test", "v3-0-test"),
+            ("", "v3-0-test", "v3-0-test"),
+            (None, None, "main"),
+            ("", "", "main"),
+        ],
+    )
+    def test_resolves_target_branch(self, monkeypatch, github_base_ref, default_branch, expected):
+        if github_base_ref is None:
+            monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
+        else:
+            monkeypatch.setenv("GITHUB_BASE_REF", github_base_ref)
+        if default_branch is None:
+            monkeypatch.delenv("DEFAULT_BRANCH", raising=False)
+        else:
+            monkeypatch.setenv("DEFAULT_BRANCH", default_branch)
+        assert get_target_branch() == expected
+
+
+class TestGetChangedFiles:
+    def test_returns_explicit_filenames(self):
+        assert get_changed_files(["a.py", "b.py"]) == ["a.py", "b.py"]
+
+    def test_falls_back_to_staged_files(self, git_repo):
+        git_repo.joinpath("staged.py").write_text("x = 1\n")
+        _git(git_repo, "add", "staged.py")
+        assert get_changed_files([]) == ["staged.py"]
+
+    def test_returns_empty_when_nothing_staged(self, git_repo):
+        assert get_changed_files([]) == []
+
+
+class TestFetchTargetBranchRef:
+    def test_fetches_target_branch_from_remote(self, git_repo, tmp_path, monkeypatch):
+        monkeypatch.setenv("GITHUB_BASE_REF", "release-branch")
+        origin = tmp_path.joinpath("origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True)
+        _git(git_repo, "remote", "add", "origin", origin)
+        _git(git_repo, "push", "-q", "origin", "HEAD:release-branch")
+        _git(git_repo, "update-ref", "-d", "refs/remotes/origin/release-branch")
+
+        ref = fetch_target_branch_ref()
+        assert ref == "origin/release-branch"
+        assert resolve_commit(ref) == resolve_commit("HEAD")
+
+    def test_returns_ref_even_when_fetch_fails(self, git_repo, monkeypatch):
+        monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
+        monkeypatch.delenv("DEFAULT_BRANCH", raising=False)
+        assert fetch_target_branch_ref() == "origin/main"

@@ -1827,6 +1827,9 @@ class CreateCustomJobOperator(GoogleCloudBaseOperator):
     :param retry: Designation of what errors, if any, should be retried.
     :param timeout: The timeout for this request.
     :param metadata: Strings which should be sent along with the request as metadata.
+    :param cancel_on_kill: If True (default), cancel the Custom job when the task is killed,
+        both while the operator is running and, for a deferred task, while it waits in the
+        triggerer (Airflow 3.3+).
     """
 
     template_fields: Sequence[str] = (
@@ -1851,6 +1854,7 @@ class CreateCustomJobOperator(GoogleCloudBaseOperator):
         impersonation_chain: str | Sequence[str] | None = None,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         poll_interval: int = 10,
+        cancel_on_kill: bool = True,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -1864,6 +1868,7 @@ class CreateCustomJobOperator(GoogleCloudBaseOperator):
         self.impersonation_chain = impersonation_chain
         self.deferrable = deferrable
         self.poll_interval = poll_interval
+        self.cancel_on_kill = cancel_on_kill
         self.custom_job_id: str | None = None
 
     @property
@@ -1904,6 +1909,7 @@ class CreateCustomJobOperator(GoogleCloudBaseOperator):
                     custom_job_id=self.custom_job_id,
                     poll_interval=self.poll_interval,
                     impersonation_chain=self.impersonation_chain,
+                    cancel_on_kill=self.cancel_on_kill,
                 ),
                 method_name="execute_complete",
             )
@@ -1929,7 +1935,9 @@ class CreateCustomJobOperator(GoogleCloudBaseOperator):
         return event["custom_job"]
 
     def on_kill(self) -> None:
-        """Act as a callback called when the operator is killed; cancel any running job."""
+        """Cancel the running job; a kill of a deferred task cancels through the trigger instead."""
+        if not self.cancel_on_kill:
+            return
         if self.custom_job_id:
             self.log.info("Cancelling CustomJob with JobID: %s", self.custom_job_id)
             self.hook.cancel_custom_job(

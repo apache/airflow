@@ -18,7 +18,7 @@
  */
 import { useState } from "react";
 
-import { Box, Button, Center, CloseButton, FileUpload, HStack, Spinner } from "@chakra-ui/react";
+import { Box, Button, Center, CloseButton, FileUpload, Spinner, Stack } from "@chakra-ui/react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { FiUploadCloud } from "react-icons/fi";
@@ -146,7 +146,17 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
           {translate("variables.import.upload")}
         </FileUpload.Label>
         <FileUpload.Trigger asChild>
-          <Button variant="outline">
+          <Button
+            h="auto"
+            justifyContent="flex-start"
+            maxW="full"
+            minH={9}
+            overflowWrap="anywhere"
+            py={2}
+            textAlign="start"
+            variant="outline"
+            whiteSpace="normal"
+          >
             <LuFileUp /> {translate("variables.import.uploadPlaceholder")}
           </Button>
         </FileUpload.Trigger>
@@ -190,7 +200,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
         <RadioCardLabel fontSize="md" mb={3}>
           {translate("variables.import.conflictResolution")}
         </RadioCardLabel>
-        <HStack align="stretch">
+        <Stack align="stretch" direction={{ base: "column", md: "row" }} overflowWrap="anywhere">
           {actionIfExistsOptions(translate).map((item) => (
             <RadioCardItem
               description={item.description}
@@ -199,7 +209,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
               value={item.value}
             />
           ))}
-        </HStack>
+        </Stack>
       </RadioCardRoot>
       <ErrorAlert error={error} />
       <Box as="footer" display="flex" justifyContent="flex-end" mt={4}>
@@ -210,7 +220,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
             </Center>
           </Box>
         ) : undefined}
-        <Button disabled={!Boolean(fileContent) || isPending} onClick={onSubmit}>
+        <Button disabled={!fileContent || isPending} onClick={onSubmit}>
           <FiUploadCloud /> {translate("variables.import.button")}
         </Button>
       </Box>

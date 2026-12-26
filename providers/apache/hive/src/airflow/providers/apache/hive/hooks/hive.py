@@ -198,6 +198,14 @@ class HiveCliHook(BaseHook):
                         jdbc_url += ";"
                     ssl = conn.extra_dejson.get("ssl", True)
                     zoo_keeper_namespace = conn.extra_dejson.get("zoo_keeper_namespace", "hiveserver2")
+                    if str(ssl).lower() not in ("true", "false"):
+                        raise RuntimeError("The ssl value should be either 'true' or 'false'")
+                    if not isinstance(zoo_keeper_namespace, str) or any(
+                        char in zoo_keeper_namespace for char in ";=?#"
+                    ):
+                        raise RuntimeError(
+                            "The zoo_keeper_namespace should not contain the ';', '=', '?' or '#' characters"
+                        )
                     jdbc_url += (
                         f"serviceDiscoveryMode=zooKeeper;ssl={ssl};zooKeeperNamespace={zoo_keeper_namespace}"
                     )
@@ -614,12 +622,13 @@ class HiveMetastoreHook(BaseHook):
         conn_socket = TSocket.TSocket(host, conn.port)
 
         if conf.get("core", "security") == "kerberos" and auth_mechanism == "GSSAPI":
-            from pyhive.hive import get_installed_sasl
             from thrift_sasl import TSaslClientTransport
+
+            from airflow.providers.apache.hive._sasl import get_gssapi_sasl_client
 
             sasl_auth = "GSSAPI"
             transport = TSaslClientTransport(
-                lambda: get_installed_sasl(host=host, sasl_auth=sasl_auth, service=kerberos_service_name),
+                lambda: get_gssapi_sasl_client(host=host, service=kerberos_service_name),
                 sasl_auth,
                 conn_socket,
             )

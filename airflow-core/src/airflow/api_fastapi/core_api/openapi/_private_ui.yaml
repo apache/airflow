@@ -1107,8 +1107,8 @@ paths:
       tags:
       - DAG
       summary: Get Dag Folders
-      description: 'Get the distinct folders the readable Dags live in, scoped to
-        their bundle.
+      description: 'Get the distinct folders the readable Dags and import errors live
+        in, scoped to their bundle.
 
 
         A folder is the directory part of a Dag''s ``relative_fileloc`` (relative
@@ -1138,7 +1138,14 @@ paths:
         them would surface folders (or whole bundles, once they stop being parsed)
         that
 
-        select down to an empty list.'
+        select down to an empty list.
+
+
+        Folders of import errors the caller may read through ``GET /importErrors``
+        are included
+
+        too, so a folder whose files all fail to parse can still be selected to see
+        its errors.'
       operationId: get_dag_folders
       responses:
         '200':
@@ -1879,285 +1886,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-  /ui/backfills:
+  /ui/backfills/{backfill_id}/progress:
     get:
       tags:
       - Backfill
-      summary: List Backfills Ui
-      operationId: list_backfills_ui
+      summary: Get Backfill Progress
+      description: Return Dag run progress counts for a backfill, excluding skipped
+        slots.
+      operationId: get_backfill_progress
       security:
       - OAuth2PasswordBearer: []
       - HTTPBearer: []
       parameters:
-      - name: limit
-        in: query
-        required: false
+      - name: backfill_id
+        in: path
+        required: true
         schema:
           type: integer
           minimum: 0
-          default: 50
-          title: Limit
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 0
-          default: 0
-          title: Offset
-      - name: from_date_gte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: From Date Gte
-      - name: from_date_gt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: From Date Gt
-      - name: from_date_lte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: From Date Lte
-      - name: from_date_lt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: From Date Lt
-      - name: to_date_gte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: To Date Gte
-      - name: to_date_gt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: To Date Gt
-      - name: to_date_lte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: To Date Lte
-      - name: to_date_lt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: To Date Lt
-      - name: created_at_gte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Created At Gte
-      - name: created_at_gt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Created At Gt
-      - name: created_at_lte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Created At Lte
-      - name: created_at_lt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Created At Lt
-      - name: completed_at_gte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Completed At Gte
-      - name: completed_at_gt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Completed At Gt
-      - name: completed_at_lte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Completed At Lte
-      - name: completed_at_lt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Completed At Lt
-      - name: max_active_runs_gte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Max Active Runs Gte
-      - name: max_active_runs_gt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Max Active Runs Gt
-      - name: max_active_runs_lte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Max Active Runs Lte
-      - name: max_active_runs_lt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Max Active Runs Lt
-      - name: duration_gte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: number
-          - type: 'null'
-          title: Duration Gte
-      - name: duration_gt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: number
-          - type: 'null'
-          title: Duration Gt
-      - name: duration_lte
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: number
-          - type: 'null'
-          title: Duration Lte
-      - name: duration_lt
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: number
-          - type: 'null'
-          title: Duration Lt
-      - name: reprocess_behavior
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - $ref: '#/components/schemas/ReprocessBehavior'
-          - type: 'null'
-          title: Reprocess Behavior
-      - name: order_by
-        in: query
-        required: false
-        schema:
-          type: array
-          items:
-            type: string
-          description: 'Attributes to order by, multi criteria sort is supported.
-            Prefix with `-` for descending order. Supported attributes: `id`'
-          default:
-          - id
-          title: Order By
-        description: 'Attributes to order by, multi criteria sort is supported. Prefix
-          with `-` for descending order. Supported attributes: `id`'
-      - name: dag_id
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Dag Id
-      - name: active
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: boolean
-          - type: 'null'
-          title: Active
+          title: Backfill Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BackfillCollectionResponse'
+                $ref: '#/components/schemas/BackfillProgressResponse'
         '404':
           content:
             application/json:
@@ -2833,6 +2587,42 @@ paths:
         schema:
           type: string
           title: Run Id
+      - name: mapped_task_ids
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          description: Also return every try of these mapped tasks' instances, one
+            row per map index.
+          title: Mapped Task Ids
+        description: Also return every try of these mapped tasks' instances, one row
+          per map index.
+      - name: map_index_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          description: Lowest map index returned for `mapped_task_ids`.
+          title: Map Index Gte
+        description: Lowest map index returned for `mapped_task_ids`.
+      - name: map_index_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          description: Highest map index returned for `mapped_task_ids`.
+          title: Map Index Lte
+        description: Highest map index returned for `mapped_task_ids`.
       - name: start_date_gte
         in: query
         required: false
@@ -3479,6 +3269,11 @@ components:
             type: object
           - type: 'null'
           title: Extra
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
         created_at:
           type: string
           format: date-time
@@ -3548,12 +3343,16 @@ components:
         status:
           $ref: '#/components/schemas/TriggerStatus'
           description: Status of the watcher's trigger, as in `GET /triggers`.
+        is_paused:
+          type: boolean
+          title: Is Paused
       type: object
       required:
       - name
       - trigger_id
       - created_date
       - status
+      - is_paused
       title: AssetWatcherResponse
       description: Asset watcher serializer for responses.
     AuthenticatedMeResponse:
@@ -3584,86 +3383,27 @@ components:
       - display_name
       title: AuthenticatedMeResponse
       description: Authenticated user information serializer for responses.
-    BackfillCollectionResponse:
+    BackfillProgressResponse:
       properties:
-        backfills:
-          items:
-            $ref: '#/components/schemas/BackfillResponse'
-          type: array
-          title: Backfills
-        total_entries:
-          type: integer
-          title: Total Entries
-      type: object
-      required:
-      - backfills
-      - total_entries
-      title: BackfillCollectionResponse
-      description: Backfill Collection serializer for responses.
-    BackfillResponse:
-      properties:
-        id:
+        success:
           type: integer
           minimum: 0.0
-          title: Id
-        dag_id:
-          type: string
-          title: Dag Id
-        from_date:
-          type: string
-          format: date-time
-          title: From Date
-        to_date:
-          type: string
-          format: date-time
-          title: To Date
-        dag_run_conf:
-          anyOf:
-          - additionalProperties: true
-            type: object
-          - type: 'null'
-          title: Dag Run Conf
-        is_paused:
-          type: boolean
-          title: Is Paused
-        reprocess_behavior:
-          $ref: '#/components/schemas/ReprocessBehavior'
-        max_active_runs:
+          title: Success
+        failed:
           type: integer
-          title: Max Active Runs
-        created_at:
-          type: string
-          format: date-time
-          title: Created At
-        completed_at:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Completed At
-        updated_at:
-          type: string
-          format: date-time
-          title: Updated At
-        dag_display_name:
-          type: string
-          title: Dag Display Name
+          minimum: 0.0
+          title: Failed
+        total:
+          type: integer
+          minimum: 0.0
+          title: Total
       type: object
       required:
-      - id
-      - dag_id
-      - from_date
-      - to_date
-      - dag_run_conf
-      - is_paused
-      - reprocess_behavior
-      - max_active_runs
-      - created_at
-      - completed_at
-      - updated_at
-      - dag_display_name
-      title: BackfillResponse
-      description: Base serializer for Backfill.
+      - success
+      - failed
+      - total
+      title: BackfillProgressResponse
+      description: Dag run progress counts for a backfill.
     BaseEdgeResponse:
       properties:
         source_id:
@@ -3794,10 +3534,14 @@ components:
             $ref: '#/components/schemas/CalendarTimeRangeResponse'
           type: array
           title: Dag Runs
+        planned_runs_capped:
+          type: boolean
+          title: Planned Runs Capped
       type: object
       required:
       - total_entries
       - dag_runs
+      - planned_runs_capped
       title: CalendarTimeRangeCollectionResponse
       description: Response model for calendar time range results.
     CalendarTimeRangeResponse:
@@ -3863,6 +3607,9 @@ components:
         default_wrap:
           type: boolean
           title: Default Wrap
+        default_match_anywhere:
+          type: boolean
+          title: Default Match Anywhere
         test_connection:
           type: string
           title: Test Connection
@@ -3900,6 +3647,7 @@ components:
       - enable_swagger_ui
       - require_confirmation_dag_change
       - default_wrap
+      - default_match_anywhere
       - test_connection
       - dashboard_alert
       - show_external_log_redirect
@@ -5619,6 +5367,11 @@ components:
             format: date-time
           - type: 'null'
           title: Retry At
+        mapped_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Mapped Count
       type: object
       required:
       - task_id
@@ -6285,17 +6038,6 @@ components:
       - total_required
       title: PartitionedDagRunResponse
       description: Single partitioned Dag run item.
-    ReprocessBehavior:
-      type: string
-      enum:
-      - failed
-      - completed
-      - none
-      title: ReprocessBehavior
-      description: 'Internal enum for setting reprocess behavior in a backfill.
-
-
-        :meta private:'
     StandardHookFields:
       properties:
         description:
@@ -6890,10 +6632,6 @@ components:
         classpath:
           type: string
           title: Classpath
-        kwargs:
-          type: string
-          title: Kwargs
-          deprecated: true
         created_date:
           type: string
           format: date-time
@@ -6908,14 +6646,20 @@ components:
           - type: integer
           - type: 'null'
           title: Triggerer Id
+        kwargs:
+          type: string
+          title: Kwargs
+          description: Return empty trigger kwargs, kept for backwards compatibility.
+          deprecated: true
+          readOnly: true
       type: object
       required:
       - id
       - classpath
-      - kwargs
       - created_date
       - queue
       - triggerer_id
+      - kwargs
       title: TriggerResponse
       description: Trigger serializer for responses.
     TriggerStatus:
@@ -6925,6 +6669,8 @@ components:
       - running
       - failing
       - orphaned
+      - finished
+      - paused
       title: TriggerStatus
       description: How a trigger is doing, worked out the same way for every kind
         from its row and its triggerer's heartbeat.

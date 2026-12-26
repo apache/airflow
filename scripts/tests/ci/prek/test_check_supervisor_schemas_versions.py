@@ -38,7 +38,7 @@ class Snapshots:
         self.dumped: list[str] = []
         self.base_paths: tuple[str, ...] | None = None
         self._at = at
-        monkeypatch.setattr(hook, "_target_ref", lambda: TARGET)
+        monkeypatch.setattr(hook, "fetch_target_branch_ref", lambda: TARGET)
         monkeypatch.setattr(hook, "_has_schema", lambda ref: True)
         monkeypatch.setattr(hook, "dump_snapshot", lambda cwd: current)
         monkeypatch.setattr(hook, "snapshot_at", self._snapshot_at)

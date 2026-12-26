@@ -774,6 +774,9 @@ model — Airflow does not enforce these natively.
       * - ``AIRFLOW__CORE__FERNET_KEY``
         - Fernet encryption key for connections, variables and trigger kwargs at rest
         - API Server, Scheduler, Workers, Dag File Processor, Triggerer
+      * - ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST``
+        - Dag bundle definitions (may contain credentials)
+        - API Server, Scheduler, Workers, Dag File Processor, Triggerer
       * - ``AIRFLOW__DATABASE__SQL_ALCHEMY_CONN``
         - Metadata database connection string
         - API Server, Scheduler, Dag File Processor, Triggerer
@@ -843,6 +846,21 @@ model — Airflow does not enforce these natively.
       * - ``AIRFLOW__CELERY__RESULT_BACKEND``
         - celery
         - Result backend
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__API_KEY``
+        - elasticsearch
+        - Api key
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__BASIC_AUTH``
+        - elasticsearch
+        - Basic auth
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__BEARER_AUTH``
+        - elasticsearch
+        - Bearer auth
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__HTTP_AUTH``
+        - elasticsearch
+        - Http auth
+      * - ``AIRFLOW__ELASTICSEARCH__HOST``
+        - elasticsearch
+        - Host
       * - ``AIRFLOW__KEYCLOAK_AUTH_MANAGER__CLIENT_SECRET``
         - keycloak
         - Client secret
@@ -1104,6 +1122,12 @@ The boundary of this grant is **worker-context execution and the connection valu
 write**. A connection configuration user causing code to run on a worker, or influencing a client
 library's behaviour through connection parameters, is exercising a documented capability and is not a
 vulnerability — even where the mechanism looks like injection.
+
+For this purpose the Triggerer is a worker-context component: it runs Dag author code (triggers) by
+design, so a connection configuration user causing code to run, or local files to be read, in the
+Triggerer is exercising the same capability as on a worker. Secrets the Triggerer holds beyond what a
+worker holds, such as direct metadata-database credentials, fall under the Triggerer limitation
+described in :ref:`jwt-authentication-and-workload-isolation`, not under this boundary.
 
 What this grant does **not** include is obtaining credential material the role is not entitled to
 read, or reaching a component the role has no execution rights over. The role has write-only access to

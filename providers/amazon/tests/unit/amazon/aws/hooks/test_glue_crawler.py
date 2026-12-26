@@ -20,6 +20,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import TYPE_CHECKING
 from unittest import mock
+from unittest.mock import ANY
 
 from moto import mock_aws
 from moto.core import DEFAULT_ACCOUNT_ID
@@ -99,12 +100,12 @@ class TestGlueCrawlerHook:
     def test_init(self):
         assert self.hook.aws_conn_id == "aws_default"
 
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_has_crawler(self, mock_get_conn):
         assert self.hook.has_crawler(mock_crawler_name) is True
         mock_get_conn.return_value.get_crawler.assert_called_once_with(Name=mock_crawler_name)
 
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_has_crawler_crawled_doesnt_exists(self, mock_get_conn):
         class MockException(Exception):
             pass
@@ -115,7 +116,7 @@ class TestGlueCrawlerHook:
         mock_get_conn.return_value.get_crawler.assert_called_once_with(Name=mock_crawler_name)
 
     @mock_aws
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_update_crawler_needed(self, mock_get_conn):
         mock_get_conn.return_value.get_crawler.return_value = {"Crawler": mock_config}
 
@@ -127,7 +128,7 @@ class TestGlueCrawlerHook:
         mock_get_conn.return_value.update_crawler.assert_called_once_with(**mock_config_two)
 
     @mock_aws
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_update_crawler_missing_keys(self, mock_get_conn):
         mock_config_missing_configuration = deepcopy(mock_config)
         mock_config_missing_configuration.pop("Configuration")
@@ -140,7 +141,7 @@ class TestGlueCrawlerHook:
         mock_get_conn.return_value.update_crawler.assert_called_once_with(**mock_config_two)
 
     @mock_aws
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_update_tags_not_needed(self, mock_get_conn):
         mock_get_conn.return_value.get_crawler.return_value = {"Crawler": mock_config}
         mock_get_conn.return_value.get_tags.return_value = {"Tags": mock_config["Tags"]}
@@ -151,7 +152,7 @@ class TestGlueCrawlerHook:
         mock_get_conn.return_value.untag_resource.assert_not_called()
 
     @mock_aws
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_remove_all_tags(self, mock_get_conn):
         mock_get_conn.return_value.get_crawler.return_value = {"Crawler": mock_config}
         mock_get_conn.return_value.get_tags.return_value = {"Tags": mock_config["Tags"]}
@@ -164,7 +165,7 @@ class TestGlueCrawlerHook:
         )
 
     @mock_aws
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_update_missing_tags(self, mock_get_conn):
         mock_config_missing_tags = deepcopy(mock_config)
         mock_config_missing_tags.pop("Tags")
@@ -176,7 +177,7 @@ class TestGlueCrawlerHook:
         mock_get_conn.return_value.untag_resource.assert_not_called()
 
     @mock_aws
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_replace_tag(self, mock_get_conn):
         mock_get_conn.return_value.get_crawler.return_value = {"Crawler": mock_config}
         mock_get_conn.return_value.get_tags.return_value = {"Tags": mock_config["Tags"]}
@@ -189,13 +190,13 @@ class TestGlueCrawlerHook:
         )
 
     @mock_aws
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_update_crawler_not_needed(self, mock_get_conn):
         mock_get_conn.return_value.get_crawler.return_value = {"Crawler": mock_config}
         assert self.hook.update_crawler(**mock_config) is False
         mock_get_conn.return_value.get_crawler.assert_called_once_with(Name=mock_crawler_name)
 
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_create_crawler(self, mock_get_conn):
         mock_get_conn.return_value.create_crawler.return_value = {"Crawler": {"Name": mock_crawler_name}}
         glue_crawler = self.hook.create_crawler(**mock_config)
@@ -203,16 +204,16 @@ class TestGlueCrawlerHook:
         assert "Name" in glue_crawler["Crawler"]
         assert glue_crawler["Crawler"]["Name"] == mock_crawler_name
 
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
     def test_start_crawler(self, mock_get_conn):
         result = self.hook.start_crawler(mock_crawler_name)
         assert result == mock_get_conn.return_value.start_crawler.return_value
 
         mock_get_conn.return_value.start_crawler.assert_called_once_with(Name=mock_crawler_name)
 
-    @mock.patch.object(GlueCrawlerHook, "get_crawler")
-    @mock.patch.object(GlueCrawlerHook, "get_conn")
-    @mock.patch.object(GlueCrawlerHook, "get_waiter")
+    @mock.patch.object(GlueCrawlerHook, "get_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "get_waiter", autospec=True)
     def test_wait_for_crawler_completion_instant_ready(
         self, _, mock_get_conn: MagicMock, mock_get_crawler: MagicMock
     ):
@@ -231,8 +232,8 @@ class TestGlueCrawlerHook:
         assert self.hook.wait_for_crawler_completion(mock_crawler_name) == "MOCK_STATUS"
         mock_get_conn.assert_has_calls(
             [
-                mock.call(),
+                mock.call(ANY),
                 mock.call().get_crawler_metrics(CrawlerNameList=[mock_crawler_name]),
             ]
         )
-        mock_get_crawler.assert_called_once_with(mock_crawler_name)
+        mock_get_crawler.assert_called_once_with(ANY, mock_crawler_name)

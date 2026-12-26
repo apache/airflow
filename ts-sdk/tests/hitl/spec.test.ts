@@ -347,7 +347,8 @@ describe("approval", () => {
         /approval\(\.\.\.\) option "params": "_options" is not allowed in params/,
       ],
     ])("%s", (_label, spec, error) => {
-      expect(() => approval(spec as never)).toThrowError(error);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => approval(spec)).toThrowError(error);
     });
   });
 });

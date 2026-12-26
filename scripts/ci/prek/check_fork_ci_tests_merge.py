@@ -67,6 +67,7 @@ EXEMPT_JOBS = {
     },
     **{(top, "notify-slack"): "only reports on the run" for top in TOP_WORKFLOWS},
     **{(top, "summarize-warnings"): "only reports on the run" for top in TOP_WORKFLOWS},
+    ("ci-image-checks.yml", "upload-docs-to-s3"): "runs only on scheduled or dispatched runs of main",
 }
 
 

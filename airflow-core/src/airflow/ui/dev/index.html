@@ -19,6 +19,10 @@
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Airflow</title>
+    <!-- React Flow ships its styles in the "xyflow" layer; keep it above Chakra's layers so the reset doesn't override them. -->
+    <style>
+      @layer reset, base, tokens, recipes, xyflow;
+    </style>
   </head>
   <body style="height: 100%">
     <div id="root" style="height: 100%"></div>

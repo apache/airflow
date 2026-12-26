@@ -33,6 +33,17 @@ just generate-models   # regenerate the coordinator-protocol models
 just generate-specs    # regenerate the Dag, task and task group specs
 ```
 
+## Newsfragments
+
+Do not add a newsfragment by default. Only a change users must read before
+upgrading the SDK, such as a behaviour change, a removal, a new default or a
+change that needs migration steps, adds a `significant` one to
+`go-sdk/newsfragments/`, named `<PR number>.significant.rst`. The release notes
+are built from them. The full rules are in
+[Newsfragments](../contributing-docs/18_contribution_workflow.rst#newsfragments)
+in the Airflow contribution workflow, and apply to the SDK as they do to Airflow
+core.
+
 ## How it works
 
 The bundle binary speaks the coordinator protocol when Airflow launches it with `--comm` and `--logs`.
@@ -184,14 +195,35 @@ holds the Go output for the same Dags, so that the Airflow core tests check that
 
 ## Calling a release vote
 
+SDK releases ship together with Airflow core, from its release branch: see
+[Release cycle](../dev/README_RELEASE_LANGUAGE_SDKS.md#release-cycle).
+
 Every release needs a `[VOTE]` on `dev@airflow.apache.org`. The vote is on the
 signed source package in `dist/dev`. Go has no binary artifacts: the module is
 fetched straight from the git tag, so the release candidate is installable for
 testing as soon as `go-sdk/v<VERSION>-rc<N>` is pushed.
 
+Build the release notes before tagging the release candidate, so the tagged
+commit carries them.
+
 Put the signed source package in the dist dev area as
 `go-sdk/<VERSION>-rc<N>/apache-airflow-go-sdk-<VERSION>-src.tar.gz`, with its
 `.asc` signature and `.sha512` checksum.
+
+### Building the release notes
+
+Before tagging the first release candidate of a version, preview the notes
+towncrier builds from the [newsfragments](#newsfragments) in
+`go-sdk/newsfragments/`:
+
+```bash
+uv run --project devel-common --extra devscripts towncrier build --draft --version <VERSION> \
+  --date <YYYY-MM-DD> --dir go-sdk --config go-sdk/newsfragments/config.toml
+```
+
+Then run the same command without `--draft`. It adds the version's notes to
+`go-sdk/RELEASE_NOTES.rst` and removes the newsfragments it used; commit both.
+With no newsfragments, the notes for the version read "No significant changes."
 
 ### Vote email template
 
@@ -204,6 +236,9 @@ I would like to call a vote to release Apache Airflow Go SDK <VERSION>, based
 on release candidate <VERSION>-rc<N>.
 
 Changes since <the last release>: <a one-line description>
+
+Release notes:
+https://github.com/apache/airflow/blob/go-sdk/v<VERSION>-rc<N>/go-sdk/RELEASE_NOTES.rst
 
 The release candidate contains the Go module github.com/apache/airflow/go-sdk.
 
@@ -247,6 +282,7 @@ Pre-send checklist:
   Run it only after pushing the RC tag (see the warning in
   [After a successful vote](#after-a-successful-vote)).
 * `Changes since <the last release>` and the vote deadline are filled in.
+* `go-sdk/RELEASE_NOTES.rst` at the tag has a section for `<VERSION>`.
 * The RC commit passes the
   [commit check](../dev/README_RELEASE_LANGUAGE_SDKS.md#check-the-release-candidate-commit).
 * Run `grep '<' email.txt` on the rendered email and confirm **no output** —

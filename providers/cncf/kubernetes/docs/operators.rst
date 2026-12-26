@@ -92,14 +92,11 @@ pods in one namespace this adds noticeable API server load.
 Keeping unrelated high-churn pods (for example Spark executors) in a separate namespace reduces the cost.
 
 To turn it off, set ``log_events_on_startup=False``. The parameter is honoured by ``KubernetesPodOperator``,
-``KubernetesPodTrigger``, ``@task.kubernetes`` and ``@task.kubernetes_cmd``. In deferrable mode the opt-out
-is sent to the trigger, so the triggerer needs a provider version that knows the parameter. ``GKEStartPodOperator`` and
-``EksPodOperator`` apply it in synchronous mode only; in deferrable mode their own triggers do not receive
-it yet. It is separate from ``log_events_on_failure``, which controls the one-shot read of events after a
-failure.
-
-.. Forwarding the parameter to the GKE and EKS triggers is tracked at
-   https://github.com/apache/airflow/issues/75014
+``KubernetesPodTrigger``, ``@task.kubernetes`` and ``@task.kubernetes_cmd``, as well as the ``GKEStartPodOperator``
+and ``EksPodOperator`` in both synchronous and deferrable mode. In deferrable mode the opt-out
+is sent to the trigger, so the triggerer needs a provider version that knows the parameter (for ``EksPodOperator``,
+the triggerer also needs a version of the Amazon provider that supports the parameter). It is separate
+from ``log_events_on_failure``, which controls the one-shot read of events after a failure.
 
 .. code-block:: python
 
@@ -830,6 +827,11 @@ Kubernetes API to launch a job in a Kubernetes cluster. The operator uses the Ku
 request that dynamically launches this Job.
 Users can specify a kubeconfig file using the ``config_file`` parameter, otherwise the operator will default
 to ``~/.kube/config``. It also allows users to supply a template YAML file using the ``job_template_file`` parameter.
+
+With ``wait_until_job_complete=True``, the operator lists the Job's Pods before monitoring them.
+By default it tries once immediately and waits two seconds between each of three retries if the
+expected number of Pods has not appeared. Set ``discover_pods_retry_delay`` to adjust the wait in
+seconds, or set it to ``0`` for immediate retries.
 
 .. exampleinclude:: /../tests/system/cncf/kubernetes/example_kubernetes_job.py
     :language: python

@@ -180,6 +180,8 @@ it kills, and this is not a hard guarantee). To keep the old per-attempt headroo
 scale each limit by ``retries + 1`` or set ``usage_limits=None``. See
 :ref:`the cross-attempt usage budget <agent-usage-budget>` for how that budget is
 persisted and how to reset it.
+A retry after a request, token or cost limit trips fails before its first model request;
+:ref:`retry-policy-spent-usage-budget` shows how to fail the task without those retries.
 
 Clearing and rerunning a *finished* (failed or succeeded) task instance gets a
 fresh budget automatically; clearing a *running* task instance does not bump

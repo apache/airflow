@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk.execution
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.exhausted
 import io.ktor.utils.io.readByteArray
@@ -41,10 +42,13 @@ import org.junit.jupiter.api.Timeout
 import org.msgpack.core.MessagePack
 import org.msgpack.core.buffer.ArrayBufferInput
 import org.msgpack.value.Value
+import org.msgpack.value.ValueFactory.newArray
 import org.msgpack.value.ValueFactory.newBoolean
 import org.msgpack.value.ValueFactory.newInteger
 import org.msgpack.value.ValueFactory.newMapBuilder
 import org.msgpack.value.ValueFactory.newString
+import scala.Option
+import scala.jdk.javaapi.CollectionConverters
 import java.io.ByteArrayOutputStream
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -55,6 +59,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import org.apache.airflow.sdk.Client as PublicClient
+import scala.collection.immutable.`Map$` as ScalaMaps
 
 fun byteArrayFromHexString(hexString: String): ByteArray =
   hexString
@@ -802,6 +807,222 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("setXCom rejects an object with no properties without writing anything to the supervisor")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComRejectsEmptyBeanBeforeWriting() {
+    val error = assertSetXComRejectedWithoutWriting(NoProperties())
+    Assertions.assertTrue(NoProperties::class.java.name in error.message.orEmpty(), error.message)
+    Assertions.assertTrue("would be stored as {}" in error.message.orEmpty(), error.message)
+  }
+
+  @Test
+  @DisplayName("setXCom rejects an object with no properties nested in a map or list")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComRejectsNestedEmptyBeanBeforeWriting() {
+    val inMap = assertSetXComRejectedWithoutWriting(mapOf("score" to NoProperties()))
+    Assertions.assertTrue(NoProperties::class.java.name in inMap.message.orEmpty(), inMap.message)
+    Assertions.assertTrue("[\"score\"]" in inMap.message.orEmpty(), "the error should name the path: ${inMap.message}")
+    val inList = assertSetXComRejectedWithoutWriting(listOf(1L, NoProperties()))
+    Assertions.assertTrue(NoProperties::class.java.name in inList.message.orEmpty(), inList.message)
+  }
+
+  @Test
+  @DisplayName("setXCom rejects an object with no properties in a field typed with a type id, with the same message")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComRejectsTypedEmptyBeanBeforeWriting() {
+    val error = assertSetXComRejectedWithoutWriting(Outcome(Skipped()))
+    Assertions.assertTrue(Skipped::class.java.name in error.message.orEmpty(), error.message)
+    Assertions.assertTrue("would be stored as {}" in error.message.orEmpty(), error.message)
+  }
+
+  @Test
+  @DisplayName("setXCom encodes a type with the Jackson module registered for it on the classpath")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComUsesJacksonModulesOnTheClasspath() {
+    val (body, failure) =
+      roundTrip(::emptyResponseFrame, setXComDetails()) {
+        it.setXCom(value = mapOf("custom" to listOf(ModuleEncoded())))
+      }
+    Assertions.assertNull(failure, "setXCom should return normally, got $failure")
+    Assertions.assertEquals(mapOf("custom" to listOf("encoded by TestValueModule")), body["value"])
+  }
+
+  @Test
+  @DisplayName("setXCom encodes Scala collections and Option as JSON with jackson-module-scala on the classpath")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComEncodesScalaValues() {
+    val rows = CollectionConverters.asScala(listOf(1L, 2L)).toList()
+    val options = ScalaMaps.`MODULE$`.from(CollectionConverters.asScala(mapOf("region" to "eu")))
+    val value = mapOf("rows" to rows, "options" to options, "region" to Option.apply("eu"), "missing" to Option.empty<String>())
+
+    val (body, failure) = roundTrip(::emptyResponseFrame, setXComDetails()) { it.setXCom(value = value) }
+
+    Assertions.assertNull(failure, "setXCom should return normally, got $failure")
+    Assertions.assertEquals(
+      mapOf("rows" to listOf(1L, 2L), "options" to mapOf("region" to "eu"), "region" to "eu", "missing" to null),
+      body["value"],
+    )
+  }
+
+  @Test
+  @DisplayName("setXCom sends JSON scalars, maps and lists unchanged, including null elements")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComSendsJsonValues() {
+    val details = setXComDetails()
+    val values =
+      listOf<Any>(
+        42L,
+        "ok",
+        true,
+        listOf(1L, 2L),
+        mapOf("region" to "eu", "threshold" to 0.5),
+        mapOf("region" to null),
+        listOf(1L, null),
+      )
+    for (value in values) {
+      val (body, failure) = roundTrip(::emptyResponseFrame, details) { it.setXCom(value = value) }
+      Assertions.assertNull(failure, "setXCom($value) should return normally, got $failure")
+      Assertions.assertEquals("SetXCom", body["type"])
+      Assertions.assertEquals(value, body["value"])
+    }
+  }
+
+  @Test
+  @DisplayName("setXCom encodes a Java bean as its properties, an enum as its name and a date-time as an ISO-8601 string")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComEncodesJavaObjects() {
+    val details = setXComDetails()
+    val at = OffsetDateTime.of(2024, 12, 1, 1, 0, 0, 0, ZoneOffset.UTC)
+
+    val (beanBody, beanFailure) = roundTrip(::emptyResponseFrame, details) { it.setXCom(value = Score("eu", 0.5)) }
+    Assertions.assertNull(beanFailure, "setXCom of a bean should return normally, got $beanFailure")
+    Assertions.assertEquals("SetXCom", beanBody["type"])
+    Assertions.assertEquals(mapOf("region" to "eu", "threshold" to 0.5), beanBody["value"])
+
+    val (enumBody, enumFailure) = roundTrip(::emptyResponseFrame, details) { it.setXCom(value = Region.EU) }
+    Assertions.assertNull(enumFailure, "setXCom of an enum should return normally, got $enumFailure")
+    Assertions.assertEquals("EU", enumBody["value"])
+
+    val (timeBody, timeFailure) = roundTrip(::emptyResponseFrame, details) { it.setXCom(value = at) }
+    Assertions.assertNull(timeFailure, "setXCom of an OffsetDateTime should return normally, got $timeFailure")
+    Assertions.assertEquals("2024-12-01T01:00:00Z", timeBody["value"])
+  }
+
+  @Test
+  @DisplayName("setXCom and taskStateStore.set encode a class with a type id as its properties, without the id")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun userValuesOmitTypeIds() {
+    val (xcomBody, xcomFailure) =
+      roundTrip(::emptyResponseFrame, setXComDetails()) { it.setXCom(value = TypedScore("eu")) }
+    Assertions.assertNull(xcomFailure, "setXCom should return normally, got $xcomFailure")
+    Assertions.assertEquals(mapOf("region" to "eu"), xcomBody["value"])
+
+    val (storeBody, storeFailure) =
+      roundTrip(::okResponseFrame, currentTaskInstance()) {
+        it.taskStateStore.set("job_id", TypedScore("eu"), TaskStateStore.NEVER_EXPIRE)
+      }
+    Assertions.assertNull(storeFailure, "taskStateStore.set should return normally, got $storeFailure")
+    Assertions.assertEquals(mapOf("region" to "eu"), storeBody["value"])
+  }
+
+  @Test
+  @DisplayName("taskStateStore.set encodes a Java bean as its properties")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun taskStateStoreSetSendsBean() {
+    val (body, failure) =
+      roundTrip(::okResponseFrame, currentTaskInstance()) {
+        it.taskStateStore.set("job_id", Score("eu", 0.5), TaskStateStore.NEVER_EXPIRE)
+      }
+    Assertions.assertNull(failure, "taskStateStore.set of a bean should return normally, got $failure")
+    Assertions.assertEquals("SetTaskStateStore", body["type"])
+    Assertions.assertEquals(mapOf("region" to "eu", "threshold" to 0.5), body["value"])
+  }
+
+  @Test
+  @DisplayName("taskStateStore.set rejects an object with no properties without writing anything to the supervisor")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun taskStateStoreSetRejectsEmptyBeanBeforeWriting() {
+    val toClient = ByteChannel(autoFlush = true)
+    val fromClient = ByteChannel(autoFlush = true)
+    val comm = CoordinatorComm(toClient, fromClient)
+    val client = PublicClient(currentTaskInstance(), CoordinatorClient(comm))
+    runBlocking { toClient.writeFrame(okResponseFrame(0)) }
+
+    val error =
+      Assertions.assertThrows(IllegalArgumentException::class.java) {
+        client.taskStateStore.set("job_id", NoProperties(), TaskStateStore.NEVER_EXPIRE)
+      }
+
+    Assertions.assertTrue(NoProperties::class.java.name in error.message.orEmpty(), error.message)
+    runBlocking { fromClient.flushAndClose() }
+    Assertions.assertTrue(runBlocking { fromClient.exhausted() }, "nothing should be written to the supervisor")
+    comm.close()
+  }
+
+  private fun setXComDetails() =
+    StartupDetails().also {
+      it.ti =
+        TaskInstance().also { ti ->
+          ti.dagId = "d"
+          ti.taskId = "t"
+          ti.runId = "r"
+        }
+    }
+
+  private fun assertSetXComRejectedWithoutWriting(value: Any): IllegalArgumentException {
+    val toClient = ByteChannel(autoFlush = true)
+    val fromClient = ByteChannel(autoFlush = true)
+    val comm = CoordinatorComm(toClient, fromClient)
+    val client = PublicClient(setXComDetails(), CoordinatorClient(comm))
+    // Answer the first request in advance. If setXCom sent the value anyway,
+    // this reply would let setXCom return. Then assertThrows would fail at once
+    // instead of the test waiting for its 30-second timeout.
+    runBlocking { toClient.writeFrame(emptyResponseFrame(0)) }
+
+    val error =
+      Assertions.assertThrows(IllegalArgumentException::class.java) {
+        client.setXCom(value = value)
+      }
+
+    runBlocking { fromClient.flushAndClose() }
+    Assertions.assertTrue(runBlocking { fromClient.exhausted() }, "nothing should be written to the supervisor")
+    comm.close()
+    return error
+  }
+
+  /** A class with no JavaBean properties. */
+  private class NoProperties
+
+  /** A type that Jackson writes with a type id wherever a field declares it. */
+  @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS)
+  private abstract class Verdict
+
+  /** A [Verdict] with no JavaBean properties. */
+  private class Skipped : Verdict()
+
+  /** Holds a [Verdict] in a field declared as one, so Jackson writes it through serializeWithType. */
+  @Suppress("unused")
+  private class Outcome(
+    val verdict: Verdict,
+  )
+
+  /** A class Jackson stores as its bean properties. */
+  @Suppress("unused")
+  private class Score(
+    val region: String,
+    val threshold: Double,
+  )
+
+  /** A class Jackson would write with a type id if it were serialized as the root value. */
+  @Suppress("unused")
+  @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS)
+  private class TypedScore(
+    val region: String,
+  )
+
+  private enum class Region { EU }
+
+  @Test
   @DisplayName("Should fail a pending call when the coordinator socket closes")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun failsPendingCallWhenSocketCloses() {
@@ -898,5 +1119,65 @@ class CommsTest {
       "the underlying decode failure should be preserved, got: $causes",
     )
     comm.close()
+  }
+
+  @Test
+  @DisplayName("the loop's XCom reads send what they read and decode what the supervisor answers")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun loopXComReadsRoundTrip() {
+    val (count, len, countFailure) =
+      transportRoundTrip(bodyFrame("XComCountResponse", "len" to newInteger(3))) {
+        it.getXComCount("etl", "run", "body.a", "return_value", previousIteration = true)
+      }
+    Assertions.assertNull(countFailure, "getXComCount failed: $countFailure")
+    Assertions.assertEquals(3, len)
+    Assertions.assertEquals("GetXComCount", count["type"])
+    Assertions.assertEquals("body.a", count["task_id"])
+    Assertions.assertEquals(true, count["previous_iteration"])
+
+    val (item, found, itemFailure) =
+      transportRoundTrip(bodyFrame("XComSequenceIndexResult", "root" to newString("x"))) {
+        it.getXComSequenceItem("etl", "run", "body.a", "return_value", 2, previousIteration = false)
+      }
+    Assertions.assertNull(itemFailure, "getXComSequenceItem failed: $itemFailure")
+    Assertions.assertEquals("x", found?.root)
+    Assertions.assertEquals("GetXComSequenceItem", item["type"])
+    Assertions.assertEquals("2", item["offset"].toString())
+    Assertions.assertEquals(false, item["previous_iteration"])
+
+    val (_, missing, missingFailure) =
+      transportRoundTrip(typedErrorFrame("XCOM_NOT_FOUND", "key", "return_value")) {
+        it.getXComSequenceItem("etl", "run", "body.a", "return_value", 9, previousIteration = false)
+      }
+    Assertions.assertNull(missingFailure, "a missing item is null, not an error, got $missingFailure")
+    Assertions.assertNull(missing)
+
+    val (slice, values, sliceFailure) =
+      transportRoundTrip(bodyFrame("XComSequenceSliceResult", "root" to newArray(newString("a"), newString("b")))) {
+        it.getXComSequenceSlice("etl", "run", "body.a", "return_value", previousIteration = true)
+      }
+    Assertions.assertNull(sliceFailure, "getXComSequenceSlice failed: $sliceFailure")
+    Assertions.assertEquals(listOf("a", "b"), values)
+    Assertions.assertEquals("GetXComSequenceSlice", slice["type"])
+    Assertions.assertEquals(true, slice["previous_iteration"])
+    Assertions.assertNull(slice["start"])
+    Assertions.assertNull(slice["stop"])
+    Assertions.assertNull(slice["step"])
+
+    val (previous, value, previousFailure) =
+      transportRoundTrip(bodyFrame("XComResult", "key" to newString("return_value"), "value" to newInteger(4))) {
+        it.getPreviousIterationXCom("etl", "run", "body.a", "return_value")
+      }
+    Assertions.assertNull(previousFailure, "getPreviousIterationXCom failed: $previousFailure")
+    Assertions.assertEquals("4", value.toString())
+    Assertions.assertEquals("GetXCom", previous["type"])
+    Assertions.assertEquals(true, previous["previous_iteration"])
+
+    val (_, nothing, nothingFailure) =
+      transportRoundTrip(typedErrorFrame("XCOM_NOT_FOUND", "key", "return_value")) {
+        it.getPreviousIterationXCom("etl", "run", "body.a", "return_value")
+      }
+    Assertions.assertNull(nothingFailure, "a missing previous result is null, not an error, got $nothingFailure")
+    Assertions.assertNull(nothing)
   }
 }

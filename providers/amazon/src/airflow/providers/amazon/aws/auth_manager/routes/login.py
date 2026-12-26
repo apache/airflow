@@ -281,11 +281,12 @@ def login_callback(request: Request):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid SAML response")
 
     attributes = saml_auth.get_attributes()
+    email_values = attributes.get("email")
     user = AwsAuthManagerUser(
         user_id=attributes["id"][0],
-        groups=attributes["groups"] or [],
+        groups=attributes.get("groups") or [],
         username=saml_auth.get_nameid(),
-        email=attributes["email"][0] if "email" in attributes else None,
+        email=email_values[0] if email_values else None,
     )
     fallback_url = conf.get("api", "base_url", fallback="/")
     next_url = matched.get("next") if matched else None

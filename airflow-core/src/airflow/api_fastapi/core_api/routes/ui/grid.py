@@ -497,6 +497,7 @@ def _build_ti_summaries(
                 for loop_id, (family_id, iteration) in positions.items()
             ),
             retry_at=getattr(ti, "retry_at", None),
+            map_index=getattr(ti, "map_index", -1),
         )
 
     def get_node_summaries() -> Iterable[dict[str, Any]]:
@@ -602,6 +603,7 @@ def get_grid_ti_summaries_stream(
                 query = (
                     select(
                         TaskInstance.task_id,
+                        TaskInstance.map_index,
                         TaskInstance.region_id,
                         TaskInstance.region_index,
                         TaskInstance.state,

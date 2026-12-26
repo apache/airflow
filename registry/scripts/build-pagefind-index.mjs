@@ -84,7 +84,12 @@ async function buildPagefindIndex() {
       ? `/providers/${module.provider_id}/${version}/#${module.id}`
       : `/providers/${module.provider_id}/#${module.id}`;
 
-    const content = `${module.name} ${module.name} ${module.name} ${module.short_description} ${module.provider_name} ${module.import_path}`;
+    // Lets "durable" and "deferrable" find these modules; the flags are not in their name or description.
+    const capabilityText = [
+      module.supports_durable_execution ? 'durable execution' : '',
+      module.supports_deferrable ? 'deferrable' : ''
+    ].join(' ');
+    const content = `${module.name} ${module.name} ${module.name} ${module.short_description} ${module.provider_name} ${module.import_path} ${capabilityText}`;
 
     await index.addCustomRecord({
       url: url,
@@ -110,6 +115,21 @@ async function buildPagefindIndex() {
     modulesAdded++;
   }
 
+  await index.addCustomRecord({
+    url: '/durable/',
+    // Repeated like module names above, so the page stays near the top when hundreds of modules also match "deferrable".
+    content: 'Durable Execution Durable Execution Durable Execution durable durable deferrable deferrable deferrable operators sensors decorators reconnect to their job on retry',
+    language: 'en',
+    meta: {
+      type: 'page',
+      name: 'Durable Execution',
+      description: 'Operators across all providers that reconnect to their job on retry or defer to the Triggerer'
+    },
+    filters: {
+      type: ['page']
+    }
+  });
+
   await index.writeFiles({
     outputPath: './_site/pagefind'
   });
@@ -119,9 +139,10 @@ async function buildPagefindIndex() {
   // clean up once complete
   await pagefind.close();
 
-  console.log(`✓ Built PageFind index with ${providersAdded + modulesAdded} custom records`);
+  console.log(`✓ Built PageFind index with ${providersAdded + modulesAdded + 1} custom records`);
   console.log(`  - ${providersAdded} providers`);
   console.log(`  - ${modulesAdded} modules`);
+  console.log('  - 1 page');
 }
 
 buildPagefindIndex().catch(err => { console.error(err); process.exit(1); });
