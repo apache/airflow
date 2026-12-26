@@ -1499,14 +1499,10 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         if run_id is not None:
             self.run_id = run_id
         self.try_number = 0
-
-        self.refresh_from_task(task)
-        if TYPE_CHECKING:
-            assert self.task
         # init_on_load will config the log
         self.init_on_load()
 
-        self.max_tries = self.task.retries
+        self.max_tries = task.retries
         if not self.id:
             self.id = uuid7()
         self.unixname = getuser()
@@ -1519,6 +1515,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         # can be changed when calling 'run'
         self.test_mode = False
         self.dag_version_id = dag_version_id
+        # Last, so that weight rules and cluster policies see a complete task instance.
+        self.refresh_from_task(task)
 
     def __hash__(self):
         return hash((self.task_id, self.dag_id, self.run_id, self.region_index))
@@ -1546,18 +1544,14 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :meta private:
         """
         region_index = _resolve_stored_index(map_index, region_index)
-        weight_rule = task.weight_rule
-        if not hasattr(weight_rule, "get_weight"):
-            weight_rule = validate_and_load_priority_weight_strategy(weight_rule)
-        priority_weight = weight_rule.get_weight(
-            TaskInstance(
-                task=task,
-                run_id=run_id,
-                region_index=region_index,
-                region_id=region_id,
-                dag_version_id=dag_version_id,
-            )
-        )
+        # The constructor evaluates the weight rule.
+        priority_weight = TaskInstance(
+            task=task,
+            run_id=run_id,
+            region_index=region_index,
+            region_id=region_id,
+            dag_version_id=dag_version_id,
+        ).priority_weight
         context_carrier = new_task_run_carrier(dag_run.context_carrier)
 
         return {

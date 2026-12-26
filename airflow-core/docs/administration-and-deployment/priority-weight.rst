@@ -96,6 +96,10 @@ To check if the custom priority weight strategy is already available in Airflow,
     :end-before: [END example_custom_weight_dag]
 
 
+Airflow calls ``get_weight`` once when it creates the task instance, and again when it schedules a retry or when
+the task instance is cleared. The result is stored with the task instance and is not updated while the task waits
+to be queued, so a strategy that reads the current time does not raise the priority of a task that is already waiting.
+
 After the Dag is running, you can check the ``priority_weight`` parameter on the task to verify that it is using
 the custom priority strategy rule.
 
