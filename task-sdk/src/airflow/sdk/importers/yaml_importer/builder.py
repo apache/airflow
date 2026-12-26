@@ -27,10 +27,12 @@ Templating is explicit, realized importer-side (a la AIP-80). The format is
 literal by default; only values the author marked render as templates. Value
 grammar markers are only accepted on fields declared in ``template_fields``.
 
-Groups are created first, so each task is built straight into its group. Tasks
-are built in topological order so a task referenced by an upstream's XCom
-already exists when the downstream operator is constructed. Edges named in
-``needs:`` are added once every task exists, as a Python Dag file does.
+Tasks are built in topological order so a task referenced by an upstream's XCom
+already exists when the downstream operator is constructed. Each group is
+created just before its first task, so a mapped group's expand input can
+reference the tasks it expands over, and each task is built straight into its
+group. Edges named in ``needs:`` are added once every task exists, as a Python
+Dag file does.
 """
 
 from __future__ import annotations
@@ -48,7 +50,10 @@ import structlog
 from airflow.sdk import DAG, BaseOperator, TaskGroup, XComArg, literal, task as task_decos
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
+from airflow.sdk.definitions._internal.expandinput import MappedArgument
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
+from airflow.sdk.definitions.decorators.task_group import build_group_expand, build_group_expand_kwargs
+from airflow.sdk.definitions.taskgroup import MappedTaskGroup
 from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
 from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer, coerce_temporal
 from airflow.sdk.importers.yaml_importer.models import (
@@ -60,6 +65,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     ExpandRef,
     FileRef,
     ImportRef,
+    MappedArgRef,
     TimetableSchedule,
     is_marker_key,
 )
@@ -82,7 +88,7 @@ if TYPE_CHECKING:
         XComRef,
     )
     from airflow.sdk.importers.yaml_importer.models._document import DocMd
-    from airflow.sdk.importers.yaml_importer.models._structure import DocumentStructure
+    from airflow.sdk.importers.yaml_importer.models._structure import DocumentStructure, Node
     from airflow.sdk.types import Operator
 
     _T = TypeVar("_T")
@@ -110,10 +116,14 @@ def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBun
     ) as dag:
         _set_doc_md(dag, doc.doc_md, builder=builder)
         task_builder = _TaskBuilder.derive(builder, dag=dag)
-        groups = _build_task_groups(structure := doc.structure, dag=dag, builder=task_builder)
+        structure = doc.structure
         for node in structure.build_order:
-            parent = node.parent_group_id
-            task_builder.build(node.task, task_group=None if parent is None else groups[parent])
+            if node.parent is None or node.parent.item is None:
+                task_group = None
+            else:
+                task_group = task_builder.get_task_group(node.parent)
+            task_builder.build(node.task, task_group=task_group)
+        groups = task_builder.task_groups
         _order_group_children(structure, dag=dag, groups=groups)
         nodes: dict[str, DependencyMixin] = {**dag.task_dict, **groups}
         for upstream, downstream in structure.edges:
@@ -140,22 +150,6 @@ def _set_doc_md(target: DAG | TaskGroup, doc_md: DocMd | None, *, builder: _Buil
     if doc_md is not None:
         # DAG's and TaskGroup's converters read a doc_md ending in .md from a file; only $f does in YAML.
         object.__setattr__(target, "doc_md", doc_md)
-
-
-def _build_task_groups(
-    structure: DocumentStructure, *, dag: DAG, builder: _TaskBuilder
-) -> dict[str, TaskGroup]:
-    """Create each group of the document in *dag*, before the tasks inside it, keyed by its id in the Dag."""
-    groups: dict[str, TaskGroup] = {}
-    for node in structure.iter_groups():
-        group = node.group
-        display = group.get_display_args()
-        doc_md = display.pop("doc_md", None)
-        parent = groups[node.parent_group_id] if node.parent_group_id else dag.task_group
-        task_group = TaskGroup(group_id=group.group_id, parent_group=parent, dag=dag, **display)
-        _set_doc_md(task_group, doc_md, builder=builder)
-        groups[str(node.dag_id)] = task_group
-    return groups
 
 
 def _order_group_children(structure: DocumentStructure, *, dag: DAG, groups: dict[str, TaskGroup]) -> None:
@@ -278,6 +272,10 @@ class _Builder:
         # the arguments of an $import).
         raise YamlDagBuildError(f"$x {ref.target!r} cannot be used here")
 
+    def build_mapped_argument(self, ref: MappedArgRef) -> MappedArgument:
+        # $arg is only valid in a task's or group's arguments.
+        raise YamlDagBuildError(f"$arg {ref.name!r} cannot be used here")
+
     def read_file(self, path: str) -> str:
         """Read a ``$f`` at build time, relative to the document."""
         try:
@@ -398,11 +396,68 @@ class _TaskBuilder(_DagBoundBuilder):
     """
 
     _stub_callables: _StubCallables = attrs.field(factory=_StubCallables, init=False)
+    task_groups: dict[str, TaskGroup] = attrs.field(factory=dict, init=False)
+    """Each group created so far, by its id in the Dag."""
+    _mapped_arguments: dict[str, dict[str, MappedArgument]] = attrs.field(factory=dict, init=False)
+    """What each mapped group passes its tasks for each mapped argument, by the group's id in the Dag."""
 
     @classmethod
     def derive(cls, builder: _Builder, *, dag: DAG) -> Self:
         """Create a task builder for *dag* from *builder*."""
         return cls(definition=builder._definition, dag=dag)
+
+    def get_task_group(self, node: Node) -> TaskGroup:
+        """
+        Return the group of *node*, creating it and its parents if they do not exist yet.
+
+        A group is created just before its first task is built, which is after
+        every task it expands over if it is mapped.
+        """
+        if (task_group := self.task_groups.get(group_id := str(node.dag_id))) is not None:
+            return task_group
+        if node.parent is None or node.parent.item is None:
+            parent = self._dag.task_group
+        else:
+            parent = self.get_task_group(node.parent)
+        group = node.group
+        display = group.get_display_args()
+        doc_md = display.pop("doc_md", None)
+        if group.is_mapped:
+            expand_input, self._mapped_arguments[group_id] = self._build_group_expand_input(node)
+            task_group = MappedTaskGroup(
+                group_id=group.group_id,
+                parent_group=parent,
+                dag=self._dag,
+                expand_input=expand_input,
+                **display,
+            )
+        else:
+            task_group = TaskGroup(group_id=group.group_id, parent_group=parent, dag=self._dag, **display)
+        _set_doc_md(task_group, doc_md, builder=self)
+        self.task_groups[group_id] = task_group
+        return task_group
+
+    def _build_group_expand_input(self, node: Node) -> tuple[Any, dict[str, MappedArgument]]:
+        """Build what mapped group *node* expands over, and the argument each mapped name is read as."""
+        group = node.group
+        try:
+            if (source := group.expand_kwargs) is not None:
+                names = [k for k, v in group.with_.items() if isinstance(v, ExpandPlaceholder)]
+                kwargs = source.as_expand_kwargs_argument(
+                    self, lambda _, value: value.as_operator_argument(self, rendered=False)
+                )
+                return build_group_expand_kwargs(kwargs, names)
+            expanded = {
+                name: value.as_expand_argument(self, lambda item: item)
+                for name, value in group.with_.items()
+                if isinstance(value, ExpandRef)
+            }
+            return build_group_expand(expanded)
+        except (TypeError, ValueError) as exc:
+            raise YamlDagBuildError(f"{node.describe()}: {exc}") from exc
+
+    def build_mapped_argument(self, ref: MappedArgRef) -> MappedArgument:
+        return self._mapped_arguments[ref.group_id][ref.name]
 
     def build(self, task: Task, *, task_group: TaskGroup | None) -> None:
         """Build *task* into the Dag and *task_group*; the operator registers itself with both."""
@@ -603,9 +658,10 @@ def _check_run_literal(task_id: str, name: str, value: _T) -> _T:
     """
     Return *value* if a ``run:`` handler can bind it.
 
-    That is an XCom reference, or a JSON-serializable literal.
+    That is an XCom reference, an argument of a mapped group, or a
+    JSON-serializable literal.
     """
-    if isinstance(value, XComArg):
+    if isinstance(value, (XComArg, MappedArgument)):
         return value
     try:
         json.dumps(value, allow_nan=False)

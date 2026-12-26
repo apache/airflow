@@ -2,7 +2,7 @@
   "$defs": {
     "ArgRef": {
       "additionalProperties": false,
-      "description": "An argument of an enclosing group, as its ``with:`` binds it.\n\nThis is replaced by the bound value once the document's structure is\nresolved, so it is never built.",
+      "description": "An argument of an enclosing group, as its ``with:`` binds it.\n\nThis is replaced by the bound value once the document's structure is\nresolved, or by a reference to the argument if its group maps it, so it is\nnever built.",
       "properties": {
         "$arg": {
           "minLength": 1,
@@ -212,6 +212,12 @@
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/ExpandPlaceholder"
+              },
+              {
+                "$ref": "#/$defs/ExpandRef"
+              },
+              {
                 "$ref": "#/$defs/FileRef"
               },
               {
@@ -228,10 +234,35 @@
               }
             ]
           },
-          "propertyNames": {
-            "not": {
-              "pattern": "^\\$"
+          "properties": {
+            "$expand": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/KwargsListSource"
+                },
+                {
+                  "$ref": "#/$defs/XComRef"
+                },
+                {
+                  "$ref": "#/$defs/ZipRef"
+                },
+                {
+                  "$ref": "#/$defs/ConcatRef"
+                }
+              ]
             }
+          },
+          "propertyNames": {
+            "anyOf": [
+              {
+                "const": "$expand"
+              },
+              {
+                "not": {
+                  "pattern": "^\\$"
+                }
+              }
+            ]
           },
           "title": "Group arguments",
           "type": "object"

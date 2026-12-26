@@ -40,6 +40,9 @@ into the Dags folder and the opt-in ``YamlDagImporter`` builds it (see
 * ``verify.recheck_object`` is in the ``verify`` task group, so its id carries the group's prefix.
   It runs after ``list_objects`` through the group's ``needs:``, before ``done`` through
   ``done``'s, and reads its templated key from the group's ``with:`` through ``$arg``.
+* ``per_key`` is a mapped task group over the listing's XCom: ``per_key.check`` runs once per
+  listed key, reads its own key through ``$arg``, and runs after ``list_objects``, which the
+  group expands over.
 """
 
 from __future__ import annotations
@@ -139,7 +142,7 @@ def completed_run() -> _CompletedRun:
 
 
 def test_every_task_succeeded(completed_run: _CompletedRun):
-    """The importer built all nine tasks and the run drove each of them to success."""
+    """The importer built all ten tasks and the run drove each of them to success."""
     expected = {
         "create_bucket": "success",
         "write_object": "success",
@@ -148,6 +151,7 @@ def test_every_task_succeeded(completed_run: _CompletedRun):
         "check_listed": "success",
         "write_rows": "success",
         "verify.recheck_object": "success",
+        "per_key.check": "success",
         "summarize": "success",
         "done": "success",
     }
@@ -173,6 +177,7 @@ def test_each_task_body_became_the_operator_it_names(completed_run: _CompletedRu
         "check_listed": "S3KeySensor",
         "write_rows": "S3CreateObjectOperator",
         "verify.recheck_object": "S3KeySensor",
+        "per_key.check": "S3KeySensor",
         "summarize": "@task.stub",
         "done": "EmptyOperator",
     }
@@ -241,6 +246,14 @@ def test_mapped_tasks_expanded_into_one_instance_per_element(completed_run: _Com
     assert completed_run.map_indexes["check_listed"] == [0]
     assert completed_run.map_indexes["write_rows"] == [0, 1]
     assert completed_run.map_indexes["list_objects"] == [-1]
+
+
+def test_mapped_group_expanded_over_the_listing(completed_run: _CompletedRun):
+    """The mapped group runs one instance per listed key, after the task it expands over."""
+    tasks = {task["task_id"]: task for task in completed_run.client.get_tasks(_DAG_ID).get("tasks", [])}
+
+    assert completed_run.map_indexes["per_key.check"] == [0]
+    assert "per_key.check" in tasks["list_objects"]["downstream_task_ids"]
 
 
 def test_mapped_rows_rendered_only_what_they_marked(completed_run: _CompletedRun):
