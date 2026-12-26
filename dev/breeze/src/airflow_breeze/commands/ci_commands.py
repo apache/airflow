@@ -283,7 +283,8 @@ def get_changed_files_since(base_ref: str, commit_ref: str) -> tuple[str, ...] |
 @click.option(
     "--push-base-commit",
     help="With --selective-tests-on-push: select tests from the files changed since this commit. "
-    "Without it, a push runs all tests.",
+    "Without it, a push runs all tests. A workflow_dispatch run given one selects tests the same way, "
+    "instead of running all tests.",
     envvar="PUSH_BASE_COMMIT",
     default="",
 )
@@ -344,7 +345,14 @@ def selective_check(
             fork_changes_truncated = fork_changes.truncated
             fork_merge_base = fork_changes.merge_base
             console_print(f"\n[info]Changed files against apache/airflow:[/]\n{changed_files}\n")
-        elif commit_ref is not None and selective_tests_on_push and github_event == GithubEvents.PUSH:
+        elif (
+            commit_ref is not None
+            and selective_tests_on_push
+            and (
+                github_event == GithubEvents.PUSH
+                or (github_event == GithubEvents.WORKFLOW_DISPATCH and push_base_commit)
+            )
+        ):
             # The base is the last successful run of the branch, so this run also covers the commits
             # whose push runs failed or were cancelled by a newer push. Without one, nothing after the
             # branch point is known to pass, so everything runs.

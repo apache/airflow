@@ -3432,6 +3432,47 @@ def test_selective_tests_on_push(selective_tests_on_push: bool, expected_outputs
     assert_outputs_are_printed(expected_outputs, str(stderr))
 
 
+def test_dispatch_with_base_commit_selects_tests_from_changed_files():
+    stderr = SelectiveChecks(
+        files=("airflow-core/src/airflow/api.py",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.WORKFLOW_DISPATCH,
+        default_branch="v3-4-test",
+        selective_tests_on_push=True,
+        push_base_commit="base-sha",
+    )
+    assert_outputs_are_printed(
+        {
+            "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
+            "full-tests-needed": "false",
+            "upgrade-to-newer-dependencies": "false",
+            "run-unit-tests": "true",
+        },
+        str(stderr),
+    )
+
+
+@patch("airflow_breeze.utils.selective_checks.run_command", autospec=True)
+def test_has_added_or_renamed_files_on_dispatch_diffs_against_base_commit(mock_run_command):
+    mock_run_command.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    checks = SelectiveChecks(
+        files=("airflow-core/src/airflow/models/dag.py",),
+        commit_ref="head-sha",
+        github_event=GithubEvents.WORKFLOW_DISPATCH,
+        default_branch="v3-4-test",
+        selective_tests_on_push=True,
+        push_base_commit="base-sha",
+    )
+    assert checks.has_added_or_renamed_files is False
+    mock_run_command.assert_called_once_with(
+        ["git", "diff", "--name-only", "--diff-filter=A", "--no-renames", "base-sha", "head-sha"],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=AIRFLOW_ROOT_PATH,
+    )
+
+
 @pytest.mark.parametrize(
     ("files", "fork_changes_truncated", "expected_outputs"),
     [

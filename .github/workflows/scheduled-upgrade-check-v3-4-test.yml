@@ -25,8 +25,11 @@ on:  # yamllint disable-line rule:truthy
 permissions:
   contents: write
   pull-requests: write
-  # Only the job of upgrade-check.yml that dispatches the "Mirror hardened base images" workflow gets it.
+  # Only the jobs of upgrade-check.yml that dispatch the "Mirror hardened base images" workflow and
+  # the CI of the upgrade PR get it.
   actions: write
+  # Only the job of upgrade-check.yml that starts the CI of the upgrade PR gets it, for `CI run started`.
+  statuses: write
 jobs:
   upgrade-v3-4-test:
     name: "[v3-4-test] Upgrade"

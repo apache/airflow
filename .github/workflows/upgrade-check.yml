@@ -124,6 +124,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      pr-url: ${{ steps.find-pr.outputs.pr-url }}
     steps:
       - name: >-
           [${{ inputs.target-branch }}] Cleanup repo
@@ -163,7 +165,6 @@ jobs:
           breeze ci upgrade
           --target-branch "${TARGET_BRANCH}"
           --create-pr
-          --draft
           --switch-to-base
           --no-k8s-schema-sync
           --latest-package-managers
@@ -225,12 +226,12 @@ jobs:
                     🔧 *[${{ inputs.target-branch }}] Scheduled CI upgrade
                     PR ready*
 
-                    A new CI upgrade PR has been created as a draft on the
-                    `${{ inputs.target-branch }}` branch. Please:
+                    A CI upgrade PR has been opened or updated on the
+                    `${{ inputs.target-branch }}` branch, and its CI is
+                    being started. Please:
 
-                      1. *Undraft* the PR to trigger CI
-                      2. *Review* the changes
-                      3. *Merge* it once CI passes
+                      1. *Review* the changes
+                      2. *Merge* it once CI passes
 
                     <${{ steps.find-pr.outputs.pr-url }}|View PR>
       - name: >-
@@ -261,3 +262,18 @@ jobs:
                     re-run the workflow if needed.
 
                     <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View failed run>
+  # The upgrade PR's own runs are held for approval, so this starts its CI by dispatch (see
+  # `dispatch-pr-ci.yml`), as a full run. A job of its own, like `mirror-base-images`, so the token
+  # that may dispatch workflows never reaches the upgrade job.
+  dispatch-pr-ci:
+    name: >-
+      [${{ inputs.target-branch }}] Start CI of the upgrade PR
+    needs: [createupgrade-check]
+    if: needs.createupgrade-check.outputs.pr-url != ''
+    uses: ./.github/workflows/dispatch-pr-ci.yml
+    permissions:
+      actions: write
+      pull-requests: write
+      statuses: write
+    with:
+      pr-url: ${{ needs.createupgrade-check.outputs.pr-url }}

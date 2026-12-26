@@ -1,0 +1,139 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+---
+# Starts CI of a pull request that a workflow opened or updated with GITHUB_TOKEN: the scheduled CI
+# upgrade PRs (`upgrade-check.yml`) and the backport PRs (`backport-cli.yml`).
+#
+# GitHub holds the `pull_request` runs of such a pull request for approval, so it starts no CI of
+# its own. That token may dispatch a workflow, so this dispatches `Tests (AMD)` on the PR branch
+# with `post-ci-passed-status`, which posts the run's result to the PR as a `CI passed` commit status
+# (a dispatched run's check runs reach no pull request). It also reports `CI run started`, which the
+# fork CI monitor posts only for `pull_request` runs, comments the run's link on the PR, and deletes
+# the held runs, so the PR opens ready with nothing to approve.
+#
+# These PRs used to open as drafts, for a maintainer to mark them ready, which raised a real event
+# that started CI. On GitHub's pull request page that button sits next to *Approve workflows*, and
+# pressing both started two runs.
+#
+# With `select-tests`, the run selects tests from the PR's changes since its merge base, as a
+# selective push does (see `pull-request-base-commit` in `ci-amd.yml`); otherwise it is a full run.
+# When the PR's base branch has a `ci-amd.yml` without these inputs, the dispatch fails: the PR then
+# keeps its held runs, for a maintainer to approve as before.
+name: Dispatch PR CI
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      pr-url:
+        description: "URL of the pull request in this repository whose CI to start."
+        required: true
+        type: string
+      select-tests:
+        description: "Select tests from the PR's changes instead of running all tests."
+        required: false
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  dispatch-pr-ci:
+    name: "Start CI of the pull request"
+    timeout-minutes: 10
+    # The smallest RunsOn runner, not `ubuntu-slim`: the ASF-wide `ubuntu-slim` pool queues for tens of
+    # minutes at busy times (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    permissions:
+      # Dispatching `Tests (AMD)` and deleting the held runs.
+      actions: write
+      # The comment linking the dispatched run.
+      pull-requests: write
+      # `CI run started`.
+      statuses: write
+    steps:
+      - name: "Dispatch CI on the pull request branch"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          PR_URL: ${{ inputs.pr-url }}
+          SELECT_TESTS: ${{ inputs.select-tests }}
+        run: |
+          set -euo pipefail
+          [[ "${PR_URL}" =~ ^${SERVER_URL}/${REPOSITORY}/pull/[0-9]+$ ]] \
+            || { echo "::error::Not a pull request of ${REPOSITORY}: ${PR_URL}"; exit 1; }
+          pr=$(gh pr view "${PR_URL}" --repo "${REPOSITORY}" \
+            --json headRefName,headRefOid,baseRefOid,isCrossRepository)
+          branch=$(jq -r .headRefName <<< "${pr}")
+          sha=$(jq -r .headRefOid <<< "${pr}")
+          base_sha=$(jq -r .baseRefOid <<< "${pr}")
+          [[ "$(jq -r .isCrossRepository <<< "${pr}")" == "false" ]] \
+            || { echo "::error::${PR_URL} is not from a branch of ${REPOSITORY}"; exit 1; }
+          [[ "${sha}" =~ ^[0-9a-f]{40}$ && "${base_sha}" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::Unexpected commits of ${PR_URL}: ${sha} ${base_sha}"; exit 1; }
+          # A head that already has its run, such as an upgrade PR left as it was because nothing new
+          # was found, is not dispatched again; re-run that run from the PR comment if needed.
+          started=$(gh api --paginate "repos/${REPOSITORY}/commits/${sha}/status?per_page=100" \
+            --jq '.statuses[] | select(.context == "CI run started" and .state == "success") | .context')
+          if [[ -n "${started}" ]]; then
+            echo "The head ${sha} of ${PR_URL} already has its CI run: nothing to dispatch." \
+              | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          inputs=(-f post-ci-passed-status=true)
+          scope="all tests, a full run"
+          if [[ "${SELECT_TESTS}" == "true" ]]; then
+            merge_base=$(gh api "repos/${REPOSITORY}/compare/${base_sha}...${sha}" \
+              --jq .merge_base_commit.sha)
+            [[ "${merge_base}" =~ ^[0-9a-f]{40}$ ]] \
+              || { echo "::error::Unexpected merge base of ${PR_URL}: ${merge_base}"; exit 1; }
+            inputs+=(-f "pull-request-base-commit=${merge_base}")
+            scope="the tests selected from the changes since ${merge_base}"
+          fi
+          # `gh workflow run` prints the new run's URL; link the runs of the branch otherwise.
+          if ! output=$(gh workflow run ci-amd.yml --repo "${REPOSITORY}" --ref "${branch}" \
+              "${inputs[@]}" 2>&1); then
+            echo "::warning::Could not dispatch CI on ${branch}: ${output}"
+            echo "Could not dispatch CI on \`${branch}\`, likely because \`ci-amd.yml\` of its base" \
+              "branch predates the inputs: approve the held runs of ${PR_URL} instead." \
+              >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          run_url=$(grep -o 'https://[^ ]*/actions/runs/[0-9]*' <<< "${output}" || true)
+          run_url=${run_url:-"${SERVER_URL}/${REPOSITORY}/actions/workflows/ci-amd.yml?query=branch%3A${branch}"}
+          gh api -X POST "repos/${REPOSITORY}/statuses/${sha}" \
+            -f state=success -f context="CI run started" -f target_url="${run_url}" \
+            -f description="Tests (AMD) dispatched on the PR branch" --silent
+          {
+            echo "CI of ${sha} runs ${scope} in this dispatched \`Tests (AMD)\` run: ${run_url}"
+            echo
+            echo "It posts \`CI passed\` here as a commit status when it finishes."
+          } > "${RUNNER_TEMP}/ci-comment.md"
+          gh pr comment "${PR_URL}" --repo "${REPOSITORY}" --body-file "${RUNNER_TEMP}/ci-comment.md"
+          echo "Dispatched ${run_url} for ${PR_URL} (${sha}), running ${scope}" >> "${GITHUB_STEP_SUMMARY}"
+          # The held runs appear a few seconds after the PR event, so keep looking for a minute. The
+          # dispatched run already tests this commit, so with nothing to approve the PR shows no
+          # *Approve workflows* button.
+          held="repos/${REPOSITORY}/actions/runs?head_sha=${sha}&event=pull_request&status=action_required"
+          for _ in $(seq 12); do
+            sleep 5
+            for id in $(gh api "${held}" --jq '.workflow_runs[].id'); do
+              gh api -X DELETE "repos/${REPOSITORY}/actions/runs/${id}"
+              echo "Deleted the held run ${id}" >> "${GITHUB_STEP_SUMMARY}"
+            done
+          done
