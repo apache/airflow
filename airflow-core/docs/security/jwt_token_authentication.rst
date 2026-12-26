@@ -428,28 +428,41 @@ The ``JWTReissueMiddleware`` automatically refreshes valid tokens that are appro
 expiry. The token must be valid at the start of the request for refresh to occur:
 
 1. After each response, the middleware checks the token's remaining validity.
-2. If less than **20%** of the total validity remains (minimum 30 seconds), the server
-   checks that the work the token was issued for is still in progress (see below) and generates
-   a new token preserving all original claims (including ``scope`` and ``sub``).
+2. If less than **20%** of the total validity remains (minimum 30 seconds) and the work the
+   token was issued for is still in progress, the server generates a new token preserving all
+   original claims (including ``scope`` and ``sub``).
 3. The refreshed token is returned in the ``Refreshed-API-Token`` response header.
 4. The client's ``_update_auth()`` hook detects this header and transparently updates
    the ``BearerAuth`` instance for subsequent requests.
 
-A token is refreshed only while the work named by its ``sub`` claim is still in progress:
+Once the work has ended, requests are still served but the token is no longer refreshed, so it
+stops working when it expires. The server decides this from the state in the metadata database:
 
-* a task attempt that is the latest try of its task instance and is in the ``running`` state;
-* a callback that is not in a terminal state (``success``, ``failed``);
-* the asset watcher identity, which has no lifecycle.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
 
-For any other subject, such as a finished, archived or deleted task attempt, the request
-is still served but no refreshed token is returned, so the token stops working when it expires.
+   * - Issued for
+     - Refreshed while
+   * - Task attempt
+     - The attempt is the latest try and is ``running``, or is ``restarting`` because it was cleared
+       and its worker has not stopped yet.
+   * - Callback
+     - The callback has not reached ``success`` or ``failed``.
+   * - Asset watchers
+     - Always, because they have no state. Only a custom Triggerer that connects to the Execution API
+       over HTTP uses such a token.
 
-A task attempt that is not running has no worker to hold a token. This includes an attempt that
-is parked (``deferred``, ``up_for_reschedule``, ``awaiting_input``) and one that is waiting to
-start again (``scheduled``, ``queued``). A trigger runs in the Triggerer, which does not use the
-worker's token, and the worker that resumes the attempt receives a new token when it starts.
-The new token names the same task attempt, so a token from before the wait that has not yet
-expired when the attempt runs again is refreshed again from then on.
+A task that is deferred or waiting to be rescheduled is not in progress: no worker is running it, and
+the worker that resumes it receives a new token.
+
+.. note::
+
+   Heartbeats keep the token of a running task fresh, but the worker sends none while it stops a task
+   or runs its success callbacks. The token then has about 20% of its lifetime left at worst, which is
+   120 seconds by default. If you raise ``[core] killed_task_cleanup_time`` or
+   ``[core] task_success_overtime`` to about that long, raise ``[execution_api] jwt_expiration_time``
+   too. A longer lifetime also keeps a leaked token valid for longer.
 
 The middleware only refreshes ``execution``-scoped tokens. ``workload``-scoped tokens are
 sized to span the queued-timeout window and are explicitly skipped by the middleware —
@@ -461,9 +474,8 @@ Task-token revocation (Execution API)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Task Execution API tokens are not subject to revocation. ``execution``-scoped tokens are short-lived
-(default 10 minutes) and automatically refreshed by the ``JWTReissueMiddleware`` while their task
-attempt is running or their callback is unfinished, so a token outlives that work by at most one
-validity period.
+(default 10 minutes) and automatically refreshed by the ``JWTReissueMiddleware`` while the work they
+were issued for is in progress. After that, they expire within one validity period.
 ``workload``-scoped tokens (tracking ``[scheduler] task_queued_timeout``) are not refreshed —
 they expire naturally after their validity period. Processor and parsing credentials additionally
 require an open, owning Job, as described under "Dag processor HTTP client credentials" below.

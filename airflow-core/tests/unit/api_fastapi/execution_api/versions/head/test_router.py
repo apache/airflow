@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from unittest import mock
 from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import pytest
 import svcs
@@ -116,7 +115,7 @@ def test_expiring_token_is_reissued(
         assert "Refreshed-API-Token" not in response.headers
     # avalidated_claims must be called exactly once — by JWTBearer only, not by the middleware.
     auth.avalidated_claims.assert_awaited_once_with("dummy", {})
-    # The lifecycle lookup is only paid for a token that is due for a refresh.
+    # The database lookup runs only for a token that is due for a refresh.
     assert mock_is_renewable.await_count == int(expect_refreshed_token)
 
 
@@ -211,14 +210,19 @@ def test_expiring_dag_processor_token_is_not_reissued(client, time_machine):
 @pytest.mark.parametrize(
     ("state", "expect_refreshed_token"),
     [
-        pytest.param(state, state == TaskInstanceState.RUNNING, id=state.value if state else "no_state")
+        pytest.param(
+            state,
+            state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING),
+            id=state.value if state else "no_state",
+        )
         for state in State.task_states
     ],
 )
 @pytest.mark.db_test
-def test_token_is_reissued_only_while_task_attempt_is_running(
+def test_token_is_reissued_only_while_attempt_is_running_or_restarting(
     request_with_expiring_execution_token, create_task_instance, session, state, expect_refreshed_token
 ):
+    """Renew while the task runs, or while it is restarting: cleared, but its worker has not stopped yet."""
     ti = create_task_instance(state=state)
     session.commit()
 
@@ -227,25 +231,37 @@ def test_token_is_reissued_only_while_task_attempt_is_running(
     assert ("Refreshed-API-Token" in response.headers) is expect_refreshed_token
 
 
-@pytest.mark.parametrize("identity", ["archived", "unknown"])
 @pytest.mark.db_test
-def test_token_is_not_reissued_without_a_live_attempt(
-    request_with_expiring_execution_token, create_task_instance, session, identity
+def test_token_of_an_earlier_try_is_not_reissued(
+    request_with_expiring_execution_token, create_task_instance, session
 ):
-    if identity == "archived":
-        # ``TaskInstance.archive`` never leaves an attempt running, so the state check alone would
-        # stop its token. Archive a running attempt by hand to show the working-set check also does.
-        ti = create_task_instance(state=TaskInstanceState.RUNNING)
-        ti.working_set = None
-        ti.archived_reason = "superseded"
-        session.commit()
-        sub = ti.id
-    else:
-        sub = uuid4()
+    """Each try has its own ID, so a running retry must not keep the token of the try before it alive."""
+    ti = create_task_instance(state=TaskInstanceState.RUNNING)
+    earlier_try_id = ti.id
+    retry = ti.prepare_db_for_next_try(session)
+    retry.state = TaskInstanceState.RUNNING
+    session.commit()
 
-    response = request_with_expiring_execution_token(sub)
+    response = request_with_expiring_execution_token(earlier_try_id)
 
     assert "Refreshed-API-Token" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("sub", "expect_refreshed_token"),
+    [
+        pytest.param("edb09971-4e0e-4221-ad3f-800852d38085", False, id="unknown"),
+        pytest.param(ASSET_WATCHER_ID, True, id="asset-watcher"),
+    ],
+)
+@pytest.mark.db_test
+def test_token_that_names_no_work_is_reissued_only_for_asset_watchers(
+    request_with_expiring_execution_token, sub, expect_refreshed_token
+):
+    """An unknown ID is what a deleted attempt or callback leaves behind. Asset watchers never had a state."""
+    response = request_with_expiring_execution_token(sub)
+
+    assert ("Refreshed-API-Token" in response.headers) is expect_refreshed_token
 
 
 @pytest.mark.parametrize(
@@ -261,6 +277,7 @@ def test_token_is_not_reissued_without_a_live_attempt(
 def test_token_reissue_stops_when_callback_finishes(
     request_with_expiring_execution_token, session, state, expect_refreshed_token
 ):
+    """A callback has its own token, which names the callback instead of a task attempt."""
     callback = ExecutorCallback(
         callback_def=SyncCallback(sync_callback, kwargs={}),
         fetch_method=CallbackFetchMethod.IMPORT_PATH,
@@ -272,10 +289,3 @@ def test_token_reissue_stops_when_callback_finishes(
     response = request_with_expiring_execution_token(callback.id)
 
     assert ("Refreshed-API-Token" in response.headers) is expect_refreshed_token
-
-
-@pytest.mark.db_test
-def test_expiring_asset_watcher_token_is_reissued(request_with_expiring_execution_token):
-    response = request_with_expiring_execution_token(ASSET_WATCHER_ID)
-
-    assert "Refreshed-API-Token" in response.headers
