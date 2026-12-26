@@ -150,7 +150,7 @@ def create_sample_table(instance_name: str, db_name: str, table_name: str):
         Column(TABLE_HEADERS[1], String),
     )
 
-    with engine.connect() as connection:
+    with engine.begin() as connection:
         # Create the Table.
         table.create(bind=connection)
         load_data = table.insert().values(SAMPLE_DATA)
