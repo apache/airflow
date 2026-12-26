@@ -170,15 +170,23 @@ Limits:
   before the oldest of them, or after 64 MiB; the sources then say so. Files of triggerer jobs that ``airflow db
   clean`` removed are read only if none of its triggerers is left. After a remote read fails, or the store
   could not read 3 files, no further remote file is read: older triggerers' files are read only live and locally.
-* To read watcher files back from remote storage, a remote log handler that stores files has to treat a path
-  ending in ``/`` as a prefix. S3, GCS, Azure Blob Storage, OSS and HDFS do; on OSS this needs
-  ``oss:ListObjects``. A handler that streams each line (CloudWatch) keeps one stream per triggerer, read by its
-  name; while no triggerer holds the watcher it also lists the trigger's streams, which needs
-  ``logs:DescribeLogStreams``, and without it reads them only by name. Elasticsearch, OpenSearch and Cloud
-  Logging key logs by task instance and don't return watcher logs.
+* Whether a watcher's files are read back from remote logging depends on the handler:
+
+  * A handler that stores files has to treat a path ending in ``/`` as a prefix. S3, GCS, Azure Blob Storage,
+    OSS and HDFS do; on OSS this needs ``oss:ListObjects``.
+  * CloudWatch streams each line and keeps one stream per triggerer, read by its name. While no triggerer holds
+    the watcher it also lists the trigger's streams, which needs ``logs:DescribeLogStreams``, and without it
+    reads them only by name.
+  * Cloud Logging streams each line with its file's path in the ``log_path`` label, and reads a watcher's lines
+    back by that label, per triggerer (see
+    :ref:`Asset watcher logs<apache-airflow-providers-google:cloud-logging-asset-watcher-logs>`).
+  * Elasticsearch and OpenSearch key logs by task instance and don't return watcher logs.
 * With CloudWatch, a read makes one or two calls per triggerer that ran while the trigger existed (at most 50).
   While the trigger's triggerer is live, the Logs tab refreshes with only the lines it logged since, read from it
   alone. Otherwise every refresh reads again, and while the lines don't change it refreshes 10 times less often.
+* With Cloud Logging, a read makes one ``entries.list`` request per triggerer that ran while the trigger existed
+  (at most 50), and one more for each further 1,000 lines it asks of a triggerer. These count against the
+  project's Cloud Logging read quota.
 * An API server process reads at most 4 trigger logs at once, and only one refresh of more than 16 MiB of new
   lines; it answers more at once with HTTP 429 and ``Retry-After: 1``, and the Logs tab retries with the same
   token. A read waits at most 30 s on the triggerer for
