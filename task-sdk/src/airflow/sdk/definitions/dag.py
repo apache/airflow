@@ -402,7 +402,8 @@ class DAG:
         beyond this the scheduler will disable the DAG
     :param dagrun_timeout: Specify the duration a DagRun should be allowed to run before it times out or
         fails. Task instances that are running when a DagRun is timed out will be marked as skipped.
-    :param sla_miss_callback: DEPRECATED - The SLA feature is removed in Airflow 3.0, to be replaced with DeadlineAlerts in 3.1
+    :param sla_miss_callback: DEPRECATED - The SLA feature is removed in Airflow 3.0 and this parameter is ignored.
+        Use ``deadline`` with a DeadlineAlert instead.
     :param deadline: An optional DeadlineAlert for the Dag.
     :param catchup: Perform scheduler catchup (or only run latest)? Defaults to False
     :param on_failure_callback: A function or list of functions to be called when a DagRun of this dag fails.
@@ -738,7 +739,10 @@ class DAG:
     def _validate_sla_miss_callback(self, _, value):
         if value is not None:
             warnings.warn(
-                "The SLA feature is removed in Airflow 3.0, and replaced with a Deadline Alerts in >=3.1",
+                "The sla_miss_callback parameter is ignored: the SLA feature is removed in Airflow 3.0. "
+                "Use deadline= with a DeadlineAlert instead, see "
+                "https://airflow.apache.org/docs/apache-airflow/stable/howto/sla-to-deadlines.html",
+                RemovedInAirflow4Warning,
                 stacklevel=2,
             )
         return value

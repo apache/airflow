@@ -22,7 +22,7 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import contains_eager, noload
 
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
@@ -48,6 +48,7 @@ from airflow.api_fastapi.core_api.datamodels.log import TaskInstancesLogResponse
 from airflow.api_fastapi.core_api.datamodels.ui.deadline import (
     DeadlineAlertCollectionResponse,
     DeadlineCollectionResponse,
+    DeadlineResponse,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.routes.public.log import (
@@ -61,8 +62,11 @@ from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.task_coordinates import public_map_index_expression
+from airflow.models.taskinstance import TaskInstance
 from airflow.utils.log.path_log_reader import read_logs_at_path, validate_log_path_component
 from airflow.utils.log.trigger_log import get_callback_log_relative_path
+from airflow.utils.state import State, TaskInstanceState
 
 deadlines_router = AirflowRouter(prefix="/dags/{dag_id}", tags=["Deadlines"])
 
@@ -153,7 +157,47 @@ def get_deadlines(
         session=session,
     )
 
-    deadlines = session.scalars(deadlines_select)
+    task_is_mapped = (
+        select(TaskInstance.id)
+        .where(
+            TaskInstance.dag_id == DagRun.dag_id,
+            TaskInstance.run_id == DagRun.run_id,
+            TaskInstance.task_id == Deadline.task_id,
+            public_map_index_expression(TaskInstance) >= 0,
+        )
+        .exists()
+    )
+    task_end_date = (
+        select(
+            case(
+                (
+                    func.count() == func.count(case((TaskInstance.state.in_(State.finished), 1))),
+                    func.max(TaskInstance.end_date),
+                )
+            )
+        )
+        .where(
+            TaskInstance.dag_id == DagRun.dag_id,
+            TaskInstance.run_id == DagRun.run_id,
+            TaskInstance.task_id == Deadline.task_id,
+            or_(
+                Deadline.map_index.is_(None), public_map_index_expression(TaskInstance) == Deadline.map_index
+            ),
+            or_(TaskInstance.state.is_(None), TaskInstance.state != TaskInstanceState.REMOVED),
+        )
+        .scalar_subquery()
+    )
+    deadlines = [
+        DeadlineResponse.model_validate(deadline).model_copy(
+            update={
+                "task_is_mapped": is_mapped if deadline.task_id is not None else None,
+                "task_end_date": end_date if deadline.task_id is not None else None,
+            }
+        )
+        for deadline, is_mapped, end_date in session.execute(
+            deadlines_select.add_columns(task_is_mapped, task_end_date)
+        )
+    ]
 
     if dag_run_id != "~" and total_entries == 0:
         dag_run = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == dag_run_id))
@@ -163,7 +207,7 @@ def get_deadlines(
                 f"DagRun with dag_id: `{dag_id}` and run_id: `{dag_run_id}` was not found",
             )
 
-    return DeadlineCollectionResponse(deadlines=list(deadlines), total_entries=total_entries)
+    return DeadlineCollectionResponse(deadlines=deadlines, total_entries=total_entries)
 
 
 @deadlines_router.get(

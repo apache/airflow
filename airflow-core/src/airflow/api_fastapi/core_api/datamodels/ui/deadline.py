@@ -37,6 +37,22 @@ class DeadlineResponse(BaseModel):
     created_at: datetime
     dag_id: str = Field(validation_alias=AliasPath("dagrun", "dag_id"))
     dag_run_id: str = Field(validation_alias=AliasPath("dagrun", "run_id"))
+    task_id: str | None = Field(
+        default=None, description="The task of a task deadline; null for a Dag run deadline."
+    )
+    map_index: int | None = Field(
+        default=None,
+        description="The mapped task instance of a task deadline; null when it covers every instance of the task.",
+    )
+    task_is_mapped: bool | None = Field(
+        default=None,
+        description="Whether the task of a task deadline was expanded into mapped instances in this Dag run.",
+    )
+    task_end_date: datetime | None = Field(
+        default=None,
+        description="When the task of a task deadline finished: the end date of the last instance it covers "
+        "to finish, once all of them have finished. Null while any of them is still running.",
+    )
     alert_id: UUID | None = Field(validation_alias="deadline_alert_id", default=None)
     alert_name: str | None = Field(validation_alias=AliasPath("deadline_alert", "name"), default=None)
     team_name: str | None = Field(validation_alias=AliasPath("dagrun", "team_name"), default=None)
@@ -75,6 +91,7 @@ class DeadlineAlertResponse(BaseModel):
         ),
     )
     created_at: datetime
+    is_task_alert: bool = Field(description="Whether the alert is for tasks rather than for the Dag run.")
 
     @field_validator("interval", mode="before")
     @classmethod

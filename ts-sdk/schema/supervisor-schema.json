@@ -2716,6 +2716,18 @@
           ],
           "default": null
         },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
         "type": {
           "const": "GetPreviousTI",
           "default": "GetPreviousTI",

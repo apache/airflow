@@ -18,7 +18,7 @@
  */
 import type { TFunction } from "i18next";
 
-import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
+import type { DeadlineAlertResponse, DeadlineResponse } from "openapi/requests/types.gen";
 
 import { humanizeSeconds } from "src/utils/datetimeUtils";
 
@@ -44,3 +44,38 @@ export const translateCompletionRule = (
     ? translate("deadlineAlerts.completionRuleDynamic", { reference })
     : translate("deadlineAlerts.completionRule", { interval, reference });
 };
+
+// A task deadline names its task, with the map index when it belongs to one mapped task instance.
+export const getDeadlineTaskLabel = (deadline: DeadlineResponse): string | undefined => {
+  if (deadline.task_id === undefined || deadline.task_id === null) {
+    return undefined;
+  }
+
+  return deadline.map_index === undefined || deadline.map_index === null
+    ? deadline.task_id
+    : `${deadline.task_id} [${deadline.map_index}]`;
+};
+
+// A deadline covering every instance of a mapped task links to the list of its mapped instances.
+export const getDeadlineTaskLink = (deadline: DeadlineResponse): string | undefined => {
+  if (deadline.task_id === undefined || deadline.task_id === null) {
+    return undefined;
+  }
+
+  const taskPath = `/dags/${deadline.dag_id}/runs/${deadline.dag_run_id}/tasks/${deadline.task_id}`;
+
+  if (deadline.map_index !== undefined && deadline.map_index !== null) {
+    return `${taskPath}/mapped/${deadline.map_index}`;
+  }
+
+  return deadline.task_is_mapped === true ? `${taskPath}/mapped` : taskPath;
+};
+
+// A task deadline is judged against when its task finished, a Dag run deadline against the run's end.
+export const getDeadlineEndDate = (
+  deadline: DeadlineResponse,
+  runEndDate: string | undefined,
+): string | undefined =>
+  deadline.task_id === undefined || deadline.task_id === null
+    ? runEndDate
+    : (deadline.task_end_date ?? undefined);

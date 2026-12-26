@@ -29,19 +29,20 @@ To begin with, we'll start by explaining the two approaches then go into how to 
 SLA
 ^^^
 
-When the dag run **finishes**, check the current time.  If the time is greater than (logical_date + sla) then
-execute ``sla_miss_callback``.  If the Dag run never finishes, the SLA is never checked.
+Each task has its own ``sla``. When the Dag file is processed, any task that has not succeeded by the scheduled
+time of its Dag run plus its ``sla`` is recorded as an SLA miss, and the Dag's ``sla_miss_callback`` is called
+with the tasks that missed.  Manually triggered Dag runs are not checked.
 
 Deadline Alerts
 ^^^^^^^^^^^^^^^
 
-When a Dag run **starts**, calculate and store (:ref:`DeadlineReference <built-in-deadline-references>` + interval).
+When a Dag run is **created**, calculate and store (:ref:`DeadlineReference <built-in-deadline-references>` + interval).
 The scheduler loop then checks periodically (default 5 seconds, set by ``scheduler_heartbeat_sec``) if any of those
 times have passed then execute ``callback(**kwargs)``.
 
-The most direct migration path would be to use the ``DeadlineReference.DAGRUN_LOGICAL_DATE`` reference, but note that
-the major change is that the Deadline's callback will execute "immediately" (within ``scheduler_heartbeat_sec`` of the
-calculated expiration time) and not wait until the Dag finishes first.
+A Deadline Alert can be set on a Dag, for the Dag run as a whole, or on a task, like an SLA. The most direct
+migration path is a task Deadline Alert with the ``DeadlineReference.DAGRUN_LOGICAL_DATE`` reference. Its callback
+runs within ``scheduler_heartbeat_sec`` of the deadline.
 
 Equivalent Example Dags
 -----------------------
@@ -65,10 +66,34 @@ SLA Example
 Deadline Alerts Example
 ^^^^^^^^^^^^^^^^^^^^^^^
 
+Setting the Deadline Alert in ``default_args`` gives each task its own deadline, as the SLA did. See
+:ref:`task-deadline-alerts`.
+
 .. code-block:: python
 
   with DAG(
       "minimal_deadline_example",
+      default_args={
+          "deadline": DeadlineAlert(
+              reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+              interval=timedelta(hours=1),
+              callback=AsyncCallback(
+                  SlackWebhookNotifier,
+                  kwargs={
+                      "text": "Deadline missed for {{ deadline.task_id }} in {{ dag_run.dag_id }}",
+                  },
+              ),
+          ),
+      },
+  ):
+      BashOperator(task_id="long_task", bash_command="sleep 3600")
+
+If you only need to know when the Dag run as a whole is late, set one Deadline Alert on the Dag instead:
+
+.. code-block:: python
+
+  with DAG(
+      "minimal_dag_deadline_example",
       deadline=DeadlineAlert(
           reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
           interval=timedelta(hours=1),
@@ -81,7 +106,6 @@ Deadline Alerts Example
       ),
   ):
       BashOperator(task_id="long_task", bash_command="sleep 3600")
-
 
 Further Reading
 ---------------

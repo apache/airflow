@@ -118,6 +118,7 @@ from airflow.sdk.definitions.deadline import (
     DAGRUN_CREATED_TIMING,
     DAGRUN_QUEUED_TIMING,
     BaseDeadlineReference,
+    DeadlineAlert as SdkDeadlineAlert,
     DeadlineReference,
     VariableInterval,
 )
@@ -6426,6 +6427,60 @@ def test_clear_task_instances_replaces_execution_started_deadline_when_cleared_t
     assert replacement.callback_id != original_callback_id
 
     assert session.scalar(select(Callback.id).where(Callback.id == original_callback_id)) is None
+
+
+@pytest.mark.parametrize(
+    ("reference", "run_state", "cleared_to"),
+    [
+        pytest.param(
+            DeadlineReference.DAGRUN_QUEUED_AT, DagRunState.QUEUED, DagRunState.QUEUED, id="queued-at"
+        ),
+        pytest.param(
+            DeadlineReference.DAGRUN_EXECUTION_STARTED,
+            DagRunState.RUNNING,
+            DagRunState.RUNNING,
+            id="execution-started",
+        ),
+    ],
+)
+def test_clear_task_instances_moves_task_deadlines_like_dag_deadlines(
+    dag_maker, session, reference, run_state, cleared_to
+):
+    """Clearing a Dag run moves its task deadlines as it moves the Dag's own deadlines."""
+    interval = datetime.timedelta(minutes=30)
+    alert = SdkDeadlineAlert(
+        reference=reference, interval=interval, callback=AsyncCallback(empty_callback_for_deadline)
+    )
+    with dag_maker("test_clear_moves_task_deadlines", schedule=None, session=session, deadline=alert):
+        EmptyOperator(task_id="watched", deadline=alert)
+    sync_dag_to_db(dag_maker.dag, bundle_name="dag_maker", session=session)
+    # Load the stored Dag afresh; dag_maker's copy still has the alert definitions.
+    session.expunge(SerializedDagModel.get(dag_maker.dag.dag_id, session=session))
+    dag_maker.serialized_model = SerializedDagModel.get(dag_maker.dag.dag_id, session=session)
+
+    started_at = timezone.utcnow() - datetime.timedelta(minutes=10)
+    restarted_at = started_at + datetime.timedelta(minutes=10)
+    with time_machine.travel(started_at, tick=False):
+        dag_run = dag_maker.create_dagrun(logical_date=DEFAULT_DATE, state=run_state)
+    (dag_deadline_time, task_deadline_time) = (
+        deadline.deadline_time
+        for deadline in session.scalars(select(Deadline).order_by(Deadline.task_id.is_not(None)))
+    )
+    assert dag_deadline_time == task_deadline_time != restarted_at + interval
+    ti = dag_run.get_task_instance("watched", session=session)
+    ti.set_state(TaskInstanceState.FAILED, session=session)
+    dag_run.state = DagRunState.FAILED
+    session.flush()
+    # Drop dag_maker's copy of the Dag, which this session's Dag version still points to.
+    session.expire_all()
+
+    with time_machine.travel(restarted_at, tick=False):
+        clear_task_instances([ti], session, dag_run_state=cleared_to)
+        session.flush()
+
+    assert sorted(
+        (str(deadline.task_id), deadline.deadline_time) for deadline in session.scalars(select(Deadline))
+    ) == [("None", restarted_at + interval), ("watched", restarted_at + interval)]
 
 
 def test_clear_task_instances_skips_deadline_with_unresolvable_interval(dag_maker, session):

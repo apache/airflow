@@ -39,6 +39,7 @@ from airflow.sdk import (
     CallbackMeta,
     CallbackSource,
     DeadlineContext,
+    DeadlineTaskInstance,
     Param,
     get_current_context,
     timezone,
@@ -48,6 +49,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetEventResponse,
     AssetResponse,
     DagRun,
+    PreviousTIResponse,
 )
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions.asset import (
@@ -92,10 +94,12 @@ from airflow.sdk.execution_time.comms import (
     GetAssetStateStoreByName,
     GetAssetStateStoreByUri,
     GetDagRun,
+    GetPreviousTI,
     GetTaskStateStore,
     GetVariableKeys,
     GetXCom,
     OKResponse,
+    PreviousTIResult,
     PrevSuccessfulDagRunResult,
     PutVariable,
     SetAssetStateStoreByName,
@@ -3842,6 +3846,115 @@ class TestBuildDeadlineCallbackContext:
         assert dict(deadline) == {"id": "abc", "deadline_time": deadline_time}
         with pytest.raises(KeyError):
             deadline["missing"]
+
+    def test_task_deadline_has_the_task(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = PreviousTIResult(task_instance=None)
+        deadline_time = timezone.datetime(2024, 6, 15, 13)
+        context = build_deadline_callback_context(
+            _dag_run(),
+            deadline_id="abc",
+            deadline_time=deadline_time,
+            deadline_task_id="load",
+            deadline_map_index=None,
+        )
+        deadline = context["deadline"]
+
+        assert (deadline.task_id, deadline["task_id"], deadline.map_index) == ("load", "load", None)
+        assert dict(deadline) == {
+            "id": "abc",
+            "deadline_time": deadline_time,
+            "task_id": "load",
+            "map_index": None,
+            "task_instance": None,
+        }
+        rendered = render_callback_kwargs({"text": "{{ deadline.task_id }}", "context": context}, context)
+        assert rendered["text"] == "load"
+
+    @pytest.mark.parametrize(("map_index", "sent_map_index"), [(None, -1), (2, 2)])
+    def test_task_deadline_has_its_task_instance(self, mock_supervisor_comms, map_index, sent_map_index):
+        start = timezone.datetime(2024, 6, 15, 12, 40)
+        mock_supervisor_comms.send.return_value = PreviousTIResult(
+            task_instance=PreviousTIResponse(
+                task_id="load",
+                dag_id="ctx_dag",
+                run_id="ctx_run",
+                state="running",
+                try_number=2,
+                map_index=sent_map_index,
+                start_date=start,
+            )
+        )
+        dag_run = _dag_run()
+
+        context = build_deadline_callback_context(
+            dag_run,
+            deadline_id="abc",
+            deadline_time="2024-06-15T13:00:00+00:00",
+            deadline_task_id="load",
+            deadline_map_index=map_index,
+        )
+
+        mock_supervisor_comms.send.assert_called_once_with(
+            GetPreviousTI(
+                dag_id=dag_run.dag_id, task_id="load", run_id=dag_run.run_id, map_index=sent_map_index
+            )
+        )
+        task_instance = context["deadline"].task_instance
+        assert task_instance == DeadlineTaskInstance(
+            task_id="load",
+            map_index=sent_map_index,
+            state="running",
+            try_number=2,
+            start_date=start,
+            end_date=None,
+        )
+        assert context["deadline"]["task_instance"] is task_instance
+        assert type(task_instance.start_date) is type(context["logical_date"])
+        # Those keys mean a RuntimeTaskInstance in a task's context, so a deadline callback has neither.
+        assert "task_instance" not in context
+        assert "ti" not in context
+
+    @pytest.mark.parametrize(
+        "lookup",
+        [
+            pytest.param({"return_value": PreviousTIResult(task_instance=None)}, id="not-one-instance"),
+            pytest.param(
+                {
+                    "return_value": PreviousTIResult(
+                        task_instance=PreviousTIResponse(
+                            task_id="load", dag_id="ctx_dag", run_id="other_run", try_number=1
+                        )
+                    )
+                },
+                id="instance-of-another-run",
+            ),
+            pytest.param({"side_effect": RuntimeError("no API server")}, id="lookup-fails"),
+        ],
+    )
+    def test_task_deadline_without_a_task_instance_still_builds(self, mock_supervisor_comms, lookup):
+        mock_supervisor_comms.send.configure_mock(**lookup)
+
+        context = build_deadline_callback_context(
+            _dag_run(), deadline_id="abc", deadline_time="2024-06-15T13:00:00+00:00", deadline_task_id="load"
+        )
+
+        assert context["deadline"].task_id == "load"
+        assert context["deadline"].task_instance is None
+        assert "task_instance" not in context
+
+    def test_dag_deadline_does_not_look_up_a_task_instance(self, mock_supervisor_comms):
+        context = _deadline_context()
+
+        mock_supervisor_comms.send.assert_not_called()
+        assert "task_instance" not in context
+
+    def test_dag_deadline_has_no_task_keys(self):
+        deadline = _deadline_context()["deadline"]
+
+        assert (deadline.task_id, deadline.task_instance) == (None, None)
+        assert "task_id" not in deadline
+        assert "task_instance" not in deadline
+        assert len(deadline) == 2
 
     def test_deadline_prints_like_a_dict(self):
         context = _deadline_context()

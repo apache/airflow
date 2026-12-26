@@ -210,6 +210,12 @@ class TestDag:
         with pytest.warns(RemovedInAirflow4Warning, match=re.escape("DAG.access_control is deprecated")):
             _ = DAG("should-warn-dag", access_control=access_control, schedule=None, start_date=DEFAULT_DATE)
 
+    def test_sla_miss_callback_warning_points_at_deadline(self):
+        with pytest.warns(
+            RemovedInAirflow4Warning, match=r"The sla_miss_callback parameter is ignored.*Use deadline="
+        ):
+            DAG("test-dag", schedule=None, sla_miss_callback=lambda *args: None)
+
     def test_params_not_passed_is_empty_dict(self):
         """
         Test that when 'params' is _not_ passed to a new Dag, that the params

@@ -1426,6 +1426,42 @@ class TestLocalExecutorCallbackSupport:
 
         assert {"dag_id": "d", **ids}.items() <= mock_supervise_callback.call_args.kwargs.items()
 
+    @pytest.mark.parametrize(
+        ("task_ids", "expected"),
+        [
+            pytest.param({}, {}, id="dag-deadline"),
+            pytest.param(
+                {"task_id": "t", "map_index": None},
+                {"deadline_task_id": "t", "deadline_map_index": None},
+                id="task-deadline",
+            ),
+        ],
+    )
+    @mock.patch(
+        "airflow.sdk.execution_time.callback_supervisor.supervise_callback", autospec=True, return_value=0
+    )
+    def test_execute_workload_passes_task_deadline_ids_only_when_set(
+        self, mock_supervise_callback, task_ids, expected
+    ):
+        ids = {"run_id": "r", "deadline_id": "x", "deadline_time": "2026-10-01T00:00:00+00:00", **task_ids}
+        callback_data = CallbackDTO(
+            id=self.CALLBACK_UUID,
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+            data={"path": "test.module.my_callback", "kwargs": {}, "dag_id": "d", DEADLINE_CONTEXT_KEY: ids},
+        )
+        callback_workload = workloads.ExecuteCallback(
+            callback=callback_data,
+            dag_rel_path=Path("test.py"),
+            bundle_info=BundleInfo(name="test_bundle", version="1.0"),
+            token="test_token",
+            log_path="test.log",
+        )
+
+        BaseExecutor.run_workload(callback_workload)
+
+        kwargs = mock_supervise_callback.call_args.kwargs
+        assert {k: kwargs[k] for k in ("deadline_task_id", "deadline_map_index") if k in kwargs} == expected
+
     @mock.patch(
         "airflow.sdk.execution_time.callback_supervisor.supervise_callback",
         side_effect=RuntimeError("Callback subprocess exited with code 1"),

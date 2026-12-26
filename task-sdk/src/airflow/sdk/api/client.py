@@ -457,6 +457,7 @@ class TaskInstanceOperations:
         logical_date: datetime | None = None,
         map_index: int = -1,
         state: TaskInstanceState | str | None = None,
+        run_id: str | None = None,
     ) -> PreviousTIResult:
         """
         Get the previous task instance matching the given criteria.
@@ -466,12 +467,15 @@ class TaskInstanceOperations:
         :param logical_date: If provided, finds TI with logical_date < this value (before filter)
         :param map_index: Map index to filter by (defaults to -1 for non-mapped tasks)
         :param state: If provided, filters by TaskInstance state
+        :param run_id: If provided, only looks in this Dag run
         """
         params: dict[str, Any] = {"map_index": map_index}
         if logical_date:
             params["logical_date"] = logical_date.isoformat()
         if state:
             params["state"] = state.value if isinstance(state, TaskInstanceState) else state
+        if run_id:
+            params["run_id"] = run_id
 
         resp = self.client.get(_path("task-instances/previous", dag_id, task_id), params=params)
         return PreviousTIResult(task_instance=resp.json())

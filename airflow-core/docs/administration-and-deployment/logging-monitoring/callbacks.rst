@@ -169,8 +169,8 @@ Deadline Alert Callbacks
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
 In addition to the Dag/task lifecycle callbacks above, Airflow supports **Deadline Alert** callbacks which
-trigger when a Dag run exceeds a configured time threshold. Deadline Alert callbacks use
+trigger when a Dag run or task exceeds a configured time threshold. Deadline Alert callbacks use
 :class:`~airflow.sdk.AsyncCallback` (runs in the Triggerer) or :class:`~airflow.sdk.SyncCallback`
-(runs in the executor) and are configured on the Dag via the ``deadline`` parameter.
+(runs in the executor) and are configured on the Dag or a task via the ``deadline`` parameter.
 
 For full details, see :doc:`/howto/deadline-alerts`.

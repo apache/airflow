@@ -162,6 +162,29 @@ def test_diff_v1_task_field_policy_tracks_serializer_schema() -> None:
     assert not (_DIFF_V1_PUBLIC_TASK_FIELDS & _DIFF_V1_REDACTED_SCHEMA_TASK_FIELDS)
 
 
+def test_build_diff_reports_task_deadline_changes():
+    from airflow.sdk import AsyncCallback, DeadlineAlert, DeadlineReference
+
+    payloads = []
+    for minutes in (5, 10):
+        with DAG("task_deadline", schedule=None) as dag:
+            EmptyOperator(
+                task_id="watched",
+                deadline=DeadlineAlert(
+                    reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+                    interval=timedelta(minutes=minutes),
+                    callback=AsyncCallback("classpath.notify"),
+                ),
+            )
+        payloads.append(_serialize_dag(dag))
+
+    result = build_serialized_dag_diff(base_data=payloads[0], target_data=payloads[1], include_values=True)
+
+    assert [change["path"] for change in result["changes"]] == ["/dag/tasks/watched/deadline"]
+    assert result["changes"][0]["category"] == "deadline"
+    assert result["changes"][0]["impact"] == "execution"
+
+
 @pytest.mark.parametrize("include_values", [False, True])
 def test_build_diff_names_sensor_reschedule_mode_changes(include_values):
     payloads = []

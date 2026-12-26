@@ -47,6 +47,23 @@ class CallbackMeta(NamedTuple):
     source: CallbackSource
 
 
+@attrs.frozen
+class DeadlineTaskInstance:
+    """
+    The task instance a task deadline belongs to, as it was when the deadline callback started.
+
+    Present in the callback context as ``context["deadline"].task_instance``.
+    More fields may be added in the future without breaking existing callbacks.
+    """
+
+    task_id: str
+    map_index: int
+    state: str | None
+    try_number: int
+    start_date: DateTime | None
+    end_date: DateTime | None
+
+
 @attrs.frozen(eq=False, repr=False)
 class DeadlineContext(Mapping[str, Any]):
     """
@@ -54,20 +71,33 @@ class DeadlineContext(Mapping[str, Any]):
 
     Present in the callback context as ``context["deadline"]``. Its fields can be read as attributes,
     ``deadline.deadline_time``, or as keys, ``deadline["deadline_time"]``, as when it was a dict.
+    ``task_id`` and ``map_index`` are set when the deadline is on a task; ``map_index`` is None when the
+    deadline covers every mapped instance of the task. ``task_instance`` is set when a task deadline
+    belongs to a single task instance.
     More fields may be added in the future without breaking existing callbacks.
     """
 
     id: str
     deadline_time: DateTime
+    task_id: str | None = None
+    map_index: int | None = None
+    task_instance: DeadlineTaskInstance | None = None
+
+    def _as_dict(self) -> dict[str, Any]:
+        fields = attrs.asdict(self, recurse=False)
+        if self.task_id is None:
+            # A Dag deadline has the keys it had as a dict.
+            del fields["task_id"], fields["map_index"], fields["task_instance"]
+        return fields
 
     def __getitem__(self, key: str) -> Any:
-        return attrs.asdict(self, recurse=False)[key]
+        return self._as_dict()[key]
 
     def __iter__(self) -> Iterator[str]:
-        return iter(attrs.asdict(self, recurse=False))
+        return iter(self._as_dict())
 
     def __len__(self) -> int:
-        return len(attrs.fields(type(self)))
+        return len(self._as_dict())
 
     def __repr__(self) -> str:
         # Printed like the dict it replaces, so ``{{ deadline }}`` renders the same.

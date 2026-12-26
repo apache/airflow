@@ -92,6 +92,7 @@ class SerializedBaseOperator(DAGNode):
     email_on_failure: bool = True
 
     execution_timeout: datetime.timedelta | None = None
+    deadline: list[str] | None = None
     executor: str | None = None
     executor_config: dict = {}
     ignore_first_depends_on_past: bool = False
@@ -181,6 +182,7 @@ class SerializedBaseOperator(DAGNode):
                 "_needs_expansion",
                 "_task_display_name",
                 "allow_nested_operators",
+                "deadline",
                 "depends_on_past",
                 "do_xcom_push",
                 "returns_dag_result",

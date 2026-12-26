@@ -18,9 +18,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import datetime
 import functools
 import itertools
+import json
 import operator
 import re
 import weakref
@@ -62,7 +65,11 @@ from airflow.serialization.decoders import (
     decode_timetable,
     resolve_deadline_alert_interval,
 )
-from airflow.serialization.definitions.deadline import DeadlineAlertFields, SerializedReferenceModels
+from airflow.serialization.definitions.deadline import (
+    DeadlineAlertFields,
+    SerializedReferenceModels,
+    SerializedVariableInterval,
+)
 from airflow.serialization.definitions.param import SerializedParamsDict
 from airflow.serialization.helpers import TimetableNotRegistered
 from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction
@@ -73,8 +80,7 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 if TYPE_CHECKING:
-    import datetime
-    from collections.abc import Collection, Iterable, Sequence
+    from collections.abc import Collection, Iterable, Iterator, Sequence
     from typing import Any, Literal
     from uuid import UUID
 
@@ -86,6 +92,7 @@ if TYPE_CHECKING:
 
     from airflow.models.taskinstance import TaskInstance
     from airflow.sdk import DAG
+    from airflow.serialization.definitions.deadline import SerializedDeadlineAlert
     from airflow.serialization.definitions.taskgroup import SerializedTaskGroup
     from airflow.serialization.serialized_objects import LazyDeserializedDAG, SerializedOperator
     from airflow.timetables.base import Timetable
@@ -310,6 +317,10 @@ class SerializedDAG:
             isinstance(group, SerializedLoopTaskGroup)
             for group in self.task_group.get_task_group_dict().values()
         )
+
+    @property
+    def has_task_deadlines(self) -> bool:
+        return any(task.deadline for task in self.task_dict.values())
 
     def has_task(self, task_id: str) -> bool:
         return task_id in self.task_dict
@@ -763,21 +774,186 @@ class SerializedDAG:
         # callers like DAGRunResponse need the run's own Dag to redact conf
         orm_dagrun.dag = params_dag
 
-        if params_dag.deadline:
-            evaluation_timings: tuple[str, ...] = (
-                DAGRUN_CREATED_TIMING,
-                DAGRUN_QUEUED_TIMING,
-            )
-            if orm_dagrun.state == DagRunState.RUNNING:
-                evaluation_timings += (DAGRUN_EXECUTION_STARTED_TIMING,)
+        evaluation_timings: tuple[str, ...] = (
+            DAGRUN_CREATED_TIMING,
+            DAGRUN_QUEUED_TIMING,
+        )
+        if orm_dagrun.state == DagRunState.RUNNING:
+            evaluation_timings += (DAGRUN_EXECUTION_STARTED_TIMING,)
 
+        if params_dag.deadline:
             self._process_dagrun_deadline_alerts(
                 orm_dagrun,
                 session,
                 evaluation_timings=evaluation_timings,
             )
 
+        if params_dag.has_task_deadlines:
+            params_dag._process_task_deadline_alerts(
+                orm_dagrun, session, evaluation_timings=evaluation_timings
+            )
+
         return orm_dagrun
+
+    def _process_task_deadline_alerts(
+        self, orm_dagrun: DagRun, session: Session, *, evaluation_timings: Collection[str]
+    ) -> None:
+        """
+        Create the deadlines of this Dag's tasks that are relative to the DagRun, for the given timings.
+
+        Each one covers the whole task, so a mapped task gets a single deadline for all its instances.
+
+        :param orm_dagrun: The DagRun the deadlines belong to
+        :param session: Database session
+        :param evaluation_timings: Lifecycle timings eligible for evaluation
+        """
+        # Import here to avoid circular dependency.
+        from airflow.models.serialized_dag import SerializedDagModel
+
+        reference_timing = DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string()
+        stored_alerts = {
+            str(alert.id): alert
+            for alert in session.execute(
+                select(
+                    DeadlineAlertModel.id,
+                    DeadlineAlertModel.name,
+                    DeadlineAlertModel.reference,
+                    DeadlineAlertModel.interval,
+                    DeadlineAlertModel.callback_def,
+                )
+                .join(SerializedDagModel, SerializedDagModel.id == DeadlineAlertModel.serialized_dag_id)
+                .where(
+                    SerializedDagModel.dag_version_id == orm_dagrun.created_dag_version_id,
+                    DeadlineAlertModel.is_task_alert,
+                    func.coalesce(reference_timing, DAGRUN_CREATED_TIMING).in_(evaluation_timings),
+                )
+            )
+        }
+        if not stored_alerts:
+            return
+
+        team_name = (
+            DagModel.get_team_name(self.dag_id, session=session)
+            if airflow_conf.getboolean("core", "multi_team")
+            else None
+        )
+        # Read off the ORM up front, as a failing alert can leave the session rolled back.
+        run_id = orm_dagrun.run_id
+        dagrun_id = orm_dagrun.id
+        bundle_name = orm_dagrun.dag_model.bundle_name
+        # Tasks often share an alert (for example through default_args), so decode each alert, and
+        # evaluate each reference and each Variable, once per run instead of once per task.
+        decoded_alerts: dict[str, SerializedDeadlineAlert] = {}
+        reference_times: dict[str, datetime.datetime | None] = {}
+        intervals: dict[str, datetime.timedelta] = {}
+        for task in self.task_dict.values():
+            metrics_tags = prune_dict(
+                {"dag_id": self.dag_id, "task_id": task.task_id, "team_name": team_name}
+            )
+            for alert_id in task.deadline or ():
+                # The task lists the UUIDs of its stored alerts; the others are not for these timings.
+                if not isinstance(alert_id, str) or (stored_alert := stored_alerts.get(alert_id)) is None:
+                    continue
+                with self._skip_failed_deadline_alert(
+                    metrics_tags,
+                    dag_id=self.dag_id,
+                    run_id=run_id,
+                    task_id=task.task_id,
+                    deadline_alert_id=alert_id,
+                ):
+                    if alert_id not in decoded_alerts:
+                        decoded_alerts[alert_id] = decode_deadline_alert(
+                            {
+                                DeadlineAlertFields.NAME: stored_alert.name,
+                                DeadlineAlertFields.REFERENCE: stored_alert.reference,
+                                DeadlineAlertFields.INTERVAL: stored_alert.interval,
+                                DeadlineAlertFields.CALLBACK: stored_alert.callback_def,
+                            }
+                        )
+                    alert = decoded_alerts[alert_id]
+                    if not isinstance(alert.reference, SerializedReferenceModels.TYPES.DAGRUN):
+                        continue
+                    reference_key = json.dumps(stored_alert.reference, sort_keys=True, default=str)
+                    if reference_key not in reference_times:
+                        reference_times[reference_key] = alert.reference.evaluate_with(
+                            session=session,
+                            interval=datetime.timedelta(0),
+                            dagrun=orm_dagrun,
+                            dag_id=self.dag_id,
+                            run_id=run_id,
+                        )
+                    reference_time = reference_times[reference_key]
+                    if reference_time is None:
+                        log.warning(
+                            "skipping task deadline alert because the deadline reference evaluated to None",
+                            dag_id=self.dag_id,
+                            run_id=run_id,
+                            task_id=task.task_id,
+                            deadline_alert_id=alert_id,
+                            reference_type=alert.reference.reference_name,
+                        )
+                        continue
+                    interval = alert.interval
+                    if isinstance(interval, SerializedVariableInterval):
+                        if interval.key not in intervals:
+                            intervals[interval.key] = interval.resolve(session=session)
+                        interval = intervals[interval.key]
+                    self._add_deadline(
+                        session,
+                        deadline_time=reference_time + interval,
+                        callback=alert.callback,
+                        dagrun_id=dagrun_id,
+                        dag_id=self.dag_id,
+                        bundle_name=bundle_name,
+                        metrics_tags=metrics_tags,
+                        deadline_alert_id=stored_alert.id,
+                        task_id=task.task_id,
+                    )
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _skip_failed_deadline_alert(metrics_tags: dict[str, Any], **log_fields: Any) -> Iterator[None]:
+        """
+        Log and count an alert whose deadline could not be created, instead of failing the DagRun.
+
+        Deadline creation is best-effort, so one bad alert cannot starve the rest or abort the DagRun.
+        A rejected commit means the scheduler's HA locking is already broken; recording that as a
+        skipped alert would hide it, so it escapes instead.
+        """
+        try:
+            yield
+        except Exception as exc:
+            if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
+                raise
+            log.exception("skipping deadline alert because creating its deadline failed", **log_fields)
+            stats.incr("deadline_alerts.deadline_creation_failed", tags=metrics_tags)
+
+    @staticmethod
+    def _add_deadline(
+        session: Session,
+        *,
+        deadline_time: datetime.datetime,
+        callback: Any,
+        dagrun_id: int,
+        dag_id: str,
+        bundle_name: str,
+        metrics_tags: dict[str, Any],
+        deadline_alert_id: UUID | None = None,
+        task_id: str | None = None,
+    ) -> None:
+        """Add a Deadline for a DagRun, or for one of its tasks when ``task_id`` is given, and count it."""
+        session.add(
+            Deadline(
+                deadline_time=deadline_time,
+                callback=callback,
+                dagrun_id=dagrun_id,
+                deadline_alert_id=deadline_alert_id,
+                dag_id=dag_id,
+                bundle_name=bundle_name,
+                task_id=task_id,
+            )
+        )
+        stats.incr("deadline_alerts.deadline_created", tags=metrics_tags)
 
     def _process_dagrun_deadline_alerts(
         self,
@@ -811,6 +987,7 @@ class SerializedDAG:
             )
             .where(
                 SerializedDagModel.dag_version_id == orm_dagrun.created_dag_version_id,
+                ~DeadlineAlertModel.is_task_alert,
                 func.coalesce(reference_timing, DAGRUN_CREATED_TIMING).in_(evaluation_timings),
             )
         ).all()
@@ -834,8 +1011,9 @@ class SerializedDAG:
         bundle_name = orm_dagrun.dag_model.bundle_name
 
         for alert_id, alert_name, alert_reference, alert_interval, alert_callback_def in stored_alerts:
-            # Deadline creation is best-effort. Catch per alert so one bad alert cannot starve the rest or abort the DagRun.
-            try:
+            with self._skip_failed_deadline_alert(
+                metrics_tags, dag_id=dagrun_dag_id, run_id=run_id, deadline_alert_id=alert_id
+            ):
                 deserialized_deadline_alert = decode_deadline_alert(
                     {
                         DeadlineAlertFields.NAME: alert_name,
@@ -862,17 +1040,16 @@ class SerializedDAG:
                     )
 
                     if deadline_time is not None:
-                        session.add(
-                            Deadline(
-                                deadline_time=deadline_time,
-                                callback=deserialized_deadline_alert.callback,
-                                dagrun_id=dagrun_id,
-                                deadline_alert_id=alert_id,
-                                dag_id=dagrun_dag_id,
-                                bundle_name=bundle_name,
-                            )
+                        self._add_deadline(
+                            session,
+                            deadline_time=deadline_time,
+                            callback=deserialized_deadline_alert.callback,
+                            dagrun_id=dagrun_id,
+                            dag_id=dagrun_dag_id,
+                            bundle_name=bundle_name,
+                            metrics_tags=metrics_tags,
+                            deadline_alert_id=alert_id,
                         )
-                        stats.incr("deadline_alerts.deadline_created", tags=metrics_tags)
                     elif required_dagrun_column := _DAGRUN_REFERENCE_REQUIRED_COLUMNS.get(
                         type(deserialized_deadline_alert.reference)
                     ):
@@ -884,19 +1061,6 @@ class SerializedDAG:
                             reference_type=deserialized_deadline_alert.reference.reference_name,
                             required_dagrun_column=required_dagrun_column,
                         )
-            except Exception as exc:
-                if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
-                    # A rejected commit means the scheduler's HA locking is already broken. Recording
-                    # that as a skipped alert would hide it, so let it escape instead.
-                    raise
-
-                log.exception(
-                    "skipping deadline alert because creating its deadline failed",
-                    dag_id=dagrun_dag_id,
-                    run_id=run_id,
-                    deadline_alert_id=alert_id,
-                )
-                stats.incr("deadline_alerts.deadline_creation_failed", tags=metrics_tags)
 
     @provide_session
     def set_task_instance_state(

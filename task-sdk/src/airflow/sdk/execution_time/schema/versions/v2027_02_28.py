@@ -58,7 +58,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComArgBinding,
 )
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
+from airflow.sdk.execution_time.comms import ErrorResponse, GetPreviousTI, GetXCom, PutVariable
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -229,6 +229,14 @@ class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
         schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
         schema(TIRunContext).field("needs_mapped_length").didnt_exist,
     )
+
+
+class AddRunIdToGetPreviousTI(VersionChange):
+    """Add ``run_id`` to ``GetPreviousTI``, to read the task instance of one Dag run."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(GetPreviousTI).field("run_id").didnt_exist,)
 
 
 def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:

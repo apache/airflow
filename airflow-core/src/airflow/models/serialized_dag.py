@@ -74,6 +74,29 @@ log = logging.getLogger(__name__)
 _COMPRESS_SERIALIZED_DAGS = conf.getboolean("core", "compress_serialized_dags", fallback=False)
 
 
+def deadline_alert_lists(dag_data: dict[str, Any]) -> dict[str | None, dict[str, Any]]:
+    """
+    Find the parts of serialized Dag data that list deadline alerts.
+
+    :param dag_data: The serialized Dag data
+    :return: The Dag's own data under ``None`` and each task's data (a mapped task's partial kwargs)
+        under its task id, for those whose ``deadline`` lists alerts, as definitions or UUIDs.
+    """
+    holders: dict[str | None, dict[str, Any]] = {}
+    if not isinstance(dag := dag_data.get("dag"), dict):
+        return holders
+    if dag.get("deadline"):
+        holders[None] = dag
+    for task in dag.get("tasks") or ():
+        task_data = task.get(Encoding.VAR, task) if isinstance(task, dict) else None
+        if not isinstance(task_data, dict) or not isinstance(task_id := task_data.get("task_id"), str):
+            continue
+        for holder in (task_data, task_data.get("partial_kwargs")):
+            if isinstance(holder, dict) and holder.get("deadline"):
+                holders[task_id] = holder
+    return holders
+
+
 class DagWriteMetadata(NamedTuple):
     """Pre-fetched metadata for write_dag to avoid per-DAG queries."""
 
@@ -410,46 +433,51 @@ class SerializedDagModel(Base):
         return serialized_dag
 
     @classmethod
-    def _generate_deadline_uuids(cls, dag_data: dict[str, Any]) -> dict[str, dict]:
+    def _generate_deadline_uuids(cls, dag_data: dict[str, Any]) -> dict[str, tuple[bool, dict]]:
         """
         Generate UUIDs for DeadlineAlerts and replace dicts with list[UUID] in dag_data.
 
-        This modifies dag_data in place, replacing deadline alert definitions with UUID strings.
-        Called before SerializedDagModel creation to ensure UUIDs are included in the hash.
+        This modifies dag_data in place, replacing the deadline alert definitions of the Dag and of its
+        tasks with UUID strings. Tasks with the same alert, for example from ``default_args``, share
+        its UUID. Called before SerializedDagModel creation to ensure UUIDs are included in the hash.
 
         :param dag_data: The serialized DAG data dictionary
-        :return: Mapping of UUID strings to deadline alert data dicts
+        :return: Mapping of UUID strings to whether the alert is a task alert, and its data
         """
-        uuid_mapping: dict[str, dict] = {}
+        uuid_mapping: dict[str, tuple[bool, dict]] = {}
+        task_alert_uuids: dict[str, str] = {}
 
-        dag_deadline_data = dag_data.get("dag", {}).get("deadline")
-        if not dag_deadline_data:
-            return uuid_mapping
-
-        for deadline_alert in dag_deadline_data:
-            deadline_data = deadline_alert.get(Encoding.VAR, deadline_alert)
-
-            deadline_uuid = str(uuid6.uuid7())
-            uuid_mapping[deadline_uuid] = deadline_data
-
-        dag_data["dag"]["deadline"] = list(uuid_mapping.keys())
+        for task_id, holder in deadline_alert_lists(dag_data).items():
+            deadline_uuids = []
+            for deadline_alert in holder["deadline"]:
+                deadline_data = deadline_alert.get(Encoding.VAR, deadline_alert)
+                if task_id is None:
+                    deadline_uuid = str(uuid6.uuid7())
+                else:
+                    definition = json.dumps(deadline_data, sort_keys=True)
+                    if definition not in task_alert_uuids:
+                        task_alert_uuids[definition] = str(uuid6.uuid7())
+                    deadline_uuid = task_alert_uuids[definition]
+                uuid_mapping[deadline_uuid] = (task_id is not None, deadline_data)
+                deadline_uuids.append(deadline_uuid)
+            holder["deadline"] = deadline_uuids
 
         return uuid_mapping
 
     @classmethod
     def _resolve_deadline_references(
-        cls, deadlines: list[str | dict], dag_id: str, session: Session
-    ) -> list[dict]:
+        cls, holders: dict[str | None, dict[str, Any]], dag_id: str, session: Session
+    ) -> None:
         """
-        Swap deadline UUIDs for the alert definitions they point to.
+        Swap deadline UUIDs for the alert definitions they point to, in place.
 
         Stored Dag data only keeps the UUIDs of its deadline alerts, so a Dag rebuilt from it
         has no definitions to compare against.
 
-        :param deadlines: The Dag's deadline alerts, as definitions or UUID references
+        :param holders: The parts of the Dag data that list deadline alerts, by task id (None for the
+            Dag), as returned by ``deadline_alert_lists``
         :param dag_id: The Dag the alerts are stored for
         :param session: ORM Session
-        :return: The deadline alert definitions
         """
         stored_alerts = session.scalars(
             select(DeadlineAlertModel)
@@ -457,51 +485,60 @@ class SerializedDagModel(Base):
             .where(
                 cls.dag_id == dag_id,
                 DeadlineAlertModel.id.in_(
-                    [UUID(deadline) for deadline in deadlines if isinstance(deadline, str)]
+                    [
+                        UUID(deadline)
+                        for holder in holders.values()
+                        for deadline in holder["deadline"]
+                        if isinstance(deadline, str)
+                    ]
                 ),
             )
         )
         alerts = {str(alert.id): alert for alert in stored_alerts}
-        definitions = []
-        for deadline in deadlines:
-            if not isinstance(deadline, str):
-                definitions.append(deadline)
-                continue
-            if (alert := alerts.get(deadline)) is None:
-                raise ValueError(f"Deadline alert {deadline} is not stored for this Dag")
-            definitions.append(
-                {
-                    DeadlineAlertFields.NAME: alert.name,
-                    DeadlineAlertFields.REFERENCE: alert.reference,
-                    DeadlineAlertFields.INTERVAL: alert.interval,
-                    DeadlineAlertFields.CALLBACK: alert.callback_def,
-                }
-            )
-        return definitions
+        for holder in holders.values():
+            definitions = []
+            for deadline in holder["deadline"]:
+                if not isinstance(deadline, str):
+                    definitions.append(deadline)
+                    continue
+                if (alert := alerts.get(deadline)) is None:
+                    raise ValueError(f"Deadline alert {deadline} is not stored for this Dag")
+                definitions.append(
+                    {
+                        DeadlineAlertFields.NAME: alert.name,
+                        DeadlineAlertFields.REFERENCE: alert.reference,
+                        DeadlineAlertFields.INTERVAL: alert.interval,
+                        DeadlineAlertFields.CALLBACK: alert.callback_def,
+                    }
+                )
+            holder["deadline"] = definitions
 
     @classmethod
     def _try_reuse_deadline_uuids(
         cls,
-        existing_deadline_uuids: list[str],
-        new_deadline_data: list[dict],
+        existing_deadline_uuids: dict[str | None, list[str]],
+        new_deadline_data: dict[str | None, list[dict]],
         session: Session,
-    ) -> tuple[dict[str, dict], dict[str, dict[str, Any]]] | None:
+    ) -> tuple[dict[str, tuple[bool, dict]], dict[str, dict[str, Any]]] | None:
         """
         Try to reuse existing deadline UUIDs if the deadline definitions haven't changed.
 
         Returns None if Deadline hashes are not all identical, indicating they need to be updated.
 
-        :param existing_deadline_uuids: List of UUID strings from existing serialized Dag
-        :param new_deadline_data: List of new deadline alert data dicts from the Dag
+        :param existing_deadline_uuids: UUID strings from the existing serialized Dag, by task id
+            (None for the Dag's own alerts)
+        :param new_deadline_data: New deadline alert data dicts from the Dag, by task id
         :param session: Database session
         :return: Tuple of (uuid_mapping, row_updates) if all definitions match, None if any
-            mismatch detected.  ``uuid_mapping`` maps UUID string → new deadline data dict.
-            ``row_updates`` maps UUID string → the columns whose value **changed** relative to
-            the existing DB row, so callers can issue targeted UPDATEs and reliably detect
-            whether any DB write occurred.
+            mismatch detected.  ``uuid_mapping`` maps UUID string → whether it is a task alert, and
+            the new deadline data dict. ``row_updates`` maps UUID string → the columns whose value
+            **changed** relative to the existing DB row, so callers can issue targeted UPDATEs and
+            reliably detect whether any DB write occurred.
         """
+        if existing_deadline_uuids.keys() != new_deadline_data.keys():
+            return None
         # defensive check for old 3.1.x format
-        if existing_deadline_uuids and not isinstance(existing_deadline_uuids[0], str):
+        if any(uuids and not isinstance(uuids[0], str) for uuids in existing_deadline_uuids.values()):
             # this triggers _generate_deadline_uuids to create fresh UUIDs
             return None
 
@@ -517,51 +554,65 @@ class SerializedDagModel(Base):
                 and deadline_data[DeadlineAlertFields.CALLBACK] == existing.callback_def
             )
 
-        if len(existing_deadline_uuids) != len(new_deadline_data):
+        if any(
+            len(uuids) != len(new_deadline_data[task_id])
+            for task_id, uuids in existing_deadline_uuids.items()
+        ):
             return None
 
-        existing_deadline_uuids_as_uuid = [UUID(uid) for uid in existing_deadline_uuids]
-        existing_alerts = session.scalars(
-            select(DeadlineAlertModel).where(DeadlineAlertModel.id.in_(existing_deadline_uuids_as_uuid))
-        ).all()
+        existing_deadline_uuids_as_uuid = {
+            UUID(uid) for uuids in existing_deadline_uuids.values() for uid in uuids
+        }
+        existing_alerts_by_id = {
+            alert.id: alert
+            for alert in session.scalars(
+                select(DeadlineAlertModel).where(DeadlineAlertModel.id.in_(existing_deadline_uuids_as_uuid))
+            )
+        }
 
-        if len(existing_alerts) != len(existing_deadline_uuids):
+        if len(existing_alerts_by_id) != len(existing_deadline_uuids_as_uuid):
             return None
 
-        matched_uuids: set[UUID] = set()
-        uuid_mapping: dict[str, dict] = {}
+        uuid_mapping: dict[str, tuple[bool, dict]] = {}
         row_updates: dict[str, dict[str, Any]] = {}
 
-        for deadline_alert in new_deadline_data:
-            deadline_data = deadline_alert.get(Encoding.VAR, deadline_alert)
+        for task_id, alerts in new_deadline_data.items():
+            # Alerts can share a row, even within one task, so matches are tracked by position.
+            matched_positions: set[int] = set()
+            existing_alerts = [existing_alerts_by_id[UUID(uid)] for uid in existing_deadline_uuids[task_id]]
+            for deadline_alert in alerts:
+                deadline_data = deadline_alert.get(Encoding.VAR, deadline_alert)
 
-            found_match = False
-            for existing_alert in existing_alerts:
-                if existing_alert.id in matched_uuids:
-                    continue  # Already matched to another new deadline
+                found_match = False
+                for position, existing_alert in enumerate(existing_alerts):
+                    if position in matched_positions or existing_alert.is_task_alert != (task_id is not None):
+                        continue  # Already matched to another new deadline, or not this kind of alert
 
-                if _definitions_match(deadline_data, existing_alert):
-                    # Found a match, reuse this UUID
                     uuid_str = str(existing_alert.id)
-                    uuid_mapping[uuid_str] = deadline_data
-                    matched_uuids.add(existing_alert.id)
-                    found_match = True
-                    updates: dict[str, Any] = {}
-                    new_name = deadline_data.get(DeadlineAlertFields.NAME)
-                    if new_name != existing_alert.name:
-                        updates["name"] = new_name
-                    new_reference = deadline_data[DeadlineAlertFields.REFERENCE]
-                    if new_reference != existing_alert.reference:
-                        updates["reference"] = new_reference
-                    if updates:
-                        row_updates[uuid_str] = updates
-                    break
+                    # A shared row is only reused while every task sharing it has the same alert.
+                    if _definitions_match(deadline_data, existing_alert) and (
+                        uuid_str not in uuid_mapping or uuid_mapping[uuid_str][1] == deadline_data
+                    ):
+                        # Found a match, reuse this UUID
+                        uuid_mapping[uuid_str] = (task_id is not None, deadline_data)
+                        matched_positions.add(position)
+                        found_match = True
+                        updates: dict[str, Any] = {}
+                        new_name = deadline_data.get(DeadlineAlertFields.NAME)
+                        if new_name != existing_alert.name:
+                            updates["name"] = new_name
+                        new_reference = deadline_data[DeadlineAlertFields.REFERENCE]
+                        if new_reference != existing_alert.reference:
+                            updates["reference"] = new_reference
+                        if updates:
+                            row_updates[uuid_str] = updates
+                        break
 
-            if not found_match:
-                # Any mismatch triggers full regeneration of all UUIDs. This is intentional:
-                # deadlines may be interdependent (e.g. a custom DeadlineReference relative
-                # to another deadline), so partial reuse would risk stale cross-references.
-                return None
+                if not found_match:
+                    # Any mismatch triggers full regeneration of all UUIDs. This is intentional:
+                    # deadlines may be interdependent (e.g. a custom DeadlineReference relative
+                    # to another deadline), so partial reuse would risk stale cross-references.
+                    return None
 
         return uuid_mapping, row_updates
 
@@ -569,20 +620,22 @@ class SerializedDagModel(Base):
     def _create_deadline_alert_records(
         cls,
         serialized_dag: SerializedDagModel,
-        uuid_mapping: dict[str, dict],
+        uuid_mapping: dict[str, tuple[bool, dict]],
     ) -> None:
         """
         Create DeadlineAlert records in the database and appends them to serialized_dag.
 
         :param serialized_dag: The SerializedDagModel instance (not yet flushed)
-        :param uuid_mapping: Mapping of UUID strings to deadline alert data dicts
+        :param uuid_mapping: Mapping of UUID strings to whether the alert is a task alert, and
+            deadline alert data dicts
         """
         if not uuid_mapping:
             return
 
-        for uuid_str, deadline_data in uuid_mapping.items():
+        for uuid_str, (is_task_alert, deadline_data) in uuid_mapping.items():
             alert = DeadlineAlertModel(
                 id=UUID(uuid_str),
+                is_task_alert=is_task_alert,
                 name=deadline_data.get(DeadlineAlertFields.NAME),
                 reference=deadline_data[DeadlineAlertFields.REFERENCE],
                 interval=deadline_data[DeadlineAlertFields.INTERVAL],
@@ -707,19 +760,22 @@ class SerializedDagModel(Base):
         dag_version = _prefetched.dag_version
 
         deadline_rows_updated = False
-        reused_deadline_data: dict[str, dict] | None = None
-        if dag.data.get("dag", {}).get("deadline"):
-            # The deadline handling below rewrites data["dag"]["deadline"] from a list of
-            # encoded dicts into a list of UUID references. Work on a copy so we never mutate
+        reused_deadline_data: dict[str, tuple[bool, dict]] | None = None
+        if deadline_alert_lists(dag.data):
+            # The deadline handling below rewrites the Dag's and its tasks' "deadline" from a list
+            # of encoded dicts into a list of UUID references. Work on a copy so we never mutate
             # the caller's LazyDeserializedDAG in place.
 
             dag = dag.model_copy(update={"data": copy.deepcopy(dag.data)})
+            deadline_holders = deadline_alert_lists(dag.data)
             # Try to reuse existing deadline UUIDs if the deadline definitions haven't changed.
             # This preserves the hash and avoids unnecessary SerializedDagModel recreations.
-            if any(isinstance(deadline, str) for deadline in dag.data["dag"]["deadline"]):
-                dag.data["dag"]["deadline"] = cls._resolve_deadline_references(
-                    dag.data["dag"]["deadline"], dag.dag_id, session
-                )
+            if any(
+                isinstance(deadline, str)
+                for holder in deadline_holders.values()
+                for deadline in holder["deadline"]
+            ):
+                cls._resolve_deadline_references(deadline_holders, dag.dag_id, session)
             existing_serialized_dag = session.scalar(
                 select(cls).where(cls.dag_id == dag.dag_id).order_by(cls.created_at.desc()).limit(1)
             )
@@ -727,11 +783,14 @@ class SerializedDagModel(Base):
             if (
                 existing_serialized_dag
                 and existing_serialized_dag.data
-                and (existing_deadline_uuids := existing_serialized_dag.data.get("dag", {}).get("deadline"))
+                and (existing_holders := deadline_alert_lists(existing_serialized_dag.data))
             ):
+                existing_deadline_uuids = {
+                    task_id: holder["deadline"] for task_id, holder in existing_holders.items()
+                }
                 reuse_result = cls._try_reuse_deadline_uuids(
                     existing_deadline_uuids,
-                    dag.data["dag"]["deadline"],
+                    {task_id: holder["deadline"] for task_id, holder in deadline_holders.items()},
                     session,
                 )
 
@@ -747,7 +806,8 @@ class SerializedDagModel(Base):
                             .values(**values)
                         )
                     deadline_rows_updated = bool(row_updates)
-                    dag.data["dag"]["deadline"] = existing_deadline_uuids
+                    for task_id, holder in deadline_holders.items():
+                        holder["deadline"] = existing_deadline_uuids[task_id]
                     reused_deadline_data = deadline_uuid_mapping
                     deadline_uuid_mapping = {}
                 else:
@@ -859,8 +919,14 @@ class SerializedDagModel(Base):
         log.debug("Writing Serialized DAG: %s to the DB", dag.dag_id)
 
         if reused_deadline_data:
-            deadline_uuid_mapping = {str(uuid6.uuid7()): data for data in reused_deadline_data.values()}
-            dag.data["dag"]["deadline"] = list(deadline_uuid_mapping.keys())
+            # Tasks that shared an alert share its new UUID too.
+            new_uuids: dict[str, str] = {}
+            for holder in deadline_alert_lists(dag.data).values():
+                holder["deadline"] = [
+                    new_uuids[uid] if uid in new_uuids else new_uuids.setdefault(uid, str(uuid6.uuid7()))
+                    for uid in holder["deadline"]
+                ]
+            deadline_uuid_mapping = {new: reused_deadline_data[old] for old, new in new_uuids.items()}
             # The data just changed, so the hash computed above no longer describes it.
             new_dag_hash = cls.hash(dag.data)
 

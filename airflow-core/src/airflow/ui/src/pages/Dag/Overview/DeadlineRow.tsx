@@ -27,7 +27,7 @@ import { RouterLink } from "src/system-components";
 import Time from "src/components/Time";
 
 import { useDurationFormat } from "src/utils";
-import { translateCompletionRule } from "src/utils/deadlines";
+import { getDeadlineTaskLabel, getDeadlineTaskLink, translateCompletionRule } from "src/utils/deadlines";
 
 type DeadlineRowProps = {
   readonly alert?: DeadlineAlertResponse;
@@ -39,6 +39,7 @@ export const DeadlineRow = ({ alert, deadline }: DeadlineRowProps) => {
   const { locale } = useDurationFormat();
 
   const completionRule = translateCompletionRule(translate, alert, locale);
+  const taskLink = getDeadlineTaskLink(deadline);
 
   return (
     <HStack justifyContent="space-between" px={2} py={1.5} width="100%">
@@ -55,6 +56,11 @@ export const DeadlineRow = ({ alert, deadline }: DeadlineRowProps) => {
           >
             {deadline.dag_run_id}
           </RouterLink>
+          {taskLink === undefined ? undefined : (
+            <RouterLink fontSize="sm" to={taskLink}>
+              {getDeadlineTaskLabel(deadline)}
+            </RouterLink>
+          )}
         </HStack>
         {completionRule === undefined ? undefined : (
           <Text color="fg.muted" fontSize="xs">

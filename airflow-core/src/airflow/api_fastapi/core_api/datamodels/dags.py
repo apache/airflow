@@ -52,6 +52,16 @@ def _is_response_safe_pod_override(value: Any) -> bool:
     return value is None or isinstance(value, str | int | float | Mapping | list)
 
 
+def _encode_deadline_alerts(deadline: Any) -> Any:
+    """Return deadline alerts as the definitions they were serialized from."""
+    from airflow.serialization.definitions.deadline import SerializedDeadlineAlert
+    from airflow.serialization.encoders import encode_deadline_alert
+
+    if isinstance(deadline, list):
+        return [_encode_deadline_alerts(alert) for alert in deadline]
+    return encode_deadline_alert(deadline) if isinstance(deadline, SerializedDeadlineAlert) else deadline
+
+
 @cache
 def _get_file_token_serializer() -> URLSafeSerializer:
     """
@@ -259,9 +269,13 @@ class DAGDetailsResponse(DAGResponse):
         whose contents are themselves non-serializable (e.g. nested ``V1Pod``)
         will still raise during response serialization, as will any other
         non-JSON values elsewhere in ``default_args``.
+
+        Deadline alerts set for the tasks through ``default_args`` are shown as their definitions.
         """
         if default_args is None:
             return None
+        if (deadline := default_args.get("deadline")) is not None:
+            default_args = {**default_args, "deadline": _encode_deadline_alerts(deadline)}
         executor_config = default_args.get("executor_config")
         if not (isinstance(executor_config, Mapping) and "pod_override" in executor_config):
             return default_args

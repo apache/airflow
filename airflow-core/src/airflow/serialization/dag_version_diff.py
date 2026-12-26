@@ -207,6 +207,7 @@ _DIFF_V1_PUBLIC_TASK_FIELDS = frozenset(
         "_task_display_name",
         "_task_module",
         "allow_nested_operators",
+        "deadline",
         "depends_on_past",
         "do_xcom_push",
         "doc",
@@ -1267,6 +1268,8 @@ def _get_category(path: tuple[str, ...]) -> DiffCategory:
         return "callback"
     if field in _DIFF_V1_TASK_ASSET_FIELDS:
         return "asset"
+    if field == "deadline":
+        return "deadline"
     if field in _DIFF_V1_TASK_PARAM_FIELDS:
         return "param"
     if field in _DIFF_V1_TASK_DEPENDENCY_FIELDS:

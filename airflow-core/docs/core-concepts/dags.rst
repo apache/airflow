@@ -942,8 +942,8 @@ Deadline Alerts
 
 .. versionadded:: 3.1
 
-Deadline Alerts allow you to set time thresholds for your Dag runs and automatically respond when those
-thresholds are exceeded. You can set deadlines relative to a fixed datetime, use one of the available
+Deadline Alerts allow you to set time thresholds for your Dag runs and tasks and automatically respond when
+those thresholds are exceeded. You can set deadlines relative to a fixed datetime, use one of the available
 calculated references (like Dag queue time or start time), or implement your own custom reference.
 When a deadline is exceeded, it triggers a callback which can notify you or take other actions.
 

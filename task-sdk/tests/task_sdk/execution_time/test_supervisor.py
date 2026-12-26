@@ -3733,6 +3733,7 @@ REQUEST_TEST_CASES = [
                 "logical_date": timezone.parse("2024-01-15T12:00:00Z"),
                 "map_index": 0,
                 "state": TaskInstanceState.SUCCESS,
+                "run_id": None,
             },
             response=PreviousTIResult(
                 task_instance=PreviousTIResponse(

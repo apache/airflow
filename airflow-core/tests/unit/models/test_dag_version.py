@@ -613,6 +613,52 @@ class TestDagVersionGetDiff:
                 assert change["after_value"] == [definitions[1]]
         assert [version.serialized_dag.data for version in versions] == stored_payloads
 
+    @pytest.mark.parametrize("changed", [False, True])
+    def test_compares_stored_task_deadline_definitions(self, session, changed):
+        dag_id = "version_diff_task_deadlines"
+        bundle_name = "version_diff_task_deadlines"
+        try:
+            for version_number in (1, 2):
+                deadline = DeadlineAlert(
+                    reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                    interval=timedelta(minutes=10 if changed and version_number == 2 else 5),
+                    callback=AsyncCallback(_handle_deadline),
+                )
+                with DAG(dag_id) as dag:
+                    for task_number in range(version_number):
+                        EmptyOperator(task_id=f"task{task_number + 1}", deadline=deadline)
+                scheduler_dag = sync_dag_to_db(dag, bundle_name=bundle_name, session=session)
+                logical_date = datetime.datetime(2020, 1, version_number, tzinfo=datetime.UTC)
+                scheduler_dag.create_dagrun(
+                    run_id=f"run{version_number}",
+                    run_after=logical_date,
+                    state=DagRunState.QUEUED,
+                    logical_date=logical_date,
+                    data_interval=(logical_date, logical_date),
+                    triggered_by=DagRunTriggeredByType.TEST,
+                    run_type=DagRunType.MANUAL,
+                    session=session,
+                )
+                session.commit()
+            session.expunge_all()
+
+            result = DagVersion.get_diff(dag_id, 1, 2, values_status="available", session=session)
+
+            assert result["mode"] == "observed_state"
+            # Each version stores the alerts under new UUIDs, so only a changed definition shows.
+            categories = {
+                change["category"]
+                for change in result["changes"]
+                if change["path"].startswith("/dag/tasks/task1/deadline")
+            }
+            assert categories == ({"deadline"} if changed else set())
+        finally:
+            session.rollback()
+            session.execute(delete(DagRun).where(DagRun.dag_id == dag_id))
+            session.execute(delete(DagModel).where(DagModel.dag_id == dag_id))
+            session.execute(delete(DagBundleModel).where(DagBundleModel.name == bundle_name))
+            session.commit()
+
     @pytest.mark.parametrize(
         ("spelling", "expected_reason"),
         [

@@ -1504,7 +1504,10 @@ class DagRun(Base, LoggingMixin):
 
             if dag.deadline:
                 # The dagrun has succeeded.  If there were any Deadlines for it which were not breached, they are no longer needed.
-                Deadline.prune_deadlines(session=session, conditions={DagRun.id: self.id})
+                # A run can succeed after a task failed, so task deadlines are left to the expiry check.
+                Deadline.prune_deadlines(
+                    session=session, conditions={DagRun.id: self.id, Deadline.task_id: None}
+                )
 
         # if *all tasks* are deadlocked, the run failed
         elif unfinished.should_schedule and not are_runnable_tasks:

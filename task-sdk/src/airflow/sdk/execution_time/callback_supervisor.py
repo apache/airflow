@@ -47,6 +47,7 @@ from airflow.sdk.execution_time.comms import (
     ErrorResponse,
     GetConnection,
     GetDagRun,
+    GetPreviousTI,
     GetVariable,
     GetVariableKeys,
     GetXCom,
@@ -59,6 +60,7 @@ from airflow.sdk.execution_time.context import (
 )
 from airflow.sdk.execution_time.request_handlers import (
     handle_get_connection,
+    handle_get_previous_ti,
     handle_get_variable,
     handle_get_variable_keys,
     handle_get_xcom,
@@ -97,9 +99,10 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name="callback_superviso
 
 # The set of messages that a callback subprocess can send to the supervisor.
 # This is a minimal subset of ToSupervisor: read-only access to Connections,
-# Variables, XCom values and the callback's Dag run, plus MaskSecret for the secrets masker.
+# Variables, XCom values, the callback's Dag run and the task instance of a task deadline,
+# plus MaskSecret for the secrets masker.
 CallbackToSupervisor = Annotated[
-    GetConnection | GetDagRun | GetVariable | GetVariableKeys | GetXCom | MaskSecret,
+    GetConnection | GetDagRun | GetPreviousTI | GetVariable | GetVariableKeys | GetXCom | MaskSecret,
     Field(discriminator="type"),
 ]
 
@@ -327,6 +330,8 @@ class CallbackSubprocess(WatchedSubprocess):
         run_id: str | None = None,
         deadline_id: str | None = None,
         deadline_time: str | None = None,
+        deadline_task_id: str | None = None,
+        deadline_map_index: int | None = None,
         multi_team: bool = False,
         bundle_info: _BundleInfoLike | None = None,
         client: Client,
@@ -382,6 +387,8 @@ class CallbackSubprocess(WatchedSubprocess):
                         _parse_callback_dag(dag_id, dag_rel_path, bundle_path, bundle_info, _log),
                         deadline_id=deadline_id,
                         deadline_time=deadline_time,
+                        deadline_task_id=deadline_task_id,
+                        deadline_map_index=deadline_map_index,
                         multi_team=multi_team,
                     )
                 except Exception:
@@ -517,6 +524,8 @@ class CallbackSubprocess(WatchedSubprocess):
             resp, dump_opts = handle_get_connection(self.client, msg)
         elif isinstance(msg, GetDagRun):
             resp = DagRunResult.from_api_response(self.client.dag_runs.get_detail(msg.dag_id, msg.run_id))
+        elif isinstance(msg, GetPreviousTI):
+            resp, dump_opts = handle_get_previous_ti(self.client, msg)
         elif isinstance(msg, GetVariable):
             resp, dump_opts = handle_get_variable(self.client, msg)
         elif isinstance(msg, GetVariableKeys):
@@ -566,6 +575,8 @@ def supervise_callback(
     run_id: str | None = None,
     deadline_id: str | None = None,
     deadline_time: str | None = None,
+    deadline_task_id: str | None = None,
+    deadline_map_index: int | None = None,
     multi_team: bool = False,
     log_path: str | None = None,
     bundle_info: _BundleInfoLike | None = None,
@@ -585,6 +596,8 @@ def supervise_callback(
     :param run_id: Run ID of the Dag run the callback context is built from.
     :param deadline_id: Deadline ID exposed as ``context["deadline"]["id"]``.
     :param deadline_time: Deadline time exposed as ``context["deadline"]["deadline_time"]``.
+    :param deadline_task_id: Task ID of a task deadline, exposed as ``context["deadline"]["task_id"]``.
+    :param deadline_map_index: Map index of a task deadline, exposed as ``context["deadline"]["map_index"]``.
     :param multi_team: Whether the deployment runs in multi-team mode, as the scheduler sees it.
     :param log_path: Path to write logs, if required.
     :param bundle_info: When provided, the bundle's path is added to sys.path so callbacks in Dag Bundles are importable.
@@ -626,6 +639,8 @@ def supervise_callback(
                 run_id=run_id,
                 deadline_id=deadline_id,
                 deadline_time=deadline_time,
+                deadline_task_id=deadline_task_id,
+                deadline_map_index=deadline_map_index,
                 multi_team=multi_team,
                 bundle_info=bundle_info,
                 client=client,

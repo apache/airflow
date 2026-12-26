@@ -342,7 +342,8 @@ is periodically executed and rescheduled until it succeeds.
 SLAs
 ----
 
-The SLA feature from Airflow 2 has been removed in 3.0 and was replaced in Airflow 3.1 with :doc:`Deadlines Alerts <../howto/deadline-alerts>`.
+The SLA feature from Airflow 2 has been removed in 3.0 and was replaced in Airflow 3.1 with :doc:`Deadlines Alerts <../howto/deadline-alerts>`,
+which can also be set on a task, see :ref:`task-deadline-alerts`.
 
 Special Exceptions
 ------------------

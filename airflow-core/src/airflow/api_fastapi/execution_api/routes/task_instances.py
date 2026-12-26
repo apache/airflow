@@ -1801,6 +1801,7 @@ def get_previous_task_instance(
     logical_date: Annotated[UtcDateTime | None, Query()] = None,
     map_index: Annotated[int, Query()] = -1,
     state: Annotated[TaskInstanceState | None, Query()] = None,
+    run_id: Annotated[str | None, Query()] = None,
     token: ExecutionToken = CurrentExecutionToken,
 ) -> PreviousTIResponse | None:
     """
@@ -1817,6 +1818,7 @@ def get_previous_task_instance(
     :param logical_date: If provided, finds TI with logical_date < this value (before filter)
     :param map_index: Map index to filter by (defaults to -1 for non-mapped tasks)
     :param state: If provided, filters by TaskInstance state
+    :param run_id: If provided, only looks in this Dag run
     """
     query = (
         select(TI, public_map_index_expression(TI))
@@ -1828,6 +1830,8 @@ def get_previous_task_instance(
 
     if state:
         query = query.where(TI.state == state)
+    if run_id:
+        query = query.where(TI.run_id == run_id)
 
     resolver = TaskCoordinateResolver(dag_bag, session)
     requester: TI | None = None

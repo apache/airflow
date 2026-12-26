@@ -13445,10 +13445,15 @@ export const $DeadlineAlertResponse = {
             type: 'string',
             format: 'date-time',
             title: 'Created At'
+        },
+        is_task_alert: {
+            type: 'boolean',
+            title: 'Is Task Alert',
+            description: 'Whether the alert is for tasks rather than for the Dag run.'
         }
     },
     type: 'object',
-    required: ['id', 'reference_type', 'created_at'],
+    required: ['id', 'reference_type', 'created_at', 'is_task_alert'],
     title: 'DeadlineAlertResponse',
     description: 'DeadlineAlert serializer for responses.'
 } as const;
@@ -13501,6 +13506,55 @@ export const $DeadlineResponse = {
         dag_run_id: {
             type: 'string',
             title: 'Dag Run Id'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: 'The task of a task deadline; null for a Dag run deadline.'
+        },
+        map_index: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Map Index',
+            description: 'The mapped task instance of a task deadline; null when it covers every instance of the task.'
+        },
+        task_is_mapped: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Is Mapped',
+            description: 'Whether the task of a task deadline was expanded into mapped instances in this Dag run.'
+        },
+        task_end_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task End Date',
+            description: 'When the task of a task deadline finished: the end date of the last instance it covers to finish, once all of them have finished. Null while any of them is still running.'
         },
         alert_id: {
             anyOf: [

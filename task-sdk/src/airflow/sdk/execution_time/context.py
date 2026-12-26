@@ -54,7 +54,12 @@ from airflow.sdk.definitions.asset import (
     AssetUriRef,
     BaseAssetUniqueKey,
 )
-from airflow.sdk.definitions.context import CallbackMeta, CallbackSource, DeadlineContext
+from airflow.sdk.definitions.context import (
+    CallbackMeta,
+    CallbackSource,
+    DeadlineContext,
+    DeadlineTaskInstance,
+)
 from airflow.sdk.definitions.param import Param, ParamsDict
 from airflow.sdk.exceptions import (
     AirflowNotFoundException,
@@ -83,9 +88,11 @@ from airflow.sdk.execution_time.comms import (
     GetAssetsByAlias,
     GetAssetStateStoreByName,
     GetAssetStateStoreByUri,
+    GetPreviousTI,
     GetPrevSuccessfulDagRun,
     GetTaskStateStore,
     GetVariableKeys,
+    PreviousTIResult,
     PrevSuccessfulDagRunResponse,
     PrevSuccessfulDagRunResult,
     PutVariable,
@@ -2117,6 +2124,8 @@ def build_deadline_callback_context(
     *,
     deadline_id: str | None,
     deadline_time: str | datetime | None,
+    deadline_task_id: str | None = None,
+    deadline_map_index: int | None = None,
     multi_team: bool = False,
 ) -> Context:
     """Build the context of a deadline callback: a task's context without the task keys."""
@@ -2125,8 +2134,53 @@ def build_deadline_callback_context(
     if deadline_id and deadline_time:
         if isinstance(deadline_time, str):
             deadline_time = datetime.fromisoformat(deadline_time)
-        context["deadline"] = DeadlineContext(id=deadline_id, deadline_time=coerce_datetime(deadline_time))
+        context["deadline"] = DeadlineContext(
+            id=deadline_id,
+            deadline_time=coerce_datetime(deadline_time),
+            task_id=deadline_task_id,
+            map_index=deadline_map_index,
+            task_instance=(
+                _get_deadline_task_instance(dag_run, deadline_task_id, deadline_map_index)
+                if deadline_task_id
+                else None
+            ),
+        )
     return context
+
+
+def _get_deadline_task_instance(
+    dag_run: DagRunProtocol, task_id: str, map_index: int | None
+) -> DeadlineTaskInstance | None:
+    """Read the task instance a task deadline belongs to; None if it covers several or can't be read."""
+    try:
+        from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
+
+        # A deadline covering every mapped instance has no map index, and no instance at -1 once expanded.
+        resp = SUPERVISOR_COMMS.send(
+            GetPreviousTI(
+                dag_id=dag_run.dag_id,
+                task_id=task_id,
+                run_id=dag_run.run_id,
+                map_index=-1 if map_index is None else map_index,
+            )
+        )
+    except Exception:
+        # The alert matters more than this entry.
+        log.warning("Could not read the task instance of the deadline", task_id=task_id, exc_info=True)
+        return None
+    if not isinstance(resp, PreviousTIResult) or (ti := resp.task_instance) is None:
+        return None
+    if ti.run_id != dag_run.run_id:
+        # An API server older than the run_id filter returns the task's latest instance of any run.
+        return None
+    return DeadlineTaskInstance(
+        task_id=ti.task_id,
+        map_index=-1 if ti.map_index is None else ti.map_index,
+        state=ti.state,
+        try_number=ti.try_number,
+        start_date=coerce_datetime(ti.start_date),
+        end_date=coerce_datetime(ti.end_date),
+    )
 
 
 def convert_stored_callback_context(context: Any) -> Any:

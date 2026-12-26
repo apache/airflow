@@ -332,6 +332,10 @@ class SerializedMappedOperator(DAGNode):
         return self._get_partial_kwargs_or_operator_default("do_xcom_push")
 
     @property
+    def deadline(self) -> list[str] | None:
+        return self._get_partial_kwargs_or_operator_default("deadline")
+
+    @property
     def inlets(self) -> list[Any]:
         return self._get_partial_kwargs_or_operator_default("inlets")
 
