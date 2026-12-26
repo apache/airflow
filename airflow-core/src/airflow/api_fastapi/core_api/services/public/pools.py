@@ -57,49 +57,40 @@ def update_orm_from_pydantic(
     """
     # Special restriction: default pool only allows limited fields to be patched
     pool_name = pool.pool
-    if pool_name == Pool.DEFAULT_POOL_NAME:
-        if update_mask and all(mask.strip() in {"slots", "include_deferred"} for mask in update_mask):
-            # Validate only slots/include_deferred
-            try:
-                patch_body_subset = patch_body.model_dump(
-                    include={"slots", "include_deferred"}, exclude_unset=True, by_alias=True
-                )
-                # Re-run validation with BasePool but only on allowed fields
-                PoolPatchBody.model_validate(patch_body_subset)
-            except ValidationError as e:
-                raise RequestValidationError(errors=e.errors())
-        else:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST,
-                "Only slots and included_deferred can be modified on Default Pool",
-            )
-    else:
-        fields_to_update = patch_body.model_fields_set
+    if pool_name == Pool.DEFAULT_POOL_NAME and (
+        not update_mask or any(mask.strip() not in {"slots", "include_deferred"} for mask in update_mask)
+    ):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Only slots and included_deferred can be modified on Default Pool",
+        )
+
+    fields_to_update = patch_body.model_fields_set
+    if update_mask:
+        fields_to_update = fields_to_update.intersection(update_mask)
+    try:
+        # Dump with both input + output aliases handled
+        body_dict = patch_body.model_dump(
+            include=fields_to_update,
+            by_alias=True,  # ensures we get the API-facing alias keys
+        )
+
+        # Normalize keys for BasePool (expects "pool")
+        if "name" in body_dict and "pool" not in body_dict:
+            body_dict["pool"] = body_dict.pop("name")
+
         if update_mask:
-            fields_to_update = fields_to_update.intersection(update_mask)
-        try:
-            # Dump with both input + output aliases handled
-            body_dict = patch_body.model_dump(
-                include=fields_to_update,
-                by_alias=True,  # ensures we get the API-facing alias keys
-            )
+            # Unmasked fields keep their stored values, which BasePool would otherwise report as missing
+            body_dict = {
+                "pool": pool.pool,
+                "slots": pool.slots,
+                "include_deferred": pool.include_deferred,
+            } | body_dict
 
-            # Normalize keys for BasePool (expects "pool")
-            if "name" in body_dict and "pool" not in body_dict:
-                body_dict["pool"] = body_dict.pop("name")
+        BasePool.model_validate(body_dict)
 
-            if update_mask:
-                # Unmasked fields keep their stored values, which BasePool would otherwise report as missing
-                body_dict = {
-                    "pool": pool.pool,
-                    "slots": pool.slots,
-                    "include_deferred": pool.include_deferred,
-                } | body_dict
-
-            BasePool.model_validate(body_dict)
-
-        except ValidationError as e:
-            raise RequestValidationError(errors=e.errors())
+    except ValidationError as e:
+        raise RequestValidationError(errors=e.errors())
 
     # Delegate patch application to the common utility
     return cast(
