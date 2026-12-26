@@ -355,6 +355,17 @@ config:
         type: string
         example: ~
         default: "False"
+      delete_zombie_kpo_pods:
+        description: |
+          If True, running ``KubernetesPodOperator`` pods (labeled ``kubernetes_pod_operator=True``
+          and not ``already_checked=True``) whose corresponding task instance has reached a terminal
+          state or moved on to a higher ``try_number`` are force-deleted during periodic orphan
+          adoption. Useful when sidecar containers (such as the XCom sidecar or custom sidecars)
+          fail to exit after the base container finishes.
+        version_added: 12.2.0
+        type: boolean
+        example: ~
+        default: "False"
       worker_pod_pending_fatal_container_state_reasons:
         description: |
           If the worker pods are in a pending state due to a fatal container
