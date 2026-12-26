@@ -47,6 +47,14 @@ export const useTaskInstanceNote = (taskInstance: TaskInstanceResponse) => {
         },
         options,
       ),
+    noteKey: JSON.stringify([
+      taskInstance.dag_id,
+      taskInstance.dag_run_id,
+      taskInstance.task_id,
+      taskInstance.map_index,
+      taskInstance.region_id,
+      taskInstance.region_index,
+    ]),
     savedNote: taskInstance.note,
   });
 };
