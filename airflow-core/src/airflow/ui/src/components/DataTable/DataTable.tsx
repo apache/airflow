@@ -308,50 +308,67 @@ export const DataTable = <TData extends RowData>({
   );
   // Every slot has to be listed here, or its content disappears whenever nothing else occupies
   // the row — including tables that hide the row count heading entirely.
-  const renderHeaderRow =
-    headingNode !== undefined ||
-    headingExtra !== undefined ||
-    presentationActions !== undefined ||
-    filterActions !== undefined ||
-    primaryActions !== undefined ||
-    renderColumnsMenu ||
-    (Boolean(showDisplayToggle) && onDisplayToggleChange !== undefined);
+  const hasHeading = headingNode !== undefined || headingExtra !== undefined;
+  const hasLeftContent = hasHeading || filterActions !== undefined;
+  const hasControls =
+    renderColumnsMenu || (Boolean(showDisplayToggle) && onDisplayToggleChange !== undefined);
+  const hasPresentation = presentationActions !== undefined;
+  const hasRightContent = primaryActions !== undefined || hasPresentation || hasControls;
+  const renderHeaderRow = hasLeftContent || hasRightContent;
 
   return (
-    <Box display="flex" flex={1} flexDirection="column" minH={0} w="100%">
+    <Box display="flex" flex={1} flexDirection="column" minH={0} minW={0} w="100%">
       <Toaster />
       {renderHeaderRow ? (
         <Flex
-          alignItems="flex-end"
+          alignItems={{ base: "stretch", md: "flex-end" }}
           data-testid="data-table-header"
+          flexDirection={{ base: "column", md: "row" }}
+          flexShrink={0}
           gap={2}
           justifyContent="space-between"
           mb={2}
           minH={10}
         >
-          <VStack alignItems="flex-start" flex="1" gap={2} minW={0} w="100%">
-            {headingNode === undefined && headingExtra === undefined ? undefined : (
-              <HStack gap={2}>
-                {headingNode}
-                {headingExtra}
-              </HStack>
-            )}
-            {filterActions === undefined ? undefined : (
-              <HStack gap={2} minW={0} w="100%" wrap="wrap">
-                {filterActions}
-              </HStack>
-            )}
-          </VStack>
-          <VStack alignItems="flex-end" gap={2}>
-            {primaryActions === undefined ? undefined : <HStack gap={2}>{primaryActions}</HStack>}
-            <HStack gap={2}>
-              {presentationActions}
-              {renderColumnsMenu ? <FilterMenuButton table={table} /> : undefined}
-              {showDisplayToggle && onDisplayToggleChange ? (
-                <ToggleTableDisplay display={display} setDisplay={onDisplayToggleChange} />
+          {hasLeftContent ? (
+            <VStack alignItems="flex-start" flex="1" gap={2} minW={0} w="100%">
+              {hasHeading ? (
+                <HStack gap={2} maxW="100%" minW={0} wrap="wrap">
+                  {headingNode}
+                  {headingExtra}
+                </HStack>
               ) : undefined}
-            </HStack>
-          </VStack>
+              {filterActions === undefined ? undefined : (
+                <HStack gap={2} minW={0} w="100%" wrap="wrap">
+                  {filterActions}
+                </HStack>
+              )}
+            </VStack>
+          ) : undefined}
+          {hasRightContent ? (
+            <VStack
+              alignItems={{ base: "flex-start", md: "flex-end" }}
+              gap={2}
+              maxW="100%"
+              minW={0}
+              ms={{ md: "auto" }}
+            >
+              {primaryActions === undefined ? undefined : (
+                <HStack gap={2} maxW="100%" minW={0} wrap="wrap">
+                  {primaryActions}
+                </HStack>
+              )}
+              {hasPresentation || hasControls ? (
+                <HStack gap={2} maxW="100%" minW={0} wrap="wrap">
+                  {presentationActions}
+                  {renderColumnsMenu ? <FilterMenuButton table={table} /> : undefined}
+                  {showDisplayToggle && onDisplayToggleChange ? (
+                    <ToggleTableDisplay display={display} setDisplay={onDisplayToggleChange} />
+                  ) : undefined}
+                </HStack>
+              ) : undefined}
+            </VStack>
+          ) : undefined}
         </Flex>
       ) : undefined}
       {errorMessage}
