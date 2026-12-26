@@ -17,11 +17,14 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import math
 import pickle
 import sys
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -1577,6 +1580,66 @@ class TestKubernetesImportAvoidance:
         assert decoded.metadata.name == "test-pod"
 
         _has_kubernetes.cache_clear()
+
+    @pytest.mark.parametrize(
+        "error", [ImportError, getattr(sys.modules.get("_frozen_importlib"), "_DeadlockError", None)]
+    )
+    def test_has_kubernetes_retries_transient_import_error(self, monkeypatch, error):
+        if error is None:
+            pytest.skip("Interpreter does not expose import deadlocks")
+        real_import = builtins.__import__
+        attempts = 0
+
+        def flaky_import(name, *args, **kwargs):
+            nonlocal attempts
+            if name == "kubernetes.client":
+                attempts += 1
+                if attempts == 1:
+                    raise error("transient import failure")
+            return real_import(name, *args, **kwargs)
+
+        _has_kubernetes.cache_clear()
+        monkeypatch.setattr(builtins, "__import__", flaky_import)
+        try:
+            if error is ImportError:
+                assert not _has_kubernetes(attempt_import=True)
+            assert _has_kubernetes(attempt_import=True)
+            assert attempts == 2
+        finally:
+            _has_kubernetes.cache_clear()
+
+    @pytest.mark.parametrize("installed", [True, False])
+    def test_has_kubernetes_concurrent_import_serialized(self, monkeypatch, installed):
+        real_import = builtins.__import__
+        start = threading.Barrier(6, timeout=10)
+        overlap = threading.Event()
+        attempts = 0
+
+        def tracked_import(name, *args, **kwargs):
+            nonlocal attempts
+            if name == "kubernetes.client":
+                attempts += 1
+                if attempts == 1:
+                    overlap.wait(timeout=0.2)
+                else:
+                    overlap.set()
+                if not installed:
+                    raise ModuleNotFoundError(name)
+            return real_import(name, *args, **kwargs)
+
+        def worker():
+            start.wait()
+            return _has_kubernetes(attempt_import=True)
+
+        _has_kubernetes.cache_clear()
+        monkeypatch.setattr(builtins, "__import__", tracked_import)
+        try:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = [pool.submit(worker) for _ in range(6)]
+                assert [result.result(timeout=10) for result in results] == [installed] * 6
+            assert attempts == 1
+        finally:
+            _has_kubernetes.cache_clear()
 
     def test_deserialized_v1pod_does_not_capture_unpicklable_config(self, monkeypatch):
         """A deserialized V1Pod must not capture the in-cluster Configuration.

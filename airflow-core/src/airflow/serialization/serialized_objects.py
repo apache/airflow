@@ -29,9 +29,10 @@ import itertools
 import logging
 import math
 import sys
+import threading
 import weakref
 from collections.abc import Collection, Iterable, Mapping
-from functools import cache, cached_property, lru_cache
+from functools import cached_property, lru_cache
 from inspect import Parameter, signature
 from textwrap import dedent
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypeVar, cast, overload
@@ -2386,7 +2387,16 @@ class TaskGroupSerialization(BaseSerialization):
         return group
 
 
-@cache
+_has_kubernetes_lock = threading.Lock()
+_has_kubernetes_cache: bool | None = None
+
+
+def _has_kubernetes_cache_clear() -> None:
+    global _has_kubernetes_cache
+    with _has_kubernetes_lock:
+        _has_kubernetes_cache = None
+
+
 def _has_kubernetes(attempt_import: bool = False) -> bool:
     """
     Check if kubernetes libraries are available.
@@ -2395,20 +2405,46 @@ def _has_kubernetes(attempt_import: bool = False) -> bool:
         False, only check if already in sys.modules (avoids expensive import).
     :return: True if kubernetes libraries are available, False otherwise.
     """
+    global _has_kubernetes_cache
+    cached = _has_kubernetes_cache
+    if cached is not None:
+        return cached
+
     # Check if kubernetes is already imported before triggering expensive import
     if "kubernetes.client" not in sys.modules and not attempt_import:
         return False
 
-    # Loading kube modules is expensive, so delay it until the last moment
-    try:
-        from kubernetes.client import models as k8s
-        from kubernetes.client.api_client import ApiClient
+    with _has_kubernetes_lock:
+        if _has_kubernetes_cache is not None:
+            return _has_kubernetes_cache
 
-        globals()["k8s"] = k8s
-        globals()["ApiClient"] = ApiClient
-        return True
-    except ImportError:
+        for attempt in range(2):
+            try:
+                from kubernetes.client import models as k8s
+                from kubernetes.client.api_client import ApiClient
+            except ModuleNotFoundError:
+                _has_kubernetes_cache = False
+                return False
+            except ImportError:
+                log.warning(
+                    "Failed to import kubernetes libraries; will retry on subsequent calls", exc_info=True
+                )
+                return False
+            except RuntimeError as exc:
+                # Other importers do not share our lock. Retry only importlib's lock deadlock once.
+                if attempt or not isinstance(
+                    exc, getattr(sys.modules.get("_frozen_importlib"), "_DeadlockError", ())
+                ):
+                    raise
+            else:
+                globals()["k8s"] = k8s
+                globals()["ApiClient"] = ApiClient
+                _has_kubernetes_cache = True
+                return True
         return False
+
+
+_has_kubernetes.cache_clear = _has_kubernetes_cache_clear  # type: ignore[attr-defined]
 
 
 AssetT = TypeVar("AssetT", bound=BaseAsset, covariant=True)
