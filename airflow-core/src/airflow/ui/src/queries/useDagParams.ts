@@ -34,7 +34,7 @@ export type ParamSpec = {
 
 export type ParamSchema = {
   // TODO define the structure on API as generated code
-  const: string | undefined;
+  const: ParamValue | undefined;
   description_md: string | undefined;
   enum: Array<ParamValue> | undefined;
   examples: Array<string> | undefined;
