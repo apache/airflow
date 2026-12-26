@@ -125,10 +125,12 @@ polling starts.
 **``shared_stream_subscriber_queue_size`` in ack mode**: the bound is
 still "unprocessed raw events per subscriber". Before broadcasting the
 next event, the manager waits while any active subscriber queue is full.
-Consuming an event frees capacity and lets the producer continue. If a
-queue remains full for ``DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT`` seconds,
-that subscriber is force-failed so the broker poll does not remain blocked
-until the longer per-event ack timeout. The ack timeout continues to cover
+Consuming an event frees capacity and lets the producer continue. The
+capacity timeout is measured from that subscriber's most recent queue read;
+reads by other subscribers do not reset it. If a queue remains full for
+``DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT`` seconds, that subscriber is
+force-failed so the broker poll does not remain blocked until the longer
+per-event ack timeout. The ack timeout continues to cover
 events whose trigger-event persistence confirmations do not arrive. Broker
 advances are still dispatched by a single pump task in per-lane order:
 while a lane's head event still has pending subscribers, every later event
