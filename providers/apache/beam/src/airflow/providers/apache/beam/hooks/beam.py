@@ -30,7 +30,7 @@ import subprocess
 import tempfile
 import textwrap
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from packaging.version import Version
 
@@ -127,6 +127,8 @@ def process_fd(
     is_dataflow_job_id_exist_callback: Callable[[], bool] | None = None,
     on_dataflow_job_id_found_callback: Callable[[], None] | None = None,
     on_dataflow_job_id_found_callback_called: bool = False,
+    partial_lines: dict[Any, bytes] | None = None,
+    flush_partial_line: bool = True,
 ) -> bool:
     """
     Print output to logs.
@@ -141,6 +143,11 @@ def process_fd(
     :param on_dataflow_job_id_found_callback_called: Flag to keep track if the
         on_dataflow_job_id_found_callback's executed already or not. We must call the callback once.
     :param log: logger.
+    :param partial_lines: Line read so far without its newline, per file descriptor. Pass the same
+        dict on every call so that a line split across reads of a non-blocking pipe is put back
+        together before it is decoded, logged and passed to the callback.
+    :param flush_partial_line: Whether to process a line that is still missing its newline when
+        there is nothing more to read. Set to False while the subprocess can still complete it.
 
     Return whether the on_dataflow_job_id_found_callback function's executed or not
     """
@@ -149,10 +156,13 @@ def process_fd(
 
     fd_to_log = {proc.stderr: log.warning, proc.stdout: log.info}
     func_log = fd_to_log[fd]
+    if partial_lines is None:
+        partial_lines = {}
 
-    for line_raw in iter(fd.readline, b""):
+    def process_line(line_raw: bytes) -> None:
+        nonlocal on_dataflow_job_id_found_callback_called
         line = line_raw.decode(errors="replace")
-        if process_line_callback and line.endswith("\n"):
+        if process_line_callback:
             process_line_callback(line)
         func_log(line.rstrip("\n"))
         if is_dataflow_job_id_exist_callback and is_dataflow_job_id_exist_callback():
@@ -160,6 +170,16 @@ def process_fd(
                 log.info("JOB ID found for dataflow. Calling the callback!")
                 on_dataflow_job_id_found_callback_called = True
                 on_dataflow_job_id_found_callback()
+
+    for chunk in iter(fd.readline, b""):
+        line_raw = partial_lines.pop(fd, b"") + chunk
+        if not line_raw.endswith(b"\n"):
+            partial_lines[fd] = line_raw
+            continue
+        process_line(line_raw)
+
+    if flush_partial_line and fd in partial_lines:
+        process_line(partial_lines.pop(fd))
 
     return on_dataflow_job_id_found_callback_called
 
@@ -196,12 +216,10 @@ def run_beam_command(
         close_fds=True,
     )
 
-    if (
-        (is_dataflow_job_id_exist_callback or check_job_id_by_name_callback)
-        and hasattr(os, "set_blocking")
-        and proc.stdout
-        and proc.stderr
-    ):
+    # process_fd() reads a pipe until readline() returns b"". On a blocking pipe that only happens
+    # at EOF, so the other pipe is not drained meanwhile and the subprocess deadlocks once it fills.
+    # Non-blocking reads can end in the middle of a line, hence partial_lines below.
+    if hasattr(os, "set_blocking") and proc.stdout and proc.stderr:
         os.set_blocking(proc.stdout.fileno(), False)
         os.set_blocking(proc.stderr.fileno(), False)
 
@@ -210,6 +228,7 @@ def run_beam_command(
     reads = [fd for fd in (proc.stderr, proc.stdout) if fd is not None]
 
     on_dataflow_job_id_found_callback_called = False
+    partial_lines: dict[Any, bytes] = {}
     while True:
         # Wait for at least one available fd.
         readable_fds, _, _ = select.select(reads, [], [], 5)
@@ -228,6 +247,8 @@ def run_beam_command(
                 is_dataflow_job_id_exist_callback,
                 on_dataflow_job_id_found_callback,
                 on_dataflow_job_id_found_callback_called,
+                partial_lines=partial_lines,
+                flush_partial_line=False,
             )
 
         if proc.poll() is not None:
@@ -243,6 +264,7 @@ def run_beam_command(
             is_dataflow_job_id_exist_callback,
             on_dataflow_job_id_found_callback,
             on_dataflow_job_id_found_callback_called,
+            partial_lines=partial_lines,
         )
 
     log.info("Process exited with return code: %s", proc.returncode)
