@@ -35,8 +35,10 @@ from airflow.dag_processing.dagbag import DagBag
 from airflow.models.asset import AssetActive, AssetAliasModel, AssetModel
 from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
+from airflow.models.dagcode import DagCode
 from airflow.models.deadline_alert import DeadlineAlert as DAM
 from airflow.models.serialized_dag import SerializedDagModel as SDM
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -48,6 +50,7 @@ from airflow.sdk.definitions.deadline import (
     DeadlineAlert,
     DeadlineReference,
 )
+from airflow.sdk.importers.base import DagSourceCode
 from airflow.serialization.dag_dependency import DagDependency
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
@@ -743,22 +746,19 @@ class TestSerializedDagModel:
         # There should now be two versions of the DAG
         assert session.scalar(select(func.count()).select_from(DagVersion)) == 2
 
-    def test_bundle_version_refreshed_in_place_when_hash_unchanged(self, dag_maker, session):
-        """When the bundle advances to a new version/commit but the DAG's serialized
-        content is unchanged, ``write_dag`` must refresh the latest DagVersion's
-        ``bundle_version`` in place (so tasks resolve the current commit) without
-        creating a new DagVersion (which would inflate versions on every commit).
+    def test_bundle_version_refreshed_in_place_when_hash_unchanged_and_unreferenced(self, dag_maker, session):
+        """When no task instance or Dag run references the latest Dag version,
+        ``write_dag`` refreshes its bundle metadata in place instead of creating a new version.
         """
-        with dag_maker("test_dag_bundle_version_refresh", bundle_name="bundleA") as dag:
+        with dag_maker("test_dag_bundle_version_refresh_unreferenced", bundle_name="bundleA") as dag:
             EmptyOperator(task_id="task1")
-        # Pin the version with task instances so the in-place "no TI" branch is NOT taken.
-        dag_maker.create_dagrun(run_id="test_run")
 
         did_write = SDM.write_dag(
             LazyDeserializedDAG.from_dag(dag),
             bundle_name="bundleA",
             bundle_version="commit_A",
             version_data={"manifest": "A"},
+            dag_source_code=DagSourceCode(source_code="# commit A", language="python"),
             session=session,
         )
         assert did_write is True
@@ -767,7 +767,125 @@ class TestSerializedDagModel:
         assert latest.bundle_version == "commit_A"
         assert latest.version_data == {"manifest": "A"}
 
-        # Same content, same bundle_name, but the bundle moved to a new commit.
+        did_write = SDM.write_dag(
+            LazyDeserializedDAG.from_dag(dag),
+            bundle_name="bundleA",
+            bundle_version="commit_B",
+            version_data={"manifest": "B"},
+            dag_source_code=DagSourceCode(source_code="# commit B", language="python"),
+            session=session,
+        )
+
+        assert did_write is True
+        assert session.scalar(select(func.count()).select_from(DagVersion)) == 1
+        assert session.scalar(select(func.count()).select_from(SDM).where(SDM.dag_id == dag.dag_id)) == 1
+        assert (
+            session.scalar(
+                select(func.count()).select_from(DagCode).where(DagCode.dag_version_id == latest.id)
+            )
+            == 1
+        )
+        latest = DagVersion.get_latest_version(dag.dag_id, session=session)
+        assert latest.bundle_version == "commit_B"
+        assert latest.version_data == {"manifest": "B"}
+        code = session.scalar(select(DagCode).where(DagCode.dag_version_id == latest.id))
+        assert code is not None
+        assert code.source_code == "# commit B"
+
+    def test_new_dag_version_created_when_bundle_version_changes_with_task_instances(
+        self, dag_maker, session
+    ):
+        """A bundle metadata change on a Dag version referenced by task instances must create
+        a new Dag version so the referenced version keeps its bundle pointer and source code.
+        """
+        with dag_maker(
+            "test_dag_bundle_version_preserved_with_tis",
+            bundle_name="bundleA",
+            bundle_version="commit_A",
+        ) as dag:
+            EmptyOperator(task_id="task1")
+
+        did_write = SDM.write_dag(
+            LazyDeserializedDAG.from_dag(dag),
+            bundle_name="bundleA",
+            bundle_version="commit_A",
+            version_data={"manifest": "A"},
+            dag_source_code=DagSourceCode(source_code="# commit A", language="python"),
+            session=session,
+        )
+        assert did_write is True
+        dr = dag_maker.create_dagrun(run_id="run_on_commit_a")
+        # Clear created_dag_version_id so this test uniquely exercises the TaskInstance check.
+        dr.created_dag_version_id = None
+        session.flush()
+        v1_before = DagVersion.get_latest_version(dag.dag_id, session=session)
+        assert v1_before is not None
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(TaskInstance)
+                .where(TaskInstance.dag_version_id == v1_before.id)
+            )
+            == 1
+        )
+
+        did_write = SDM.write_dag(
+            LazyDeserializedDAG.from_dag(dag),
+            bundle_name="bundleA",
+            bundle_version="commit_B",
+            version_data={"manifest": "B"},
+            dag_source_code=DagSourceCode(source_code="# commit B", language="python"),
+            session=session,
+        )
+        session.flush()
+
+        assert did_write is True
+        versions = session.scalars(
+            select(DagVersion).where(DagVersion.dag_id == dag.dag_id).order_by(DagVersion.version_number)
+        ).all()
+        assert len(versions) == 2
+        v1, v2 = versions
+        assert v1.bundle_version == "commit_A"
+        assert v1.version_data == {"manifest": "A"}
+        assert v2.bundle_version == "commit_B"
+        assert v2.version_data == {"manifest": "B"}
+        code_v1 = session.scalar(select(DagCode).where(DagCode.dag_version_id == v1.id))
+        code_v2 = session.scalar(select(DagCode).where(DagCode.dag_version_id == v2.id))
+        assert code_v1 is not None
+        assert code_v2 is not None
+        assert code_v1.source_code == "# commit A"
+        assert code_v2.source_code == "# commit B"
+
+    def test_new_dag_version_created_when_bundle_version_changes_with_dag_run_only(self, dag_maker, session):
+        """A Dag version referenced only by a Dag run (with zero task instances) must not be
+        overwritten in place when bundle metadata changes.
+        """
+        with dag_maker(
+            "test_dag_bundle_version_preserved_with_dagrun_only",
+            bundle_name="bundleA",
+            bundle_version="commit_A",
+        ) as dag:
+            pass
+
+        SDM.write_dag(
+            LazyDeserializedDAG.from_dag(dag),
+            bundle_name="bundleA",
+            bundle_version="commit_A",
+            version_data={"manifest": "A"},
+            session=session,
+        )
+        dr = dag_maker.create_dagrun(run_id="empty_dag_run")
+        session.flush()
+        v1 = DagVersion.get_latest_version(dag.dag_id, session=session)
+        assert v1 is not None
+        assert dr.created_dag_version_id == v1.id
+        assert (
+            session.scalar(
+                select(func.count()).select_from(TaskInstance).where(TaskInstance.dag_id == dag.dag_id)
+            )
+            == 0
+        )
+
         did_write = SDM.write_dag(
             LazyDeserializedDAG.from_dag(dag),
             bundle_name="bundleA",
@@ -775,26 +893,120 @@ class TestSerializedDagModel:
             version_data={"manifest": "B"},
             session=session,
         )
+        session.flush()
 
-        # No new version was created, but the latest version's bundle pointer advanced.
         assert did_write is True
-        assert session.scalar(select(func.count()).select_from(DagVersion)) == 1
-        latest = DagVersion.get_latest_version(dag.dag_id, session=session)
-        assert latest.bundle_version == "commit_B"
-        assert latest.version_data == {"manifest": "B"}
+        versions = session.scalars(
+            select(DagVersion).where(DagVersion.dag_id == dag.dag_id).order_by(DagVersion.version_number)
+        ).all()
+        assert len(versions) == 2
+        assert versions[0].bundle_version == "commit_A"
+        assert versions[0].version_data == {"manifest": "A"}
+        assert versions[1].bundle_version == "commit_B"
+        assert versions[1].version_data == {"manifest": "B"}
 
-    def test_write_dag_unchanged_with_same_bundle_version_skips_write(self, dag_maker, session):
-        """A re-parse with identical content and identical bundle metadata is a no-op."""
-        with dag_maker("test_dag_unchanged_noop", bundle_name="bundleA") as dag:
+    def test_new_dag_version_created_when_only_version_data_changes_on_referenced_version(
+        self, dag_maker, session
+    ):
+        """A ``version_data`` change on a referenced Dag version must preserve the original manifest."""
+        with dag_maker(
+            "test_dag_version_data_preserved_when_referenced",
+            bundle_name="bundleA",
+            bundle_version="commit_A",
+        ) as dag:
             EmptyOperator(task_id="task1")
-        dag_maker.create_dagrun(run_id="test_run")
 
         SDM.write_dag(
             LazyDeserializedDAG.from_dag(dag),
             bundle_name="bundleA",
             bundle_version="commit_A",
+            version_data={"manifest": "A"},
             session=session,
         )
+        dag_maker.create_dagrun(run_id="run_on_manifest_a")
+        session.flush()
+
+        did_write = SDM.write_dag(
+            LazyDeserializedDAG.from_dag(dag),
+            bundle_name="bundleA",
+            bundle_version="commit_A",
+            version_data={"manifest": "B"},
+            session=session,
+        )
+        session.flush()
+
+        assert did_write is True
+        versions = session.scalars(
+            select(DagVersion).where(DagVersion.dag_id == dag.dag_id).order_by(DagVersion.version_number)
+        ).all()
+        assert len(versions) == 2
+        assert versions[0].bundle_version == "commit_A"
+        assert versions[0].version_data == {"manifest": "A"}
+        assert versions[1].bundle_version == "commit_A"
+        assert versions[1].version_data == {"manifest": "B"}
+
+    def test_new_dag_version_with_deadline_creates_new_alert_on_bundle_change(
+        self, testing_dag_bundle, session
+    ):
+        """Falling through on a bundle change with reused deadlines must mint a fresh alert UUID."""
+        dag_id = "test_deadline_new_version_on_bundle_change"
+        dag = DAG(
+            dag_id=dag_id,
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(minutes=5),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        )
+        EmptyOperator(task_id="task1", dag=dag)
+        scheduler_dag = sync_dag_to_db(dag, bundle_name="testing", bundle_version="commit_A", session=session)
+        scheduler_dag.create_dagrun(
+            run_id="run_with_deadline",
+            run_after=DEFAULT_DATE,
+            state=DagRunState.QUEUED,
+            logical_date=DEFAULT_DATE,
+            data_interval=(DEFAULT_DATE, DEFAULT_DATE),
+            triggered_by=DagRunTriggeredByType.TEST,
+            run_type=DagRunType.MANUAL,
+        )
+        session.commit()
+
+        v1 = DagVersion.get_latest_version(dag_id, session=session)
+        assert v1 is not None
+        orig_serdag = session.scalar(select(SDM).where(SDM.dag_version_id == v1.id))
+        orig_alert = session.scalar(select(DAM).where(DAM.serialized_dag_id == orig_serdag.id))
+        assert orig_alert is not None
+
+        did_write = SDM.write_dag(
+            LazyDeserializedDAG.from_dag(dag),
+            bundle_name="testing",
+            bundle_version="commit_B",
+            session=session,
+        )
+        session.commit()
+
+        assert did_write is True
+        session.expunge_all()
+        versions = session.scalars(
+            select(DagVersion).where(DagVersion.dag_id == dag_id).order_by(DagVersion.version_number)
+        ).all()
+        assert len(versions) == 2
+        assert versions[0].bundle_version == "commit_A"
+        assert versions[1].bundle_version == "commit_B"
+        new_serdag = session.scalar(select(SDM).where(SDM.dag_version_id == versions[1].id))
+        assert new_serdag is not None
+        new_alert = session.scalar(select(DAM).where(DAM.serialized_dag_id == new_serdag.id))
+        assert new_alert is not None
+        assert new_alert.id != orig_alert.id
+        assert new_serdag.data["dag"]["deadline"] == [str(new_alert.id)]
+        assert new_serdag.dag_hash == SDM.hash(new_serdag.data)
+        assert session.scalar(select(DAM).where(DAM.serialized_dag_id == orig_serdag.id)) is not None
+
+    def test_write_dag_unchanged_with_same_bundle_version_skips_write(self, dag_maker, session):
+        """A re-parse with identical content and identical bundle metadata is a no-op."""
+        with dag_maker("test_dag_unchanged_noop", bundle_name="bundleA", bundle_version="commit_A") as dag:
+            EmptyOperator(task_id="task1")
+        dag_maker.create_dagrun(run_id="test_run")
 
         did_write = SDM.write_dag(
             LazyDeserializedDAG.from_dag(dag),
