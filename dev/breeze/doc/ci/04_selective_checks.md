@@ -907,8 +907,12 @@ RunsOn (see below). The `runner-type` output is decided as follows, first match 
 3. PRs with the `use public runners` label use public runners.
 4. Any `push`, `schedule` or `workflow_dispatch` in `apache/airflow` (canary runs and the release
    branch pushes, all triggered by people with write access) uses RunsOn.
-5. Other events than `pull_request` use public runners.
-6. PRs with the `use self-hosted runners` label use RunsOn, if a committer's (`COMMITTERS` in
+5. A `workflow_run` uses RunsOn when the run that triggered it was a `push`, `schedule` or
+   `workflow_dispatch` in `apache/airflow`, and public runners otherwise. It runs the workflow as it is
+   on `main`, but on the triggering run's artifacts, so it is routed as that run (e.g. `Publish
+   artifacts to S3` after a dispatched `Publish Docs to S3`).
+6. Other events than `pull_request` use public runners.
+7. PRs with the `use self-hosted runners` label use RunsOn, if a committer's (`COMMITTERS` in
    `global_constants.py`) latest review of the PR's head commit is an approval and no committer's
    request for changes stands. The label outlives the commit it was added for, so on its own it would
    vouch for every later push: a new push sends the PR back to public runners until the head commit is
@@ -917,8 +921,8 @@ RunsOn (see below). The `runner-type` output is decided as follows, first match 
    a merge on GitHub, until that committer reviews again or the review is dismissed. The label must
    also still be on the PR: a re-run reuses the labels of its original event, so they are checked
    against the PR's current ones. If the PR or its reviews cannot be read, the label is ignored as well.
-7. PRs with the `non committer build` label use public runners.
-8. PRs from a branch of `apache/airflow` use RunsOn, whoever opened them; PRs from forks use public
+8. PRs with the `non committer build` label use public runners.
+9. PRs from a branch of `apache/airflow` use RunsOn, whoever opened them; PRs from forks use public
    runners. Only committers, the repository's own workflows and Dependabot can write those branches. Bot
    PRs count too: the backport PRs `cherry_picker` opens as `github-actions[bot]` after a committer's
    merge, the `ci-upgrade-*` PRs of `upgrade-check.yml`, whose scheduled upgrade job has already run the
