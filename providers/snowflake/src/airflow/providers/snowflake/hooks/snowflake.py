@@ -265,7 +265,7 @@ class SnowflakeHook(DbApiHook):
         'workload_identity' to authenticate with Workload Identity Federation;
         the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
-        Okta, ADFS or any other SAML 2.0-compliant identify provider
+        Okta, ADFS or any other SAML 2.0-compliant identity provider
         (IdP) that has been defined for your account
         ``https://<your_okta_account_name>.okta.com`` to authenticate
         through native Okta.
