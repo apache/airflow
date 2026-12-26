@@ -87,3 +87,5 @@ You can also utilize ``extraEnv`` and ``extraEnvFrom`` if you need the name or v
      '{{ .Release.Name }}-airflow-variables':
        data: |
          AIRFLOW_VAR_HELLO_MESSAGE: "Hi!"
+
+For environment variables from pod fields, see :ref:`helm-chart-pod-field-env`.
