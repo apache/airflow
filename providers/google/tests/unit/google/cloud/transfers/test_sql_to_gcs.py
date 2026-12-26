@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from unittest import mock
 from unittest.mock import MagicMock, Mock
 
@@ -63,12 +64,7 @@ APP_JSON = "application/json"
 
 OUTPUT_DF = pd.DataFrame([["convert_type_return_value"] * 3] * 3, columns=COLUMNS)
 
-EXCLUDE_COLUMNS = set("column_c")
 PARTITION_COLUMNS = ["column_b", "column_c"]
-NEW_COLUMNS = [c for c in COLUMNS if c not in EXCLUDE_COLUMNS]
-OUTPUT_DF_WITH_EXCLUDE_COLUMNS = pd.DataFrame(
-    [["convert_type_return_value"] * len(NEW_COLUMNS)] * 3, columns=NEW_COLUMNS
-)
 
 
 class DummySQLToGCSOperator(BaseSQLToGCSOperator):
@@ -84,6 +80,24 @@ class DummySQLToGCSOperator(BaseSQLToGCSOperator):
 
     def query(self):
         pass
+
+
+class PassthroughSQLToGCSOperator(DummySQLToGCSOperator):
+    """Keep values unchanged so tests can check that each value lands in the right column."""
+
+    def convert_type(self, value, schema_type, stringify_dict):
+        return value
+
+
+class FakeCursor:
+    """Minimal DB-API cursor: a ``description`` and iterable rows."""
+
+    def __init__(self, description, rows):
+        self.description = description
+        self._rows = rows
+
+    def __iter__(self):
+        return iter(self._rows)
 
 
 class TestBaseSQLToGCSOperator:
@@ -477,28 +491,69 @@ class TestBaseSQLToGCSOperator:
             row_group_size = parquet_file.metadata.row_group(i).num_rows
             assert row_group_size == op.parquet_row_group_size or (tolerance := tolerance - 1) >= 0
 
-    def test__write_local_data_files_json_with_exclude_columns(self):
-        op = DummySQLToGCSOperator(
+    @pytest.mark.parametrize("export_format", ["json", "csv", "parquet"])
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            pytest.param([tuple(row) for row in INPUT_DATA], id="tuple-rows"),
+            # Dict cursors key rows by column name; use a different key order than the cursor description.
+            pytest.param(
+                [{"column_c": row[2], "column_b": row[1], "column_a": row[0]} for row in INPUT_DATA],
+                id="dict-rows",
+            ),
+        ],
+    )
+    def test__write_local_data_files_exclude_columns_drops_values(self, export_format, rows):
+        """Values of an excluded column must be dropped, not shifted into the next column."""
+        op = PassthroughSQLToGCSOperator(
             sql=SQL,
             bucket=BUCKET,
             filename=FILENAME,
             task_id=TASK_ID,
-            schema_filename=SCHEMA_FILE,
-            export_format="json",
-            gzip=False,
-            schema=SCHEMA,
-            gcp_conn_id="google_cloud_default",
-            exclude_columns=EXCLUDE_COLUMNS,
+            export_format=export_format,
+            exclude_columns={"column_b"},
         )
-        cursor = MagicMock()
-        cursor.__iter__.return_value = INPUT_DATA
-        cursor.description = CURSOR_DESCRIPTION
+        cursor = FakeCursor(CURSOR_DESCRIPTION, rows)
 
-        files = op._write_local_data_files(cursor)
-        file = next(files)["file_handle"]
-        file.flush()
-        df = pd.read_json(file.name, orient="records", lines=True)
-        assert df.equals(OUTPUT_DF_WITH_EXCLUDE_COLUMNS)
+        with next(op._write_local_data_files(cursor))["file_handle"] as file:
+            file.flush()
+            if export_format == "json":
+                df = pd.read_json(file.name, orient="records", lines=True, dtype=False)
+            elif export_format == "csv":
+                df = pd.read_csv(file.name, dtype=str)
+            else:
+                df = pd.read_parquet(file.name)
+
+        expected = pd.DataFrame(
+            [[row[0], row[2]] for row in INPUT_DATA], columns=["column_a", "column_c"], dtype=object
+        )
+        assert list(df.columns) == ["column_a", "column_c"]
+        assert df.astype(object).equals(expected)
+
+    def test__write_local_data_files_exclude_columns_with_partition_columns(self):
+        """Partition values must be read from the right column when another column is excluded."""
+        op = PassthroughSQLToGCSOperator(
+            sql=SQL,
+            bucket=BUCKET,
+            filename=FILENAME,
+            task_id=TASK_ID,
+            export_format="json",
+            exclude_columns={"column_b"},
+            partition_columns=["column_c"],
+        )
+        cursor = FakeCursor(CURSOR_DESCRIPTION, INPUT_DATA)
+
+        with ExitStack() as stack:
+            files = []
+            for file in op._write_local_data_files(cursor):
+                stack.enter_context(file["file_handle"])
+                files.append(file)
+
+            assert [file["partition_values"] for file in files] == [(row[2],) for row in INPUT_DATA]
+            for file, row in zip(files, INPUT_DATA):
+                file["file_handle"].flush()
+                with open(file["file_handle"].name) as f:
+                    assert json.loads(f.read()) == {"column_a": row[0], "column_c": row[2]}
 
     def test__write_local_data_files_parquet_with_partition_columns(self):
         op = DummySQLToGCSOperator(
