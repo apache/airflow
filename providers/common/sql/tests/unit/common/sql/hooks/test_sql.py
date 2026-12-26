@@ -417,7 +417,7 @@ class TestDbApiHookDataFrameParameters:
 
     def test_polars_binds_parameters_without_a_signature(self):
         conn = MagicMock(spec=sqlite3.Connection)
-        with patch("airflow.providers.common.sql.hooks.sql.signature", side_effect=ValueError):
+        with patch("airflow.providers.common.sql.hooks.sql.signature", autospec=True, side_effect=ValueError):
             assert DbApiHook._get_polars_execute_options(conn, [1]) == {"parameters": [1]}
         conn.cursor.return_value.close.assert_called_once_with()
 
