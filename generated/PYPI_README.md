@@ -119,17 +119,19 @@ Installing via `Poetry` or `pip-tools` is not currently supported.
 If you wish to install Airflow using those tools, you should use the constraint files and convert
 them to the appropriate format and workflow that your tool requires.
 
+The following examples use Python 3.11. If you use a different supported Python version,
+replace `3.11` in the constraints URL with your Python major and minor version (for example, `3.12`).
 
 ```bash
 pip install 'apache-airflow==3.4.1' \
- --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.10.txt"
+ --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.11.txt"
 ```
 
 2. Installing with extras (i.e., postgres, google)
 
 ```bash
 pip install 'apache-airflow[postgres,google]==3.4.1' \
- --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.10.txt"
+ --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.11.txt"
 ```
 
 For information on installing provider distributions, check
