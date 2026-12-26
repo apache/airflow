@@ -27,13 +27,18 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import fcntl
 import multiprocessing
 import multiprocessing.sharedctypes
 import os
 import sys
+import tempfile
 import threading
-from multiprocessing import Queue, SimpleQueue
-from typing import TYPE_CHECKING
+from multiprocessing import Queue
+from multiprocessing.queues import SimpleQueue
+from multiprocessing.reduction import DupFd
+from multiprocessing.util import register_after_fork
+from typing import IO, TYPE_CHECKING
 
 import structlog
 
@@ -66,6 +71,78 @@ def _get_executor_process_title_prefix(team_name: str | None) -> str:
     """
     team_suffix = f" [{team_name}]" if team_name else ""
     return f"airflow worker -- LocalExecutor{team_suffix}:"
+
+
+class _FileLock:
+    """
+    Reentrant lock between processes, held on an unnamed file.
+
+    Outside ``fork``, multiprocessing locks are named semaphores that each new worker reopens by name, and
+    systemd-logind (``RemoveIPC=yes``) deletes them when the last session of a non-system user ends. They also
+    stay locked when their holder is killed. This lock has no name, and the kernel releases it when the holder
+    dies.
+    """
+
+    def __init__(self) -> None:
+        if sys.platform == "linux":
+            self._set_file(os.fdopen(os.memfd_create("airflow-local-executor-lock"), "r+b"))
+        else:
+            self._set_file(tempfile.TemporaryFile())
+
+    def _set_file(self, file: IO[bytes]) -> None:
+        self._file = file
+        self._reset_thread_lock()
+        # A thread that does not exist in the forked child may hold the thread lock.
+        register_after_fork(self, _FileLock._reset_thread_lock)
+
+    def _reset_thread_lock(self) -> None:
+        # lockf() locks belong to the process, so a task process forked by a worker does not inherit them as it
+        # would with flock(), but they do not exclude other threads.
+        self._thread_lock = threading.RLock()
+        self._depth = 0
+
+    def __getstate__(self):
+        return DupFd(self._file.fileno())
+
+    def __setstate__(self, dup_fd) -> None:
+        self._set_file(os.fdopen(dup_fd.detach(), "r+b"))
+
+    def acquire(self) -> bool:
+        self._thread_lock.acquire()
+        if self._depth == 0:
+            fcntl.lockf(self._file, fcntl.LOCK_EX)
+        self._depth += 1
+        return True
+
+    def release(self) -> None:
+        self._depth -= 1
+        if self._depth == 0:
+            fcntl.lockf(self._file, fcntl.LOCK_UN)
+        self._thread_lock.release()
+
+    def force_release(self) -> None:
+        """Release the lock if this process holds it, whatever state an interrupted call left it in."""
+        self._reset_thread_lock()
+        fcntl.lockf(self._file, fcntl.LOCK_UN)
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *args) -> None:
+        self.release()
+
+
+class _FileLockContext:
+    """The part of a multiprocessing context that ``SimpleQueue`` uses."""
+
+    Lock = _FileLock
+
+
+class _FileLockedQueue(SimpleQueue):
+    """``SimpleQueue`` that uses file locks instead of semaphores."""
+
+    def __init__(self) -> None:
+        super().__init__(ctx=_FileLockContext())
 
 
 def _run_worker(
@@ -149,6 +226,7 @@ class LocalExecutor(BaseExecutor):
         super().__init__(*args, **kwargs)
         self._worker_tasks: dict[int, WorkloadKey] = {}
         self._dispatch_counts: dict[WorkloadKey, int] = {}
+        self._unread_messages_lock = _FileLock()
 
         # Resolve the start method at instantiation, not at import: the component CLI entry may have
         # set it via [<component>]/[core] mp_start_method before the executor is created.
@@ -169,8 +247,8 @@ class LocalExecutor(BaseExecutor):
         # We delay opening these queues until the start method mostly for unit tests. ExecutorLoader caches
         # instances, so each test reusues the same instance! (i.e. test 1 runs, closes the queues, then test 2
         # comes back and gets the same LocalExecutor instance, so we have to open new here.)
-        self.activity_queue = SimpleQueue()
-        self.result_queue = SimpleQueue()
+        self.activity_queue = _FileLockedQueue()
+        self.result_queue = _FileLockedQueue()
         self.workers = {}
         self._worker_tasks.clear()
         self._dispatch_counts.clear()
@@ -178,7 +256,7 @@ class LocalExecutor(BaseExecutor):
         # Mypy sees this value as `SynchronizedBase[c_uint]`, but that isn't the right runtime type behaviour
         # (it looks like an int to python)
 
-        self._unread_messages = multiprocessing.Value(ctypes.c_uint)
+        self._unread_messages = multiprocessing.Value(ctypes.c_uint, lock=self._unread_messages_lock)  # type: ignore[call-overload]
 
         if self.is_mp_using_fork:
             # This creates the maximum number of worker processes (parallelism) at once
@@ -285,6 +363,10 @@ class LocalExecutor(BaseExecutor):
             "Shutting down LocalExecutor"
             "; waiting for running tasks to finish.  Signal again if you don't want to wait."
         )
+
+        # SIGTERM raises SystemExit anywhere in the scheduler, also while it updates the counter. Workers need this
+        # lock to pick up the messages below.
+        self._unread_messages_lock.force_release()
 
         # We can't tell which proc will pick which close message up, so we send all the messages, and then
         # wait on all the procs

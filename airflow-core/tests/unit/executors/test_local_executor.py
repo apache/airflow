@@ -17,6 +17,8 @@
 # under the License.
 from __future__ import annotations
 
+import _multiprocessing
+import contextlib
 import gc
 import multiprocessing
 import os
@@ -24,6 +26,7 @@ import signal
 import threading
 import time
 from multiprocessing.queues import SimpleQueue as SimpleQueueType
+from multiprocessing.synchronize import SemLock
 from pathlib import Path
 from unittest import mock
 
@@ -35,7 +38,7 @@ import airflow.executors.local_executor as local_executor_module
 from airflow._shared.timezones import timezone
 from airflow.executors import workloads
 from airflow.executors.base_executor import BaseExecutor, ExecutorConf, get_execution_api_server_url
-from airflow.executors.local_executor import LocalExecutor, _run_worker
+from airflow.executors.local_executor import LocalExecutor, _FileLock, _run_worker
 from airflow.executors.workloads import WorkloadType
 from airflow.executors.workloads.base import BundleInfo
 from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY, CallbackDTO
@@ -119,6 +122,71 @@ def _refill_worker(activity_queue, result_queue, barrier, count, payload_size):
         if item is None:
             return
         result_queue.put((os.getpid(), None, None, payload))
+
+
+def _hold_read_lock(input, output, **kwargs):
+    """Stand-in for an idle worker, which holds the read lock while it waits for a workload."""
+    with input._rlock:
+        output.put("holding")
+        signal.pause()
+
+
+@contextlib.contextmanager
+def _started_executor(start_method):
+    original_start_method = multiprocessing.get_start_method()
+    multiprocessing.set_start_method(start_method, force=True)
+    executor = LocalExecutor(parallelism=1)
+    try:
+        with mock.patch.object(LocalExecutor, "_spawn_workers_with_gc_freeze", autospec=True):
+            executor.start()
+        yield executor
+    finally:
+        executor.terminate()
+        executor.end()
+        multiprocessing.set_start_method(original_start_method, force=True)
+
+
+def _acquire_and_exit(lock):
+    with lock:
+        pass
+
+
+def _hold_lock(lock, held, release):
+    with lock:
+        held.set()
+        release.wait()
+
+
+class TestFileLock:
+    @pytest.fixture
+    def lock_held_by_thread(self):
+        lock, held, release = _FileLock(), threading.Event(), threading.Event()
+        thread = threading.Thread(target=_hold_lock, args=(lock, held, release))
+        thread.start()
+        held.wait()
+        yield lock, release
+        release.set()
+        thread.join()
+
+    def test_excludes_other_threads(self, lock_held_by_thread):
+        lock, release = lock_held_by_thread
+        waiter = threading.Thread(target=_acquire_and_exit, args=(lock,), daemon=True)
+        waiter.start()
+        waiter.join(timeout=0.2)
+        assert waiter.is_alive()
+        release.set()
+        waiter.join(timeout=30)
+        assert not waiter.is_alive()
+
+    def test_forked_child_does_not_inherit_thread_lock(self, lock_held_by_thread):
+        lock, release = lock_held_by_thread
+        child = multiprocessing.get_context("fork").Process(target=_acquire_and_exit, args=(lock,))
+        child.start()
+        release.set()
+        child.join(timeout=30)
+        exitcode = child.exitcode
+        child.kill()
+        assert exitcode == 0
 
 
 def _make_workload(kind):
@@ -336,6 +404,62 @@ class TestLocalExecutor:
             ),
         ]
         mock_stats_gauge.assert_has_calls(calls)
+
+    @pytest.mark.parametrize("start_method", ["forkserver", "spawn"])
+    @pytest.mark.execution_timeout(120)
+    def test_worker_starts_after_named_semaphores_are_removed(self, start_method):
+        """systemd-logind removes a user's named semaphores on logout; new workers must still start."""
+        names = []
+        make_name = SemLock._make_name
+
+        def _record_name():
+            names.append(make_name())
+            return names[-1]
+
+        with (
+            mock.patch.object(SemLock, "_make_name", autospec=True, side_effect=_record_name),
+            _started_executor(start_method) as executor,
+        ):
+            for name in names:
+                _multiprocessing.sem_unlink(name)
+
+            executor._spawn_worker()
+            (proc,) = executor.workers.values()
+            executor.activity_queue.put(None)
+            proc.join(timeout=30)
+            assert proc.exitcode == 0
+
+    @pytest.mark.parametrize("start_method", ["fork", "forkserver", "spawn"])
+    @pytest.mark.execution_timeout(120)
+    def test_queue_is_usable_after_idle_worker_is_killed(self, start_method):
+        """Killing the worker that holds the read lock must not stop the next one from reading."""
+        with _started_executor(start_method) as executor:
+            with mock.patch.object(local_executor_module, "_run_worker", new=_hold_read_lock):
+                executor._spawn_worker()
+            (idle,) = executor.workers.values()
+            assert executor.result_queue.get() == "holding"
+            idle.kill()
+            idle.join()
+
+            executor._spawn_worker()
+            (replacement,) = (proc for proc in executor.workers.values() if proc is not idle)
+            executor.activity_queue.put(None)
+            replacement.join(timeout=30)
+            assert replacement.exitcode == 0
+
+    def test_end_frees_counter_lock_left_held_by_interruption(self):
+        """SIGTERM can raise between taking the counter lock and entering the block that releases it."""
+        with _started_executor("fork") as executor:
+            executor._unread_messages.get_lock().acquire()
+            executor.end()
+            child = multiprocessing.get_context("fork").Process(
+                target=_acquire_and_exit, args=(executor._unread_messages.get_lock(),)
+            )
+            child.start()
+            child.join(timeout=30)
+            exitcode = child.exitcode
+            child.kill()
+            assert exitcode == 0
 
     @skip_if_force_lowest_dependencies_marker
     @pytest.mark.execution_timeout(30)
