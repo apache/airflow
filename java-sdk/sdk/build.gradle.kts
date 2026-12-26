@@ -400,8 +400,9 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        // Python-only "operator" keys deliberately not exposed, mirroring the
-        // Go SDK's TaskSpec generator exclusion list.
+        // Keys that are neither @Airflow.Task attributes nor config() keys: Python-only
+        // "operator" keys, and keys a method or annotation of their own sets, such as
+        // is_setup through @Airflow.Setup and returns_dag_result through @Airflow.Result.
         val excludedTaskKeys =
             setOf(
                 "doc",
@@ -659,8 +660,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   * ```
             |   *
             |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Beside [If],
-            |   * [Switch] or [Until] it fails the build. Another task inside a loop cannot be a result
-            |   * either: the Dag then fails to load.
+            |   * [Switch] or [Until] it fails the build. A task inside a loop, or one that sets
+            |   * `do_xcom_push` to `false`, cannot be a result either: the Dag then fails to load.
             |   */
             |  @Target(AnnotationTarget.FUNCTION)
             |  @MustBeDocumented

@@ -719,6 +719,13 @@ the task:
     @Airflow.Task(id = "total")
     public long total(long rows) { return rows * 2; }
 
+    @Airflow.Deps
+    static class Wiring implements EtlPipelineDeps {
+      void depends() {
+        total(extract());
+      }
+    }
+
 With the interface, call ``result()`` on the task's handle:
 
 .. code-block:: java

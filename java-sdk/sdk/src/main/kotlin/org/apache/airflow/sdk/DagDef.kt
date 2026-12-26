@@ -843,7 +843,8 @@ class TaskDef(
    *
    * This is the spelling of a Dag built with [DagDef]. An `@Airflow.Deps` wiring class marks the
    * task method with [Airflow.Result] instead, so calling this while one runs throws. A condition,
-   * a switch or a loop's gate cannot be a result.
+   * a switch or a loop's gate cannot be a result. Nor can a task in a loop's body, or one that
+   * sets `do_xcom_push` to `false`: the Dag then fails to load.
    *
    * @return This task definition, for chaining.
    * @throws IllegalStateException if this task is a condition, a switch or a loop's gate, or if an
