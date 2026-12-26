@@ -27,6 +27,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
+from google.api_core.exceptions import Forbidden
 
 from airflow.providers.common.compat.sdk import AirflowNotFoundException, timezone
 from airflow.providers.google.cloud.log.gcs_task_handler import GCSRemoteLogIO, GCSTaskHandler
@@ -423,6 +424,81 @@ class TestGCSRemoteLogIO:
             else:
                 assert logs is None
 
+    @mock.patch("google.cloud.storage.Client", autospec=True)
+    def test_stream_reports_a_listing_failure_instead_of_raising(self, mock_client, mock_creds, caplog):
+        mock_client.return_value.list_blobs.side_effect = Forbidden("storage.objects.list denied")
+        gcs_remote_log_io = GCSRemoteLogIO(
+            remote_base=self.gcs_log_folder,
+            base_log_folder=self.base_log_folder,
+            delete_local_copy=False,
+        )
+
+        with caplog.at_level(logging.ERROR):
+            messages, log_streams = gcs_remote_log_io.stream("task_1/attempt_1.log", self.ti)
+
+        assert log_streams == []
+        assert len(messages) == 1
+        assert messages[0].startswith(
+            f"Could not read remote logs: could not list {self.gcs_log_folder}/task_1/attempt_1.log with error:"
+        )
+        assert "storage.objects.list denied" in messages[0]
+        errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
+
+    @mock.patch("google.cloud.storage.Client", autospec=True)
+    def test_read_reports_a_listing_failure_instead_of_raising(self, mock_client, mock_creds):
+        mock_client.return_value.list_blobs.side_effect = Forbidden("storage.objects.list denied")
+        gcs_remote_log_io = GCSRemoteLogIO(
+            remote_base=self.gcs_log_folder,
+            base_log_folder=self.base_log_folder,
+            delete_local_copy=False,
+        )
+
+        messages, logs = gcs_remote_log_io.read("task_1/attempt_1.log", self.ti)
+
+        assert len(messages) == 1
+        assert messages[0].startswith("Could not read remote logs: could not list ")
+        assert logs is None
+
+    @mock.patch("google.cloud.storage.Client", autospec=True)
+    @mock.patch("google.cloud.storage.Blob", autospec=True)
+    def test_stream_yields_an_error_line_when_the_object_is_refused_on_read(
+        self, mock_blob, mock_client, mock_creds, caplog
+    ):
+        # ``Blob.open`` is lazy, so a refused object only fails once the stream is read.
+        def lines_then_refused():
+            yield "First line\n"
+            raise Forbidden("storage.objects.get denied")
+
+        refused_stream = MagicMock(spec=io.TextIOWrapper)
+        refused_stream.__iter__.return_value = lines_then_refused()
+        readable_stream = io.TextIOWrapper(io.BytesIO(b"Other object\n"), encoding="utf-8")
+        patch_mock_client_for_list_blobs(
+            mock_client, ["airflow/logs/task_1/attempt_1.log", "airflow/logs/task_1/attempt_1.log.trigger"]
+        )
+        mock_blob.from_string.return_value.open.side_effect = [refused_stream, readable_stream]
+        gcs_remote_log_io = GCSRemoteLogIO(
+            remote_base=self.gcs_log_folder,
+            base_log_folder=self.base_log_folder,
+            delete_local_copy=False,
+        )
+
+        _, log_streams = gcs_remote_log_io.stream("task_1", self.ti)
+        with caplog.at_level(logging.ERROR):
+            lines = [list(log_stream) for log_stream in log_streams]
+
+        refused_location = f"{self.gcs_log_folder}/task_1/attempt_1.log"
+        assert lines[0][0] == "First line\n"
+        assert len(lines[0]) == 2
+        assert lines[0][1].startswith(f"Could not read logs from {refused_location} with error:")
+        assert "storage.objects.get denied" in lines[0][1]
+        assert lines[1] == ["Other object\n"]
+        refused_stream.close.assert_called_once()
+        errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
+
 
 @pytest.mark.db_test
 class TestGCSTaskHandler:
@@ -571,6 +647,33 @@ class TestGCSTaskHandler:
             ) in log
             assert metadata == {"end_of_log": True, "log_pos": 0}
         mock_blob.from_string.assert_called_once_with(expected_gs_uri, mock_client.return_value)
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Log streams are only read on Airflow 3")
+    @mock.patch(
+        "airflow.providers.google.cloud.log.gcs_task_handler.get_credentials_and_project_id",
+        autospec=True,
+        return_value=("TEST_CREDENTIALS", "TEST_PROJECT_ID"),
+    )
+    @mock.patch("google.cloud.storage.Client", autospec=True)
+    def test_read_shows_the_other_logs_when_gcs_refuses_to_list(self, mock_client, mock_creds, session):
+        mock_client.return_value.list_blobs.side_effect = Forbidden("storage.objects.list denied")
+        self.gcs_task_handler._read_from_logs_server = mock.Mock(
+            spec=self.gcs_task_handler._read_from_logs_server,
+            return_value=(["http://worker/log"], [iter(["Served line"])]),
+        )
+        ti = copy.copy(self.ti)
+        ti.state = TaskInstanceState.SUCCESS
+
+        log, metadata = self.gcs_task_handler._read(ti, self.ti.try_number)
+
+        log = list(log)
+        texts = [message.event for message in log]
+        texts += [source for message in log for source in (getattr(message, "sources", None) or [])]
+        assert any(
+            text.startswith("Could not read remote logs: could not list gs://bucket/") for text in texts
+        )
+        assert "Served line" in texts
+        assert metadata["end_of_log"] is True
 
     # TODO: Remove when we stop testing for 2.11 compatibility
     @conf_vars({("core", "use_historical_filename_templates"): "True"})
