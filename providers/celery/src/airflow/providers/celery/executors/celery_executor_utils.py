@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 from celery import Celery, states as celery_states
 from celery.backends.base import BaseBackend, BaseKeyValueStoreBackend
 from celery.backends.database import DatabaseBackend, Task as TaskDb, session_cleanup
-from celery.signals import import_modules as celery_import_modules, worker_ready
+from celery.signals import import_modules as celery_import_modules
 from sqlalchemy import select
 from sqlalchemy.exc import DatabaseError, InterfaceError, InvalidRequestError
 from sqlalchemy.orm.exc import StaleDataError
@@ -129,9 +129,17 @@ def get_celery_configuration() -> dict[str, Any]:
 @providers_configuration_loaded
 def _get_celery_app() -> Celery:
     """Init providers before importing the configuration, so the _SECRET and _CMD options work."""
-    celery_app_name = conf.get("celery", "CELERY_APP_NAME")
+    from airflow.providers.celery.executors.default_celery import (
+        DEFAULT_CELERY_CONFIG,
+        drop_unverifiable_amqp_server_hostname,
+    )
 
-    return Celery(celery_app_name, config_source=get_celery_configuration())
+    celery_app_name = conf.get("celery", "CELERY_APP_NAME")
+    config = get_celery_configuration()
+    if config is not DEFAULT_CELERY_CONFIG:
+        config = drop_unverifiable_amqp_server_hostname(config)
+
+    return Celery(celery_app_name, config_source=config)
 
 
 def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
@@ -143,6 +151,7 @@ def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
     """
     from airflow.providers.celery.executors.default_celery import (
         DEFAULT_CELERY_CONFIG,
+        drop_unverifiable_amqp_server_hostname,
         get_default_celery_config,
     )
 
@@ -166,6 +175,7 @@ def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
         user_config = getattr(import_module(module_path), attr_name)
         if user_config is not DEFAULT_CELERY_CONFIG and isinstance(user_config, dict):
             config.update(user_config)
+            config = drop_unverifiable_amqp_server_hostname(config)
 
     celery_app = Celery(celery_app_name, config_source=config)
 
@@ -227,14 +237,9 @@ def on_celery_import_modules(*args, **kwargs):
     with contextlib.suppress(ImportError):
         import kubernetes.client  # noqa: F401
 
-    # To prevent memory increase by COW in celery's ForkPoolWorker.
+    # To prevent memory increase by COW in celery's ForkPoolWorker. Kept frozen for the worker's lifetime: pool
+    # processes forked later (replacing a recycled one, or added by autoscaling) would otherwise copy these objects.
     gc.freeze()
-
-
-@worker_ready.connect
-def on_celery_worker_ready(*args, **kwargs):
-    # Unfreeze the objects from gc freeze when the ForkPoolWorker is all loaded.
-    gc.unfreeze()
 
 
 # Once Celery 5.5 is out of beta, we can pass `pydantic=True` to the decorator and it will handle the validation

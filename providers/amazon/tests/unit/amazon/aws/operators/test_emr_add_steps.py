@@ -17,12 +17,15 @@
 # under the License.
 from __future__ import annotations
 
+import itertools
 import json
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
+from botocore.client import ClientMeta
+from botocore.exceptions import ClientError
 from jinja2 import StrictUndefined
 
 from airflow.models import DAG, DagRun, TaskInstance
@@ -34,12 +37,15 @@ from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import timezone
 from tests_common.test_utils.dag import sync_dag_to_db
+from tests_common.test_utils.task_state import get_non_reserved_task_state_writes
 from tests_common.test_utils.taskinstance import create_task_instance, render_template_fields
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 DEFAULT_DATE = timezone.datetime(2017, 1, 1)
+CLIENT_META = MagicMock(spec=ClientMeta, region_name="us-east-1", partition="aws")
 
 ADD_STEPS_SUCCESS_RETURN = {"ResponseMetadata": {"HTTPStatusCode": 200}, "StepIds": ["s-2LH3R5GW3A53T"]}
 
@@ -48,8 +54,14 @@ TEMPLATE_SEARCHPATH = Path(__file__).parents[1].joinpath("config_templates").as_
 
 @pytest.fixture
 def mocked_hook_client():
-    with patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn") as m:
+    with patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"), meta=CLIENT_META
+    ) as m:
         yield m
+
+
+def _build_context(**extra):
+    return {"ti": MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}), **extra}
 
 
 class TestEmrAddStepsOperator:
@@ -209,7 +221,7 @@ class TestEmrAddStepsOperator:
         assert json.loads(test_task.steps) == file_steps
 
         # String in job_flow_overrides (i.e. from loaded as a file) is not "parsed" until inside execute()
-        test_task.execute(MagicMock())
+        test_task.execute(_build_context())
 
         mocked_hook_client.add_job_flow_steps.assert_called_once_with(
             JobFlowId="j-8989898989", Steps=file_steps
@@ -218,11 +230,11 @@ class TestEmrAddStepsOperator:
     def test_execute_returns_step_id(self, mocked_hook_client):
         mocked_hook_client.add_job_flow_steps.return_value = ADD_STEPS_SUCCESS_RETURN
 
-        assert self.operator.execute(MagicMock()) == ["s-2LH3R5GW3A53T"]
+        assert self.operator.execute(_build_context()) == ["s-2LH3R5GW3A53T"]
 
     def test_init_with_cluster_name(self, mocked_hook_client):
         mocked_hook_client.add_job_flow_steps.return_value = ADD_STEPS_SUCCESS_RETURN
-        mock_context = MagicMock()
+        mock_context = _build_context()
         expected_job_flow_id = "j-1231231234"
 
         operator = EmrAddStepsOperator(
@@ -236,6 +248,7 @@ class TestEmrAddStepsOperator:
         with patch(
             "airflow.providers.amazon.aws.hooks.emr.EmrHook.get_cluster_id_by_name",
             return_value=expected_job_flow_id,
+            autospec=True,
         ):
             operator.execute(mock_context)
 
@@ -253,11 +266,13 @@ class TestEmrAddStepsOperator:
         )
 
         with patch(
-            "airflow.providers.amazon.aws.hooks.emr.EmrHook.get_cluster_id_by_name", return_value=None
+            "airflow.providers.amazon.aws.hooks.emr.EmrHook.get_cluster_id_by_name",
+            return_value=None,
+            autospec=True,
         ):
             error_match = rf"No cluster found for name: {cluster_name}"
             with pytest.raises(AirflowException, match=error_match):
-                operator.execute(MagicMock())
+                operator.execute(_build_context())
 
     def test_wait_for_completion(self, mocked_hook_client):
         job_flow_id = "j-8989898989"
@@ -270,16 +285,15 @@ class TestEmrAddStepsOperator:
         )
 
         with patch(
-            "airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps"
+            "airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps", autospec=True
         ) as mock_add_job_flow_steps:
-            operator.execute(MagicMock())
+            operator.execute(_build_context())
 
         mock_add_job_flow_steps.assert_called_once_with(
+            ANY,
             job_flow_id=job_flow_id,
             steps=[],
             wait_for_completion=False,
-            waiter_delay=30,
-            waiter_max_attempts=60,
             execution_role_arn=None,
         )
 
@@ -292,10 +306,11 @@ class TestEmrAddStepsOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @patch("airflow.providers.amazon.aws.operators.emr.get_log_uri")
-    @patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps")
+    @patch("airflow.providers.amazon.aws.operators.emr.get_log_uri", autospec=True)
+    @patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.wait_for_steps", autospec=True)
+    @patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps", autospec=True)
     def test_emr_add_steps_wait_combinations(
-        self, mock_add_job_flow_steps, mock_get_log_uri, wait_for_completion, deferrable
+        self, mock_add_job_flow_steps, mock_wait_for_steps, mock_get_log_uri, wait_for_completion, deferrable
     ):
         mock_add_job_flow_steps.return_value = ["test_step_id"]
         mock_get_log_uri.return_value = "test/log/uri"
@@ -312,13 +327,13 @@ class TestEmrAddStepsOperator:
         with expect_deferral_warning(deferrable=deferrable, wait_for_completion=wait_for_completion):
             if deferrable:
                 with pytest.raises(TaskDeferred) as exc:
-                    operator.execute(MagicMock())
+                    operator.execute(_build_context())
                 assert isinstance(exc.value.trigger, EmrAddStepsTrigger)
             else:
-                operator.execute(MagicMock())
+                operator.execute(_build_context())
 
-        hook_waits = mock_add_job_flow_steps.call_args.kwargs["wait_for_completion"]
-        assert hook_waits is (wait_for_completion and not deferrable)
+        assert mock_add_job_flow_steps.call_args.kwargs["wait_for_completion"] is False
+        assert mock_wait_for_steps.called is (wait_for_completion and not deferrable)
 
     def test_template_fields(self):
         op = EmrAddStepsOperator(
@@ -385,7 +400,7 @@ class TestEmrAddStepsOperator:
                 "HadoopJarStep": {"Jar": "command-runner.jar"},
             },
         ]
-        context = MagicMock(spec=dict)
+        context = _build_context()
         operator = EmrAddStepsOperator(
             task_id="test_task",
             job_flow_id="j-8989898989",
@@ -460,8 +475,130 @@ class TestEmrAddStepsOperator:
             dag=DAG("test_dag_id", schedule=None, default_args=self.args),
         )
 
-        operator.execute(MagicMock(spec=dict))
+        operator.execute(_build_context())
 
         submitted_steps = mocked_hook_client.add_job_flow_steps.call_args.kwargs["Steps"]
         assert submitted_steps == steps
         assert mock_inject.call_count == expected_call_count
+
+
+@pytest.mark.skipif(
+    not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+)
+@patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.wait_for_steps", autospec=True)
+@patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps", autospec=True)
+@patch("airflow.providers.amazon.aws.operators.emr.get_log_uri", autospec=True)
+class TestEmrAddStepsOperatorDurable:
+    STORED = {"job_flow_id": "j-8989898989", "step_ids": ["s-OLD1", "s-OLD2"]}
+    NEW = {"job_flow_id": "j-8989898989", "step_ids": ["s-NEW"]}
+
+    @staticmethod
+    def _run(mocked_hook_client, stored, step_states=(), describe_error=None, wait_for_completion=True):
+        if describe_error:
+            mocked_hook_client.describe_step.side_effect = describe_error
+        else:
+            mocked_hook_client.describe_step.side_effect = itertools.cycle(
+                {"Step": {"Status": {"State": state}}} for state in step_states
+            )
+        task_store = MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = stored
+        operator = EmrAddStepsOperator(
+            task_id="test_task",
+            job_flow_id="j-8989898989",
+            aws_conn_id="aws_default",
+            steps=[],
+            wait_for_completion=wait_for_completion,
+        )
+        result = operator.execute(_build_context(task_state_store=task_store))
+        return result, task_store
+
+    def test_adds_steps_without_reading_stored_ids_when_not_waiting(
+        self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client
+    ):
+        mock_add_steps.return_value = self.NEW["step_ids"]
+
+        result, task_store = self._run(
+            mocked_hook_client, self.STORED, ["COMPLETED", "COMPLETED"], wait_for_completion=False
+        )
+
+        assert result == self.NEW["step_ids"]
+        task_store.get.assert_not_called()
+        assert get_non_reserved_task_state_writes(task_store) == []
+        mock_wait.assert_not_called()
+
+    def test_persists_cluster_and_step_ids_on_fresh_submit(
+        self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client
+    ):
+        mock_add_steps.return_value = self.NEW["step_ids"]
+
+        result, task_store = self._run(mocked_hook_client, None)
+
+        assert result == self.NEW["step_ids"]
+        assert get_non_reserved_task_state_writes(task_store) == [call("emr_add_steps", self.NEW)]
+        mock_wait.assert_called_once_with(ANY, "j-8989898989", ["s-NEW"], 30, 60)
+
+    @pytest.mark.parametrize(
+        "step_states",
+        [
+            pytest.param(["RUNNING", "RUNNING"], id="running"),
+            pytest.param(["COMPLETED", "PENDING"], id="partly-done"),
+        ],
+    )
+    def test_reconnects_to_active_steps(
+        self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client, step_states
+    ):
+        result, task_store = self._run(mocked_hook_client, self.STORED, step_states)
+
+        assert result == self.STORED["step_ids"]
+        mock_add_steps.assert_not_called()
+        mock_wait.assert_called_once_with(ANY, "j-8989898989", self.STORED["step_ids"], 30, 60)
+        assert get_non_reserved_task_state_writes(task_store) == []
+
+    def test_returns_step_ids_when_steps_already_completed(
+        self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client
+    ):
+        result, _ = self._run(mocked_hook_client, self.STORED, ["COMPLETED", "COMPLETED"])
+
+        assert result == self.STORED["step_ids"]
+        mock_add_steps.assert_not_called()
+        mock_wait.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("step_states", "describe_error"),
+        [
+            pytest.param(["COMPLETED", "FAILED"], None, id="failed"),
+            pytest.param(["CANCELLED", "COMPLETED"], None, id="cancelled"),
+            pytest.param(["CANCEL_PENDING", "PENDING"], None, id="cancel-pending"),
+            pytest.param(["FAILED", "RUNNING"], None, id="one-failed-one-running"),
+            pytest.param(
+                [],
+                ClientError(
+                    {"Error": {"Code": "InvalidRequestException", "Message": "gone"}}, "DescribeStep"
+                ),
+                id="not-found",
+            ),
+        ],
+    )
+    def test_adds_steps_again_when_stored_steps_did_not_succeed(
+        self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client, step_states, describe_error
+    ):
+        mock_add_steps.return_value = self.NEW["step_ids"]
+
+        result, task_store = self._run(mocked_hook_client, self.STORED, step_states, describe_error)
+
+        assert result == self.NEW["step_ids"]
+        mock_add_steps.assert_called_once()
+        assert get_non_reserved_task_state_writes(task_store) == [call("emr_add_steps", self.NEW)]
+
+    def test_adds_steps_again_when_stored_steps_are_on_another_cluster(
+        self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client
+    ):
+        mock_add_steps.return_value = self.NEW["step_ids"]
+        stored_on_old_cluster = {**self.STORED, "job_flow_id": "j-OLDCLUSTER"}
+
+        result, task_store = self._run(mocked_hook_client, stored_on_old_cluster, ["COMPLETED", "COMPLETED"])
+
+        assert result == self.NEW["step_ids"]
+        mocked_hook_client.describe_step.assert_not_called()
+        assert mock_add_steps.call_args.kwargs["job_flow_id"] == "j-8989898989"
+        assert get_non_reserved_task_state_writes(task_store) == [call("emr_add_steps", self.NEW)]

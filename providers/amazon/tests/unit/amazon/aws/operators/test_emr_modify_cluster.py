@@ -19,22 +19,27 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.client import ClientMeta
 
 from airflow.models.dag import DAG
 from airflow.providers.amazon.aws.operators.emr import EmrModifyClusterOperator
 from airflow.providers.common.compat.sdk import AirflowException
 
 from tests_common.test_utils.compat import timezone
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 DEFAULT_DATE = timezone.datetime(2017, 1, 1)
+CLIENT_META = MagicMock(spec=ClientMeta, region_name="us-east-1", partition="aws")
 MODIFY_CLUSTER_SUCCESS_RETURN = {"ResponseMetadata": {"HTTPStatusCode": 200}, "StepConcurrencyLevel": 1}
 MODIFY_CLUSTER_ERROR_RETURN = {"ResponseMetadata": {"HTTPStatusCode": 400}}
 
 
 @pytest.fixture
 def mocked_hook_client():
-    with patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn") as m:
+    with patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"), meta=CLIENT_META
+    ) as m:
         yield m
 
 
@@ -42,7 +47,7 @@ class TestEmrModifyClusterOperator:
     def setup_method(self):
         args = {"owner": "airflow", "start_date": DEFAULT_DATE}
 
-        self.mock_context = MagicMock()
+        self.mock_context = {"ti": MagicMock(spec=["xcom_push"])}
         self.operator = EmrModifyClusterOperator(
             task_id="test_task",
             cluster_id="j-8989898989",

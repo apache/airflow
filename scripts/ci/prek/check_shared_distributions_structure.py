@@ -48,7 +48,7 @@ def check_pyproject_exists(shared_path: Path) -> bool:
             f"  pyproject.toml exists for [magenta]{shared_path.name}[/magenta] [bold green]OK[/bold green]"
         )
         return True
-    console.print(f"  [red]pyproject.toml missing for for [magenta]{shared_path.name}[/magenta][/red]")
+    console.print(f"  [red]pyproject.toml missing for [magenta]{shared_path.name}[/magenta][/red]")
     return False
 
 

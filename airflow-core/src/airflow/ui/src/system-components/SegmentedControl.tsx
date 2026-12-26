@@ -65,7 +65,7 @@ const SegmentedControl = ({
     <Group
       backgroundColor="bg.muted"
       borderColor="border.emphasized"
-      borderRadius={8}
+      borderRadius="lg"
       borderWidth={1}
       mb={3}
       p={1}

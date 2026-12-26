@@ -21,6 +21,7 @@ from io import StringIO
 from unittest import mock
 from unittest.mock import patch
 
+import grpc
 import pytest
 
 from airflow.exceptions import AirflowConfigException
@@ -36,6 +37,10 @@ try:
     BASEHOOK_PATCH_PATH = "airflow.sdk.bases.hook.BaseHook"
 except ImportError:
     BASEHOOK_PATCH_PATH = "airflow.hooks.base.BaseHook"
+
+
+# ``channel_mock`` patches ``grpc.Channel``, so keep the real class to build specs from.
+REAL_GRPC_CHANNEL = grpc.Channel
 
 
 def get_airflow_connection(auth_type="NO_AUTH", credential_pem_file=None, scopes=None):
@@ -72,13 +77,13 @@ class StubClass:
 @pytest.fixture
 def channel_mock():
     """We mock run_command to capture its call args; it returns nothing so mock training is unnecessary."""
-    with patch("grpc.Channel") as grpc_channel:
+    with patch("grpc.Channel", autospec=True) as grpc_channel:
         yield grpc_channel
 
 
 class TestGrpcHook:
-    @mock.patch("grpc.insecure_channel")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("grpc.insecure_channel", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_no_auth_connection(self, mock_get_connection, mock_insecure_channel, channel_mock):
         conn = get_airflow_connection()
         mock_get_connection.return_value = conn
@@ -92,8 +97,8 @@ class TestGrpcHook:
         mock_insecure_channel.assert_called_once_with(expected_url)
         assert channel == mocked_channel
 
-    @mock.patch("grpc.insecure_channel")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("grpc.insecure_channel", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_connection_with_port(self, mock_get_connection, mock_insecure_channel, channel_mock):
         conn = get_airflow_connection_with_port()
         mock_get_connection.return_value = conn
@@ -107,23 +112,23 @@ class TestGrpcHook:
         mock_insecure_channel.assert_called_once_with(expected_url)
         assert channel == mocked_channel
 
-    @mock.patch("airflow.providers.grpc.hooks.grpc.open")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("grpc.ssl_channel_credentials")
-    @mock.patch("grpc.secure_channel")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("grpc.ssl_channel_credentials", autospec=True)
+    @mock.patch("grpc.secure_channel", autospec=True)
     def test_connection_with_ssl(
-        self, mock_secure_channel, mock_channel_credentials, mock_get_connection, mock_open, channel_mock
+        self, mock_secure_channel, mock_channel_credentials, mock_get_connection, channel_mock
     ):
         conn = get_airflow_connection(auth_type="SSL", credential_pem_file="pem")
         mock_get_connection.return_value = conn
-        mock_open.return_value = StringIO("credential")
+        mock_open = mock.create_autospec(open, return_value=StringIO("credential"))
         hook = GrpcHook("grpc_default")
         mocked_channel = channel_mock.return_value
         mock_secure_channel.return_value = mocked_channel
         mock_credential_object = "test_credential_object"
         mock_channel_credentials.return_value = mock_credential_object
 
-        channel = hook.get_conn()
+        with mock.patch("airflow.providers.grpc.hooks.grpc.open", new=mock_open):
+            channel = hook.get_conn()
         expected_url = "test:8080"
 
         mock_open.assert_called_once_with("pem", "rb")
@@ -131,23 +136,23 @@ class TestGrpcHook:
         mock_secure_channel.assert_called_once_with(expected_url, mock_credential_object)
         assert channel == mocked_channel
 
-    @mock.patch("airflow.providers.grpc.hooks.grpc.open")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("grpc.ssl_channel_credentials")
-    @mock.patch("grpc.secure_channel")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("grpc.ssl_channel_credentials", autospec=True)
+    @mock.patch("grpc.secure_channel", autospec=True)
     def test_connection_with_tls(
-        self, mock_secure_channel, mock_channel_credentials, mock_get_connection, mock_open, channel_mock
+        self, mock_secure_channel, mock_channel_credentials, mock_get_connection, channel_mock
     ):
         conn = get_airflow_connection(auth_type="TLS", credential_pem_file="pem")
         mock_get_connection.return_value = conn
-        mock_open.return_value = StringIO("credential")
+        mock_open = mock.create_autospec(open, return_value=StringIO("credential"))
         hook = GrpcHook("grpc_default")
         mocked_channel = channel_mock.return_value
         mock_secure_channel.return_value = mocked_channel
         mock_credential_object = "test_credential_object"
         mock_channel_credentials.return_value = mock_credential_object
 
-        channel = hook.get_conn()
+        with mock.patch("airflow.providers.grpc.hooks.grpc.open", new=mock_open):
+            channel = hook.get_conn()
         expected_url = "test:8080"
 
         mock_open.assert_called_once_with("pem", "rb")
@@ -155,10 +160,10 @@ class TestGrpcHook:
         mock_secure_channel.assert_called_once_with(expected_url, mock_credential_object)
         assert channel == mocked_channel
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("google.auth.jwt.OnDemandCredentials.from_signing_credentials")
-    @mock.patch("google.auth.default")
-    @mock.patch("google.auth.transport.grpc.secure_authorized_channel")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("google.auth.jwt.OnDemandCredentials.from_signing_credentials", autospec=True)
+    @mock.patch("google.auth.default", autospec=True)
+    @mock.patch("google.auth.transport.grpc.secure_authorized_channel", autospec=True)
     def test_connection_with_jwt(
         self,
         mock_secure_channel,
@@ -183,10 +188,10 @@ class TestGrpcHook:
         mock_secure_channel.assert_called_once_with(mock_credential_object, None, expected_url)
         assert channel == mocked_channel
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("google.auth.transport.requests.Request")
-    @mock.patch("google.auth.default")
-    @mock.patch("google.auth.transport.grpc.secure_authorized_channel")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("google.auth.transport.requests.Request", autospec=True)
+    @mock.patch("google.auth.default", autospec=True)
+    @mock.patch("google.auth.transport.grpc.secure_authorized_channel", autospec=True)
     def test_connection_with_google_oauth(
         self,
         mock_secure_channel,
@@ -211,7 +216,7 @@ class TestGrpcHook:
         mock_secure_channel.assert_called_once_with(mock_credential_object, "request", expected_url)
         assert channel == mocked_channel
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_custom_connection(self, mock_get_connection, channel_mock):
         def custom_conn_func(_):
             mocked_channel = channel_mock.return_value
@@ -226,7 +231,7 @@ class TestGrpcHook:
 
         assert channel == mocked_channel
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_custom_connection_with_no_connection_func(self, mock_get_connection, channel_mock):
         conn = get_airflow_connection("CUSTOM")
         mock_get_connection.return_value = conn
@@ -235,7 +240,7 @@ class TestGrpcHook:
         with pytest.raises(AirflowConfigException):
             hook.get_conn()
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_connection_type_not_supported(self, mock_get_connection, channel_mock):
         conn = get_airflow_connection("NOT_SUPPORT")
         mock_get_connection.return_value = conn
@@ -244,9 +249,9 @@ class TestGrpcHook:
         with pytest.raises(AirflowConfigException):
             hook.get_conn()
 
-    @mock.patch("grpc.intercept_channel")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("grpc.insecure_channel")
+    @mock.patch("grpc.intercept_channel", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("grpc.insecure_channel", autospec=True)
     def test_connection_with_interceptors(
         self, mock_insecure_channel, mock_get_connection, mock_intercept_channel, channel_mock
     ):
@@ -262,14 +267,14 @@ class TestGrpcHook:
         assert channel == mocked_channel
         mock_intercept_channel.assert_called_once_with(mocked_channel, "test1")
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("airflow.providers.grpc.hooks.grpc.GrpcHook.get_conn")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("airflow.providers.grpc.hooks.grpc.GrpcHook.get_conn", autospec=True)
     def test_simple_run(self, mock_get_conn, mock_get_connection, channel_mock):
         conn = get_airflow_connection()
         mock_get_connection.return_value = conn
-        mocked_channel = mock.Mock()
-        mocked_channel.__enter__ = mock.Mock(return_value=(mock.Mock(), None))
-        mocked_channel.__exit__ = mock.Mock(return_value=None)
+        mocked_channel = mock.MagicMock(spec=REAL_GRPC_CHANNEL)
+        mocked_channel.__enter__.return_value = (mock.MagicMock(spec=REAL_GRPC_CHANNEL), None)
+        mocked_channel.__exit__.return_value = None
         hook = GrpcHook("grpc_default")
         mock_get_conn.return_value = mocked_channel
 
@@ -277,14 +282,14 @@ class TestGrpcHook:
 
         assert next(response) == "hello"
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("airflow.providers.grpc.hooks.grpc.GrpcHook.get_conn")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("airflow.providers.grpc.hooks.grpc.GrpcHook.get_conn", autospec=True)
     def test_stream_run(self, mock_get_conn, mock_get_connection, channel_mock):
         conn = get_airflow_connection()
         mock_get_connection.return_value = conn
-        mocked_channel = mock.Mock()
-        mocked_channel.__enter__ = mock.Mock(return_value=(mock.Mock(), None))
-        mocked_channel.__exit__ = mock.Mock(return_value=None)
+        mocked_channel = mock.MagicMock(spec=REAL_GRPC_CHANNEL)
+        mocked_channel.__enter__.return_value = (mock.MagicMock(spec=REAL_GRPC_CHANNEL), None)
+        mocked_channel.__exit__.return_value = None
         hook = GrpcHook("grpc_default")
         mock_get_conn.return_value = mocked_channel
 
@@ -302,7 +307,7 @@ class TestGrpcHook:
             pytest.param("a://abc:50?auth_type=NO_AUTH", id="no-prefix"),
         ],
     )
-    @patch("airflow.providers.grpc.hooks.grpc.grpc.insecure_channel")
+    @patch("airflow.providers.grpc.hooks.grpc.grpc.insecure_channel", autospec=True)
     def test_backcompat_prefix_works(self, insecure_channel_mock, uri):
         with patch.dict(os.environ, {"AIRFLOW_CONN_MY_CONN": uri}):
             hook = GrpcHook("my_conn")

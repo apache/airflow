@@ -27,6 +27,26 @@
 Changelog
 ---------
 
+7.0.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Stream remote content in SFTPHookAsync.retrieve_file for path targets (#78268)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Remove duplicate SFTP missing-file sensor test (#75901)``
+   * ``Cap the workers of the SFTP concurrent directory transfer test (#74888)``
+
 7.0.0
 .....
 

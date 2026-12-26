@@ -20,12 +20,14 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException, status
+from werkzeug.security import check_password_hash
 
 from airflow.providers.fab.auth_manager.api_fastapi.datamodels.users import (
     UserCollectionResponse,
     UserResponse,
 )
 from airflow.providers.fab.www.extensions.init_appbuilder import AirflowAppBuilder
+from airflow.providers.fab.www.security import permissions
 
 from unit.fab.auth_manager.test_utils import create_user
 
@@ -386,14 +388,16 @@ class TestUsers:
         )
         mock_users.update_user.return_value = dummy_out
 
-        with as_user():
+        with as_user() as caller:
             resp = test_client.patch(
                 "/fab/v1/users/alice",
                 json={"email": "alice_updated@example.com", "last_name": "Updated"},
             )
             assert resp.status_code == 200
             assert resp.json() == dummy_out.model_dump(by_alias=True)
-            mock_users.update_user.assert_called_once_with(username="alice", body=ANY, update_mask=None)
+            mock_users.update_user.assert_called_once_with(
+                username="alice", body=ANY, update_mask=None, caller=caller
+            )
 
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
@@ -415,7 +419,7 @@ class TestUsers:
         )
         mock_users.update_user.return_value = dummy_out
 
-        with as_user():
+        with as_user() as caller:
             resp = test_client.patch(
                 "/fab/v1/users/alice",
                 json={"last_name": "Updated"},
@@ -423,7 +427,7 @@ class TestUsers:
             )
             assert resp.status_code == 200
             mock_users.update_user.assert_called_once_with(
-                username="alice", body=ANY, update_mask="last_name"
+                username="alice", body=ANY, update_mask="last_name", caller=caller
             )
 
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
@@ -607,6 +611,13 @@ class TestPatchUserWithDatabase:
             sm.session.rollback()
             self._cleanup(sm)
 
+    @pytest.fixture
+    def only_users_permission(self, real_app_client):
+        auth_manager, _ = real_app_client
+        auth_manager.is_authorized_custom_view.side_effect = lambda *, method, resource_name, user: (
+            resource_name == permissions.RESOURCE_USER
+        )
+
     def _cleanup(self, sm):
         # find_user ignores case, so this also finds a user a test renamed to a different case.
         for username in self.USERS:
@@ -661,3 +672,38 @@ class TestPatchUserWithDatabase:
         assert response.status_code == 200
         user = sm.find_user(username=self.ALICE)
         assert (user.first_name, user.email) == ("Alicia", self.ALICE_EMAIL)
+
+    @pytest.mark.usefixtures("only_users_permission")
+    def test_patch_password_without_passwords_permission_forbidden(self, db_client):
+        client, sm = db_client
+
+        response = client.patch(
+            f"/fab/v1/users/{self.ALICE}", json={"first_name": "Alicia", "password": "new"}
+        )
+
+        assert response.status_code == 403
+        user = sm.find_user(username=self.ALICE)
+        assert user.first_name == self.ALICE
+        assert not check_password_hash(user.password, "new")
+
+    @pytest.mark.usefixtures("only_users_permission")
+    @pytest.mark.parametrize(
+        ("params", "body"),
+        [
+            pytest.param({}, {"first_name": "Alicia"}, id="no-password"),
+            pytest.param(
+                {"update_mask": "first_name"},
+                {"first_name": "Alicia", "password": "new"},
+                id="password-outside-the-update-mask",
+            ),
+        ],
+    )
+    def test_patch_keeping_the_password_does_not_need_passwords_permission(self, db_client, params, body):
+        client, sm = db_client
+
+        response = client.patch(f"/fab/v1/users/{self.ALICE}", params=params, json=body)
+
+        assert response.status_code == 200
+        user = sm.find_user(username=self.ALICE)
+        assert user.first_name == "Alicia"
+        assert not check_password_hash(user.password, "new")

@@ -158,7 +158,7 @@ export const TaskLogHeader = ({
             <Select.ValueText>
               {() =>
                 hasLogLevels ? (
-                  <HStack flexWrap="wrap" fontSize="md" gap="4px" paddingY="8px">
+                  <HStack flexWrap="wrap" fontSize="md" gap={1} paddingY={2}>
                     {logLevels.map((level) => (
                       <Badge colorPalette={logLevelColorMapping[level as LogLevel]} key={level}>
                         {level.toUpperCase()}

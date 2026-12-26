@@ -51,13 +51,17 @@ from airflow.example_dags.plugins.business_day_window import BusinessDayWindow
 from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
 from airflow.example_dags.plugins.workday import AfterWorkdayTimetable
 from airflow.exceptions import SerializationError
+from airflow.jobs.job import Job
 from airflow.models import DagModel, DagRun
 from airflow.models.asset import (
     AssetActive,
     AssetModel,
     AssetWatcherModel,
     DagScheduleAssetNameReference,
+    DagScheduleAssetReference,
     DagScheduleAssetUriReference,
+    TaskInletAssetReference,
+    TaskOutletAssetReference,
 )
 from airflow.models.dag import DagTag
 from airflow.models.dagbundle import DagBundleModel
@@ -94,14 +98,18 @@ from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule, Parti
 from airflow.sdk.importers import DagSourceCode
 from airflow.serialization.decoders import decode_timetable
 from airflow.serialization.definitions.assets import SerializedAsset
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.encoders import encode_trigger, ensure_serialized_asset
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger
+from airflow.utils.session import create_session
+from airflow.utils.sqlalchemy import is_lock_not_available_error
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
+from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
@@ -340,6 +348,56 @@ class TestAssetModelOperation:
         assert ref is not None
         assert ref.allow_consumer_teams is None
         assert ref.allow_global_consumers is True
+
+    @pytest.mark.parametrize(
+        ("model", "before", "after"),
+        [
+            pytest.param(
+                DagScheduleAssetReference,
+                {"schedule": [Asset("a")]},
+                {"schedule": [AssetAlias("x")]},
+                id="schedule",
+            ),
+            pytest.param(TaskInletAssetReference, {"inlets": [Asset("a")]}, {}, id="inlet"),
+            pytest.param(
+                TaskOutletAssetReference,
+                {"outlets": [Asset("a")]},
+                {"outlets": [AssetAlias("x")]},
+                id="outlet",
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_reparse_removes_references_when_no_asset_is_left(self, session, model, before, after):
+        """References are removed even if the parsed Dags no longer use any concrete asset."""
+        for ports in (before, after):
+            with DAG(dag_id="mydag", schedule=ports.get("schedule")) as dag:
+                EmptyOperator(
+                    task_id="mytask", inlets=ports.get("inlets", []), outlets=ports.get("outlets", [])
+                )
+            SerializedDAG.bulk_write_to_db(
+                "testing", None, [LazyDeserializedDAG.from_dag(dag)], session=session
+            )
+            session.commit()
+            expected = ["mydag"] if ports is before else []
+            assert session.scalars(select(model.dag_id)).all() == expected
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_inlet_references_are_loaded_in_one_query(self, session):
+        """Re-parsing does not load the inlet references of each Dag separately."""
+        dags = []
+        for i in range(3):
+            with DAG(dag_id=f"dag_{i}", schedule=None) as dag:
+                EmptyOperator(task_id="mytask", inlets=[Asset(f"a_{i}")])
+            dags.append(LazyDeserializedDAG.from_dag(dag))
+        SerializedDAG.bulk_write_to_db("testing", None, dags, session=session)
+        session.commit()
+        session.expunge_all()
+
+        with capture_orm_selects("task_inlet_asset_reference") as selects:
+            SerializedDAG.bulk_write_to_db("testing", None, dags, session=session)
+
+        assert len(selects) == 1
 
     @pytest.mark.parametrize(
         ("is_active", "is_paused", "expected_num_triggers"),
@@ -667,6 +725,65 @@ class TestAssetModelOperation:
         ]
 
     @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_reparse_leaving_only_paused_watchers_releases_running_shared_trigger(self, dag_maker, session):
+        """A reparse that removes the unpaused watcher of a running shared trigger lets its owner release it."""
+
+        def build_asset(name: str, *, watched: bool) -> Asset:
+            watchers = (
+                [AssetWatcher(name=f"{name}_watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))]
+                if watched
+                else []
+            )
+            return Asset(name, watchers=watchers)
+
+        with dag_maker(
+            dag_id="test_reparse_paused_watcher_dag",
+            schedule=[build_asset("reparse_a", watched=True), build_asset("reparse_b", watched=True)],
+        ) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        job = Job(job_type="TriggererJob")
+        session.add(job)
+        session.flush()
+        trigger = session.scalars(select(Trigger)).one()
+        trigger.triggerer_id = job.id
+        session.execute(
+            update(AssetWatcherModel)
+            .where(AssetWatcherModel.name == "reparse_a_watcher")
+            .values(is_paused=True)
+        )
+        session.flush()
+
+        reparsed_dag = DAG(
+            dag_id="test_reparse_paused_watcher_dag",
+            schedule=[build_asset("reparse_a", watched=True), build_asset("reparse_b", watched=False)],
+        )
+        AssetModelOperation.collect(
+            {reparsed_dag.dag_id: LazyDeserializedDAG.from_dag(reparsed_dag)}
+        ).add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        assert session.scalars(select(AssetWatcherModel.name)).all() == ["reparse_a_watcher"]
+        Trigger.release_paused(job.id, session=session)
+        session.flush()
+        session.expire_all()
+
+        assert session.scalar(select(Trigger.triggerer_id).where(Trigger.id == trigger.id)) is None
+        assert Trigger.ids_for_triggerer(job.id, session=session) == []
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
     def test_add_asset_trigger_references_renamed_watcher(self, dag_maker, session, caplog):
         """Renaming a watcher without changing its trigger updates the stored watcher name."""
 
@@ -836,6 +953,43 @@ class TestAssetModelOperation:
         orm_assets = asset_op.sync_assets(session=session)
         assert len(orm_assets) == 1
         assert next(iter(orm_assets.values())).extra == {"foo": "new"}
+
+    @pytest.mark.parametrize(
+        ("new_description", "expected"),
+        [
+            pytest.param("One row per paid order", "One row per paid order", id="changed"),
+            pytest.param("", None, id="emptied"),
+            pytest.param(None, "One row per order", id="left-out-keeps-the-stored-one"),
+        ],
+    )
+    def test_change_asset_property_sync_description(self, dag_maker, session, new_description, expected):
+        asset = Asset("myasset", description="One row per order")
+        with dag_maker(schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+        assert [model.description for model in orm_assets.values()] == ["One row per order"]
+
+        asset.description = new_description
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+        assert [model.description for model in orm_assets.values()] == [expected]
+
+    @pytest.mark.parametrize("described_first", [True, False])
+    def test_asset_description_is_kept_when_another_definition_leaves_it_out(
+        self, dag_maker, session, described_first
+    ):
+        described = Asset("myasset", description="One row per order")
+        bare = Asset("myasset")
+        outlets = [described, bare] if described_first else [bare, described]
+        with dag_maker(schedule=None) as dag:
+            EmptyOperator(task_id="mytask", outlets=outlets)
+
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+
+        assert [model.description for model in orm_assets.values()] == ["One row per order"]
 
     def test_change_asset_alias_property_sync_group(self, dag_maker, session):
         alias = AssetAlias("myalias", group="old_group")
@@ -1920,6 +2074,109 @@ class TestUpdateDagParsingResults:
         assert dag_in_bundle_b.bundle_name == "bundle_b"
         assert dag_in_bundle_a.has_import_errors is True
         assert dag_in_bundle_b.has_import_errors is False
+
+    @pytest.mark.usefixtures("clean_db")
+    @mock.patch("airflow.utils.sqlalchemy.USE_ROW_LEVEL_LOCKING", False)
+    @mock.patch("airflow.dag_processing.collection._update_import_errors", autospec=True)
+    def test_import_error_writer_prevents_concurrent_deactivation(self, write_errors):
+        name = "concurrent-deactivation"
+        with create_session(scoped=False) as setup:
+            setup.add(DagBundleModel(name=name))
+
+        def try_deactivation(**_):
+            with create_session(scoped=False) as other:
+                if other.get_bind().dialect.name == "sqlite":
+                    connection = other.connection()
+                    timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+                    connection.exec_driver_sql("PRAGMA busy_timeout=0")
+                    try:
+                        with pytest.raises(OperationalError, match="locked"):
+                            other.execute(
+                                update(DagBundleModel).where(DagBundleModel.name == name).values(active=False)
+                            )
+                    finally:
+                        connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+                else:
+                    with pytest.raises(OperationalError) as exc:
+                        other.scalar(
+                            select(DagBundleModel.name)
+                            .where(DagBundleModel.name == name)
+                            .with_for_update(nowait=True)
+                        )
+                    assert is_lock_not_available_error(exc.value)
+                other.rollback()
+
+        write_errors.side_effect = try_deactivation
+        with create_session(scoped=False) as writer:
+            update_dag_parsing_results_in_db(
+                bundle_name=name,
+                bundle_version=None,
+                dags=[],
+                import_errors={(name, "dag.py"): "error"},
+                parse_duration=None,
+                warnings=set(),
+                session=writer,
+                atomic=True,
+            )
+        write_errors.assert_called_once()
+
+    @pytest.mark.usefixtures("clean_db")
+    @mock.patch.object(ParseImportError, "full_file_path", autospec=True)
+    def test_bundle_lookup_for_listener_cannot_release_lock_between_error_writes(self, full_path):
+        name = "listener-deactivation"
+        with create_session() as setup:
+            setup.add(DagBundleModel(name=name))
+
+        def resolve_path(error):
+            if error.filename == "first.py":
+                # A provider resolving a Connection can commit and close the scoped session.
+                with create_session():
+                    pass
+                with create_session(scoped=False) as other:
+                    other.execute(
+                        update(DagBundleModel).where(DagBundleModel.name == name).values(active=False)
+                    )
+                    other.execute(delete(ParseImportError).where(ParseImportError.bundle_name == name))
+            return f"/bundle/{error.filename}"
+
+        full_path.side_effect = resolve_path
+        with create_session() as writer:
+            update_dag_parsing_results_in_db(
+                bundle_name=name,
+                bundle_version=None,
+                dags=[],
+                warnings=set(),
+                import_errors={(name, "first.py"): "first", (name, "second.py"): "second"},
+                parse_duration=None,
+                session=writer,
+                atomic=True,
+            )
+        assert full_path.call_count == 2
+        with create_session() as verify:
+            assert not verify.scalar(select(DagBundleModel.active).where(DagBundleModel.name == name))
+            assert not verify.scalar(select(ParseImportError.id).where(ParseImportError.bundle_name == name))
+
+    @pytest.mark.parametrize(("active", "expected_files"), [(False, []), (None, ["abc.py"])])
+    def test_only_explicitly_inactive_bundles_suppress_import_errors(self, session, active, expected_files):
+        name = "nullable-activity"
+        session.execute(DagBundleModel.__table__.insert().values(name=name, active=active))
+
+        update_dag_parsing_results_in_db(
+            bundle_name=name,
+            bundle_version=None,
+            dags=[],
+            import_errors={(name, "abc.py"): "error"},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+            resolve_bundle_paths=False,
+            files_parsed={(name, "abc.py")},
+        )
+
+        files = session.scalars(
+            select(ParseImportError.filename).where(ParseImportError.bundle_name == name)
+        ).all()
+        assert files == expected_files
 
     @pytest.mark.need_serialized_dag(False)
     @pytest.mark.parametrize(

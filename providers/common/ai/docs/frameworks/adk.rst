@@ -393,9 +393,10 @@ against a ``customers`` table that has an ``arr`` column but no ``revenue`` colu
 
     {"error": "The query tool failed: Statement type 'Delete' is not allowed. Allowed types: Select, Union, Intersect, Except, Describe, Show\nUse the list_tables and get_schema tools to inspect the database, then fix the query and try again."}
 
-A toolset's tool may fail this way once in a row by default; pass ``max_retries`` to the
-toolset to allow more. The count starts over after a call that succeeds and on every
-call of ``runner.run_async``. A tool still failing after that raises
+A toolset's tool may fail this way once in a row by default, or twice for
+``SandboxToolset``; pass ``max_retries`` to the toolset to change the limit. The count
+starts over after a call that succeeds and on every call of ``runner.run_async``. A tool
+still failing after that raises
 :class:`~airflow.providers.common.ai.tools.ToolCallError` out of ``runner.run_async``,
 so the task fails and Airflow's own retry takes over. For the same query sent twice in a
 row, the message is:

@@ -20,9 +20,13 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+from botocore.client import ClientMeta
+from botocore.hooks import BaseEventHooks
 from botocore.waiter import Waiter, WaiterModel
 
 from airflow.providers.amazon.aws.waiters.base_waiter import BaseBotoWaiter
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 SAMPLE_WAITER_MODEL_CONFIG = {
     "version": 2,
@@ -47,7 +51,8 @@ SAMPLE_WAITER_MODEL_CONFIG = {
 class TestBaseBotoWaiter:
     @pytest.fixture
     def mock_client(self):
-        client = mock.MagicMock()
+        client = mock.MagicMock(spec=get_client_class("ec2"))
+        client.meta = mock.Mock(spec=ClientMeta, events=mock.Mock(spec=BaseEventHooks))
         client.meta.service_model.metadata = {"serviceFullName": "EC2"}
         return client
 
@@ -63,7 +68,7 @@ class TestBaseBotoWaiter:
         assert isinstance(waiter.model, WaiterModel)
         assert waiter.deferrable is True
 
-    @mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.create_waiter_with_client")
+    @mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.create_waiter_with_client", autospec=True)
     def test_waiter_sync(self, mock_create_waiter, mock_client):
         waiter_instance = mock.MagicMock(spec=Waiter)
         mock_create_waiter.return_value = waiter_instance
@@ -95,7 +100,9 @@ class TestBaseBotoWaiter:
         boto_waiter = BaseBotoWaiter(
             client=mock_client, model_config=SAMPLE_WAITER_MODEL_CONFIG, deferrable=True
         )
-        with mock.patch("aiobotocore.waiter.create_waiter_with_client") as mock_async_create_waiter:
+        with mock.patch(
+            "aiobotocore.waiter.create_waiter_with_client", autospec=True
+        ) as mock_async_create_waiter:
             result = boto_waiter.waiter("sample_waiter")
 
         mock_async_create_waiter.assert_called_once_with(

@@ -3,6 +3,23 @@
 
 # Task SDK — Agent Instructions
 
+## Metrics
+
+Do not add a counter or a timer that is emitted from the task process. The process exits when the
+attempt ends, so with OpenTelemetry the metric never accumulates: every attempt reports a value of
+its own under a new `service.instance.id`. A timer is exported as a histogram, which is cumulative
+like a counter. The supervisor has the same problem under the executors that start one per task,
+such as Kubernetes.
+
+Emit the metric from the API server instead, in the Execution API route that handles the matching
+call, as `ti.start` and `ti_successes` are in
+`airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py`. Gate it with a
+`VersionChangeWithSideEffects` if an older Task SDK already emits it, so that it is not counted twice.
+
+The existing `resumable_job.*`, `task_state_store.*`, `asset_state_store.*` and `connection_test.*`
+metrics, and the `serde.load_serializers` and `airflow.io.load_filesystems` timers, predate this
+rule and have the problem. Do not use them as a pattern.
+
 ## Runtime verification
 
 A user writes a Dag with `airflow.sdk`, saves it in the Dags folder, sees it parsed, triggers it and
@@ -16,7 +33,7 @@ defines the placeholders used below.
 
 ### Write the Dag
 
-Save it in `files/dags/`, for example as `files/dags/verify_probe.py`. Use the changed behaviour in
+Save it as `files/verify/<run>/dags/verify_probe.py`. Use the changed behaviour in
 the smallest realistic way and print the value the change affects, with a marker word that is easy
 to find in the log:
 
@@ -77,7 +94,7 @@ and a trigger body without `logical_date` is rejected with `422`.
 
   ```bash
   breeze exec --project-name verify-<run> -- \
-    -c "AIRFLOW__CORE__LOAD_EXAMPLES=False airflow dags list-runs <dag_id> -o plain"
+    -c "source /files/verify/<run>/airflow.env && airflow dags list-runs <dag_id> -o plain"
   ```
 
 ### Variables, Connections and retries
@@ -126,7 +143,7 @@ the next one. Without `retry_delay` the retry waits 5 minutes.
 
 ```bash
 breeze exec --project-name verify-<run> -- \
-  -c "AIRFLOW__CORE__LOAD_EXAMPLES=False airflow dags test <dag_id>"; echo "exit_code=$?"
+  -c "source /files/verify/<run>/airflow.env && airflow dags test <dag_id>"; echo "exit_code=$?"
 ```
 
 The exit code is `0` when the Dag run succeeds and `1` when it fails. What a task prints appears as

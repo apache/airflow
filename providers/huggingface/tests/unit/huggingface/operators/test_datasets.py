@@ -324,6 +324,24 @@ def test_map_uses_parse_time_callable_and_persists_reference(tmp_path):
         )
 
 
+@pytest.mark.parametrize(
+    "source_provenance",
+    [
+        pytest.param({"configuration": "en", "split": "train"}, id="load-dataset-manifest"),
+        pytest.param({"source_config_name": "en", "source_split": "train"}, id="mapped-manifest"),
+    ],
+)
+def test_map_keeps_source_config_and_split(tmp_path, source_provenance):
+    source = _save(Dataset.from_dict({"value": [1]}), (tmp_path / "input.json").as_uri())
+    source.update(source_provenance)
+    operator = MapDatasetOperator(
+        task_id="map", input_uri=source, output_uri=(tmp_path / "mapped.json").as_uri(), transform=add_one
+    )
+    reference = operator.execute({})
+    assert reference["source_config_name"] == "en"
+    assert reference["source_split"] == "train"
+
+
 def test_map_transform_exception_propagates(tmp_path):
     source = _save(Dataset.from_dict({"value": [1]}), (tmp_path / "input.json").as_uri())
     error = LookupError("transform failed")

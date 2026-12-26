@@ -45,7 +45,7 @@ class TestCollectionAvailableWaiter(TestOpenSearchServerlessCustomWaitersBase):
 
     @pytest.fixture
     def mock_getter(self):
-        with mock.patch.object(self.client, "batch_get_collection") as getter:
+        with mock.patch.object(self.client, "batch_get_collection", autospec=True) as getter:
             yield getter
 
     @pytest.mark.parametrize("state", OpenSearchServerlessCollectionActiveSensor.SUCCESS_STATES)
