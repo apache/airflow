@@ -1,5 +1,10 @@
 {
   "alerts": {
+    "collapseAlerts": "Mostra meno avvisi",
+    "expandAlerts_many": "Mostra altri {{count, number}} di avvisi",
+    "expandAlerts_one": "Mostra {{count, number}} altro avviso",
+    "expandAlerts_other": "Mostra altri {{count, number}} avvisi",
+    "expandAlerts_zero": "Nessun altro avviso",
     "seeLessContext": "Vedi meno",
     "seeMoreContext": "Vedi di più",
     "showMoreAlerts_many": "+{{count, number}} di altri avvisi",
@@ -61,6 +66,7 @@
   "history": "Cronologia",
   "importErrors": {
     "bundle": "Bundle",
+    "copyStackTrace": "Copia lo stack trace",
     "dagImportError_many": "Errori di Importazione Dag",
     "dagImportError_one": "Errore di Importazione Dag",
     "dagImportError_other": "Errori di Importazione Dag",
@@ -80,6 +86,7 @@
   "stats": {
     "activeDags": "Dags Attivi",
     "failedDags": "Dags Falliti",
+    "failingTriggers": "Triggers in errore",
     "queuedDags": "Dags In Attesa",
     "requiredActions": "Azioni Richieste",
     "runningDags": "Dags In Esecuzione",

@@ -27,6 +27,7 @@
     "partitionsAffected_zero": "Nessuna partizione a cui applicare il backfill:",
     "partitionsNone": "Nessuna partizione corrisponde all'intervallo selezionato.",
     "permissionDenied": "Dry run fallito: l'utente non ha il permesso di creare backfill.",
+    "progressSummary": "{{success, number}} riusciti, {{failed, number}} falliti, {{remaining, number}} rimanenti",
     "reprocessBehavior": "Comportamento di Reprocesso",
     "run": "Correre Backfill",
     "running": "In esecuzione",
@@ -65,13 +66,16 @@
   "dagWarnings": {
     "error_one": "1 Errore",
     "errorAndWarning": "1 Errore e {{warningText}}",
+    "failingWatcher": "Il watcher {{watcherName}} su {{assetName}} è in errore",
     "types": {
       "asset conflict": "Conflitto di Asset",
+      "asset partition pending": "Run del Dag partizionati in sospeso",
       "duplicate dag id": "Dag ID duplicato",
       "non-existent pool": "Pool inesistente",
       "runtime varying value": "Valore variabile a runtime",
       "task group cycle": "Ciclo nel gruppo di task"
     },
+    "viewTrigger": "Vedi trigger",
     "warning_many": "{{count, number}} di Avvisi",
     "warning_one": "1 Avviso",
     "warning_other": "{{count, number}} Avvisi",
@@ -107,6 +111,7 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "Inserisci la durata in formato ISO 8601",
+    "objectInputFormat": "Formato di input per {{name}}",
     "placeholder": "Seleziona Valore",
     "placeholderArray": "Inserisci ogni stringa su una nuova riga",
     "placeholderExamples": "Inizia a digitare per vedere le opzioni",
@@ -116,7 +121,9 @@
     "validationErrorArrayNotNumbers": "Tutti gli elementi dell'array devono essere numeri.",
     "validationErrorArrayNotObject": "Tutti gli elementi dell'array devono essere oggetti.",
     "validationErrorDuration": "Formato di durata ISO 8601 non valido",
-    "validationErrorRequired": "Questo campo è obbligatorio"
+    "validationErrorRequired": "Questo campo è obbligatorio",
+    "validationErrorYamlNumber": "Usa numeri finiti nella configurazione del run.",
+    "validationErrorYamlObject": "Inserisci una mappatura YAML per questo parametro oggetto."
   },
   "graph": {
     "directionDown": "Da Superiore a Inferiore",
@@ -126,6 +133,10 @@
     "downloadImage": "Scarica l'immagine del grafico",
     "downloadImageError": "Impossibile scaricare l'immagine del grafico.",
     "downloadImageErrorTitle": "Scaricamento Fallito",
+    "mappedCount_many": "{{count, number}} mappati",
+    "mappedCount_one": "{{count, number}} mappato",
+    "mappedCount_other": "{{count, number}} mappati",
+    "mappedCount_zero": "Nessuno mappato",
     "otherDagRuns": "+Altri Runs del Dag",
     "taskCount_many": "{{count, number}} di Tasks",
     "taskCount_one": "{{count, number}} Task",
@@ -241,6 +252,7 @@
     "bundleName": "Nome del Bundle",
     "bundleVersion": "Versione del Bundle",
     "createdAt": "Creato il",
+    "dagVersionIndicator": "Indicatore della versione {{version}}",
     "versionId": "ID della Versione"
   },
   "versionSelect": {
