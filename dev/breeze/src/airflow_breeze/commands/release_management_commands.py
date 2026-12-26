@@ -5144,7 +5144,7 @@ def publish_docs_to_s3(
     docs_to_s3 = S3DocsPublish(
         source_dir_path=source_dir_path,
         exclude_docs=exclude_docs,
-        dry_run=dry_run,
+        dry_run=dry_run or get_dry_run(),
         overwrite=overwrite,
         destination_location=destination_location,
         parallelism=parallelism,
@@ -5233,7 +5233,7 @@ def publish_schemas_to_s3(
         supervisor_schema=supervisor,
         dag_schema=dag,
         overwrite=overwrite,
-        dry_run=dry_run,
+        dry_run=dry_run or get_dry_run(),
     )
 
 

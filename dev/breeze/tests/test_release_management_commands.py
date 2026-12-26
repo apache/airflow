@@ -28,6 +28,7 @@ from click.testing import CliRunner
 
 from airflow_breeze import global_constants
 from airflow_breeze.commands import release_management_commands
+from airflow_breeze.commands.main_command import main
 from airflow_breeze.commands.release_management_commands import (
     KEEP_EXPLICIT_NONE_FIELDS,
     _build_local_build_image,
@@ -44,9 +45,10 @@ from airflow_breeze.commands.release_management_commands import (
     is_package_in_dist,
     publish_docs_to_s3,
 )
+from airflow_breeze.commands.release_management_group import release_management_group
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
 from airflow_breeze.params.shell_params import ShellParams
-from airflow_breeze.utils import shared_options
+from airflow_breeze.utils import publish_docs_to_s3 as s3_publisher, shared_options
 from airflow_breeze.utils.confirm import Answer
 from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
@@ -633,6 +635,60 @@ def test_tag_providers_detects_push_remote_in_dry_run(monkeypatch, tmp_path, pus
 
 
 DOCS_DESTINATION = "s3://staging-docs-airflow-apache-org/docs/"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["publish-docs-to-s3", "--stable-versions", "--source-dir-path", "docs"], id="docs"),
+        pytest.param(["publish-schemas-to-s3", "--dag", "schema.json"], id="schemas"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("before", "after"), [(["--dry-run"], []), ([], ["--dry-run"])], ids=["global", "local"]
+)
+# The root callback can regenerate provider metadata in the checkout during parallel tests.
+@mock.patch.object(main, "callback", None)
+@mock.patch.object(s3_publisher, "check_async_run_results", autospec=True)
+@mock.patch.object(s3_publisher, "run_with_pool", autospec=True)
+@mock.patch.object(s3_publisher, "subprocess", autospec=True)
+@mock.patch.object(s3_publisher, "get_cloudfront_client", autospec=True)
+@mock.patch.object(s3_publisher, "get_s3_client", autospec=True)
+def test_publish_to_s3_dry_run(
+    get_s3,
+    get_cloudfront,
+    mock_subprocess,
+    run_with_pool,
+    _check_results,
+    before,
+    after,
+    args,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.chdir(tmp_path)
+    package = tmp_path / "docs" / "apache-airflow"
+    package.mkdir(parents=True)
+    (package / "stable.txt").write_text("3.0.0")
+    (tmp_path / "schema.json").write_text('{"version":"2026-01-01"}')
+
+    monkeypatch.setitem(main.commands, "release-management", release_management_group)
+    get_s3.return_value.list_objects_v2.return_value = {"KeyCount": 0}
+    inline_pool = SimpleNamespace(apply_async=lambda func, kwds: func(**kwds))
+    run_with_pool.return_value = nullcontext((inline_pool, []))
+
+    result = CliRunner().invoke(
+        main,
+        [*before, "release-management", *args, "--destination-location", "s3://dummy-bucket/test", *after],
+        env={"DRY_RUN": "false"},
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    get_s3.return_value.list_objects_v2.assert_called_once()
+    mock_subprocess.run.assert_not_called()
+    get_s3.return_value.put_object.assert_not_called()
+    get_cloudfront.return_value.create_invalidation.assert_not_called()
 
 
 @mock.patch.object(S3DocsPublish, "publish_stable_version_docs", autospec=True)
