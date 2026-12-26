@@ -73,7 +73,7 @@ class TestFTPFileTransmitOperator:
             create_intermediate_dirs=True,
         )
         ftp_op.execute(None)
-        mock_create_dir.assert_called_with(self.test_remote_dir_int)
+        mock_create_dir.assert_called_with(self.test_remote_dir_int, parents=True, exist_ok=True)
         mock_put.assert_called_once_with(self.test_remote_filepath_int_dir, self.test_local_filepath)
 
     @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file")
@@ -222,7 +222,7 @@ class TestFTPSFileTransmitOperator:
             create_intermediate_dirs=True,
         )
         ftps_op.execute(None)
-        mock_create_dir.assert_called_with(self.test_remote_dir_int)
+        mock_create_dir.assert_called_with(self.test_remote_dir_int, parents=True, exist_ok=True)
         mock_put.assert_called_once_with(self.test_remote_filepath_int_dir, self.test_local_filepath)
 
     @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.retrieve_file")

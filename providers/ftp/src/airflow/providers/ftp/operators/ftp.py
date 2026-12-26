@@ -132,7 +132,7 @@ class FTPFileTransmitOperator(BaseOperator):
             else:
                 remote_folder = os.path.dirname(_remote_filepath)
                 if self.create_intermediate_dirs:
-                    self.hook.create_directory(remote_folder)
+                    self.hook.create_directory(remote_folder, parents=True, exist_ok=True)
                 file_msg = f"from {_local_filepath} to {_remote_filepath}"
                 self.log.info("Starting to transfer file %s", file_msg)
                 self.hook.store_file(_remote_filepath, _local_filepath)
