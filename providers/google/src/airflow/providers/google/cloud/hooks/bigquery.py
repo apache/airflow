@@ -2457,12 +2457,14 @@ class BigQueryAsyncHook(GoogleBaseAsyncHook):
             selected_fields = selected_fields.split(",")
         buffer: list[Any] = []
         if rows := query_results.get("rows"):
-            fields = query_results["schema"]["fields"]
-            fields = [field for field in fields if not selected_fields or field["name"] in selected_fields]
-            fields_names = [field["name"] for field in fields]
-            col_types = [field["type"] for field in fields]
+            fields = [
+                (idx, field)
+                for idx, field in enumerate(query_results["schema"]["fields"])
+                if not selected_fields or field["name"] in selected_fields
+            ]
+            fields_names = [field["name"] for _, field in fields]
             for dict_row in rows:
-                typed_row = [bq_cast(vs["v"], col_type) for vs, col_type in zip(dict_row["f"], col_types)]
+                typed_row = [bq_cast(dict_row["f"][idx]["v"], field["type"]) for idx, field in fields]
                 if as_dict:
                     typed_row_dict = dict(zip(fields_names, typed_row))
                     buffer.append(typed_row_dict)
@@ -2493,14 +2495,16 @@ class BigQueryAsyncHook(GoogleBaseAsyncHook):
             selected_fields = selected_fields.split(",")
         buffer: list[Any] = []
         if rows := query_results.get("rows"):
-            fields = query_results["schema"]["fields"]
-            fields = [field for field in fields if not selected_fields or field["name"] in selected_fields]
-            fields_names = [field["name"] for field in fields]
-            col_types = [field["type"] for field in fields]
+            fields = [
+                (idx, field)
+                for idx, field in enumerate(query_results["schema"]["fields"])
+                if not selected_fields or field["name"] in selected_fields
+            ]
+            fields_names = [field["name"] for _, field in fields]
             for i, dict_row in enumerate(rows):
                 if yield_frequency > 0 and i > 0 and i % yield_frequency == 0:
                     await asyncio.sleep(0)
-                typed_row = [bq_cast(vs["v"], col_type) for vs, col_type in zip(dict_row["f"], col_types)]
+                typed_row = [bq_cast(dict_row["f"][idx]["v"], field["type"]) for idx, field in fields]
                 if as_dict:
                     typed_row_dict = dict(zip(fields_names, typed_row))
                     buffer.append(typed_row_dict)
