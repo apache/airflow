@@ -1677,7 +1677,11 @@ class BedrockUpdateGuardrailOperator(AwsBaseOperator[BedrockHook]):
 
     aws_hook_class = BedrockHook
     template_fields: Sequence[str] = aws_template_fields(
-        "guardrail_identifier", "guardrail_name", "blocked_input_messaging", "blocked_outputs_messaging"
+        "guardrail_identifier",
+        "guardrail_name",
+        "blocked_input_messaging",
+        "blocked_outputs_messaging",
+        "description",
     )
 
     def __init__(
