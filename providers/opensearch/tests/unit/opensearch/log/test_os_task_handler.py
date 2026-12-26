@@ -53,7 +53,7 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_2_PLUS
 
 opensearchpy = pytest.importorskip("opensearchpy")
 
@@ -724,6 +724,56 @@ class TestTaskHandlerHelpers:
     @conf_vars({("opensearch_configs", "ca_certs"): "/etc/ssl/certs/ca.pem"})
     def test_configured_ca_certs_is_forwarded_to_client(self):
         assert get_os_kwargs_from_config()["ca_certs"] == "/etc/ssl/certs/ca.pem"
+
+    def test_http_auth_is_sensitive(self):
+        assert ("opensearch_configs", "http_auth") in conf.sensitive_config_values
+
+    @pytest.mark.parametrize(
+        ("host", "expected_masked"),
+        [
+            ("https://osuser:s3cretValue@search.internal", [call("s3cretValue")]),
+            ("opensearch", []),
+        ],
+    )
+    @patch("airflow.providers.opensearch.log.os_task_handler.mask_secret", autospec=True)
+    def test_only_password_in_host_is_masked(self, mock_mask_secret, host, expected_masked):
+        from airflow.providers.opensearch.log.os_task_handler import _create_opensearch_client
+
+        _create_opensearch_client(host, 9200, "", "", {})
+
+        assert mock_mask_secret.call_args_list == expected_masked
+
+    def test_http_auth_with_username_and_password_is_refused(self):
+        from airflow.providers.opensearch.log.os_task_handler import _create_opensearch_client
+
+        with pytest.raises(ValueError, match="Set only one of them"):
+            _create_opensearch_client("localhost", 9200, "admin", "admin", {"http_auth": "user:pass"})
+
+    def test_unset_http_auth_is_not_forwarded_to_client(self):
+        assert "http_auth" not in get_os_kwargs_from_config()
+
+    @conf_vars({("opensearch_configs", "http_auth"): "some_user:some_password"})
+    def test_configured_http_auth_is_forwarded_to_client(self):
+        assert get_os_kwargs_from_config()["http_auth"] == "some_user:some_password"
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_2_PLUS, reason="Secret-backend lookup on conf exists only in Airflow 3.2+"
+    )
+    def test_http_auth_secret_env_var_is_resolved(self, monkeypatch):
+        monkeypatch.setenv("AIRFLOW__OPENSEARCH_CONFIGS__HTTP_AUTH_SECRET", "os/http_auth")
+        with patch.object(
+            conf, "_get_config_value_from_secret_backend", autospec=True, return_value="user:from-backend"
+        ) as mock_backend:
+            kwargs = get_os_kwargs_from_config()
+        mock_backend.assert_any_call("os/http_auth")
+        assert kwargs["http_auth"] == "user:from-backend"
+        assert "http_auth_secret" not in kwargs
+
+    @conf_vars({("opensearch_configs", "http_auth_cmd"): "printf user:pass"})
+    def test_http_auth_cmd_config_option_is_resolved(self):
+        kwargs = get_os_kwargs_from_config()
+        assert kwargs["http_auth"] == "user:pass"
+        assert "http_auth_cmd" not in kwargs
 
 
 class TestOpensearchRemoteLogIO:
