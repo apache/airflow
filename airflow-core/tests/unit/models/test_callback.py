@@ -23,10 +23,11 @@ from unittest.mock import patch
 
 import pytest
 import structlog
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from uuid6 import uuid7
 
 from airflow._shared.module_loading import accepts_context
+from airflow._shared.timezones import timezone
 from airflow.callbacks.callback_requests import DagCallbackRequest
 from airflow.executors.workloads.callback import (
     CALLBACK_KWARGS_ENCODING_KEY,
@@ -43,6 +44,8 @@ from airflow.models.callback import (
     ExecutorCallback,
     TriggererCallback,
 )
+from airflow.models.dagrun import DagRun
+from airflow.models.deadline import Deadline
 from airflow.sdk import serde
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
@@ -303,6 +306,95 @@ class TestCallback:
             assert metric_info["tags"]["team_name"] == team_name
         else:
             assert "team_name" not in metric_info["tags"]
+
+
+class TestCallbackDagRun:
+    @pytest.fixture
+    def dag_run(self, dag_maker):
+        with dag_maker(dag_id="callback_dag_run"):
+            pass
+        return dag_maker.create_dagrun()
+
+    @staticmethod
+    def make_callback(dag_run=None, **data):
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.data.update(data)
+        if dag_run is not None:
+            callback.set_dag_run(dag_run)
+        return callback
+
+    def test_set_dag_run_links_the_run(self, session, dag_run):
+        callback = self.make_callback(dag_run)
+        session.add(callback)
+        session.flush()
+
+        assert callback.dag_run_id == dag_run.id
+        assert callback.has_dag_run_reference is True
+        assert callback.get_dag_run(session=session) == dag_run
+
+    def test_get_dag_run_is_none_once_the_linked_run_is_deleted(self, session, dag_run):
+        callback = self.make_callback(dag_run, dag_run_id=str(dag_run.id))
+        session.add(callback)
+        session.flush()
+        callback.dag_run_id = None
+
+        assert callback.get_dag_run(session=session) is None
+
+    @pytest.mark.parametrize("data", [{}, {"dag_run_id": "not-a-number"}], ids=["missing", "not-an-id"])
+    def test_get_dag_run_is_none_without_a_usable_reference(self, session, data):
+        assert self.make_callback(**data).get_dag_run(session=session) is None
+
+    def test_get_dag_run_resolves_a_legacy_deadline_from_its_context_snapshot(self, session, dag_run):
+        callback = self.make_callback(
+            dag_run_id=str(dag_run.id),
+            kwargs={"context": {"dag_run": {"dag_id": dag_run.dag_id, "dag_run_id": dag_run.run_id}}},
+        )
+
+        assert callback.get_dag_run(session=session) == dag_run
+
+    def test_get_dag_run_resolves_a_legacy_deadline_through_its_deadline_row(self, session, dag_run):
+        deadline = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(sync_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        )
+        callback = deadline.callback
+        callback.data["dag_run_id"] = str(dag_run.id)
+        session.add(deadline)
+        session.flush()
+
+        assert callback.get_dag_run(session=session) == dag_run
+
+    def test_deleting_the_dag_run_keeps_the_callback_but_unlinks_it(self, session, dag_run):
+        callback = self.make_callback(dag_run)
+        session.add(callback)
+        session.commit()
+
+        session.execute(delete(DagRun).where(DagRun.id == dag_run.id))
+        session.commit()
+        session.expire_all()
+
+        stored = session.get_one(Callback, callback.id)
+        assert stored.dag_run_id is None
+        assert stored.has_dag_run_reference is True
+        assert stored.get_dag_run(session=session) is None
+
+
+class TestGetCallbackRequest:
+    def test_is_none_for_a_callback_without_a_stored_request(self):
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+
+        assert callback.get_callback_request() is None
+
+    def test_reads_the_request_stored_by_serialize(self):
+        request = DagCallbackRequest(
+            dag_id="test_dag", bundle_name="testing", bundle_version="v1", filepath="dag.py", run_id="r"
+        )
+        callback = Callback()
+        callback.data = request.serialize()
+
+        assert callback.get_callback_request() == request
 
 
 class TestTriggererCallback:
@@ -613,6 +705,18 @@ class TestDagProcessorCallback:
         assert retrieved.bundle_name == "testing"
         assert retrieved.priority_weight == 11
         assert retrieved.state is None
+
+    def test_get_callback_request_without_a_stored_request_raises(self):
+        callback = DagProcessorCallback(
+            priority_weight=1,
+            callback=DagCallbackRequest(
+                dag_id="test_dag", bundle_name="testing", bundle_version=None, filepath="dag.py", run_id="r"
+            ),
+        )
+        callback.data = {}
+
+        with pytest.raises(ValueError, match="stores no callback request"):
+            callback.get_callback_request()
 
 
 class TestAcceptsContext:

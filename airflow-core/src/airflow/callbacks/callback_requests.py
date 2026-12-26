@@ -27,6 +27,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.exc import DetachedInstanceError
 
 from airflow.api_fastapi.execution_api.datamodels import taskinstance as ti_datamodel  # noqa: TC001
+from airflow.executors.workloads.callback import CALLBACK_REQUEST_DATA_KEY
 from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
@@ -54,6 +55,10 @@ class BaseCallbackRequest(BaseModel):
     @classmethod
     def from_json(cls, data: str | bytes | bytearray) -> Self:
         return cls.model_validate_json(data)
+
+    def serialize(self) -> dict[str, str]:
+        """Storage format read by both the Dag processor and the callback execution endpoint."""
+        return {"req_class": type(self).__name__, CALLBACK_REQUEST_DATA_KEY: self.to_json()}
 
     def to_json(self, **kwargs) -> str:
         return self.model_dump_json(**kwargs)

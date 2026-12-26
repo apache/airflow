@@ -54,6 +54,8 @@ SERDE_KWARGS_ENCODING = "serde"
 # Key in ``CallbackDTO.data`` holding what a deadline callback's context is built from where it runs,
 # such as the run id and deadline time. They are unique per deadline, so they are left out of metric tags.
 DEADLINE_CONTEXT_KEY = "deadline_context"
+# Holds the serialized callback request of a Dag processor callback.
+CALLBACK_REQUEST_DATA_KEY = "req_data"
 
 
 class CallbackDTO(BaseModel):
