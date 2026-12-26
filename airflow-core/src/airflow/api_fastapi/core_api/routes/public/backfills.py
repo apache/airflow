@@ -92,6 +92,19 @@ from airflow.utils.state import DagRunState
 backfills_router = AirflowRouter(tags=["Backfill"], prefix="/backfills")
 
 
+def _attach_dag_for_masking(
+    backfill: Backfill, dag_bag: DagBagDep, session: SessionDep, dag_id: str | None = None
+) -> None:
+    if not backfill.dag_run_conf:
+        return
+    try:
+        backfill.dag = get_latest_version_of_dag(dag_bag, dag_id or backfill.dag_id, session)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        backfill.dag = None
+
+
 def _raise_locked_response_or_reraise(e: OperationalError, action: str) -> NoReturn:
     """Map a database lock OperationalError to HTTP 503, or re-raise if not a lock error."""
     if not is_lock_not_available_error(e):
@@ -181,8 +194,7 @@ def list_backfills(
     )
     backfills = list(session.scalars(select_stmt))
     for backfill in backfills:
-        if backfill.dag_run_conf:
-            backfill.dag = get_latest_version_of_dag(dag_bag, backfill.dag_id, session)
+        _attach_dag_for_masking(backfill, dag_bag, session)
 
     return BackfillCollectionResponse(
         backfills=backfills,
@@ -206,8 +218,7 @@ def get_backfill(
         select(Backfill).where(Backfill.id == backfill_id).options(joinedload(Backfill.dag_model))
     ).one_or_none()
     if backfill:
-        if backfill.dag_run_conf:
-            backfill.dag = get_latest_version_of_dag(dag_bag, backfill.dag_id, session)
+        _attach_dag_for_masking(backfill, dag_bag, session)
         return backfill
     raise HTTPException(status.HTTP_404_NOT_FOUND, BACKFILL_NOT_FOUND)
 
@@ -273,8 +284,7 @@ def pause_backfill(backfill_id: NonNegativeInt, session: SessionDep, dag_bag: Da
         raise HTTPException(status.HTTP_409_CONFLICT, "Backfill is already completed.")
     if b.is_paused is False:
         b.is_paused = True
-    if b.dag_run_conf:
-        b.dag = get_latest_version_of_dag(dag_bag, b.dag_id, session)
+    _attach_dag_for_masking(b, dag_bag, session)
     return b
 
 
@@ -303,8 +313,7 @@ def unpause_backfill(
         raise HTTPException(status.HTTP_409_CONFLICT, "Backfill is already completed.")
     if b.is_paused:
         b.is_paused = False
-    if b.dag_run_conf:
-        b.dag = get_latest_version_of_dag(dag_bag, b.dag_id, session)
+    _attach_dag_for_masking(b, dag_bag, session)
     return b
 
 
@@ -356,8 +365,7 @@ def cancel_backfill(backfill_id: NonNegativeInt, session: SessionDep, dag_bag: D
     # this is in separate transaction just to avoid potential conflicts
     session.refresh(b)
     b.completed_at = timezone.utcnow()
-    if b.dag_run_conf:
-        b.dag = get_latest_version_of_dag(dag_bag, b.dag_id, session)
+    _attach_dag_for_masking(b, dag_bag, session)
     return b
 
 
@@ -415,8 +423,7 @@ def create_backfill(
             run_on_latest_version=resolved_run_on_latest,
             drain_dag=backfill_request.drain_dag,
         )
-        if backfill_obj.dag_run_conf:
-            backfill_obj.dag = get_latest_version_of_dag(dag_bag, backfill_request.dag_id, session)
+        _attach_dag_for_masking(backfill_obj, dag_bag, session, backfill_request.dag_id)
         return BackfillResponse.model_validate(backfill_obj)
     except OperationalError as e:
         _raise_locked_response_or_reraise(e, "creation")
