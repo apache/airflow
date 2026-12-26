@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 import msgspec
 import requests
-from flask import current_app, g, has_app_context, request, session
+from flask import current_app, g, has_app_context, has_request_context, request, session
 from flask_appbuilder import Model, const
 from flask_appbuilder.const import (
     AUTH_DB,
@@ -677,6 +677,20 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             except SQLAlchemyError:
                 session.rollback()
                 log.warning("Could not delete the database sessions of user %s", user.id, exc_info=True)
+            self._reset_current_session(user)
+
+    def _reset_current_session(self, user: User) -> None:
+        """
+        Move this request to a new, empty session if its session belongs to ``user``.
+
+        The session's row was just deleted and is never written again, so whatever the request stores
+        afterwards, such as the "Password Changed" message, is saved under the new id. Nothing from the
+        old session is carried over, so the user has to sign in again.
+        """
+        # The REST API and the CLI also reset sessions, without a Flask request.
+        if has_request_context() and str(session.get("_user_id")) == str(user.id):
+            session.clear()
+            self._rotate_session_id()
 
     @staticmethod
     def _find_user_session_ids(session, interface, user_session_model, user: User) -> list[int]:
