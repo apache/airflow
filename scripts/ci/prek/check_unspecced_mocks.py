@@ -283,10 +283,8 @@ def _is_unspecced(call: ast.Call, rule: _SpecRule) -> bool:
     )
 
 
-def _iter_unspecced_mock_calls(path: Path) -> Iterator[tuple[ast.Call, str]]:
-    """Yield each call in *path* that creates a mock without a spec, with its dotted name."""
-    source = path.read_text(encoding="utf-8", errors="replace")
-    tree = ast.parse(source, str(path))
+def _iter_unspecced_mock_calls(tree: ast.AST) -> Iterator[tuple[ast.Call, str]]:
+    """Yield each call in *tree* that creates a mock without a spec, with its dotted name."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -345,9 +343,7 @@ def _is_likely_method_attribute(name: str) -> bool:
     } or name.startswith(_METHOD_ATTRIBUTE_HINTS)
 
 
-def _iter_mismatched_mock_assignments(path: Path) -> Iterator[tuple[ast.Call, str]]:
-    source = path.read_text(encoding="utf-8", errors="replace")
-    tree = ast.parse(source, str(path))
+def _iter_mismatched_mock_assignments(tree: ast.AST) -> Iterator[tuple[ast.Call, str]]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not isinstance(node.value, ast.Call):
             continue
@@ -370,9 +366,7 @@ def _iter_mismatched_mock_assignments(path: Path) -> Iterator[tuple[ast.Call, st
                 break
 
 
-def _iter_unbound_method_mock_calls(path: Path) -> Iterator[tuple[ast.Call, str]]:
-    source = path.read_text(encoding="utf-8", errors="replace")
-    tree = ast.parse(source, str(path))
+def _iter_unbound_method_mock_calls(tree: ast.AST) -> Iterator[tuple[ast.Call, str]]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -409,9 +403,11 @@ class UnspeccedMockAllowlistManager(AllowlistManager):
 
     @staticmethod
     def _iter_violations(path: Path) -> Iterator[tuple[ast.Call, str]]:
-        yield from _iter_unspecced_mock_calls(path)
-        yield from _iter_unbound_method_mock_calls(path)
-        yield from _iter_mismatched_mock_assignments(path)
+        source = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source, str(path))
+        yield from _iter_unspecced_mock_calls(tree)
+        yield from _iter_unbound_method_mock_calls(tree)
+        yield from _iter_mismatched_mock_assignments(tree)
 
     def violation_panel_text(self) -> str:
         return textwrap.dedent(
