@@ -63,14 +63,20 @@ How it works
   attributes).
   An automatic retry reuses the task instance's persisted trace context, so all
   attempts share one trace and appear as repeated task-run spans on it,
-  distinguished by ``try number``. Only a manual clear or rerun regenerates the
-  context and starts a new trace.
-* **Run join key.** For an ``AgentOperator`` run or a run of ``LLMOperator`` or one of
-  its subclasses (and their decorator equivalents), the task-instance id
-  (unique per attempt, since Airflow regenerates it on each retry) is passed to
-  pydantic-ai as the run's ``run_id``. It surfaces on the run's GenAI spans as
-  ``gen_ai.agent.call.id``, and the operator also exposes it, alongside the run's
-  token usage, on XCom under the ``run_id`` and ``usage`` keys. ``usage`` is
+  distinguished by ``try number``. A manual clear can start a new trace.
+* **Run join key.** ``AgentOperator``, ``LLMOperator`` and its subclasses
+  (including their decorator equivalents) use a per-attempt key as the initial
+  pydantic-ai ``run_id``. On Airflow 3, this is the task-instance id, which changes
+  on each retry. When ``AgentOperator`` makes the run durable (the default for
+  eligible tasks that can retry on Airflow 3.3 and later), it keeps the first
+  attempt's ``run_id`` for as long as the journal is retained. A rerun after a clear
+  that preserves the journal keeps that ``run_id``, even when the rerun starts a new
+  trace (see :ref:`durable-clear`). When you pass an ``AirflowDurability`` capability
+  directly, the operator uses the per-attempt key (see :doc:`durable_execution`).
+  The agent's GenAI spans from each attempt carry that attempt's
+  ``airflow.task_instance.try_number`` and, on Airflow 3, ``airflow.task_instance.id``.
+  The agent's ``run_id`` appears on its GenAI spans as ``gen_ai.agent.call.id``
+  and in XCom under ``run_id``, alongside token usage under ``usage``. ``usage`` is
   this attempt's own usage -- not the cross-attempt cumulative total described
   under ``usage_limits`` in :ref:`howto/operator:agent` -- and it is pushed on
   a failed attempt too, so a downstream ``all_done`` task or failure callback
@@ -79,15 +85,13 @@ How it works
   historical attempt's. A downstream task can then reference the
   run (``ti.xcom_pull(task_ids="my_task", key="run_id")``) and a trace
   backend can join a task's output to its agent trace without parsing logs.
-  ``AgentOperator`` additionally: under durable execution (on by default for a task
-  that can retry on Airflow 3.3 and later; see :doc:`durable_execution`), steps an attempt replays
-  from the cache are not part of ``usage``; with ``enable_hitl_review`` the
-  ``run_id`` and ``usage`` reflect the initial model run, not the human-feedback
-  regenerations; and a run that resumes after a tool approval (see
+  For ``AgentOperator``, steps replayed from the durable cache add nothing to
+  ``usage``. With ``enable_hitl_review``, ``run_id`` and ``usage`` reflect only the
+  initial model run. A run that resumes after a tool approval (see
   :doc:`tool_approval`) without durable execution continues as ``<task-instance id>-resumed-<n>``
   after pause ``n``, which is the ``run_id`` the operator pushes, with ``usage``
   covering every part.
-  Airflow 2 has no task-instance id, so there the key is
+  Airflow 2 has no task-instance id, so its per-attempt key is
   ``<dag_id>/<run_id>/<task_id>/<map_index>/<try_number>``, and spans carry the five
   identity keys without ``airflow.task_instance.id``.
 * **Model name.** The model that actually answered is exposed on XCom under the
