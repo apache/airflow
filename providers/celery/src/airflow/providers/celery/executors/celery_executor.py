@@ -32,7 +32,7 @@ import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import cpu_count
-from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from celery import states as celery_states
 
@@ -63,21 +63,10 @@ if TYPE_CHECKING:
 
     from airflow.cli.cli_config import GroupCommand
     from airflow.executors import workloads
+    from airflow.executors.workloads.types import WorkloadKey, WorkloadState
+    from airflow.models.callback import ExecutorCallback
     from airflow.models.taskinstance import TaskInstance
-    from airflow.models.taskinstancekey import TaskInstanceKey
     from airflow.providers.celery.executors.celery_executor_utils import TaskTuple, WorkloadInCelery
-
-    if AIRFLOW_V_3_2_PLUS:
-        from airflow.executors.workloads.types import (
-            WorkloadKey as _WorkloadKey,
-            WorkloadState as _WorkloadState,
-        )
-
-        WorkloadKey: TypeAlias = _WorkloadKey
-        WorkloadState: TypeAlias = _WorkloadState
-    else:
-        WorkloadKey: TypeAlias = TaskInstanceKey  # type: ignore[no-redef, misc]
-        WorkloadState: TypeAlias = TaskInstanceState  # type: ignore[no-redef, misc]
 
 
 # PEP562
@@ -313,10 +302,19 @@ class CeleryExecutor(BaseExecutor):
 
     def end(self, synchronous: bool = False) -> None:
         if synchronous:
-            while any(
-                workload.state not in celery_states.READY_STATES for workload in self.workloads.values()
-            ):
-                time.sleep(5)
+            # Stop polling a workload once it has reached a ready state, so a result that expires
+            # later cannot turn it back into PENDING. A workload missing from the fetched states
+            # (a failed fetch) is still waited for.
+            pending = list(self.workloads.values())
+            while pending:
+                states = self.bulk_state_fetcher.get_many(pending)
+                pending = [
+                    result
+                    for result in pending
+                    if states.get(result.task_id, (None, None))[0] not in celery_states.READY_STATES
+                ]
+                if pending:
+                    time.sleep(5)
         self.sync()
 
     def terminate(self):
@@ -363,10 +361,6 @@ class CeleryExecutor(BaseExecutor):
         for celery_task_id, (state, info) in states_by_celery_task_id.items():
             result, ti = celery_tasks[celery_task_id]
             result.backend = cached_celery_backend
-            if isinstance(result.result, BaseException):
-                # Log the exception we got from the remote end
-                e = result.result
-                self.log.warning("Task %s failed with error", ti.key, exc_info=e)
 
             # Set the correct elements of the state dicts, then update this
             # like we just queried it.
@@ -386,17 +380,25 @@ class CeleryExecutor(BaseExecutor):
 
     def revoke_task(self, *, ti: TaskInstance):
         key = self.get_task_key(ti) if self.supports_task_instance_uuid else ti.key
+        self._revoke_celery_result(key, f"task instance {ti.key}")
+        if AIRFLOW_V_3_4_PLUS:
+            self.executor_queues[WorkloadType.EXECUTE_TASK].pop(key, None)
+        else:
+            self.queued_tasks.pop(key, None)
+
+    def revoke_callback(self, *, callback: ExecutorCallback):
+        key = callback.key
+        self._revoke_celery_result(key, f"callback {key}")
+        self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)
+
+    def _revoke_celery_result(self, key: WorkloadKey, description: str) -> None:
         celery_async_result = self.workloads.pop(key, None)
         if celery_async_result:
             try:
                 self.celery_app.control.revoke(celery_async_result.task_id)
             except Exception:
-                self.log.exception("Error revoking task instance %s from celery", ti.key)
+                self.log.exception("Error revoking %s from celery", description)
         self.running.discard(key)
-        if AIRFLOW_V_3_4_PLUS:
-            self.executor_queues[WorkloadType.EXECUTE_TASK].pop(key, None)
-        else:
-            self.queued_tasks.pop(key, None)
 
     @staticmethod
     def get_cli_commands() -> list[GroupCommand]:

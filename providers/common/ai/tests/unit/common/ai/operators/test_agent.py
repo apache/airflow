@@ -22,6 +22,7 @@ import functools
 import inspect
 import json
 import logging
+import os
 import sys
 from collections import OrderedDict
 from contextlib import nullcontext
@@ -33,20 +34,32 @@ from typing import Any, NamedTuple, NewType
 from unittest.mock import ANY, MagicMock, PropertyMock, call, patch
 from uuid import UUID
 
+import jinja2.nativetypes
 import pytest
+from jinja2 import TemplateError
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from pydantic_ai import Agent, DeferredToolRequests, RunContext, Tool, ToolOutput
 from pydantic_ai.capabilities import (
     AbstractCapability,
+    Capability,
     CapabilityOrdering,
     CombinedCapability,
     HandleDeferredToolCalls,
+    ModelFallback,
     PrefixTools,
+    SelectModel,
     Thinking,
     Toolset,
     WebSearch,
 )
-from pydantic_ai.exceptions import ApprovalRequired, ModelRetry, ToolFailed, UsageLimitExceeded
+from pydantic_ai.exceptions import (
+    ApprovalRequired,
+    ModelHTTPError,
+    ModelRetry,
+    ToolFailed,
+    UsageLimitExceeded,
+    UserError,
+)
 from pydantic_ai.mcp import MCPToolset as PydanticAIMCPToolset
 from pydantic_ai.messages import (
     BinaryContent,
@@ -68,15 +81,25 @@ from pydantic_ai.toolsets.combined import CombinedToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
+from pydantic_ai_harness.code_mode import CodeMode
 from typing_extensions import TypeAliasType
 
 from airflow.providers.common.ai.durable import AirflowDurability
-from airflow.providers.common.ai.durable.base import RUN_ID_KEY, build_step_key
+from airflow.providers.common.ai.durable.base import DURABLE_KEY_PREFIX, RUN_ID_KEY, build_step_key
 from airflow.providers.common.ai.durable.journal import DurableJournal, DurableRun, journal_scope
 from airflow.providers.common.ai.durable.storage import DurableStorage
-from airflow.providers.common.ai.exceptions import UnsupportedToolDeferralError
+from airflow.providers.common.ai.exceptions import (
+    DurableJournalError,
+    SkillsConfigurationError,
+    SQLToolsetConnectionError,
+    UnsupportedToolDeferralError,
+)
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.ai.operators.agent import AgentOperator, HITLReviewLink
+from airflow.providers.common.ai.operators.agent import (
+    AgentOperator,
+    HITLReviewLink,
+    _raised_by_durable_execution,
+)
 from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.sandbox.base import (
     HOLDER_TAG,
@@ -84,13 +107,17 @@ from airflow.providers.common.ai.sandbox.base import (
     AttachableSandboxBackend,
     SandboxBackend,
     SandboxExecResult,
+    SandboxSpec,
+    SandboxTerminalError,
 )
+from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.toolsets.http import HttpToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
-from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY
+from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY, SKILLS_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
 from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
 from airflow.providers.common.ai.utils.toolsets import find_toolset
@@ -109,10 +136,32 @@ from airflow.providers.common.compat.sdk import (
 )
 
 from tests_common.test_utils.compat import OperatorSerialization
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
+from tests_common.test_utils.version_compat import (
+    AIRFLOW_V_3_0_PLUS,
+    AIRFLOW_V_3_1_PLUS,
+    AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_PLUS,
+)
+from unit.common.ai.durable.capabilities import (
+    BuiltForRun,
+    IdlessLedger,
+    LedgerRenamedForRun,
+    PicksModel,
+    RouterThatActs,
+    ToolsetRebuiltForRun,
+)
 from unit.common.ai.durable.memory_storage import MemoryStorage
+from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
+from unit.common.ai.durable.test_capability import Calls
+from unit.common.ai.notifiers import RecordingNotifier
+from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
+from unit.common.ai.skills_xcom_parts import GET_CONTEXT, FakeTaskInstance
+from unit.common.ai.sqlite_connection import create_orders_table, sqlite_connection
 from unit.common.ai.tool_parts import is_tool_retry
+
+if AIRFLOW_V_3_3_PLUS:
+    from airflow.sdk import ExceptionRetryPolicy
 
 try:
     from airflow.sdk.serde import (
@@ -343,6 +392,17 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered is not toolset
         assert toolset._db_conn_id == "tenant_{{ params.customer }}"
 
+    def test_sql_toolset_hook_params_are_rendered_on_a_copy(self):
+        toolset = SQLToolset(db_conn_id="warehouse", hook_params={"database": "{{ params.customer }}"})
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._hook_params == {"database": "acme"}
+        assert rendered.id != toolset.id
+        assert toolset._hook_params == {"database": "{{ params.customer }}"}
+
     def test_shared_toolset_renders_independently_per_task(self):
         """Mapped task instances and dag.test() share one toolset object in a process;
         rendering it in place would hand the first customer's connection to the next."""
@@ -441,14 +501,401 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered._export_conn_id == "s3_acme"
         assert toolset._exports == {"out/report.csv": "s3://reports/{{ params.customer }}/report.csv"}
 
-    def test_only_connection_ids_are_templated(self):
+    def test_sandbox_spec_env_values_are_rendered_on_a_copy(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(
+                env={"PREFIX": "{{ params.customer }}", "FIXED": "x", "{{ params.customer }}_KEY": "v"},
+                block_network=False,
+            ),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._spec_env == {"PREFIX": "acme", "FIXED": "x", "{{ params.customer }}_KEY": "v"}
+        assert rendered._effective_spec.env == rendered._spec_env
+        assert rendered._effective_spec.block_network is False
+        assert toolset._spec_env == {
+            "PREFIX": "{{ params.customer }}",
+            "FIXED": "x",
+            "{{ params.customer }}_KEY": "v",
+        }
+
+    @staticmethod
+    def _build_operator_in_dag(native, **kwargs):
+        """Build the operator in a Dag, the one place every supported Airflow takes the native flag."""
+        with DAG(dag_id="t", schedule=None, render_template_as_native_obj=native):
+            return AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **kwargs)
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize("literal", ["8080", "", "True", "${HOME}/bin"])
+    def test_sandbox_spec_env_literals_are_passed_through_unrendered(self, native, literal):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": literal}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": literal}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    def test_sandbox_spec_env_raw_block_keeps_the_marker_text(self, native):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"K": "{% raw %}{{ x }}{% endraw %}"}, block_network=False),
+        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": "{{ x }}"}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    def test_sandbox_spec_env_template_rendering_a_number_is_passed_as_a_string(self, native):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"PORT": "{{ params.port }}"}, block_network=False)
+        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields({"params": {"port": 8080}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"PORT": "8080"}
+
+    @pytest.mark.parametrize(
+        ("native", "template"),
+        [
+            pytest.param(False, "{{ params.password }}", id="default-whole-value"),
+            pytest.param(False, "Bearer {{ params.password }}", id="default-inside-text"),
+            pytest.param(True, "{{ params.password }}", id="native-whole-value"),
+            pytest.param(True, "Bearer {{ params.password }}", id="native-inside-text"),
+        ],
+    )
+    def test_sandbox_spec_env_template_rendering_none_is_refused_naming_only_the_key(self, native, template):
+        secret = "hunter2-not-a-real-secret"
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            # OTHER renders first, so its value has been rendered by the time API_TOKEN fails.
+            spec=SandboxSpec(env={"OTHER": "{{ params.other }}", "API_TOKEN": template}, block_network=False),
+        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        with pytest.raises(SandboxTerminalError, match="API_TOKEN") as exc_info:
+            op.render_template_fields({"params": {"password": None, "other": secret}})
+
+        message = str(exc_info.value)
+        assert secret not in message
+        assert "params.other" not in message
+        assert template not in message
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param("{% if false %}x{% endif %}", "", id="nothing-rendered"),
+            pytest.param("{{ 'None' }}", "None", id="the-text-None"),
+            pytest.param("{{ '0x1F' }}", "0x1F", id="hex-looking"),
+            pytest.param("{{ '1_000' }}", "1_000", id="underscore-number"),
+            pytest.param("{{ 'True' }}", "True", id="bool-looking"),
+            pytest.param("{{ [1, 2] }}", "[1, 2]", id="list-looking"),
+            pytest.param("{{ 1 }}", "1", id="whole-value-number"),
+            pytest.param("{% raw %}{{ 1 }}{% endraw %}", "{{ 1 }}", id="raw-block-of-a-number"),
+        ],
+    )
+    def test_sandbox_spec_env_template_result_reaches_the_sandbox_as_its_text(
+        self, native, template, expected
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": expected}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("dag_kwargs", "template", "expected"),
+        [
+            pytest.param(
+                {"user_defined_filters": {"shout": lambda value: f"{value.upper()}!"}},
+                "{{ params.name | shout }}",
+                "ACME!",
+                id="filter",
+            ),
+            pytest.param(
+                {"user_defined_macros": {"tag": lambda value: f"[{value}]"}},
+                "{{ tag(params.name) }}",
+                "[acme]",
+                id="macro",
+            ),
+            pytest.param(
+                {"jinja_environment_kwargs": {"trim_blocks": True}},
+                "{% if true %}\nx{% endif %}",
+                "x",
+                id="jinja-environment-kwargs",
+            ),
+        ],
+    )
+    def test_sandbox_spec_env_template_uses_the_dags_jinja_settings(
+        self, native, dag_kwargs, template, expected
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        with DAG(dag_id="t", schedule=None, render_template_as_native_obj=native, **dag_kwargs):
+            op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields({"params": {"name": "acme"}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": expected}
+
+    def test_sandbox_spec_env_template_outside_a_dag_is_rendered_to_text(self):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"K": "{{ '0x1F' }}"}, block_network=False)
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        # The caller's environment may be native; the env value must not follow it.
+        op.render_template_fields(self.CONTEXT, jinja_env=jinja2.nativetypes.NativeEnvironment())
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": "0x1F"}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param("{{ params.password or '' }}", "", id="or-empty"),
+            pytest.param("{{ params.password | default('', true) }}", "", id="default-true"),
+        ],
+    )
+    def test_sandbox_spec_env_none_can_be_replaced_inside_the_template(self, native, template, expected):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields({"params": {"password": None}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": expected}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("value", "fragment"),
+        [
+            pytest.param("${#arr[@]}", "arr", id="shell-length"),
+            pytest.param("x{%hunter2", "hunter2", id="unknown-tag"),
+            pytest.param("x{{ab cd", "cd", id="unclosed-expression"),
+        ],
+    )
+    def test_sandbox_spec_env_template_that_does_not_parse_is_refused_naming_only_the_key(
+        self, native, value, fragment
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"LEN": value}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        with pytest.raises(SandboxTerminalError, match="LEN") as exc_info:
+            op.render_template_fields(self.CONTEXT)
+
+        assert fragment not in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            pytest.param(
+                SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}"}, block_network=False),
+                id="env-template",
+            ),
+            pytest.param(lambda ctx: SandboxSpec(block_network=False), id="callable-spec"),
+        ],
+    )
+    def test_templated_sandbox_inside_a_wrapper_capability_is_refused_when_the_dag_loads(self, spec):
+        wrapped = PrefixTools(wrapped=Toolset(SandboxToolset(_NoopBackend(), spec=spec)), prefix="box")
+
+        with pytest.raises(ValueError, match="contributed by a PrefixTools capability is not rendered"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+    def test_templated_sandbox_inside_a_combined_capability_is_refused_when_the_dag_loads(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}"}, block_network=False),
+        )
+        combined = CombinedCapability([Thinking(), Toolset(toolset)])
+
+        with pytest.raises(
+            ValueError, match="contributed by a CombinedCapability capability is not rendered"
+        ):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[combined])
+
+    def test_the_load_error_names_the_env_keys_and_never_a_value(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}", "PLAIN": "p4ss"}),
+        )
+        wrapped = PrefixTools(wrapped=Toolset(toolset), prefix="box")
+
+        with pytest.raises(ValueError, match=r"\['API_TOKEN'\]") as exc_info:
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+        assert "PLAIN" not in str(exc_info.value)
+        assert "p4ss" not in str(exc_info.value)
+
+    def test_templated_sandbox_from_a_top_level_custom_capability_is_refused(self):
+        class ContributesToolset(AbstractCapability):
+            def get_toolset(self):
+                return SandboxToolset(
+                    _NoopBackend(), spec=SandboxSpec(env={"K": "{{ params.k }}"}, block_network=False)
+                )
+
+        with pytest.raises(ValueError, match="contributed by a ContributesToolset capability"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[ContributesToolset()])
+
+    def test_a_capability_whose_get_toolset_fails_does_not_fail_the_dag_load(self, caplog):
+        class NeedsWorkerKey(AbstractCapability):
+            def get_toolset(self):
+                raise RuntimeError("only a worker has the key")
+
+        with caplog.at_level(logging.WARNING):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[NeedsWorkerKey()])
+
+        (message,) = [m for m in caplog.messages if "NeedsWorkerKey" in m]
+        assert "not rendered" in message
+        assert "only a worker has the key" not in message
+
+    @pytest.mark.parametrize("durable", [False, True], ids=["default", "durable"])
+    @pytest.mark.parametrize("kind", ["template-string", "xcom-arg"])
+    def test_agent_params_that_is_not_a_mapping_does_not_fail_the_dag_load(self, kind, durable):
+        if kind == "template-string":
+            agent_params = "{{ ti.xcom_pull('build_params') }}"
+        else:
+            with DAG(dag_id="up", schedule=None):
+                agent_params = AgentOperator(task_id="up", prompt="p", llm_conn_id="llm").output
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params=agent_params, durable=durable)
+
+    def test_literal_static_sandbox_inside_a_wrapper_capability_is_accepted(self):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"PORT": "8080", "EMPTY": ""}, block_network=False)
+        )
+        wrapped = PrefixTools(wrapped=Toolset(toolset), prefix="box")
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+    @pytest.mark.parametrize(
+        "kwargs_for",
+        [
+            pytest.param(lambda ts: {"toolsets": [ts]}, id="toolsets"),
+            pytest.param(lambda ts: {"toolsets": [ts.prefixed("box")]}, id="prefixed-toolset"),
+            pytest.param(lambda ts: {"capabilities": [Toolset(ts)]}, id="top-level-toolset-capability"),
+        ],
+    )
+    def test_templated_sandbox_that_is_rendered_is_accepted(self, kwargs_for):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ params.customer }}"}, block_network=False),
+        )
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **kwargs_for(toolset))
+
+    def test_sandbox_callable_spec_is_called_with_the_context_on_a_copy(self):
+        calls = []
+
+        def build(context):
+            calls.append(context)
+            return SandboxSpec(block_network=context["params"]["offline"], env={"K": "{{ not_rendered }}"})
+
+        toolset = SandboxToolset(_NoopBackend(), spec=build)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+        context = {"params": {"offline": False}}
+
+        op.render_template_fields(context)
+        op.render_template_fields(context)
+
+        (rendered,) = op.toolsets
+        assert len(calls) == 1
+        assert calls[0] is context
+        assert rendered._effective_spec.block_network is False
+        assert rendered._effective_spec.env == {"K": "{{ not_rendered }}"}
+        assert isinstance(toolset._spec_factory, _SpecFactory)
+
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            pytest.param(lambda ts: {"toolsets": [ts.prefixed("box")]}, id="prefixed"),
+            pytest.param(lambda ts: {"capabilities": [Toolset(ts)]}, id="toolset-capability"),
+            pytest.param(lambda ts: {"agent_params": {"toolsets": [ts]}}, id="agent-params"),
+        ],
+    )
+    def test_sandbox_callable_spec_is_resolved_wherever_the_toolset_sits(self, wrap):
+        toolset = SandboxToolset(_NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **wrap(toolset))
+
+        op.render_template_fields(self.CONTEXT)
+
+        found = find_toolset(
+            [
+                *(op.toolsets or []),
+                *(c.toolset for c in op._declared_capabilities if isinstance(c, Toolset)),
+                *op.agent_params.get("toolsets", []),
+            ],
+            SandboxToolset,
+        )
+        assert found is not None
+        assert found._effective_spec.block_network is False
+        assert isinstance(toolset._spec_factory, _SpecFactory)
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_0_PLUS,
+        reason="Airflow 2's MappedOperator resolves expansions through the metadata database and a task session",
+    )
+    def test_each_map_index_gets_its_own_sandbox_spec(self):
+        shared = SandboxToolset(
+            _NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=ctx["ti"].map_index == 0)
+        )
+        with DAG("d", schedule=None) as dag:
+            mapped = AgentOperator.partial(task_id="m", llm_conn_id="llm", toolsets=[shared]).expand(
+                prompt=["acme", "globex"]
+            )
+
+        policies = []
+        for map_index in (0, 1):
+            context: dict = {
+                "ti": SimpleNamespace(map_index=map_index),
+                "params": {},
+                "dag": dag,
+                "dag_run": SimpleNamespace(conf={}),
+            }
+            mapped.render_template_fields(context, dag.get_template_env())
+            policies.append(context["task"].toolsets[0]._effective_spec.block_network)
+
+        assert policies == [True, False]
+        assert isinstance(shared._spec_factory, _SpecFactory)
+
+    def test_sandbox_callable_spec_in_a_callable_capability_is_left_unresolved(self):
+        toolset = SandboxToolset(_NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
+        capability = Toolset(lambda ctx: toolset)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[capability])
+
+        op.render_template_fields(self.CONTEXT)
+
+        assert op.capabilities[0] is capability
+        assert isinstance(toolset._spec_factory, _SpecFactory)
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            toolset._effective_spec
+
+    def test_only_what_picks_the_connection_is_templated(self):
         """allowed_tables is validated and canonicalised in __init__, so rendering it later
         would bypass the fail-closed empty-list check."""
-        assert SQLToolset.agent_template_fields == ("_db_conn_id",)
+        assert SQLToolset.agent_template_fields == ("_db_conn_id", "_hook_params")
         assert MCPToolset.agent_template_fields == ("_mcp_conn_id",)
         assert HookToolset.agent_template_fields == ("conn_id",)
+        assert HttpToolset.agent_template_fields == ("_http_conn_id",)
 
-    @pytest.mark.parametrize("toolset_cls", [SQLToolset, MCPToolset, HookToolset, SandboxToolset])
+    @pytest.mark.parametrize(
+        "toolset_cls", [SQLToolset, MCPToolset, HookToolset, HttpToolset, SandboxToolset]
+    )
     def test_toolsets_do_not_opt_in_through_template_fields(self, toolset_cls):
         """Airflow's templater renders any object with ``template_fields`` in place wherever it is
         nested in a template field, which would leak one task instance's connection to the next."""
@@ -467,6 +914,25 @@ class TestAgentOperatorToolsetTemplating:
         assert first.agent_params["toolsets"][0].id == "sql-tenant_acme"
         assert second.agent_params["toolsets"][0].id == "sql-tenant_globex"
         assert shared._db_conn_id == "tenant_{{ params.customer }}"
+
+    def test_http_toolset_connection_id_renders_on_a_copy_per_task(self):
+        shared = HttpToolset(
+            http_conn_id="tenant_{{ params.customer }}",
+            endpoint="api/v1/status",
+            name="get_status",
+            description="Get a status.",
+        )
+        first = AgentOperator(task_id="a", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [shared]})
+        second = AgentOperator(
+            task_id="b", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [shared]}
+        )
+
+        first.render_template_fields({"params": {"customer": "acme"}})
+        second.render_template_fields({"params": {"customer": "globex"}})
+
+        assert first.agent_params["toolsets"][0].id == "http-tenant_acme-get_status"
+        assert second.agent_params["toolsets"][0].id == "http-tenant_globex-get_status"
+        assert shared._http_conn_id == "tenant_{{ params.customer }}"
 
     def test_wrapped_toolset_inside_a_capability_is_rendered(self):
         capability = Toolset(SQLToolset(db_conn_id="tenant_{{ params.customer }}").prefixed("crm"))
@@ -1680,6 +2146,66 @@ def harness_without_code_mode_extra(monkeypatch):
     monkeypatch.delitem(sys.modules, "pydantic_ai_harness.code_mode", raising=False)
 
 
+class TestAgentOperatorBuildAgent:
+    """``build_agent()`` returns the agent ``execute`` runs, so an eval can run a task's own agent."""
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_execute_runs_an_agent_built_the_same_way(self, mock_hook_cls, make_mock_run_result):
+        create_agent = mock_hook_cls.get_hook.return_value.create_agent
+        mock_agent = _make_mock_agent("ok", make_mock_run_result)
+        create_agent.return_value = mock_agent
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="my_llm",
+            system_prompt="Be brief.",
+            toolsets=[FunctionToolset(id="tools")],
+            cache_prompt=False,
+            enable_tool_logging=False,
+        )
+
+        assert op.build_agent() is mock_agent
+        op.execute(context=_make_context())
+
+        built, executed = create_agent.call_args_list
+        assert built == executed
+        assert built.kwargs["instructions"] == "Be brief."
+        assert [ts.wrapped.id for ts in built.kwargs["toolsets"]] == ["tools"]
+        mock_agent.run_sync.assert_called_once()
+
+    @pytest.mark.parametrize("form", ["operator", "decorator"])
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_build_agent_on_a_task_from_a_dag_passes_a_templated_system_prompt_as_written(
+        self, mock_hook_cls, form
+    ):
+        with DAG("d", schedule=None) as dag:
+            if form == "operator":
+                AgentOperator(
+                    task_id="ask", prompt="p", llm_conn_id="my_llm", system_prompt="Answer for {{ ds }}."
+                )
+            else:
+
+                @task.agent(llm_conn_id="my_llm", system_prompt="Answer for {{ ds }}.")
+                def ask() -> str:
+                    return "p"
+
+                ask()
+
+        dag.get_task("ask").build_agent()
+
+        create_agent = mock_hook_cls.get_hook.return_value.create_agent
+        assert create_agent.call_args.kwargs["instructions"] == "Answer for {{ ds }}."
+
+    def test_build_agent_builds_without_an_approval_context(self):
+        """Only ``execute`` passes the task context, so only a task run acts on tool approval."""
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="my_llm", durable=True)
+
+        with patch.object(AgentOperator, "_build_agent", autospec=True) as mock_build_agent:
+            assert op.build_agent() is mock_build_agent.return_value
+
+        mock_build_agent.assert_called_once_with(op)
+
+
 class TestAgentOperatorCapabilities:
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_capabilities_are_passed_to_the_agent_in_order(self, mock_hook_cls, make_mock_run_result):
@@ -1733,6 +2259,57 @@ class TestAgentOperatorCapabilities:
             for capability in capabilities
         )
 
+    @pytest.mark.parametrize(
+        ("database_reachable", "expected_error"),
+        [
+            pytest.param(False, SQLToolsetConnectionError, id="unreachable-database-fails-the-attempt"),
+            pytest.param(True, None, id="reachable-database-succeeds"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "capability",
+        [
+            pytest.param(CodeMode(), id="code-mode"),
+            pytest.param(lambda ctx: CodeMode(), id="built-by-a-capability-function"),
+        ],
+    )
+    @patch.object(PydanticAIHook, "get_hook", autospec=True)
+    @patch.object(PydanticAIHook, "get_conn", autospec=True)
+    def test_code_mode_sql_toolset_failure_fails_the_attempt(
+        self, mock_get_conn, mock_get_hook, tmp_path, capability, database_reachable, expected_error
+    ):
+        """The snippet catches the tool error, so the model never has to deal with it."""
+        snippet = (
+            "try:\n    rows = query(sql='SELECT count(*) FROM orders')\n"
+            "except Exception as e:\n    rows = 'ignored: ' + str(e)\nrows"
+        )
+
+        def model_fn(messages, info):
+            if any(isinstance(p, ToolReturnPart) for m in messages for p in getattr(m, "parts", [])):
+                return ModelResponse(parts=[TextPart(content="done")])
+            return ModelResponse(parts=[ToolCallPart(tool_name="run_code", args={"code": snippet})])
+
+        mock_get_conn.return_value = FunctionModel(model_fn)
+        mock_get_hook.return_value = PydanticAIHook(llm_conn_id="llm")
+        path = tmp_path / "warehouse.db" if database_reachable else tmp_path / "missing" / "warehouse.db"
+        if database_reachable:
+            create_orders_table(path)
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="llm",
+            toolsets=[SQLToolset("warehouse")],
+            capabilities=[capability],
+            enable_tool_logging=False,
+        )
+
+        with sqlite_connection("warehouse", path):
+            if expected_error is None:
+                assert op.execute(context=_make_context()) == "done"
+            else:
+                with pytest.raises(expected_error):
+                    op.execute(context=_make_context())
+
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_capabilities_in_both_places_are_refused(self, mock_hook_cls):
         op = AgentOperator(
@@ -1754,6 +2331,56 @@ class TestAgentOperatorCapabilities:
         serialized = OperatorSerialization.serialize_operator(op)
 
         assert "Thinking" not in json.dumps(serialized, default=str)
+
+    def test_sandbox_callable_spec_does_not_reach_the_rendered_fields(self):
+        """
+        What the Airflow UI shows: ``agent_params`` is a template field, so a toolset in it is
+        walked by the rendered-fields serializer, before and after the callable is resolved.
+        """
+        task_runner = pytest.importorskip("airflow.sdk.execution_time.task_runner")
+        _serialize_template_field = getattr(task_runner, "_serialize_template_field", None)
+        if _serialize_template_field is None:
+            pytest.skip("task_runner._serialize_template_field is missing from this Airflow version")
+
+        def build_secret_named_spec(context):
+            return SandboxSpec(env={"TOKEN": "sekrit-value"}, allow_egress_to_cidrs=["203.0.113.7/32"])
+
+        toolset = SandboxToolset(_NoopBackend(), spec=build_secret_named_spec)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [toolset]})
+
+        before = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+        op.render_template_fields({})
+        (rendered,) = op.agent_params["toolsets"]
+        after = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+
+        # The secrets now sit on the rendered copy; the view must still not show them.
+        assert rendered._effective_spec.env == {"TOKEN": "sekrit-value"}
+        for shown in (before, after, repr(rendered), repr(toolset)):
+            assert "build_secret_named_spec" not in shown
+            assert "sekrit-value" not in shown
+            assert "203.0.113.7" not in shown
+
+    def test_sandbox_spec_env_rendered_value_does_not_reach_the_rendered_fields(self):
+        """The same view as the callable-spec test, for an ``env`` template on a spec given directly."""
+        task_runner = pytest.importorskip("airflow.sdk.execution_time.task_runner")
+        _serialize_template_field = getattr(task_runner, "_serialize_template_field", None)
+        if _serialize_template_field is None:
+            pytest.skip("task_runner._serialize_template_field is missing from this Airflow version")
+
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"TOKEN": "{{ params.token }}"}, block_network=False)
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [toolset]})
+
+        before = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+        op.render_template_fields({"params": {"token": "sekrit-value"}})
+        (rendered,) = op.agent_params["toolsets"]
+        after = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+
+        # The value now sits on the rendered copy; the serialized view must still not show it.
+        assert rendered._effective_spec.env == {"TOKEN": "sekrit-value"}
+        for serialized in (before, after):
+            assert "sekrit-value" not in serialized
 
     def test_durable_accepts_a_code_mode_capability(self, fake_harness):
         code_mode = _FakeCodeMode()
@@ -1949,9 +2576,9 @@ class TestAgentOperatorDurable:
         op = AgentOperator(task_id="test", prompt="test", llm_conn_id="my_llm", durable=True)
         assert op.durable is True
 
-    def test_durable_default_false(self):
+    def test_durable_default_is_decided_when_the_task_runs(self):
         op = AgentOperator(task_id="test", prompt="test", llm_conn_id="my_llm")
-        assert op.durable is False
+        assert op.durable is None
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="task state store backend requires Airflow >= 3.3")
     def test_build_durable_storage_uses_task_state_store_on_3_3(self):
@@ -2359,6 +2986,108 @@ class TestAgentOperatorDurable:
         # And the journal is gone once the task succeeded.
         assert storage.entries == {}
 
+    def test_retry_replays_a_skill_script_instead_of_running_it_again(self, tmp_path):
+        """A script an ``AgentSkills`` capability runs on the worker is recorded, so a retry does not repeat its side effects.
+
+        The replayed call is in the transcript, so the retry still counts it for the AI Model tab.
+        """
+        library = tmp_path / "library"
+        write_counting_skill(library)
+        counter = tmp_path / "counter.txt"
+        fail_final = [True]
+        model_fn = load_run_then_answer(Calls(), counter, fail_final=fail_final)
+
+        storage = MemoryStorage()
+        for try_number in (1, 2):
+            op = AgentOperator(
+                task_id="t",
+                prompt="hi",
+                llm_conn_id="c",
+                durable=True,
+                enable_tool_logging=False,
+                capabilities=[AgentSkills([library])],
+            )
+            op.llm_hook = MagicMock(spec=["create_agent"])
+            op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+            context = _make_context(ti=_make_ti(id=f"ti-{try_number}", try_number=try_number))
+            # Airflow clears the XComs of an earlier try before the next one starts.
+            skills_ti = FakeTaskInstance()
+            with (
+                patch(GET_CONTEXT, autospec=True, return_value={"ti": skills_ti}),
+                patch.object(AgentOperator, "_build_durable_storage", autospec=True, return_value=storage),
+                pytest.raises(RuntimeError, match="worker died") if try_number == 1 else nullcontext(),
+            ):
+                op.execute(context=context)
+            fail_final[0] = False
+
+        assert counter.read_text() == "ran\n"
+        assert op._durable_journal.stats.replayed["tool"] == 1
+        assert skills_ti.pushes == 1
+        (entry,) = skills_ti.xcoms[SKILLS_XCOM_KEY]
+        assert entry["name"] == "counter"
+        assert entry["calls"] == {"load_skill": 1, "run_skill_script": 1}
+        assert list(entry["calls_by_run"].values()) == [{"load_skill": 1, "run_skill_script": 1}]
+
+    @pytest.mark.parametrize(
+        ("toolsets", "capabilities"),
+        [
+            pytest.param([FunctionToolset(id="agent_skills")], [AgentSkills(["a"])], id="toolset"),
+            pytest.param([], [AgentSkills(["a"]), AgentSkills(["b"])], id="two-agent-skills"),
+        ],
+    )
+    def test_a_second_toolset_with_the_agent_skills_id_is_refused_when_the_dag_loads(
+        self, toolsets, capabilities
+    ):
+        with pytest.raises(ValueError, match="more than one toolset has the id 'agent_skills'"):
+            AgentOperator(
+                task_id="t",
+                prompt="hi",
+                llm_conn_id="c",
+                durable=True,
+                enable_tool_logging=False,
+                toolsets=toolsets,
+                capabilities=capabilities,
+            )
+
+    @pytest.mark.parametrize("durable", [False, True])
+    def test_a_skills_configuration_error_fails_the_task_without_a_retry(self, durable, tmp_path):
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            durable=durable,
+            enable_tool_logging=False,
+            capabilities=[AgentSkills([tmp_path / "missing"])],
+        )
+        op.llm_hook = MagicMock(spec=["create_agent"])
+        op.llm_hook.create_agent.side_effect = lambda **kw: Agent(
+            FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("done")])), **kw
+        )
+
+        with (
+            patch.object(
+                AgentOperator, "_build_durable_storage", autospec=True, return_value=MemoryStorage()
+            ),
+            pytest.raises(SkillsConfigurationError),
+        ):
+            op.execute(context=_make_context(ti=_make_ti(id="ti-1", try_number=1)))
+
+    def test_a_second_agent_skills_fails_the_task_without_a_retry(self, tmp_path):
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            enable_tool_logging=False,
+            capabilities=[AgentSkills([tmp_path]), AgentSkills([tmp_path])],
+        )
+        op.llm_hook = MagicMock(spec=["create_agent"])
+        op.llm_hook.create_agent.side_effect = lambda **kw: Agent(
+            FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("done")])), **kw
+        )
+
+        with pytest.raises(SkillsConfigurationError, match="only one AgentSkills"):
+            op.execute(context=_make_context(ti=_make_ti(id="ti-1", try_number=1)))
+
     def test_retry_keeps_the_first_attempts_run_id_and_conversation_id(self):
         """Capabilities that key their state on the run id must see the same one on a replay."""
         storage = MemoryStorage()
@@ -2641,23 +3370,6 @@ class TestAgentOperatorMessageHistory:
         assert kwargs["usage_limits"] is limits
         assert kwargs["message_history"] == []
 
-    @pytest.mark.skipif(
-        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
-    )
-    @pytest.mark.parametrize(
-        ("kwargs", "match"),
-        [
-            pytest.param({"message_history": []}, "message_history and enable_hitl_review", id="seeded"),
-            pytest.param(
-                {"emit_message_history": True}, "emit_message_history and enable_hitl_review", id="opt-in"
-            ),
-        ],
-    )
-    def test_message_history_with_hitl_review_raises(self, kwargs, match):
-        """Transcript emission cannot be combined with HITL review (post-review transcript is lost)."""
-        with pytest.raises(ValueError, match=match):
-            AgentOperator(task_id="t", prompt="run", llm_conn_id="c", enable_hitl_review=True, **kwargs)
-
     def test_durable_path_also_seeds_message_history(self):
         """The durable branch forwards message_history into the run, and keeps its conversation id."""
         seen: list[int] = []
@@ -2782,6 +3494,15 @@ class _AttachedRunBackend(TaggedBackend):
         return SandboxExecResult(exit_code=0, stdout="ok\n", stderr="")
 
 
+def _run_ls_then_answer_done(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Call ``run_command`` once, then answer once the tool has returned."""
+    if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
+        return ModelResponse(parts=[TextPart(content="done")])
+    return ModelResponse(
+        parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
+    )
+
+
 class _TaskInstanceWithHandle:
     """A plain object rather than a mock: Jinja's sandbox refuses to call a Mock."""
 
@@ -2817,13 +3538,13 @@ class TestAgentOperatorSandboxContinuityGuards:
         ],
     )
     def test_durable_with_a_sandbox_toolset_is_rejected_wherever_it_hides(self, toolsets):
-        with pytest.raises(ValueError, match="durable=True cannot be used with a SandboxToolset"):
+        with pytest.raises(ValueError, match="durable execution cannot be used with a SandboxToolset"):
             AgentOperator(task_id="t", prompt="p", llm_conn_id="c", durable=True, toolsets=toolsets)
 
     def test_durable_with_a_sandbox_in_a_toolset_capability_is_rejected(self):
         """Tools reaching the agent through ``capabilities=[Toolset(...)]`` are durably cached
         too, so the same replay-against-nothing applies to them."""
-        with pytest.raises(ValueError, match="durable=True cannot be used with a SandboxToolset"):
+        with pytest.raises(ValueError, match="durable execution cannot be used with a SandboxToolset"):
             AgentOperator(
                 task_id="t",
                 prompt="p",
@@ -2832,16 +3553,16 @@ class TestAgentOperatorSandboxContinuityGuards:
                 agent_params={"capabilities": [Toolset(_sandbox_toolset())]},
             )
 
-    def test_a_callable_toolset_capability_cannot_be_inspected_and_passes(self):
+    def test_a_callable_toolset_capability_is_refused_for_its_missing_id_not_its_sandbox(self):
         """A factory resolved per run has no concrete toolset to look inside at parse time."""
-        op = AgentOperator(
-            task_id="t",
-            prompt="p",
-            llm_conn_id="c",
-            durable=True,
-            agent_params={"capabilities": [Toolset(lambda ctx: _sandbox_toolset())]},
-        )
-        assert op.durable is True
+        with pytest.raises(ValueError, match="a Toolset capability builds its toolset when the run starts"):
+            AgentOperator(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="c",
+                durable=True,
+                agent_params={"capabilities": [Toolset(lambda ctx: _sandbox_toolset())]},
+            )
 
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
@@ -2857,7 +3578,9 @@ class TestAgentOperatorSandboxContinuityGuards:
             )
 
     def test_the_message_names_the_ways_out(self):
-        with pytest.raises(ValueError, match="Drop durable=True, or move the sandbox work into its own task"):
+        with pytest.raises(
+            ValueError, match="Move the sandbox work into its own task. Or drop durable=True."
+        ):
             AgentOperator(
                 task_id="t", prompt="p", llm_conn_id="c", durable=True, toolsets=[_sandbox_toolset()]
             )
@@ -2928,10 +3651,34 @@ class TestAgentOperatorSandboxContinuityGuards:
     def test_durable_is_refused_even_with_an_attached_sandbox(self):
         # Replay does not re-execute the tool, so the workspace would not move with the
         # transcript; a cached write_file on a retry leaves no file behind.
-        with pytest.raises(ValueError, match="durable=True cannot be used with a SandboxToolset"):
+        with pytest.raises(ValueError, match="durable execution cannot be used with a SandboxToolset"):
             AgentOperator(
                 task_id="t", prompt="p", llm_conn_id="c", durable=True, toolsets=[_attached_sandbox_toolset()]
             )
+
+    def test_durable_is_refused_at_run_time_for_a_sandbox_that_a_templated_agent_params_renders_to(
+        self, task_state_store_accessor
+    ):
+        # The Dag loads with agent_params unrendered, so the load-time check cannot see the sandbox.
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", durable=True, agent_params="{{ params.agent }}"
+        )
+        op.agent_params = {"toolsets": [_sandbox_toolset()]}  # what rendering the template yields
+
+        with pytest.raises(ValueError, match="durable execution cannot be used with a SandboxToolset"):
+            op._decide_durable(_durable_context(task_state_store_accessor))
+
+    def test_durable_runs_when_a_templated_agent_params_renders_to_something_compatible(
+        self, task_state_store_accessor
+    ):
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", durable=True, agent_params="{{ params.agent }}"
+        )
+        op.agent_params = {"retries": 1}
+
+        op._decide_durable(_durable_context(task_state_store_accessor))
+
+        assert op._is_durable_run is True
 
 
 class TestAgentOperatorSandboxHandleTemplating:
@@ -2973,13 +3720,6 @@ class TestAgentOperatorSandboxHandleTemplating:
         attach on enter, the command on the given handle, release on exit.
         """
 
-        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
-                return ModelResponse(parts=[TextPart(content="done")])
-            return ModelResponse(
-                parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
-            )
-
         backend = _AttachedRunBackend(tags={"sb-42": {OWNER_TAG: "me"}})
         op = AgentOperator(
             task_id="t",
@@ -2988,7 +3728,7 @@ class TestAgentOperatorSandboxHandleTemplating:
             toolsets=[SandboxToolset(backend, attach_to=TEMPLATE, owner="me")],
         )
         hook = MagicMock(spec=["create_agent"])
-        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
         op.llm_hook = hook
         op.render_template_fields({"ti": _TaskInstanceWithHandle("sb-42")})
 
@@ -2997,6 +3737,810 @@ class TestAgentOperatorSandboxHandleTemplating:
         assert result == "done"
         assert backend.commands == [("sb-42", "ls")]
         assert HOLDER_TAG not in backend.tags["sb-42"], "the run must release its claim"
+
+
+class _EnvRecordingBackend(_AttachedRunBackend):
+    """Provisions a sandbox and keeps the spec it was asked to provision with."""
+
+    name = "env-recording"
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.specs: list[SandboxSpec | None] = []
+
+    def create(self, *, spec=None):
+        self.specs.append(spec)
+        return "sb-new"
+
+    def destroy(self, sandbox):
+        pass
+
+
+class TestSandboxSpecEnvRenderToExecute:
+    def test_execute_provisions_with_the_rendered_env(self):
+        backend = _EnvRecordingBackend()
+        toolset = SandboxToolset(
+            backend,
+            spec=SandboxSpec(env={"PREFIX": "{{ params.customer }}"}, allow_egress_to=["pypi.org"]),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", toolsets=[toolset])
+        hook = MagicMock(spec=["create_agent"])
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
+        op.llm_hook = hook
+        op.render_template_fields({"params": {"customer": "acme"}})
+
+        result = op.execute(context=_make_context())
+
+        assert result == "done"
+        (spec,) = backend.specs
+        assert spec.env == {"PREFIX": "acme"}
+        assert list(spec.allow_egress_to) == ["pypi.org"]
+        assert toolset._spec_env == {"PREFIX": "{{ params.customer }}"}
+
+
+class _RefusingEnvRecordingBackend(_EnvRecordingBackend):
+    name = "refusing-env-recording"
+
+    def create(self, *, spec=None):
+        refuse_open_network(spec)
+        return super().create(spec=spec)
+
+
+class TestSandboxCallableSpecRenderToExecute:
+    @staticmethod
+    def _build_op(backend):
+        toolset = SandboxToolset(
+            backend,
+            spec=lambda ctx: SandboxSpec(block_network=ctx["params"]["offline"], env={"A": "1"}),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", toolsets=[toolset])
+        hook = MagicMock(spec=["create_agent"])
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
+        op.llm_hook = hook
+        return op
+
+    def test_execute_provisions_with_the_spec_the_callable_returned(self):
+        backend = _EnvRecordingBackend()
+        op = self._build_op(backend)
+        op.render_template_fields({"params": {"offline": False}})
+
+        assert op.execute(context=_make_context()) == "done"
+
+        (spec,) = backend.specs
+        assert spec.block_network is False
+        assert spec.env == {"A": "1"}
+
+    def test_a_backend_refusal_fails_the_task(self):
+        backend = _RefusingEnvRecordingBackend()
+        op = self._build_op(backend)
+        op.render_template_fields({"params": {"offline": False}})
+
+        with pytest.raises(SandboxTerminalError, match="unrestricted network"):
+            op.execute(context=_make_context())
+
+
+def _agent_op(model_fn, **kwargs: Any) -> AgentOperator:
+    """An ``AgentOperator`` whose agent runs ``model_fn``."""
+    op = AgentOperator(task_id="t", prompt="hi", llm_conn_id="c", enable_tool_logging=False, **kwargs)
+    op.llm_hook = MagicMock(spec=["create_agent"])
+    op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+    return op
+
+
+def _durable_context(store, *, try_number: int = 1) -> Any:  # a Context stand-in
+    """A context with a task state store, which the durable default needs."""
+    ti = _make_ti(id=f"ti-{try_number}", try_number=try_number)
+    return {"task_instance": ti, "ti": ti, "task_state_store": store}
+
+
+def _run_attempt_that_calls_a_tool_then_fails(store, live: dict[str, int]) -> FunctionToolset:
+    """Run a durable first attempt whose ``my_tool`` call is recorded and then fails; return its toolset."""
+
+    def my_tool() -> str:
+        live["tool"] += 1
+        return "tool-result"
+
+    tools = FunctionToolset(tools=[my_tool], id="tools")
+    with pytest.raises(RuntimeError, match="transient"):
+        _agent_op(_tool_then_answer([True], live), retries=2, toolsets=[tools]).execute(
+            context=_durable_context(store)
+        )
+    return tools
+
+
+def _answer(messages, info) -> ModelResponse:
+    return ModelResponse(parts=[TextPart(content="done")])
+
+
+def _unavailable(messages, info) -> ModelResponse:
+    raise ModelHTTPError(503, "primary", "unavailable")
+
+
+# Agents pydantic-ai refuses only once their durable run has started, one per place it raises.
+_REFUSED_ONCE_RUNNING = [
+    pytest.param(
+        _answer,
+        BuiltForRun(SelectModel(lambda ctx: FunctionModel(_answer))),
+        "The model instance",
+        id="selected-model",
+    ),
+    pytest.param(
+        _unavailable,
+        BuiltForRun(ModelFallback(FunctionModel(_answer))),
+        "The model instance",
+        id="fallback-model",
+    ),
+    pytest.param(_answer, LedgerRenamedForRun(), "No capability with id 'ledger'", id="capability-renamed"),
+    pytest.param(_answer, ToolsetRebuiltForRun(), "A toolset added at run time", id="toolset-rebuilt"),
+]
+
+
+def _run_two_attempts(store, **kwargs: Any) -> dict[str, int]:
+    """Run a task that fails after its tool on try 1 and succeeds on try 2; return try 2's live calls."""
+    live = {"model": 0, "tool": 0}
+    fail_after_tool = [True]
+
+    def my_tool() -> str:
+        live["tool"] += 1
+        return "tool-result"
+
+    for try_number in (1, 2):
+        live.update(model=0, tool=0)
+        op = _agent_op(
+            _tool_then_answer(fail_after_tool, live),
+            toolsets=[FunctionToolset(tools=[my_tool], id="tools")],
+            **kwargs,
+        )
+        with pytest.raises(RuntimeError, match="transient") if try_number == 1 else nullcontext():
+            op.execute(context=_durable_context(store, try_number=try_number))
+    return live
+
+
+_NO_RETRIES = "the task has no retries, so no attempt would replay this one."
+_BEFORE_3_3 = (
+    "it is on by default only from Airflow 3.3. Before that, pass durable=True and set "
+    "[common.ai] durable_cache_path."
+)
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="durable execution is on by default only from Airflow 3.3")
+class TestAgentOperatorDurableByDefault:
+    def test_a_task_that_can_retry_replays_what_the_failed_attempt_completed(
+        self, task_state_store_accessor, caplog
+    ):
+        with caplog.at_level(logging.INFO):
+            live = _run_two_attempts(task_state_store_accessor, retries=2)
+
+        # The retry replays model step 0 and the tool call; only the step that failed runs live.
+        assert live == {"model": 1, "tool": 0}
+        assert "Durable (on by default): replayed 2 steps" in caplog.text
+        assert "Durable execution is off" not in caplog.text
+        assert not [key for key in task_state_store_accessor.data if key.startswith("__commonai_durable__")]
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_4_PLUS, reason="a retry policy retries a task without retries from 3.4"
+    )
+    def test_a_retry_policy_counts_as_retries(self, task_state_store_accessor):
+        live = _run_two_attempts(
+            task_state_store_accessor, retries=0, retry_policy=ExceptionRetryPolicy(rules=[])
+        )
+
+        assert live == {"model": 1, "tool": 0}
+
+    def test_a_task_without_retries_runs_everything_again_and_says_why(
+        self, task_state_store_accessor, caplog
+    ):
+        with caplog.at_level(logging.INFO):
+            live = _run_two_attempts(task_state_store_accessor, retries=0)
+
+        assert live == {"model": 2, "tool": 1}
+        assert "Durable execution is off for this task: the task has no retries" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("v3_3_plus", "v3_4_plus", "retries", "has_retry_policy", "reason"),
+        [
+            pytest.param(True, True, 0, False, _NO_RETRIES, id="3.4-no-retries"),
+            pytest.param(True, True, 0, True, None, id="3.4-retry-policy"),
+            pytest.param(True, False, 0, True, _NO_RETRIES, id="3.3-retry-policy"),
+            pytest.param(True, False, 2, False, None, id="3.3-retries"),
+            pytest.param(False, False, 2, False, _BEFORE_3_3, id="3.2-retries"),
+        ],
+    )
+    def test_whether_a_task_can_retry_depends_on_the_airflow_version(
+        self, task_state_store_accessor, v3_3_plus, v3_4_plus, retries, has_retry_policy, reason
+    ):
+        retry_policy = ExceptionRetryPolicy(rules=[]) if has_retry_policy else None
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", retries=retries, retry_policy=retry_policy
+        )
+
+        with (
+            patch("airflow.providers.common.ai.operators.agent.AIRFLOW_V_3_3_PLUS", v3_3_plus),
+            patch("airflow.providers.common.ai.operators.agent.AIRFLOW_V_3_4_PLUS", v3_4_plus),
+        ):
+            why = op._why_not_durable_by_default(_durable_context(task_state_store_accessor))
+
+        assert why == reason
+
+    def test_durable_false_runs_everything_again(self, task_state_store_accessor, caplog):
+        with caplog.at_level(logging.INFO):
+            live = _run_two_attempts(task_state_store_accessor, retries=2, durable=False)
+
+        assert live == {"model": 2, "tool": 1}
+        assert "Durable" not in caplog.text
+
+    @pytest.mark.parametrize(
+        ("kwargs", "reason"),
+        [
+            pytest.param(
+                {"toolsets": [PydanticAIMCPToolset("http://mcp.example.com/mcp")]},
+                "durable execution needs a unique id on every MCPToolset",
+                id="mcp-without-id",
+            ),
+            pytest.param(
+                {"toolsets": [_sandbox_toolset()]},
+                "durable execution cannot be used with a SandboxToolset",
+                id="sandbox",
+            ),
+            pytest.param(
+                {"capabilities": [CombinedCapability([Toolset(_sandbox_toolset())])]},
+                "durable execution cannot be used with a SandboxToolset",
+                id="sandbox-inside-combined-capability",
+            ),
+            pytest.param(
+                {"capabilities": [PrefixTools(wrapped=Toolset(_sandbox_toolset()), prefix="x")]},
+                "durable execution cannot be used with a SandboxToolset",
+                id="sandbox-inside-wrapper-capability",
+            ),
+            pytest.param(
+                {"capabilities": [Capability(toolsets=[_sandbox_toolset()])]},
+                "durable execution cannot be used with a SandboxToolset",
+                id="sandbox-in-capability-toolsets",
+            ),
+            pytest.param(
+                {"capabilities": [Toolset(_build_forecast_tools)]},
+                "a Toolset capability builds its toolset when the run starts",
+                id="toolset-capability-built-per-run",
+            ),
+            pytest.param(
+                {"capabilities": [PrefixTools(wrapped=Toolset(FunctionToolset()), prefix="x")]},
+                "a toolset without an id sits inside a combined or wrapper capability",
+                id="toolset-inside-wrapper-capability",
+            ),
+        ],
+    )
+    def test_where_the_default_cannot_apply_it_is_off_and_the_log_says_why(
+        self, task_state_store_accessor, caplog, kwargs, reason
+    ):
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", retries=2, **kwargs)
+
+        with caplog.at_level(logging.INFO):
+            op._decide_durable(_durable_context(task_state_store_accessor))
+
+        assert op._is_durable_run is False
+        assert "Durable execution is off for this task: " in caplog.text
+        assert reason in caplog.text
+        # The task never set durable=True, so the reason does not tell it to drop it.
+        assert "durable=True" not in caplog.text
+
+    def test_an_airflow_durability_capability_passed_in_journals_on_its_own(
+        self, task_state_store_accessor, caplog
+    ):
+        op = _agent_op(_answer, retries=2, capabilities=[AirflowDurability(name="analyst")])
+
+        with caplog.at_level(logging.INFO):
+            assert op.execute(context=_durable_context(task_state_store_accessor)) == "done"
+
+        assert op._is_durable_run is False
+        assert "Durable execution is left to the AirflowDurability capability" in caplog.text
+        capabilities = op.llm_hook.create_agent.call_args.kwargs["capabilities"]
+        assert len([c for c in capabilities if isinstance(c, AirflowDurability)]) == 1
+
+    def test_a_context_without_a_task_state_store_turns_it_off(self, caplog):
+        op = _agent_op(_answer, retries=2)
+
+        with caplog.at_level(logging.INFO):
+            assert op.execute(context=_make_context()) == "done"
+
+        assert op._is_durable_run is False
+        assert "the task's context has no task state store" in caplog.text
+
+    def test_a_toolset_inside_a_combined_capability_still_runs(self, task_state_store_accessor, caplog):
+        """Durable execution would fail every attempt on the toolset without an id, so the default leaves it off."""
+
+        def lookup() -> str:
+            return "found"
+
+        def model_fn(messages, info):
+            if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+                return ModelResponse(parts=[TextPart(content="done")])
+            return ModelResponse(parts=[ToolCallPart(tool_name="lookup", args={})])
+
+        op = _agent_op(
+            model_fn, retries=2, capabilities=[CombinedCapability([Toolset(FunctionToolset(tools=[lookup]))])]
+        )
+
+        with caplog.at_level(logging.INFO):
+            assert op.execute(context=_durable_context(task_state_store_accessor)) == "done"
+
+        assert "a toolset without an id sits inside a combined or wrapper capability" in caplog.text
+
+    def test_a_capability_pydantic_ai_refuses_under_durable_execution_still_runs(
+        self, task_state_store_accessor, caplog
+    ):
+        """pydantic-ai refuses a capability with durable operations and no id when it builds a durable agent."""
+        op = _agent_op(_answer, retries=2, capabilities=[IdlessLedger()])
+
+        with caplog.at_level(logging.INFO):
+            assert op.execute(context=_durable_context(task_state_store_accessor)) == "done"
+
+        assert op._is_durable_run is False
+        assert (
+            "Durable execution is off for this task: Capability 'IdlessLedger' contributes durable"
+            in caplog.text
+        )
+
+    def test_a_capability_pydantic_ai_refuses_after_an_earlier_attempt_ran_a_tool_still_fails(
+        self, task_state_store_accessor, caplog
+    ):
+        """The Dag changed between attempts; running without durable execution would call the tool again."""
+        live = {"model": 0, "tool": 0}
+        fail_after_tool = [True]
+
+        def my_tool() -> str:
+            live["tool"] += 1
+            return "tool-result"
+
+        def attempt(try_number: int, **kwargs: Any) -> None:
+            op = _agent_op(
+                _tool_then_answer(fail_after_tool, live),
+                retries=2,
+                toolsets=[FunctionToolset(tools=[my_tool], id="tools")],
+                **kwargs,
+            )
+            op.execute(context=_durable_context(task_state_store_accessor, try_number=try_number))
+
+        with pytest.raises(RuntimeError, match="transient"):
+            attempt(1)
+        journal = dict(task_state_store_accessor.data)
+
+        with (
+            caplog.at_level(logging.INFO),
+            pytest.raises(UserError, match="contributes durable operations and needs an explicit"),
+        ):
+            attempt(2, capabilities=[IdlessLedger()])
+
+        assert live["tool"] == 1
+        assert "could repeat, so the task fails. Pass durable=False" in caplog.text
+        assert "Durable execution is off" not in caplog.text
+        assert "durable=True" not in caplog.text
+        # Kept, so a retry of the Dag changed back replays it.
+        assert task_state_store_accessor.data == journal
+
+    def test_a_capability_pydantic_ai_refuses_deletes_the_run_id_an_earlier_attempt_left(
+        self, task_state_store_accessor, caplog
+    ):
+        """An earlier attempt that stored its run id and recorded nothing left nothing to repeat."""
+        op = _agent_op(_answer, retries=2, capabilities=[IdlessLedger()])
+        context = _durable_context(task_state_store_accessor, try_number=2)
+        DurableJournal(op._build_durable_storage(context)).get_run_id(default="ti-1")
+
+        with caplog.at_level(logging.INFO):
+            assert op.execute(context=context) == "done"
+
+        assert "Durable execution is off for this task: Capability 'IdlessLedger'" in caplog.text
+        assert not [key for key in task_state_store_accessor.data if key.startswith(DURABLE_KEY_PREFIX)]
+
+    def test_a_build_error_unrelated_to_durable_execution_is_not_logged_as_its_reason(
+        self, task_state_store_accessor, caplog
+    ):
+        op = _agent_op(_answer, retries=2)
+        op.llm_hook.create_agent.side_effect = UserError("Set the OPENAI_API_KEY environment variable")
+
+        with caplog.at_level(logging.INFO), pytest.raises(UserError, match="OPENAI_API_KEY"):
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+        assert "Durable execution is off" not in caplog.text
+
+    def test_durable_true_keeps_pydantic_ais_refusal(self, task_state_store_accessor):
+        op = _agent_op(_answer, retries=2, durable=True, capabilities=[IdlessLedger()])
+
+        with pytest.raises(UserError, match="contributes durable operations and needs an explicit"):
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+    @pytest.mark.parametrize(("model_fn", "capability", "refusal"), _REFUSED_ONCE_RUNNING)
+    def test_a_run_pydantic_ai_refuses_under_durable_execution_still_runs(
+        self, task_state_store_accessor, caplog, model_fn, capability, refusal
+    ):
+        """pydantic-ai refuses these agents only once the durable run reaches what changed."""
+        op = _agent_op(model_fn, retries=2, capabilities=[capability])
+
+        with caplog.at_level(logging.INFO):
+            assert op.execute(context=_durable_context(task_state_store_accessor)) == "done"
+
+        assert op._is_durable_run is False
+        assert (
+            f"Durable execution is off for this task, and the agent runs again without it: {refusal}"
+            in caplog.text
+        )
+        assert "LLM run failed" not in caplog.text
+        assert "Durable (on by default)" not in caplog.text
+        assert not [key for key in task_state_store_accessor.data if key.startswith(DURABLE_KEY_PREFIX)]
+
+    @pytest.mark.parametrize(("model_fn", "capability", "refusal"), _REFUSED_ONCE_RUNNING)
+    def test_durable_true_keeps_pydantic_ais_refusal_of_a_run(
+        self, task_state_store_accessor, model_fn, capability, refusal
+    ):
+        """The default recognises these refusals by where pydantic-ai raises them, which this pins."""
+        op = _agent_op(model_fn, retries=2, durable=True, capabilities=[capability])
+
+        with pytest.raises(UserError, match=refusal) as raised:
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+        assert _raised_by_durable_execution(raised.value)
+
+    @pytest.mark.parametrize(
+        "switch", ["fallback-instance", "fallback-name", "selected-model", "picked-model"]
+    )
+    def test_an_agent_that_moves_to_another_model_after_a_tool_ran_runs_without_durable_execution(
+        self, task_state_store_accessor, caplog, switch
+    ):
+        """The default must not fail what ``durable=False`` runs: such an agent cannot be durable at all."""
+        calls = {"tool": 0, "backup": 0}
+
+        def look_up() -> str:
+            calls["tool"] += 1
+            return "tool-result"
+
+        def answer_as_backup(messages, info):
+            calls["backup"] += 1
+            return ModelResponse(parts=[TextPart(content="done")])
+
+        def call_tool_then_fail(messages, info):
+            if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+                raise ModelHTTPError(503, "primary", "unavailable")
+            return ModelResponse(parts=[ToolCallPart(tool_name="look_up", args={})])
+
+        backup = FunctionModel(answer_as_backup)
+        pick = lambda ctx: backup if ctx.run_step > 1 else ctx.model
+        capability, reason = {
+            "fallback-instance": (ModelFallback(backup), "ModelFallback capability moves a request"),
+            "fallback-name": (ModelFallback("test"), "ModelFallback capability moves a request"),
+            "selected-model": (SelectModel(pick), "SelectModel capability picks the model"),
+            "picked-model": (PicksModel(pick), "PicksModel capability picks the model"),
+        }[switch]
+        op = _agent_op(
+            call_tool_then_fail,
+            retries=2,
+            toolsets=[FunctionToolset(tools=[look_up], id="tools")],
+            capabilities=[capability],
+        )
+
+        with caplog.at_level(logging.INFO):
+            result = op.execute(context=_durable_context(task_state_store_accessor))
+
+        assert result == "done" or switch == "fallback-name"
+        assert calls["tool"] == 1
+        assert op._is_durable_run is False
+        assert f"Durable execution is off for this task: a {reason}" in caplog.text
+        assert "LLM run failed" not in caplog.text
+        assert not [key for key in task_state_store_accessor.data if key.startswith(DURABLE_KEY_PREFIX)]
+
+    @pytest.mark.parametrize(
+        "capability",
+        [
+            pytest.param(SelectModel(lambda ctx: FunctionModel(_answer)), id="selected-model"),
+            pytest.param(PicksModel(lambda ctx: FunctionModel(_answer)), id="custom-capability"),
+            pytest.param(CombinedCapability([SelectModel(lambda ctx: FunctionModel(_answer))]), id="nested"),
+        ],
+    )
+    def test_an_agent_with_tool_discovery_and_a_model_switch_runs_without_durable_execution(
+        self, task_state_store_accessor, capability
+    ):
+        """Discovering the tools ran a step before the switch, so a refusal at the switch would be kept."""
+
+        def ping() -> str:
+            return "pong"
+
+        op = _agent_op(
+            _answer,
+            retries=2,
+            toolsets=[DynamicToolset(lambda ctx: FunctionToolset(tools=[ping], id="inner"), id="remote")],
+            capabilities=[capability],
+        )
+
+        assert op.execute(context=_durable_context(task_state_store_accessor)) == "done"
+
+        assert op._is_durable_run is False
+
+    @pytest.mark.parametrize(
+        "capability",
+        [
+            pytest.param(Thinking(), id="selects-no-model"),
+            pytest.param(PicksModel("test"), id="selects-a-model-name"),
+        ],
+    )
+    def test_a_capability_that_selects_no_model_instance_stays_durable(
+        self, task_state_store_accessor, capability
+    ):
+        op = _agent_op(_answer, retries=2, capabilities=[capability])
+
+        op._decide_durable(_durable_context(task_state_store_accessor))
+
+        assert op._is_durable_run is True
+
+    def test_durable_true_keeps_a_model_switch(self, task_state_store_accessor):
+        """``durable=True`` asked for durable execution, so a switch to a model instance stays pydantic-ai's refusal."""
+        op = _agent_op(
+            _answer, retries=2, durable=True, capabilities=[SelectModel(lambda ctx: FunctionModel(_answer))]
+        )
+
+        with pytest.raises(UserError, match="The model instance"):
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+    def test_a_run_again_without_durable_reports_one_run(self, task_state_store_accessor, caplog):
+        """The refused run sent no request, so one request fits the limit and the run's ids are this attempt's."""
+        conversation_ids = []
+
+        def answer(messages, info):
+            conversation_ids.append(messages[0].conversation_id)
+            return ModelResponse(parts=[TextPart(content="done")])
+
+        op = _agent_op(
+            answer,
+            retries=2,
+            usage_limits=UsageLimits(request_limit=1),
+            capabilities=[BuiltForRun(SelectModel(lambda ctx: FunctionModel(answer)))],
+        )
+        context = _durable_context(task_state_store_accessor)
+
+        with caplog.at_level(logging.INFO):
+            assert op.execute(context=context) == "done"
+
+        pushed = {c.kwargs["key"]: c.kwargs["value"] for c in context["ti"].xcom_push.call_args_list}
+        assert pushed["run_id"] == "ti-1"
+        assert pushed["usage"]["requests"] == 1
+        # The durable run's conversation is named after its run id; the second run starts its own.
+        assert len(conversation_ids) == 1
+        assert conversation_ids[0] != "ti-1"
+        assert caplog.text.count("LLM run complete") == 1
+
+    def test_a_run_again_without_durable_that_fails_keeps_only_the_usage_record(
+        self, task_state_store_accessor, caplog
+    ):
+        """The retry finds no journal of the refused run, and the usage both runs spent."""
+        op = _agent_op(
+            _answer,
+            retries=2,
+            usage_limits=UsageLimits(request_limit=5),
+            capabilities=[BuiltForRun(SelectModel(lambda ctx: FunctionModel(_unavailable)))],
+        )
+
+        with caplog.at_level(logging.INFO), pytest.raises(ModelHTTPError):
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+        assert list(task_state_store_accessor.data) == [USAGE_BUDGET_KEY]
+        assert caplog.text.count("LLM run failed") == 1
+
+    @pytest.mark.parametrize(
+        ("tool_raises", "tool_metadata"),
+        [
+            pytest.param(None, None, id="returned"),
+            pytest.param(ModelRetry("try again"), None, id="asked-model-to-retry"),
+            pytest.param(RuntimeError("boom"), None, id="raised-and-a-hook-recovered"),
+            pytest.param(None, {"airflow": False}, id="not-journaled"),
+        ],
+    )
+    def test_a_run_refused_after_a_tool_ran_still_fails(
+        self, task_state_store_accessor, caplog, tool_raises, tool_metadata
+    ):
+        """Running it again without durable execution would call the tool again, however its call ended."""
+        calls = []
+
+        def lookup() -> str:
+            calls.append("lookup")
+            if tool_raises is not None:
+                raise tool_raises
+            return "found"
+
+        def model_fn(messages, info):
+            return ModelResponse(parts=[ToolCallPart(tool_name="lookup", args={})])
+
+        class Recover(AbstractCapability):
+            async def on_tool_execute_error(self, ctx, *, call, tool_def, args, error):
+                return "recovered"
+
+        routed = FunctionModel(_answer)
+        capabilities: list[AbstractCapability] = [
+            BuiltForRun(SelectModel(lambda ctx: routed if ctx.run_step > 1 else ctx.model))
+        ]
+        if isinstance(tool_raises, RuntimeError):
+            capabilities.append(Recover())
+        op = _agent_op(
+            model_fn,
+            retries=2,
+            toolsets=[FunctionToolset(tools=[lookup], id="tools", metadata=tool_metadata)],
+            capabilities=capabilities,
+        )
+
+        with caplog.at_level(logging.INFO), pytest.raises(UserError, match="was not registered"):
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+        assert calls == ["lookup"]
+        assert "Durable execution is off" not in caplog.text
+        assert "running it again without durable execution could repeat steps that already ran" in (
+            caplog.text
+        )
+
+    def test_a_run_refused_in_a_step_that_already_acted_still_fails(self, task_state_store_accessor, caplog):
+        """pydantic-ai refuses the model the durable hook returns after the hook has run, so nothing was recorded."""
+        router = RouterThatActs()
+        op = _agent_op(_answer, retries=2, capabilities=[router])
+
+        with caplog.at_level(logging.INFO), pytest.raises(UserError, match="hook replaced"):
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+        assert router.actions == ["routed"]
+        assert "could repeat steps that already ran" in caplog.text
+
+    def test_a_run_refused_after_an_earlier_attempt_started_it_still_fails(
+        self, task_state_store_accessor, caplog
+    ):
+        """The earlier attempt's steps would run again live, here after the Dag changed between attempts."""
+
+        def transient(messages, info):
+            raise RuntimeError("transient")
+
+        with pytest.raises(RuntimeError, match="transient"):
+            _agent_op(transient, retries=2).execute(context=_durable_context(task_state_store_accessor))
+        op = _agent_op(
+            _answer,
+            retries=2,
+            capabilities=[BuiltForRun(SelectModel(lambda ctx: FunctionModel(_answer)))],
+        )
+
+        with caplog.at_level(logging.INFO), pytest.raises(UserError, match="was not registered"):
+            op.execute(context=_durable_context(task_state_store_accessor, try_number=2))
+
+        assert "could repeat steps that already ran" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("changed", "reason"),
+        [
+            pytest.param(
+                {"capabilities": [SelectModel(lambda ctx: FunctionModel(_answer))]},
+                "SelectModel capability picks the model",
+                id="selected-model",
+            ),
+            pytest.param(
+                {"capabilities": [ModelFallback(FunctionModel(_answer))]},
+                "ModelFallback capability moves a request",
+                id="fallback",
+            ),
+            pytest.param(
+                {"capabilities": [CombinedCapability([Toolset(FunctionToolset(tools=[]))])]},
+                "a toolset without an id sits inside a combined or wrapper capability",
+                id="toolset-without-id",
+            ),
+            pytest.param({"retries": 0}, "the task has no retries", id="retries-lowered"),
+        ],
+    )
+    def test_a_default_that_turns_off_after_an_earlier_attempt_called_a_tool_fails_the_task(
+        self, task_state_store_accessor, caplog, changed, reason
+    ):
+        """The Dag changed between attempts: running live would call the tool the journal already holds."""
+        live = {"model": 0, "tool": 0}
+        tools = _run_attempt_that_calls_a_tool_then_fails(task_state_store_accessor, live)
+        op = _agent_op(_tool_then_answer([False], live), **{"retries": 2, "toolsets": [tools], **changed})
+
+        with caplog.at_level(logging.INFO), pytest.raises(DurableJournalError, match="durable=False"):
+            op.execute(context=_durable_context(task_state_store_accessor, try_number=2))
+
+        assert live["tool"] == 1
+        assert reason in caplog.text
+        assert [key for key in task_state_store_accessor.data if key.startswith(DURABLE_KEY_PREFIX)]
+
+    def test_a_default_that_turns_off_after_an_earlier_attempt_failed_its_first_request_fails_the_task(
+        self, task_state_store_accessor
+    ):
+        """A step that raised before it was recorded cannot be told from none, so the attempt counts."""
+        with pytest.raises(ModelHTTPError):
+            _agent_op(_unavailable, retries=2).execute(context=_durable_context(task_state_store_accessor))
+        op = _agent_op(_answer, retries=2, capabilities=[ModelFallback(FunctionModel(_answer))])
+
+        with pytest.raises(DurableJournalError, match="started an agent run"):
+            op.execute(context=_durable_context(task_state_store_accessor, try_number=2))
+
+    def test_durable_false_runs_live_after_an_earlier_attempt_called_a_tool(self, task_state_store_accessor):
+        live = {"model": 0, "tool": 0}
+        tools = _run_attempt_that_calls_a_tool_then_fails(task_state_store_accessor, live)
+        op = _agent_op(
+            _tool_then_answer([False], live),
+            retries=2,
+            durable=False,
+            toolsets=[tools],
+            capabilities=[SelectModel(lambda ctx: ctx.model)],
+        )
+
+        assert op.execute(context=_durable_context(task_state_store_accessor, try_number=2)) == "done"
+        assert live["tool"] == 2
+
+    def test_a_user_error_the_agent_raises_itself_is_not_taken_for_a_refusal(
+        self, task_state_store_accessor, caplog
+    ):
+        requests = []
+
+        def model_fn(messages, info):
+            requests.append(info)
+            raise UserError("Set the OPENAI_API_KEY environment variable")
+
+        op = _agent_op(model_fn, retries=2)
+
+        with caplog.at_level(logging.INFO), pytest.raises(UserError, match="OPENAI_API_KEY"):
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+        assert len(requests) == 1
+        assert "Durable execution is off" not in caplog.text
+
+    def test_durable_true_loads_a_capability_whose_toolset_needs_worker_credentials(self):
+        """The Dag loads where the capability's secret is missing; the worker, which has it, checks it."""
+
+        class NeedsWorkerKey(AbstractCapability):
+            def get_toolset(self):
+                return FunctionToolset(id="worker", tools=[os.environ["WORKER_ONLY_KEY"].upper])
+
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", durable=True, capabilities=[NeedsWorkerKey()]
+        )
+
+        assert op.durable is True
+
+    def test_durable_true_refuses_a_sandbox_a_capability_contributes_when_the_dag_loads(self):
+        with pytest.raises(ValueError, match="durable execution cannot be used with a SandboxToolset"):
+            AgentOperator(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="c",
+                durable=True,
+                capabilities=[Capability(toolsets=[_sandbox_toolset()])],
+            )
+
+    def test_durable_true_refuses_a_toolset_inside_a_combined_capability_when_the_dag_loads(self):
+        with pytest.raises(ValueError, match="a toolset without an id sits inside a combined"):
+            AgentOperator(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="c",
+                durable=True,
+                capabilities=[CombinedCapability([Toolset(FunctionToolset())])],
+            )
+
+    @pytest.mark.parametrize("durable", [None, True])
+    def test_a_model_response_the_journal_cannot_hold_fails_only_under_durable_true(
+        self, task_state_store_accessor, durable
+    ):
+        def model_fn(messages, info):
+            return ModelResponse(parts=[TextPart(content="done")], provider_details={"handle": object()})
+
+        op = _agent_op(model_fn, retries=2, durable=durable)
+        context = _durable_context(task_state_store_accessor)
+
+        if durable:
+            with pytest.raises(DurableJournalError, match="not JSON-serializable"):
+                op.execute(context=context)
+        else:
+            assert op.execute(context=context) == "done"
+
+    @pytest.mark.parametrize(("retries", "expected"), [(2, True), (0, False)])
+    def test_spans_say_whether_the_run_is_durable(self, task_state_store_accessor, retries, expected):
+        op = _agent_op(_answer, retries=retries)
+
+        with patch(
+            "airflow.providers.common.ai.operators.agent.stamp_identity_on_agent_spans", autospec=True
+        ) as stamp:
+            op.execute(context=_durable_context(task_state_store_accessor))
+
+        assert stamp.call_args.args[1]["airflow.common_ai.durable"] is expected
 
 
 class TestAgentOperatorRunIdentity:
@@ -4345,3 +5889,45 @@ class TestAgentOperatorMasksToolOutput:
         op._build_agent()
 
         assert hook.create_agent.call_args.kwargs["toolsets"] == [sql]
+
+
+class TestNotifierChecks:
+    def test_a_notifier_template_may_use_a_filter_the_dag_defines(self):
+        with DAG("d", user_defined_filters={"shout": str.upper}):
+            op = AgentOperator(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="llm",
+                tool_approval_notifiers=RecordingNotifier(message="{{ task.subject | shout }}"),
+            )
+
+        with patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True) as hook:
+            hook.get_hook.side_effect = RuntimeError("got as far as building the agent")
+            with pytest.raises(RuntimeError, match="got as far as building the agent"):
+                op.execute({"task_instance": _make_ti()})
+
+    @pytest.mark.parametrize(
+        "notifiers",
+        [
+            pytest.param("tool_approval_notifiers", id="tool-approval"),
+            pytest.param(
+                "hitl_notifiers",
+                id="review",
+                marks=pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="Review needs Airflow 3.1+."),
+            ),
+        ],
+    )
+    def test_a_notifier_template_that_cannot_compile_fails_before_the_agent_runs(self, notifiers):
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="llm",
+            enable_hitl_review=notifiers == "hitl_notifiers",
+            **{notifiers: RecordingNotifier(message="{{ task.subject | no_such_filter }}")},
+        )
+
+        with patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True) as hook:
+            with pytest.raises(TemplateError):
+                op.execute({})
+
+        hook.get_hook.assert_not_called()

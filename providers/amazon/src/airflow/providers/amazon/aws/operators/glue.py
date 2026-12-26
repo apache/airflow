@@ -28,7 +28,12 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.amazon.aws.exceptions import GlueJobRunStoppedError, GlueJobRunStopTimeoutError
-from airflow.providers.amazon.aws.hooks.glue import GlueDataQualityHook, GlueJobHook
+from airflow.providers.amazon.aws.hooks.glue import (
+    JOB_RUN_SUCCESS_STATES,
+    JOB_RUN_TERMINAL_STATES,
+    GlueDataQualityHook,
+    GlueJobHook,
+)
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.links.glue import GlueJobRunDetailsLink
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
@@ -52,13 +57,6 @@ if TYPE_CHECKING:
 
     from airflow.sdk import Context
 
-# Glue job run states, see
-# https://docs.aws.amazon.com/glue/latest/dg/aws-glue-api-jobs-runs.html#aws-glue-api-jobs-runs-JobRun
-# STOPPED is deliberately NOT a success state here, unlike GlueJobHook.job_completion: Glue can't
-# tell a console cancellation apart from on_kill stopping its own run, so treating STOPPED as
-# failure avoids silently reporting a self-inflicted stop as success.
-JOB_RUN_SUCCESS_STATES = ("SUCCEEDED",)
-JOB_RUN_TERMINAL_STATES = (*JOB_RUN_SUCCESS_STATES, "STOPPED", "FAILED", "TIMEOUT", "ERROR", "EXPIRED")
 # Synthetic state for a run id Glue no longer knows about, so a retry submits fresh rather than failing.
 NOT_FOUND_STATE = "NOT_FOUND"
 # Upper bound on waiting for a previous run to leave STOPPING before a fresh run is submitted.

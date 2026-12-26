@@ -44,7 +44,7 @@ export const HITLReviewDetail = ({
     );
   }
 
-  const ti = detail.task_instance;
+  const taskInstance = detail.task_instance;
 
   return (
     <VStack alignItems="stretch" gap={4}>
@@ -53,8 +53,8 @@ export const HITLReviewDetail = ({
       <HITLResponseForm
         hitlDetail={detail}
         // A new request from the same task (it asked again) gets a fresh form.
-        key={`${ti.id}-${detail.created_at}`}
-        namespace={ti.id}
+        key={`${taskInstance.id}-${detail.created_at}`}
+        namespace={taskInstance.id}
         onResponded={onResponded}
       />
     </VStack>

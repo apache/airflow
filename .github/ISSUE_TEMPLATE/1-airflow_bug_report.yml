@@ -130,6 +130,7 @@ body:
         - apache-livy
         - apache-pig
         - apache-pinot
+        - apache-polaris
         - apache-spark
         - apache-tinkerpop
         - apprise
@@ -149,6 +150,7 @@ body:
         - common-sql
         - databricks
         - datadog
+        - datalab
         - dbt-cloud
         - dingding
         - discord

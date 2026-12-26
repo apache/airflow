@@ -237,6 +237,7 @@ class asset(_DAGFactory):
             uri=name if self.uri is None else str(self.uri),
             group=self.group,
             extra=self.extra,
+            description=self.description,
             function=f,
             source=self,
         )

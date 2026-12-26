@@ -39,6 +39,7 @@ def no_retry_wait(request):
         return
     patcher = mock.patch(
         "airflow.providers.cncf.kubernetes.kubernetes_helper_functions.WaitRetryAfterOrExponential.__call__",
+        autospec=True,
         return_value=0,
     )
     patcher.start()

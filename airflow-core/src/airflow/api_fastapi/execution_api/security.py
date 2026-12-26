@@ -39,8 +39,10 @@ Token types (``TokenType``):
     valid only while that Job is open: completing the Job, or registering
     another Job for the session, ends it. It never outlives the session token
     it was exchanged for. Accepted for Job lifecycle, parsing-token exchange,
-    and Connection/Variable reads needed by bundle preparation. These reads
-    select a granted bundle with the ``Airflow-Dag-Bundle`` header. Routes
+    Connection/Variable reads needed by bundle preparation, and reading and
+    publishing the manifests and release references of its granted bundles.
+    Connection and Variable reads select a granted bundle with the
+    ``Airflow-Dag-Bundle`` header; the bundle routes name it in the path. Routes
     declaring ``job:unchecked`` (Job completion) check the Job themselves.
 
 ``"dag_parse"``
@@ -538,7 +540,7 @@ class ExecutionAPIRoute(APIRoute):
 async def get_team_name_dep(
     token: ExecutionToken = CurrentExecutionToken, dag_bundle: str | None = SelectedDagBundle
 ) -> str | None:
-    """Return the team of a task or the selected bundle of a processor or parsing attempt."""
+    """Return the team of a task/callback or the selected bundle of a processor or parsing attempt."""
     from airflow.configuration import conf
 
     if not conf.getboolean("core", "multi_team"):
@@ -547,7 +549,10 @@ async def get_team_name_dep(
     async with create_session_async() as session:
         if isinstance(token, (DagProcessorToken, DagParseToken)):
             return await session.scalar(_team_name_for_bundle_stmt(dag_bundle))
-        return await session.scalar(_team_name_for_ti_stmt(token.id))
+        team_name = await session.scalar(_team_name_for_ti_stmt(token.id))
+        if team_name is not None:
+            return team_name
+        return await session.scalar(_team_name_for_callback_stmt(token.id))
 
 
 def get_team_name_for_ti(ti_id, session) -> str | None:
@@ -574,6 +579,17 @@ def _team_name_for_ti_stmt(ti_id):
         .join(DagBundleModel.teams)
         .where(TaskInstance.id == ti_id)
         .execution_options(include_all_attempts=True)
+    )
+
+
+def _team_name_for_callback_stmt(callback_id):
+    """Build the select statement resolving ``Callback.id -> Team.name``."""
+    return (
+        select(Team.name)
+        .select_from(Callback)
+        .join(DagBundleModel, DagBundleModel.name == Callback.bundle_name)
+        .join(DagBundleModel.teams)
+        .where(Callback.id == callback_id)
     )
 
 

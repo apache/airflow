@@ -170,10 +170,8 @@ class TestGCSRemoteLogIO:
     )
     @mock.patch("google.cloud.storage.Client")
     @mock.patch("google.cloud.storage.Blob")
-    @mock.patch("shutil.rmtree")
     def test_upload(
         self,
-        mock_rmtree,
         mock_blob,
         mock_client,
         mock_creds,
@@ -208,24 +206,17 @@ class TestGCSRemoteLogIO:
             if file_exists:
                 mock_write_method.assert_called_once()
                 if delete_local_copy and mock_write_method_result:
-                    mock_rmtree.assert_called_once_with(tmp_path.as_posix())
-                    # shutil.rmtree is mocked here, so it never actually removes the file from
-                    # disk; the assertion above already confirms the delete path was taken. We
-                    # don't assert on-disk deletion in this branch since it would be asserting
-                    # against a mock's real side effects, which don't exist.
+                    assert not (tmp_path / "existing.log").exists()
                 elif mock_write_method_result:
                     # Upload succeeded but delete_local_copy is False: the local file must be
                     # truncated so a later lifecycle (e.g. the next poke of a reschedule-mode
                     # sensor landing on the same worker) doesn't re-upload already-stored content.
-                    mock_rmtree.assert_not_called()
                     assert (tmp_path / "existing.log").read_text() == ""
                 else:
                     # Upload failed: keep the local content untouched so a retry can still send it.
-                    mock_rmtree.assert_not_called()
                     assert (tmp_path / "existing.log").read_text() == "log content"
             else:
                 mock_write_method.assert_not_called()
-                mock_rmtree.assert_not_called()
 
     def test_upload_repeated_cycles_no_duplication(self, mock_creds, tmp_path: Path):
         """Simulate reschedule-mode sensor: each cycle appends to the local log, then uploads.
@@ -267,11 +258,8 @@ class TestGCSRemoteLogIO:
                     f.write(f"cycle {cycle}\n")
                 gcs_remote_log_io.upload(local_log, self.ti)
 
-        # GCSRemoteLogIO.write() joins old and new content with an unconditional "\n" separator
-        # (pre-existing behavior, not part of this fix), so each upload after the first adds a
-        # blank line. What matters here is that each cycle's line appears exactly once.
         final_content = next(iter(remote_store.values()))
-        assert final_content == "cycle 1\n\ncycle 2\n\ncycle 3\n"
+        assert final_content == "cycle 1\ncycle 2\ncycle 3\n"
         for cycle in range(1, 4):
             assert final_content.count(f"cycle {cycle}") == 1
         assert local_log.read_text() == ""
@@ -811,3 +799,50 @@ def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
     assert secret.exists()
     assert outside.exists()
     assert "outside base_log_folder" in caplog.text
+
+
+def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
+    """Uploading attempt=1.log with delete_local_copy=True must not delete sibling attempt=2.log."""
+    attempt_dir = tmp_path / "dag" / "run" / "task"
+    attempt_dir.mkdir(parents=True)
+    attempt1 = attempt_dir / "attempt=1.log"
+    attempt2 = attempt_dir / "attempt=2.log"
+    attempt1.write_text("try 1")
+    attempt2.write_text("try 2")
+
+    subject = GCSRemoteLogIO(
+        remote_base="gs://bucket/remote",
+        base_log_folder=tmp_path,
+        delete_local_copy=True,
+    )
+    with mock.patch.object(GCSRemoteLogIO, "write", autospec=True, return_value=True):
+        subject.upload(attempt1)
+
+    assert not attempt1.exists()
+    assert attempt2.exists()
+    assert attempt2.read_text() == "try 2"
+
+
+def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(tmp_path):
+    """Empty nested attempt dirs are removed, while base_log_folder itself is never removed."""
+    attempt_dir = tmp_path / "dag" / "run" / "task"
+    attempt_dir.mkdir(parents=True)
+    nested_log = attempt_dir / "attempt=1.log"
+    nested_log.write_text("nested try 1")
+
+    root_log = tmp_path / "attempt=1.log"
+    root_log.write_text("root try 1")
+
+    subject = GCSRemoteLogIO(
+        remote_base="gs://bucket/remote",
+        base_log_folder=tmp_path,
+        delete_local_copy=True,
+    )
+    with mock.patch.object(GCSRemoteLogIO, "write", autospec=True, return_value=True):
+        subject.upload(nested_log)
+        assert not nested_log.exists()
+        assert not attempt_dir.exists()
+
+        subject.upload(root_log)
+        assert not root_log.exists()
+        assert tmp_path.exists()

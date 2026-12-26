@@ -66,7 +66,14 @@ def _get_compression_suffix(compression: str) -> str:
 
 @cache
 def _get_base_path() -> ObjectStoragePath:
-    return ObjectStoragePath(conf.get_mandatory_value(SECTION, "xcom_objectstorage_path"))
+    path = conf.get_mandatory_value(SECTION, "xcom_objectstorage_path")
+    # Reads only resolve URLs, so a schemeless path would read back as the path string.
+    if not urlsplit(path).scheme:
+        raise ValueError(
+            f"[{SECTION}] xcom_objectstorage_path must be a URL with a scheme, such as "
+            f"s3://conn_id@bucket/path or file:///path/to/xcom; got {path!r}."
+        )
+    return ObjectStoragePath(path)
 
 
 @cache
@@ -106,7 +113,9 @@ class XComObjectStorageBackend(BaseXCom):
             raise TypeError(f"Not a valid url: {data}") from None
 
         if url.scheme:
-            if not ObjectStoragePath(data).is_relative_to(p):
+            path = ObjectStoragePath(data)
+            # is_relative_to compares the paths as written, so a ".." segment could lead outside the base path.
+            if ".." in path.parts or not path.is_relative_to(p):
                 raise ValueError(f"Invalid key: {data}")
             return p / data.replace(str(p), "", 1).lstrip("/")
 
@@ -114,18 +123,18 @@ class XComObjectStorageBackend(BaseXCom):
 
     @classmethod
     def store_value(cls, coordinate: XComCoordinate, key: str, value: Any) -> str:
-        base = _get_base_path()
-        path = cls._write_large_value(
-            value,
-            lambda suffix: base.joinpath(
+        def get_path(suffix: str) -> ObjectStoragePath:
+            base = _get_base_path()
+            return base.joinpath(
                 coordinate.build_path(
                     "",
                     key,
                     suffix=f".json{suffix}",
                     max_length=_MAX_PATH_LENGTH - len(str(base).encode()) - 1,
                 )
-            ),
-        )
+            )
+
+        path = cls._write_large_value(value, get_path)
         return BaseXCom.serialize_value(value if path is None else str(path))
 
     @staticmethod
@@ -173,6 +182,12 @@ class XComObjectStorageBackend(BaseXCom):
         else:
             suffix = ""
         p = get_path(suffix)
+        # Reads refuse paths with a ".." segment, so fail here rather than store a value that cannot be read back.
+        if ".." in p.parts:
+            raise ValueError(
+                f"Cannot store XCom value at {p}: the path has a '..' segment. "
+                "Make sure the Dag, run, task and key IDs are not '..'."
+            )
         p.parent.mkdir(parents=True, exist_ok=True)
 
         with p.open(mode="wb", compression=compression) as f:

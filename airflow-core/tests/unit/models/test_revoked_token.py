@@ -20,7 +20,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
+import time_machine
+from sqlalchemy import delete, select
+
 from airflow.models.revoked_token import RevokedToken
+
+from tests_common.test_utils.config import conf_vars
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 class TestRevokedTokenModel:
@@ -101,3 +109,20 @@ class TestRevokedTokenCleanup:
             mock_session.execute.assert_not_called()
         finally:
             RevokedToken._last_cleanup_time = original_last_cleanup
+
+    @pytest.mark.db_test
+    @time_machine.travel(NOW, tick=False)
+    @conf_vars({("api_auth", "jwt_leeway"): "10"})
+    def test_cleanup_keeps_tokens_within_leeway(self, session, monkeypatch):
+        """A token is accepted until ``exp + jwt_leeway``, so its revocation must last that long."""
+        session.execute(delete(RevokedToken))
+        RevokedToken.revoke("within-leeway", NOW - timedelta(seconds=5), session=session)
+        RevokedToken.revoke("past-leeway", NOW - timedelta(seconds=15), session=session)
+        session.flush()
+        monkeypatch.setattr(RevokedToken, "_last_cleanup_time", float("-inf"))
+
+        try:
+            assert RevokedToken.is_revoked("within-leeway", session=session)
+            assert session.scalars(select(RevokedToken.jti)).all() == ["within-leeway"]
+        finally:
+            session.execute(delete(RevokedToken))

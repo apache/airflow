@@ -33,51 +33,39 @@ from airflow.providers.common.compat.sdk import AirflowSkipException
 
 pytest.importorskip("anthropic")
 
+from anthropic.types.messages import MessageBatch, MessageBatchRequestCounts
+
 
 def _batch(status, succeeded=0, errored=0, canceled=0, expired=0):
-    batch = mock.MagicMock()
-    batch.processing_status = status
-    counts = batch.request_counts
-    counts.succeeded, counts.errored, counts.canceled, counts.expired = (
-        succeeded,
-        errored,
-        canceled,
-        expired,
+    counts = MessageBatchRequestCounts(
+        succeeded=succeeded, errored=errored, canceled=canceled, expired=expired, processing=0
     )
-    return batch
+    return MessageBatch.model_construct(processing_status=status, request_counts=counts)
 
 
 class TestAnthropicBatchSensorPoke:
-    @mock.patch.object(AnthropicBatchSensor, "hook", new_callable=mock.PropertyMock)
-    def test_poke_false_while_in_progress(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchSensor, "hook", spec=AnthropicHook)
+    def test_poke_false_while_in_progress(self, hook):
         hook.get_batch.return_value = _batch("in_progress")
-        mock_hook_prop.return_value = hook
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1")
         assert sensor.poke({}) is False
 
-    @mock.patch.object(AnthropicBatchSensor, "hook", new_callable=mock.PropertyMock)
-    def test_poke_true_when_ended(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchSensor, "hook", spec=AnthropicHook)
+    def test_poke_true_when_ended(self, hook):
         hook.get_batch.return_value = _batch("ended", succeeded=5)
-        mock_hook_prop.return_value = hook
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1")
         assert sensor.poke({}) is True
 
-    @mock.patch.object(AnthropicBatchSensor, "hook", new_callable=mock.PropertyMock)
-    def test_poke_skips_on_full_cancel(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchSensor, "hook", spec=AnthropicHook)
+    def test_poke_skips_on_full_cancel(self, hook):
         hook.get_batch.return_value = _batch("ended", canceled=3)
-        mock_hook_prop.return_value = hook
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1")
         with pytest.raises(AirflowSkipException):
             sensor.poke({})
 
-    @mock.patch.object(AnthropicBatchSensor, "hook", new_callable=mock.PropertyMock)
-    def test_poke_fails_on_partial_error_when_strict(self, mock_hook_prop):
-        hook = mock.MagicMock(spec=AnthropicHook)
+    @mock.patch.object(AnthropicBatchSensor, "hook", spec=AnthropicHook)
+    def test_poke_fails_on_partial_error_when_strict(self, hook):
         hook.get_batch.return_value = _batch("ended", succeeded=4, errored=1)
-        mock_hook_prop.return_value = hook
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1", fail_on_partial_error=True)
         with pytest.raises(AnthropicBatchJobError):
             sensor.poke({})

@@ -110,7 +110,7 @@ The reviewer's answer resolves to one of five outcomes:
     flowchart TD
         A[Read human_action] --> B{action}
         B -->|approve| C[Return output]
-        B -->|reject| D[Raise HITLRejectException]
+        B -->|reject| D["Raise HITLRejectException,<br/>or skip downstream with fail_on_reject=False"]
         B -->|changes_requested| E[regenerate_with_feedback]
         E --> F["Push agent_output_N<br/>status: pending_review"]
         F -.loop.-> A
@@ -158,6 +158,20 @@ Enable the review loop with ``enable_hitl_review=True``:
 - ``hitl_poll_interval``: Seconds between XCom polls while waiting for a
   human response on Airflow 3.1 and 3.2. Not used on Airflow 3.3+, where the
   task parks instead. Default ``10``.
+- ``hitl_notifiers``: A notifier, or a list of them, called each time an output
+  starts waiting for a review. See `Notify the reviewer`_.
+- ``hitl_assigned_users``: Users allowed to answer the review, as
+  ``{"id": ..., "name": ...}`` dicts where ``id`` is the auth manager's user id.
+  The chat UI and the Required Actions page refuse (403) an answer from any other
+  user. ``None`` (default) lets any user with the permission respond. On Airflow
+  3.3 the list is fixed when the review is first created; on 3.4+ a cleared or
+  retried task replaces it. Needs Airflow 3.3+.
+- ``fail_on_reject``: If ``False``, a rejected review skips the direct downstream
+  tasks except teardowns and the task succeeds, as ``ApprovalOperator`` does.
+  Default ``True``: a rejection fails the task.
+- ``ignore_downstream_trigger_rules``: If ``True``, a rejection that does not fail
+  the task skips every downstream task except teardowns rather than only the
+  direct ones. Default ``False``.
 
 **Accessing the chat UI**: The chat loads as a React plugin on the task
 instance page. Use the **HITL Review** extra link on the task instance, or
@@ -171,15 +185,70 @@ navigate to
     :start-after: [START howto_operator_agent_hitl_review]
     :end-before: [END howto_operator_agent_hitl_review]
 
+Notify the reviewer
+-------------------
+
+Airflow sends no notification when an output is ready, so a reviewer who is not
+watching the task's **HITL Review** tab does not know it is waiting. Pass
+``hitl_notifiers`` a notifier, or a list of them:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
+    :language: python
+    :start-after: [START howto_agent_hitl_review_notifiers]
+    :end-before: [END howto_agent_hitl_review_notifiers]
+
+Any notifier that implements ``notify()`` works here. The operator renders a copy of the
+notifier and calls ``notify()`` on it, so a notifier that implements only ``async_notify()``, or
+does its work in an overridden ``__call__``, sends nothing. The example's ``LogNotifier`` writes
+its message to
+the task log, so it runs without a Slack or SMTP connection:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
+    :language: python
+    :start-after: [START howto_agent_hitl_log_notifier]
+    :end-before: [END howto_agent_hitl_log_notifier]
+
+The notifiers are called each time an output starts waiting for a review.
+Their templates read ``{{ task.subject }}`` and ``{{ task.body }}``. The subject names
+the task. The body is the instructions shown on the review's Required Actions form on
+Airflow 3.3+. Both are the same every round and neither contains the output. The
+example sends
+``{{ ti.log_url }}``, a link to the task instance, where the reviewer reads the output.
+Set ``[api] base_url`` to the address reviewers open, or the link points at
+``localhost:8080``. On Airflow 3.3+, the message appears in the task log just before
+the task parks:
+
+.. code-block:: text
+
+    Review the output of task `summarize_with_review`
+    Review at http://localhost:8080/dags/example_agent_hitl_review_notifiers/runs/manual__2026-12-01T20%3A23%3A46.226532%2B00%3A00/tasks/summarize_with_review?try_number=1
+    Waiting for review of iteration 1.
+    Pausing task as AWAITING_INPUT.
+
+On Airflow 3.3+, a *Request changes* sent from the Required Actions page without
+feedback leaves the same round waiting and notifies again.
+
+The templates are compiled when the task starts, so one that does not compile, with a
+syntax error or in most cases an unknown filter, fails the task before the agent runs.
+They are rendered before each output is shown to the reviewer, and one that cannot
+render fails the task then. Sending happens after: a notifier that raises there is
+logged as ``Notifier <notifier> failed; the request stays open``, the remaining
+notifiers still run, and the output still waits for review. On Airflow 3.2.1 and later
+each notifier gets 30 seconds. One that has not returned by then is logged and the
+review goes on without waiting for it, so a message still being sent may not arrive.
+Before 3.2.1 the task waits for the notifier, so set a timeout on the notifier's own
+client.
+
 .. _hitl-review-durable:
 
 With durable execution
 ----------------------
 
-With ``durable=True`` (see :doc:`durable_execution`), the first output and every
+With durable execution (on by default for a task that can retry on Airflow 3.3 and later; see
+:doc:`durable_execution`), the first output and every
 regeneration are agent runs in the task's journal, so a retry replays them instead of
 calling the model and the tools again (on Airflow 3.1 and 3.2, only the first output; see the
-end of this section). Each regeneration logs its own ``Durable:`` line in the task log, after
+end of this section). Each regeneration logs its own ``Durable (...)`` summary line in the task log, after
 the first run's.
 
 On Airflow 3.3 and later, each request for changes is also kept in the task state store
@@ -217,11 +286,14 @@ The attempt that ended logs:
 
     The review ended without an approved output; a retry asks the model again for the first output and starts the review over.
 
+A rejection with ``fail_on_reject=False`` does not fail the task, so it deletes the journal as
+an approval does.
+
 When the reviewer approves, the task deletes the journal and the recorded feedback. A clear
 that deletes the task's state (:ref:`durable-clear`) starts the agent and the review over.
 
-On Airflow 3.1 and 3.2, where the review polls instead of parking, feedback is not recorded:
-a retry replays the first output and asks the reviewer about every round again, and each
+On Airflow 3.1 and 3.2, where the review polls instead of parking and durable execution
+needs ``durable=True``, feedback is not recorded: a retry replays the first output and asks the reviewer about every round again, and each
 regeneration after an answer runs again, its model requests and tool calls included.
 
 REST API
@@ -318,10 +390,28 @@ All keys use the prefix ``airflow_hitl_review_``.
        feedback, iteration
    * - ``airflow_hitl_review_agent_output_1``, ``_2``, …
      - Worker
-     - Per-iteration AI output (string or JSON)
+     - Per-iteration AI output (string or JSON), as ``{"text": ..., "dag_id": ...}``
    * - ``airflow_hitl_review_human_feedback_1``, ``_2``, …
      - Plugin, and the worker when it resumes
-     - Per-iteration human feedback text
+     - Per-iteration human feedback text, as ``{"text": ..., "dag_id": ...}``
+
+The plugin reads these XComs through the configured ``[core] xcom_backend``, as the
+worker does. A custom backend that keeps values outside the metadata database, such as
+``XComObjectStorageBackend`` from the ``common.io`` provider, must therefore also be
+installed and configured on the API server, with access to its storage. The plugin
+writes its own entries straight to the metadata database, all of them dictionaries, so the
+backend must return a dictionary it did not store itself unchanged, as
+``XComObjectStorageBackend`` does.
+
+Outputs and feedback are stored as ``{"text": ..., "dag_id": ...}`` rather than as bare
+strings because their text comes from the model and the reviewer: a bare string that is a
+path under ``xcom_objectstorage_path`` would be opened by the backend on the API server,
+with its storage credentials, even when it holds another Dag's XCom. The plugin shows only
+the ``text`` of such a dictionary written for the Dag under review. Any other value under
+these keys, such as one written before this format, is shown as stored, never what a
+reference in it points to. An output or feedback written by an earlier version of the
+provider is therefore shown as the reference, not the text, when the backend kept it in its
+storage.
 
 Session lifecycle
 ^^^^^^^^^^^^^^^^^
@@ -334,7 +424,8 @@ Session lifecycle
 - **approved** / **rejected**: Terminal. The review has ended.
 
 On Airflow 3.3+ the plugin also refuses (409) an action when the task's request for
-the round has already been answered, for example on the Required Actions page.
+the round has already been answered, for example on the Required Actions page. It
+also refuses (403) an action from a user that ``hitl_assigned_users`` does not name.
 
 Chat UI
 -------

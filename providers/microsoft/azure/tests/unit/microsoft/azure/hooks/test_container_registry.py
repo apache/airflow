@@ -21,6 +21,7 @@ import os
 from unittest import mock
 
 import pytest
+from azure.mgmt.containerregistry.operations import RegistriesOperations
 
 from airflow.models import Connection
 from airflow.providers.microsoft.azure.hooks.container_registry import AzureContainerRegistryHook
@@ -68,14 +69,17 @@ class TestAzureContainerRegistryHook:
         indirect=True,
     )
     @mock.patch(
-        "airflow.providers.microsoft.azure.hooks.container_registry.ContainerRegistryManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_registry.ContainerRegistryManagementClient",
+        autospec=True,
     )
     @mock.patch(
-        "airflow.providers.microsoft.azure.hooks.container_registry.get_sync_default_azure_credential"
+        "airflow.providers.microsoft.azure.hooks.container_registry.get_sync_default_azure_credential",
+        autospec=True,
     )
     def test_get_conn_with_default_azure_credential(
         self, mocked_default_azure_credential, mocked_client, mocked_connection
     ):
+        mocked_client.return_value.registries = mock.MagicMock(spec=RegistriesOperations)
         mocked_client.return_value.registries.list_credentials.return_value.as_dict.return_value = {
             "username": "myuser",
             "passwords": [

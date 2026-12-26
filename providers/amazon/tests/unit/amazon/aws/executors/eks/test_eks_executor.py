@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from unittest import mock
 
 import pytest
-from kubernetes.client import CoreV1Api
+from kubernetes.client import CoreV1Api, V1ListMeta, V1ObjectMeta, V1Pod, V1PodList, V1PodSpec, V1PodStatus
 from kubernetes.client.rest import ApiException
 
 from airflow.providers.amazon.aws.executors.eks import AwsEksExecutor, _client_factory
@@ -68,8 +68,8 @@ def eks_config():
 @pytest.fixture
 def mock_aws():
     with (
-        mock.patch.object(_client_factory, "_EksExecutorHook") as eks_hook_cls,
-        mock.patch.object(_client_factory, "StsHook") as sts_hook_cls,
+        mock.patch.object(_client_factory, "_EksExecutorHook", spec=True) as eks_hook_cls,
+        mock.patch.object(_client_factory, "StsHook", spec=True) as sts_hook_cls,
         mock.patch.object(_client_factory, "fetch_access_token_for_cluster", autospec=True) as fetch_token,
     ):
         eks_hook = eks_hook_cls.return_value
@@ -124,7 +124,7 @@ class TestAwsEksExecutor:
         ],
     )
     # kubernetes_asyncio loads the CA eagerly and the fake one is not loadable.
-    @mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None)
+    @mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None, autospec=True)
     @mock.patch.object(AwsEksExecutor, "check_health", autospec=True)
     @mock.patch(JOB_WATCHER, autospec=True)
     def test_team_config(
@@ -282,12 +282,12 @@ class TestCleanupPods:
         """``airflow kubernetes cleanup-pods --team`` connects through the team's AwsEksExecutor."""
         monkeypatch.setenv("AIRFLOW__TEAM_A___AWS_EKS_EXECUTOR__CLUSTER_NAME", "team-a-cluster")
         monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__NAMESPACE", "team-a-namespace")
-        pod = mock.MagicMock()
-        pod.metadata.name = "finished-pod"
-        pod.metadata.creation_timestamp = datetime(2021, 12, 20, tzinfo=UTC)
-        pod.status.phase = "Succeeded"
-        pod.status.reason = None
-        mock_list_pods.return_value = mock.MagicMock(items=[pod], metadata=mock.MagicMock(_continue=None))
+        pod = V1Pod(
+            metadata=V1ObjectMeta(name="finished-pod", creation_timestamp=datetime(2021, 12, 20, tzinfo=UTC)),
+            spec=V1PodSpec(containers=[], restart_policy="Never"),
+            status=V1PodStatus(phase="Succeeded"),
+        )
+        mock_list_pods.return_value = V1PodList(items=[pod], metadata=V1ListMeta())
 
         kubernetes_command.cleanup_pods(
             argparse.Namespace(

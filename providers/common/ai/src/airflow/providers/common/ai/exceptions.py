@@ -43,6 +43,15 @@ class MCPToolsetNotSupportedError(NotImplementedError):
     """
 
 
+class MCPToolCallError(RuntimeError):
+    """
+    Raised when an MCP server answers a tool call with ``isError: true``.
+
+    The protocol call itself succeeded: the server ran the tool, or tried to, and reports
+    that it failed. The message carries the text the server sent back.
+    """
+
+
 class ToolApprovalError(RuntimeError):
     """
     Raised when a run paused for tool approval cannot resume safely.
@@ -72,17 +81,32 @@ class UnsupportedToolDeferralError(AirflowFailException):
     approval where approval is not available (before Airflow 3.3, or with
     ``enable_hitl_review``, code mode or a ``SandboxToolset``). In ``run_durably`` for the
     OpenAI Agents SDK, a tool call needs approval and the run cannot pause the task for it,
-    such as before Airflow 3.4 or with a ``session``. A retry would repeat the same call, so
-    the task fails without retrying.
+    such as before Airflow 3.4 or with a ``session``. In ``invoke_durably`` for Strands Agents,
+    a tool or hook interrupts the agent. A retry would stop at the same place, so the task fails
+    without retrying.
     """
 
 
-class SQLToolsetConnectionError(AirflowException):
+class AttemptFailingError(Exception):
+    """
+    Mixin for an exception a tool raises to fail the attempt, however the tool was called.
+
+    Called directly, any exception but a ``ModelRetry`` fails the attempt. Called from the
+    ``run_code`` snippet of a ``CodeMode`` agent, the harness hands the error to the model as a
+    retry instead, so the task could succeed on an unreachable database or a dead sandbox.
+    An agent built with ``PydanticAIHook.create_agent``, as ``AgentOperator`` does, fails the
+    attempt with an exception that subclasses this one even then, including when the snippet
+    catches it.
+    """
+
+
+class SQLToolsetConnectionError(AirflowException, AttemptFailingError):
     """
     Raised when a ``SQLToolset`` tool cannot reach its database.
 
-    The connection is not defined or does not supply a ``DbApiHook``, connecting fails, or
-    SQLAlchemy cannot be set up or loses the connection. No change to the SQL fixes it, so
+    The connection is not defined or does not supply a ``DbApiHook``, the hook rejects one
+    of the toolset's ``hook_params``, connecting fails, or SQLAlchemy cannot be set up or
+    loses the connection. No change to the SQL fixes it, so
     the attempt fails for Airflow to retry instead of the model getting the error. Match it
     in a retry policy to treat an unreachable database differently from other failures.
 
@@ -106,9 +130,24 @@ class DurableJournalError(AirflowFailException):
 
     A step's result is not JSON-serializable, or the journal holds a result this version
     cannot replay. Or a task resumed with the answer to an approval, and the run, which
-    took a different path this time, never came back to the call the answer is for. The
-    same step fails the same way on every attempt, and an answer cannot be matched to a
-    call nobody was asked about, so the task fails without retrying.
+    took a different path this time, never came back to the call the answer is for. Or the
+    Dag changed so that the default turns durable execution off while an earlier attempt's
+    journal holds steps a live run would repeat. The same step fails the same way on every
+    attempt, and an answer cannot be matched to a call nobody was asked about, so the task
+    fails without retrying.
+    """
+
+
+class SkillsConfigurationError(AirflowFailException):
+    """
+    Raised when ``AgentSkills`` cannot load its skills because of how it is configured.
+
+    The harness or GitPython is not installed, a local source does not exist, ``include`` or
+    ``exclude`` names a skill no source holds, a ``GitSkills`` embeds credentials in its URL, uses
+    ``http://`` with ``conn_id``, or has a path that is outside the repository or missing from it, or a
+    second ``AgentSkills`` that the Dag load did not catch.
+    Every attempt would fail the same way, so the task fails without retrying. A failed
+    clone is not one of these: it raises ``RuntimeError`` and is retried as usual.
     """
 
 

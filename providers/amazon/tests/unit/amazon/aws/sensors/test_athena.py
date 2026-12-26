@@ -29,7 +29,7 @@ from airflow.providers.common.compat.sdk import AirflowException
 
 @pytest.fixture
 def mock_poll_query_status():
-    with mock.patch.object(AthenaHook, "poll_query_status") as m:
+    with mock.patch.object(AthenaHook, "poll_query_status", autospec=True) as m:
         yield m
 
 

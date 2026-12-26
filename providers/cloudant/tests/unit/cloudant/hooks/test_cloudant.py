@@ -32,14 +32,15 @@ class TestCloudantHook:
     def setup_method(self):
         self.cloudant_hook = CloudantHook()
 
-    @patch("airflow.providers.cloudant.hooks.cloudant.CouchDbSessionAuthenticator")
-    @patch("airflow.providers.cloudant.hooks.cloudant.CloudantV1")
+    @patch("airflow.providers.cloudant.hooks.cloudant.CouchDbSessionAuthenticator", autospec=True)
+    @patch("airflow.providers.cloudant.hooks.cloudant.CloudantV1", autospec=True)
     def test_get_conn_passes_expected_params_and_returns_cloudant_object(
         self, mock_cloudant_v1, mock_session_authenticator
     ):
         with patch(
-            "airflow.providers.cloudant.hooks.cloudant.CloudantHook.get_connection",
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection",
             return_value=Connection(login="the_user", password="the_password", host="the_account"),
+            autospec=True,
         ) as mock_get_connection:
             cloudant_session = self.cloudant_hook.get_conn()
 
@@ -65,7 +66,7 @@ class TestCloudantHook:
             {"login": "user", "password": "pwd"},
         ],
     )
-    @patch("airflow.providers.cloudant.hooks.cloudant.CloudantHook.get_connection")
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_conn_invalid_connection(self, mock_get_connection, conn_kwargs):
         mock_get_connection.return_value = Connection(**conn_kwargs)
         with pytest.raises(AirflowException):

@@ -17,22 +17,38 @@
 
 from __future__ import annotations
 
+import functools
+from typing import Annotated, Any
+
 from cadwyn import (
     RequestInfo,
     ResponseInfo,
     VersionChange,
+    VersionChangeWithSideEffects,
     convert_request_to_next_version_for,
     convert_response_to_previous_version_for,
     endpoint,
     schema,
 )
+from pydantic import Field
+from typing_extensions import TypeAliasType
 
+from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
+from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import (
+    LiteralArgBinding,
+    XComArgBinding,
+)
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
+from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
 
 
 class AddDagProcessorJobEndpoints(VersionChange):
-    """Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints."""
+    """
+    Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints.
+
+    A processor finishing a finite run can replay an unanswered claim without acquiring new work.
+    """
 
     description = __doc__
 
@@ -49,6 +65,18 @@ class AddDagProcessorJobEndpoints(VersionChange):
     )
 
 
+class AddBundleManifestEndpoints(VersionChange):
+    """Add the endpoints that serve and publish the manifests and release references of Dag bundles."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/bundles/{bundle_name:path}/manifests/{version}", ["GET"]).didnt_exist,
+        endpoint("/jobs/{job_id}/bundles/{bundle_name:path}/manifests/{version}", ["GET", "PUT"]).didnt_exist,
+        endpoint("/jobs/{job_id}/bundles/{bundle_name:path}/ref", ["GET", "PUT"]).didnt_exist,
+    )
+
+
 class AddExecutionTimeoutToTIRunContext(VersionChange):
     """Add ``execution_timeout`` so the supervisor can enforce it."""
 
@@ -61,6 +89,44 @@ class AddExecutionTimeoutToTIRunContext(VersionChange):
     def remove_execution_timeout_field(response: ResponseInfo) -> None:  # type: ignore[misc]
         """Strip ``execution_timeout`` from the run context for older clients."""
         response.body.pop("execution_timeout", None)
+
+
+class AddReturnsDagResultToTIRunContext(VersionChange):
+    """Add ``returns_dag_result`` so a language SDK runtime flags the XComs of a Dag result task."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("returns_dag_result").didnt_exist,
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_returns_dag_result_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``returns_dag_result`` from the run context for older clients."""
+        response.body.pop("returns_dag_result", None)
+
+
+class AddAssetDescriptionField(VersionChange):
+    """Add ``description`` to the asset a task fetches or receives with an asset event."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(AssetResponse).field("description").didnt_exist,)
+
+
+class AddParamsToTIRunContext(VersionChangeWithSideEffects):
+    """
+    Add ``params`` so a language SDK task gets the params of its serialized Dag.
+
+    The API server builds them only for a client on this version or later.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("params").didnt_exist,)
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_params_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``params`` from the run context for older clients."""
+        response.body.pop("params", None)
 
 
 class AddExternalClearTargetField(VersionChange):
@@ -103,3 +169,104 @@ class AddCallbackStateEndpoint(VersionChange):
     instructions_to_migrate_to_previous_version = (
         endpoint("/callbacks/{callback_id}/state", ["PATCH"]).didnt_exist,
     )
+
+
+class ResolveOmittedXComMapIndexByTaskDefinition(VersionChangeWithSideEffects):
+    """
+    Resolve an omitted XCom ``map_index`` by the producing task's definition.
+
+    A mapped task is now redirected to the slice endpoint, which lists the values
+    of all its instances, except with ``include_prior_dates``. An unmapped task
+    still reads map index -1, as do older clients.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXcomFilterParams).field("map_index").had(type=int, default=-1),
+    )
+
+
+class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
+    """
+    Authorize a callback token as the team of the callback's Dag bundle in multi-team mode.
+
+    The callback was previously treated as teamless: it could not access its own team's
+    resources, and could write and delete global XComs. This is an authorization fix, so it
+    is deliberately not gated on the client's requested API version.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+
+class EmitTaskLifecycleMetricsFromServer(VersionChangeWithSideEffects):
+    """
+    Emit the task lifecycle metrics from the API server.
+
+    Older clients emit ``ti.start``, ``ti.finish``, ``ti_successes``, ``ti_failures``,
+    ``operator_successes``, ``operator_failures`` and ``task.duration`` from the task runner,
+    so the server does not emit them for those clients.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = ()
+
+
+class AddRegionToXComFilterParams(VersionChange):
+    """Add the `region_id` and `region_index` fields to GetXcomFilterParams, to name the producer's pass."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXcomFilterParams).field("region_id").didnt_exist,
+        schema(GetXcomFilterParams).field("region_index").didnt_exist,
+    )
+
+
+TaskArgBinding = TypeAliasType(
+    "TaskArgBinding",
+    Annotated[XComArgBinding | LiteralArgBinding, Field(discriminator="kind", title="TaskArgBinding")],
+)
+"""The ``TaskArgBinding`` union before this version, named alike so older schemas keep the definition name."""
+
+
+class AddMappedStubArgBindings(VersionChangeWithSideEffects):
+    """
+    Add the ``sequence``, ``param`` and ``kwargs`` bindings and ``needs_mapped_length``, for mapped stub tasks.
+
+    An older client gets no ``needs_mapped_length``, and a stub whose bindings need this version is failed at
+    ``ti_run`` rather than sent to it.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
+        schema(TIRunContext).field("needs_mapped_length").didnt_exist,
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_needs_mapped_length(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``needs_mapped_length`` from the run context for older clients."""
+        response.body.pop("needs_mapped_length", None)
+
+
+def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
+    """
+    Whether a client older than this version cannot read *binding*.
+
+    That is any kind besides ``xcom`` and ``literal``, so a kind a later version adds counts too.
+    """
+    return binding.get("kind") not in ("xcom", "literal")
+
+
+@functools.cache
+def get_mapped_task_need_newer_client_message() -> str:
+    """Return why ``ti_run`` fails a task whose bindings need ``AddMappedStubArgBindings`` on the client."""
+    # Imported here: the versions package imports this module.
+    from airflow.api_fastapi.execution_api.versions import bundle
+
+    version = next(v.value for v in bundle.versions if AddMappedStubArgBindings in v.changes)
+    return f"The task's arguments need a client at Execution API version {version} or later"

@@ -60,6 +60,11 @@ supplied the tool. To get that masking on an agent you build with ``Agent(...)``
 
     agent = Agent(model, toolsets=[my_toolset], capabilities=[MaskingCapability()])
 
+``create_agent`` also makes a tool error that has to fail the task do so when ``CodeMode``'s
+``run_code`` called the tool; see :doc:`../code_mode`. For that on an agent you build with
+``Agent(...)``, add ``AttemptFailureCapability()``, from
+``airflow.providers.common.ai.utils.attempt_failure``, before ``MaskingCapability()``.
+
 Pydantic AI 2.43 and later print a first-run banner to stderr when Airflow was started from
 a coding agent such as Claude Code, Cursor or Codex, and a task's stderr lands in its log
 as ``ERROR`` lines. Importing ``PydanticAIHook``, as the example above does, turns the
@@ -80,7 +85,9 @@ toolset is the exception: its results are masked only in an agent built with
 ``AgentOperator`` adds things on top of the agent that a task running your own agent
 does not get:
 
-- Durable replay of model and tool steps across task retries (``durable=True``).
+- Durable replay of model and tool steps across task retries, on by default for a task that
+  can retry on Airflow 3.3 and later. Your own agent has it only if you attach
+  ``AirflowDurability`` (:doc:`../durable_execution`).
 - Human review of the output (``enable_hitl_review``), and a pause for a person to
   approve marked tool calls before they run (:doc:`../tool_approval`).
 - Rendering of templated connection IDs in toolsets, such as ``SQLToolset("{{ ... }}")``.

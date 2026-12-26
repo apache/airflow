@@ -25,7 +25,8 @@ import json
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator, Sequence
 from datetime import datetime
-from typing import Annotated, Any, NoReturn, cast
+from functools import partial
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn, cast
 from uuid import UUID
 
 import attrs
@@ -50,7 +51,6 @@ from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_latest_version_of_dag
 from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
-from airflow.api_fastapi.common.db.dags import eager_load_teams
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
@@ -89,16 +89,25 @@ from airflow.api_fastapi.execution_api.security import (
     require_auth,
     skip_auto_ti_attempt_live,
 )
+from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.api_fastapi.execution_api.services.task_instances import (
+    bindings_need_newer_client,
     client_supports_arg_bindings,
+    client_supports_params,
     get_arg_bindings,
     get_execution_timeout,
+    get_needs_mapped_length,
+    get_params,
     get_task,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
+from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
+    EmitTaskLifecycleMetricsFromServer,
+    get_mapped_task_need_newer_client_message,
+)
 from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
-from airflow.models.asset import AssetActive, AssetEvent
+from airflow.models.asset import AssetActive
 from airflow.models.base import ID_LEN
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DBDagBag
@@ -123,6 +132,9 @@ from airflow.triggers.base import TriggerEvent
 from airflow.utils.sqlalchemy import get_dialect_name, is_deadlock_error
 from airflow.utils.state import DagRunState, IntermediateTIState, TaskInstanceState, TerminalTIState
 
+if TYPE_CHECKING:
+    from airflow.serialization.serialized_objects import SerializedOperator
+
 router = VersionedAPIRouter(route_class=ExecutionAPIRoute)
 
 ti_id_router = VersionedAPIRouter(
@@ -145,10 +157,13 @@ tracer = trace.get_tracer(__name__)
         [
             (status.HTTP_404_NOT_FOUND, "Task Instance not found"),
             (status.HTTP_409_CONFLICT, "The TI is already in the requested state"),
-            (HTTP_422_UNPROCESSABLE_CONTENT, "Invalid payload for the state transition"),
+            (
+                HTTP_422_UNPROCESSABLE_CONTENT,
+                "Invalid payload for the state transition, or a stub task's arguments need a newer client",
+            ),
             (
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
-                "The serialized TaskFlow arg spec for this stub task is not valid",
+                "The serialized TaskFlow arg spec or params of this stub task are not valid",
             ),
         ]
     ),
@@ -238,6 +253,7 @@ def ti_run(
     # DagRun is loaded below (its stats_tags supply the tags). A duplicate start request falls
     # through the branch below without raising, so the flag keeps it from emitting twice.
     emit_queued_duration = False
+    serialized_task: SerializedOperator | None = None
 
     if previous_state == TaskInstanceState.RESTARTING and (ti.hostname, ti.unixname, ti.pid) != (
         ti_run_payload.hostname,
@@ -272,6 +288,25 @@ def ti_run(
             },
         )
     else:
+        # A stub task whose arguments the client cannot read must not start: it fails here, honoring its
+        # retries, so a retry can run on an upgraded worker instead of waiting in queued.
+        if ti.is_stub and client_supports_arg_bindings():
+            serialized_task = get_task(dag_bag, ti, session=session)
+            if serialized_task is not None and bindings_need_newer_client(serialized_task):
+                _fail_stub_that_needs_newer_client(
+                    ti=ti,
+                    hostname=ti_run_payload.hostname,
+                    session=session,
+                    dag_bag=dag_bag,
+                    task_instance_id=task_instance_id,
+                )
+                raise HTTPException(
+                    status_code=HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail={
+                        "reason": "arg_bindings_need_newer_client",
+                        "message": get_mapped_task_need_newer_client_message(),
+                    },
+                )
         log.info("Task started", previous_state=previous_state, hostname=ti_run_payload.hostname)
         session.add(
             Log(
@@ -319,20 +354,7 @@ def ti_run(
             else ()
         )
 
-        dr = (
-            session.scalars(
-                select(DR)
-                .filter_by(dag_id=ti.dag_id, run_id=ti.run_id)
-                .options(
-                    joinedload(DR.consumed_asset_events).selectinload(AssetEvent.asset),
-                    joinedload(DR.consumed_asset_events).selectinload(AssetEvent.source_aliases),
-                    *eager_load_teams(DR.dag_model),
-                    *dag_tag_options,
-                )
-            )
-            .unique()
-            .one_or_none()
-        )
+        dr = get_dag_run_for_context(ti.dag_id, ti.run_id, *dag_tag_options, session=session)
 
         if not dr:
             log.error("DagRun not found", dag_id=ti.dag_id, run_id=ti.run_id)
@@ -386,11 +408,11 @@ def ti_run(
         # Only a lang-SDK (foreign-runtime) task needs its definition here: a Python task parses its
         # Dag file itself. ti.is_stub carries the row's own copy of the serialized flag, so a Python
         # task never loads the serialized Dag. The arg_bindings version check also covers
-        # execution_timeout, which only exists in a later API version.
+        # execution_timeout and returns_dag_result, which only exist in a later API version.
         if (
             client_supports_arg_bindings()
             and ti.is_stub
-            and (serialized_task := get_task(dag_bag, ti, session=session)) is not None
+            and (serialized_task := serialized_task or get_task(dag_bag, ti, session=session)) is not None
         ):
             # The route excludes unset fields, keeping responses without a captured TaskFlow arg spec lean.
             if arg_bindings := get_arg_bindings(serialized_task):
@@ -411,10 +433,32 @@ def ti_run(
                         },
                     )
 
+            context.needs_mapped_length = get_needs_mapped_length(serialized_task)
+
             # The runtime cannot read the execution_timeout set on a Python stub, so it gets it here.
             # A Python task enforces its own and sends that to the supervisor.
             if (execution_timeout := get_execution_timeout(serialized_task)) is not None:
                 context.execution_timeout = execution_timeout
+
+            if client_supports_params():
+                try:
+                    context.params = get_params(serialized_task)
+                except (TypeError, ValidationError):
+                    log.exception(
+                        "Serialized params failed validation",
+                        dag_id=ti.dag_id,
+                        task_id=ti.task_id,
+                        dag_version_id=ti.dag_version_id,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail={
+                            "reason": "invalid_params",
+                            "message": "The serialized params of this stub task are not valid.",
+                        },
+                    )
+            if serialized_task.returns_dag_result:
+                context.returns_dag_result = True
 
         # Only set if they are non-null
         if ti.next_method:
@@ -432,6 +476,11 @@ def ti_run(
     if token.claims.scope == "workload":
         issue_execution_token(services, response, sub=str(task_instance_id))
 
+    # Every state other than QUEUED either raised above or was a duplicate request from a running task.
+    if previous_state == TaskInstanceState.QUEUED and EmitTaskLifecycleMetricsFromServer.is_applied:
+        dr._team_name = dr.team_name
+        stats.incr("ti.start", tags={**dr.stats_tags, "task_id": ti.task_id})
+
     if emit_queued_duration:
         # Emitted last so a 5xx cannot double-count the wait: the SDK retries those, and the
         # rollback returns the TI to QUEUED for the retry to sample it again. Only the session
@@ -444,6 +493,63 @@ def ti_run(
         stats.timing("task.queued_duration", timezone.utcnow() - ti.queued_dttm, tags=tags)
 
     return context
+
+
+def _fail_stub_that_needs_newer_client(
+    *,
+    ti: Any,
+    task_instance_id: UUID,
+    hostname: str | None,
+    session: SessionDep,
+    dag_bag: DagBagDep,
+) -> None:
+    """
+    End a queued stub task as a worker's failure report would, with a retry when it has one left.
+
+    This commits, because the caller then raises and the session rolls back on an exception.
+    """
+    end_date = timezone.utcnow()
+    payload: TIRetryStatePayload | TITerminalStatePayload
+    if _is_eligible_to_retry(ti.state, ti.try_number, ti.max_tries):
+        payload = TIRetryStatePayload(
+            state=IntermediateTIState.UP_FOR_RETRY,
+            end_date=end_date,
+            retry_reason=get_mapped_task_need_newer_client_message(),
+        )
+    else:
+        payload = TITerminalStatePayload(
+            state=TerminalStateNonSuccess.FAILED,
+            end_date=end_date,
+            retry_reason=get_mapped_task_need_newer_client_message(),
+        )
+    query, updated_state, _ = _create_ti_state_update_query_and_update_state(
+        ti_patch_payload=payload,
+        task_instance_id=task_instance_id,
+        session=session,
+        query=update(TI).where(TI.id == task_instance_id),
+        dag_bag=dag_bag,
+        dag_id=ti.dag_id,
+        ti_queue=ti.queue,
+    )
+    session.execute(query)
+    if updated_state == TaskInstanceState.UP_FOR_RETRY:
+        if (retried := session.scalar(select(TI).where(TI.id == task_instance_id))) is not None:
+            retried.prepare_db_for_next_try(session)
+    session.add(
+        Log(
+            event=updated_state.value,
+            task_instance_id=task_instance_id,
+            task_id=ti.task_id,
+            dag_id=ti.dag_id,
+            run_id=ti.run_id,
+            map_index=ti.region_index,
+            try_number=ti.try_number,
+            logical_date=ti.logical_date,
+            owner=ti.owners,
+            extra=json.dumps({"host_name": hostname}) if hostname else None,
+        )
+    )
+    session.commit()
 
 
 @ti_id_router.patch(
@@ -569,6 +675,7 @@ def ti_update_state(
             DR.logical_date,
             DagModel.owners,
             TI.working_set,
+            TI.queue,
         )
         .select_from(TI)
         .join(DR, and_(TI.dag_id == DR.dag_id, TI.run_id == DR.run_id))
@@ -577,7 +684,7 @@ def ti_update_state(
         .with_for_update(of=TI)
         .execution_options(include_all_attempts=True)
     )
-    # A 12-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
+    # A 13-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
     previous_state: str | None
     try_number: int
     max_tries: int
@@ -590,6 +697,7 @@ def ti_update_state(
     logical_date: datetime | None
     owners: str | None
     working_set: bool | None
+    ti_queue: str | None
     try:
         (
             previous_state,
@@ -604,6 +712,7 @@ def ti_update_state(
             logical_date,
             owners,
             working_set,
+            ti_queue,
         ) = tuple(session.execute(old).one())
         log.debug(
             "Retrieved current task instance state",
@@ -705,6 +814,7 @@ def ti_update_state(
             query=query,
             dag_id=dag_id,
             dag_bag=dag_bag,
+            ti_queue=ti_queue,
         )
     except DataError:
         # Let DataErrorHandler return a 422 instead of silently marking the TI FAILED below.
@@ -776,6 +886,22 @@ def ti_update_state(
             session=session,
         )
 
+    emit_finish_metrics = None
+    if EmitTaskLifecycleMetricsFromServer.is_applied:
+        # Read before the commit, so that emitting after it needs no DB access.
+        ti = session.get(TI, task_instance_id)
+        if ti is not None:
+            # stats_tags reads the team name off the transient _team_name.
+            ti.dag_run._team_name = get_team_name_for_ti(ti.id, session)
+            emit_finish_metrics = partial(
+                _emit_task_finish_metrics,
+                updated_state,
+                getattr(ti_patch_payload, "end_date", None),
+                tags=ti.stats_tags,
+                operator=ti.operator,
+                start_date=ti.start_date,
+            )
+
     if updated_state == TaskInstanceState.SUCCESS:
         if (
             isinstance(ti_patch_payload, TISuccessStatePayload)
@@ -816,6 +942,14 @@ def ti_update_state(
     # Release the task_instance row lock before running listener callbacks.
     session.commit()
 
+    if emit_finish_metrics is not None:
+        # Emitted after the commit because a failed request is retried by the SDK,
+        # and it would otherwise be counted twice.
+        try:
+            emit_finish_metrics()
+        except Exception:
+            log.warning("Failed to emit task metrics", exc_info=True)
+
     for callback in asset_callbacks:
         callback()
 
@@ -827,6 +961,30 @@ def _build_rejected_gate_payload(
     if retry:
         return TIRetryStatePayload(state=IntermediateTIState.UP_FOR_RETRY, retry_reason=reason, **carried)
     return TITerminalStatePayload(state=TerminalStateNonSuccess.FAILED, retry_reason=reason, **carried)
+
+
+def _emit_task_finish_metrics(
+    state: TaskInstanceState,
+    end_date: UtcDateTime | None,
+    *,
+    tags: dict[str, str],
+    operator: str | None,
+    start_date: datetime | None,
+) -> None:
+    """Count the finished attempt by outcome and operator, and record how long it ran."""
+    stats.incr("ti.finish", tags={**tags, "state": state.value})
+    if state == TaskInstanceState.SUCCESS:
+        if operator:
+            stats.incr("operator_successes", tags={**tags, "operator_name": operator})
+        stats.incr("ti_successes", tags=tags)
+    elif state in (TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY):
+        if operator:
+            stats.incr("operator_failures", tags={**tags, "operator_name": operator})
+        stats.incr("ti_failures", tags=tags)
+    # A rescheduled attempt hasn't actually finished, and so the 'task.duration' metric
+    # should be skipped, regardless of having an end_date or not.
+    if end_date and start_date and state != TaskInstanceState.UP_FOR_RESCHEDULE:
+        stats.timing("task.duration", (end_date - start_date).total_seconds() * 1000, tags=tags)
 
 
 def _emit_task_span(ti, state, *, resolver: TaskCoordinateResolver):
@@ -926,6 +1084,7 @@ def _create_ti_state_update_query_and_update_state(
     session: SessionDep,
     dag_bag: DagBagDep,
     dag_id: str,
+    ti_queue: str | None,
 ) -> tuple[Update, TaskInstanceState, Sequence[Callable[[], None]]]:
     asset_callbacks: Sequence[Callable[[], None]] = ()
     if isinstance(ti_patch_payload, (TITerminalStatePayload, TIRetryStatePayload, TISuccessStatePayload)):
@@ -973,21 +1132,22 @@ def _create_ti_state_update_query_and_update_state(
         if ti_patch_payload.trigger_timeout is not None:
             timeout = timezone.utcnow() + ti_patch_payload.trigger_timeout
 
-        trigger_kwargs = ti_patch_payload.trigger_kwargs
-        if not isinstance(trigger_kwargs, str):
-            # If it's passed as a string, assume the client encrypted it, otherwise assume it doesn't need to
-            # be. Just JSON serialize it
-            trigger_kwargs = json.dumps(trigger_kwargs)
+        # Older Task SDKs send the Dag file's queue, which a cluster policy may have overridden, so
+        # that one is swapped for the task instance's queue. Any other queue the worker chose is kept.
+        trigger_queue = ti_patch_payload.queue
+        if trigger_queue is not None and ti_queue not in (None, trigger_queue):
+            task = get_task(dag_bag, session.get(TI, task_instance_id), session=session)
+            if task is not None and task.queue == trigger_queue:
+                trigger_queue = ti_queue
 
-        trigger_row = Trigger(
+        trigger_row = Trigger.from_serialized_kwargs(
             classpath=ti_patch_payload.classpath,
-            kwargs={},
-            queue=ti_patch_payload.queue,
+            serialized_kwargs=ti_patch_payload.trigger_kwargs,
+            queue=trigger_queue,
             team_name=get_team_name_for_ti(task_instance_id, session),
             dag_id=dag_id,
             used_by_ref={"ti_id": str(task_instance_id)},
         )
-        trigger_row.encrypted_kwargs = trigger_kwargs
         session.add(trigger_row)
         session.flush()
 

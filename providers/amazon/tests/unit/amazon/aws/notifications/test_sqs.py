@@ -50,7 +50,7 @@ class TestSqsNotifier:
             notifier_kwargs["region_name"] = region_name
 
         notifier = SqsNotifier(**notifier_kwargs, **SEND_MSG_KWARGS)
-        with mock.patch("airflow.providers.amazon.aws.notifications.sqs.SqsHook") as mock_hook:
+        with mock.patch("airflow.providers.amazon.aws.notifications.sqs.SqsHook", autospec=True) as mock_hook:
             hook = notifier.hook
             assert hook is notifier.hook, "Hook property not cached"
             mock_hook.assert_called_once_with(
@@ -71,7 +71,7 @@ class TestSqsNotifier:
             message_group_id="{{ var_group_id }}",
             region_name="{{ var_region }}",
         )
-        with mock.patch("airflow.providers.amazon.aws.notifications.sqs.SqsHook") as m:
+        with mock.patch("airflow.providers.amazon.aws.notifications.sqs.SqsHook", autospec=True) as m:
             notifier(
                 {
                     "dag": create_dag_without_db("test_sqs_notifier_templated"),
@@ -96,9 +96,7 @@ class TestSqsNotifier:
     @pytest.mark.asyncio
     async def test_async_notify(self):
         notifier = SqsNotifier(**SEND_MSG_KWARGS)
-        with mock.patch("airflow.providers.amazon.aws.notifications.sqs.SqsHook") as mock_hook:
-            mock_hook.return_value.asend_message = mock.AsyncMock()
-
+        with mock.patch("airflow.providers.amazon.aws.notifications.sqs.SqsHook", autospec=True) as mock_hook:
             await notifier.async_notify({})
 
             mock_hook.return_value.asend_message.assert_called_once_with(**SEND_MSG_KWARGS)

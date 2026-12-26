@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from moto import mock_aws
@@ -88,7 +89,9 @@ class TestAthenaOperator:
             **self.default_op_kwargs, output_location="s3://test_s3_bucket/", aws_conn_id=None, dag=self.dag
         )
 
-        with mock.patch("airflow.providers.amazon.aws.links.athena.AthenaQueryResultsLink.persist") as m:
+        with mock.patch(
+            "airflow.providers.amazon.aws.links.athena.AthenaQueryResultsLink.persist", autospec=True
+        ) as m:
             self.mocked_athena_result_link = m
             yield
 
@@ -123,14 +126,15 @@ class TestAthenaOperator:
         assert self.athena.client_request_token == MOCK_DATA["client_request_token"]
         assert self.athena.sleep_time == 0
 
-    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",))
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",), autospec=True)
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_override_catalog(self, mock_conn, mock_run_query, mock_check_query_status):
         query_context_catalog = {"Database": MOCK_DATA["database"], "Catalog": "MyCatalog"}
         self.athena.catalog = "MyCatalog"
         self.athena.execute({})
         mock_run_query.assert_called_once_with(
+            ANY,
             MOCK_DATA["query"],
             query_context_catalog,
             result_configuration,
@@ -139,9 +143,9 @@ class TestAthenaOperator:
         )
         assert mock_check_query_status.call_count == 1
 
-    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",))
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",), autospec=True)
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_without_database(self, mock_conn, mock_run_query, mock_check_query_status):
         op_kwargs = self.default_op_kwargs.copy()
         op_kwargs["task_id"] = "test_athena_operator_without_database"
@@ -151,6 +155,7 @@ class TestAthenaOperator:
         )
         op.execute({})
         mock_run_query.assert_called_once_with(
+            ANY,
             MOCK_DATA["query"],
             {"Catalog": MOCK_DATA["catalog"]},
             result_configuration,
@@ -159,12 +164,13 @@ class TestAthenaOperator:
         )
         assert mock_check_query_status.call_count == 1
 
-    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",))
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",), autospec=True)
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_small_success_query(self, mock_conn, mock_run_query, mock_check_query_status):
         self.athena.execute({})
         mock_run_query.assert_called_once_with(
+            ANY,
             MOCK_DATA["query"],
             query_context,
             result_configuration,
@@ -186,12 +192,14 @@ class TestAthenaOperator:
         AthenaHook,
         "check_query_status",
         side_effect="SUCCEEDED",
+        autospec=True,
     )
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_big_success_query(self, mock_conn, mock_run_query, mock_check_query_status):
         self.athena.execute({})
         mock_run_query.assert_called_once_with(
+            ANY,
             MOCK_DATA["query"],
             query_context,
             result_configuration,
@@ -199,10 +207,10 @@ class TestAthenaOperator:
             MOCK_DATA["workgroup"],
         )
 
-    @mock.patch.object(AthenaHook, "get_state_change_reason")
-    @mock.patch.object(AthenaHook, "check_query_status", return_value="FAILED")
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "get_state_change_reason", autospec=True)
+    @mock.patch.object(AthenaHook, "check_query_status", return_value="FAILED", autospec=True)
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_failure_query(
         self,
         mock_conn,
@@ -213,6 +221,7 @@ class TestAthenaOperator:
         with pytest.raises(AirflowException):
             self.athena.execute({})
         mock_run_query.assert_called_once_with(
+            ANY,
             MOCK_DATA["query"],
             query_context,
             result_configuration,
@@ -221,13 +230,14 @@ class TestAthenaOperator:
         )
         assert mock_get_state_change_reason.call_count == 1
 
-    @mock.patch.object(AthenaHook, "check_query_status", return_value="CANCELLED")
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "check_query_status", return_value="CANCELLED", autospec=True)
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_cancelled_query(self, mock_conn, mock_run_query, mock_check_query_status):
         with pytest.raises(AirflowException):
             self.athena.execute({})
         mock_run_query.assert_called_once_with(
+            ANY,
             MOCK_DATA["query"],
             query_context,
             result_configuration,
@@ -235,13 +245,14 @@ class TestAthenaOperator:
             MOCK_DATA["workgroup"],
         )
 
-    @mock.patch.object(AthenaHook, "check_query_status", return_value="RUNNING")
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "check_query_status", return_value="RUNNING", autospec=True)
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_hook_run_failed_query_with_max_tries(self, mock_conn, mock_run_query, mock_check_query_status):
         with pytest.raises(AirflowException):
             self.athena.execute({})
         mock_run_query.assert_called_once_with(
+            ANY,
             MOCK_DATA["query"],
             query_context,
             result_configuration,
@@ -250,9 +261,9 @@ class TestAthenaOperator:
         )
 
     @pytest.mark.db_test
-    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",))
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",), autospec=True)
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_return_value(
         self,
         mock_conn,
@@ -290,14 +301,15 @@ class TestAthenaOperator:
         session.commit()
         assert self.athena.execute(get_template_context(ti, self.athena)) == ATHENA_QUERY_ID
 
-    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",))
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "check_query_status", side_effect=("SUCCEEDED",), autospec=True)
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_optional_output_location(self, mock_conn, mock_run_query, mock_check_query_status):
         op = AthenaOperator(**self.default_op_kwargs, aws_conn_id=None)
 
         op.execute({})
         mock_run_query.assert_called_once_with(
+            ANY,
             MOCK_DATA["query"],
             query_context,
             {},  # Should be an empty dict since we do not provide output_location
@@ -305,7 +317,44 @@ class TestAthenaOperator:
             MOCK_DATA["workgroup"],
         )
 
-    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
+    @mock.patch.object(AthenaHook, "check_query_status", autospec=True, side_effect=("SUCCEEDED",))
+    @mock.patch.object(AthenaHook, "run_query", autospec=True, return_value=ATHENA_QUERY_ID)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_execute_with_engine_version(self, mock_conn, mock_run_query, mock_check_query_status):
+        op = AthenaOperator(**self.default_op_kwargs, aws_conn_id=None, engine_version="DuckDB")
+
+        op.execute({})
+        mock_run_query.assert_called_once_with(
+            op.hook,
+            MOCK_DATA["query"],
+            query_context,
+            {},
+            MOCK_DATA["client_request_token"],
+            MOCK_DATA["workgroup"],
+            engine_version="DuckDB",
+        )
+
+    @mock.patch.object(AthenaHook, "poll_query_status", autospec=True, return_value="SUCCEEDED")
+    def test_execute_with_hook_without_engine_version_parameter(self, mock_poll_query_status):
+        class AthenaHookWithoutEngineVersion(AthenaHook):
+            def run_query(  # type: ignore[override]
+                self,
+                query,
+                query_context,
+                result_configuration=None,
+                client_request_token=None,
+                workgroup="primary",
+            ):
+                return ATHENA_QUERY_ID
+
+        class CustomAthenaOperator(AthenaOperator):
+            aws_hook_class = AthenaHookWithoutEngineVersion
+
+        op = CustomAthenaOperator(**self.default_op_kwargs, aws_conn_id=None)
+
+        assert op.execute({}) == ATHENA_QUERY_ID
+
+    @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID, autospec=True)
     def test_is_deferred(self, mock_run_query):
         self.athena.deferrable = True
 
@@ -341,7 +390,7 @@ class TestAthenaOperator:
         )
         assert operator.query_execution_id == query_execution_id
 
-    @mock.patch.object(AthenaOperator, "get_openlineage_dataset")
+    @mock.patch.object(AthenaOperator, "get_openlineage_dataset", autospec=True)
     def test_openlineage_uses_database_from_query_execution_context(self, mock_get_dataset):
         op = AthenaOperator(
             task_id="test_athena_openlineage",
@@ -353,14 +402,12 @@ class TestAthenaOperator:
 
         op.get_openlineage_facets_on_complete(None)
 
-        mock_get_dataset.assert_any_call("TEST_DATABASE", "DISCOUNTS")
-        mock_get_dataset.assert_any_call("TEST_DATABASE", "TEST_TABLE")
+        mock_get_dataset.assert_any_call(ANY, "TEST_DATABASE", "DISCOUNTS")
+        mock_get_dataset.assert_any_call(ANY, "TEST_DATABASE", "TEST_TABLE")
 
-    @mock.patch.object(AthenaHook, "region_name", new_callable=mock.PropertyMock)
-    @mock.patch.object(AthenaHook, "get_conn")
-    def test_operator_openlineage_data(self, mock_conn, mock_region_name):
-        mock_region_name.return_value = "eu-west-1"
-
+    @mock.patch.object(AthenaHook, "region_name", new="eu-west-1")
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_operator_openlineage_data(self, mock_conn):
         def mock_get_table_metadata(CatalogName, DatabaseName, TableName):
             with open(os.path.dirname(__file__) + "/athena_metadata.json") as f:
                 return json.load(f)[TableName]
@@ -464,3 +511,20 @@ class TestAthenaOperator:
 
     def test_template_fields(self):
         validate_template_fields(self.athena)
+
+    def test_engine_version_is_rendered(self):
+        op = AthenaOperator(**self.default_op_kwargs, engine_version="{{ params.engine_version }}")
+
+        op.render_template_fields({"params": {"engine_version": "DuckDB"}})
+
+        assert op.engine_version == "DuckDB"
+
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_execute_rejects_blank_rendered_engine_version(self, mock_conn):
+        op = AthenaOperator(**self.default_op_kwargs, engine_version="{{ params.engine_version }}")
+        op.render_template_fields({"params": {"engine_version": ""}})
+
+        with pytest.raises(ValueError, match="engine_version cannot be blank"):
+            op.execute({})
+
+        mock_conn.assert_not_called()

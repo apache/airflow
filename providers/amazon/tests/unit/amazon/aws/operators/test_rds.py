@@ -18,11 +18,15 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import patch
 
 import pytest
+from botocore.config import Config
+from botocore.exceptions import ConnectionClosedError, ReadTimeoutError, WaiterError
+from botocore.stub import Stubber
 from moto import mock_aws
 
 from airflow.models import DAG
@@ -37,14 +41,20 @@ from airflow.providers.amazon.aws.operators.rds import (
     RdsDeleteDbInstanceOperator,
     RdsDeleteDbSnapshotOperator,
     RdsDeleteEventSubscriptionOperator,
+    RdsResyncIntegrationOperator,
     RdsStartDbOperator,
     RdsStartExportTaskOperator,
     RdsStopDbOperator,
 )
-from airflow.providers.amazon.aws.triggers.rds import RdsDbAvailableTrigger, RdsDbStoppedTrigger
-from airflow.providers.common.compat.sdk import TaskDeferred
+from airflow.providers.amazon.aws.triggers.rds import (
+    RdsDbAvailableTrigger,
+    RdsDbStoppedTrigger,
+    RdsIntegrationResyncedTrigger,
+)
+from airflow.providers.common.compat.sdk import AirflowException, AirflowFailException, TaskDeferred
 
 from tests_common.test_utils.compat import timezone
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -225,7 +235,7 @@ class TestRdsCreateDbSnapshotOperator:
         assert len(instance_snapshots) == 1
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_snapshot_state")
+    @patch.object(RdsHook, "wait_for_db_snapshot_state", autospec=True)
     def test_create_db_instance_snapshot_no_wait(self, mock_wait):
         _create_db_instance(self.hook)
         instance_snapshot_operator = RdsCreateDbSnapshotOperator(
@@ -268,7 +278,7 @@ class TestRdsCreateDbSnapshotOperator:
         assert len(cluster_snapshots) == 1
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_cluster_snapshot_state")
+    @patch.object(RdsHook, "wait_for_db_cluster_snapshot_state", autospec=True)
     def test_create_db_cluster_snapshot_no_wait(self, mock_wait):
         _create_db_cluster(self.hook)
         cluster_snapshot_operator = RdsCreateDbSnapshotOperator(
@@ -342,7 +352,7 @@ class TestRdsCopyDbSnapshotOperator:
         assert len(instance_snapshots) == 1
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_snapshot_state")
+    @patch.object(RdsHook, "wait_for_db_snapshot_state", autospec=True)
     def test_copy_db_instance_snapshot_no_wait(self, mock_await_status):
         kms_key_arn = _create_kms_key()
         _create_db_instance(self.hook)
@@ -393,7 +403,7 @@ class TestRdsCopyDbSnapshotOperator:
         assert len(cluster_snapshots) == 1
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_snapshot_state")
+    @patch.object(RdsHook, "wait_for_db_snapshot_state", autospec=True)
     def test_copy_db_cluster_snapshot_no_wait(self, mock_await_status):
         kms_key_arn = _create_kms_key()
         _create_db_cluster(self.hook)
@@ -418,6 +428,51 @@ class TestRdsCopyDbSnapshotOperator:
         assert cluster_snapshots
         assert len(cluster_snapshots) == 1
         mock_await_status.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("db_type", "method", "identifier"),
+        [
+            ("instance", "copy_db_snapshot", "DBSnapshotIdentifier"),
+            ("cluster", "copy_db_cluster_snapshot", "DBClusterSnapshotIdentifier"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("operator_kwargs", "expected_optional_params"),
+        [
+            pytest.param({}, {}, id="defaults"),
+            pytest.param({"source_region": "us-west-2"}, {"SourceRegion": "us-west-2"}, id="source-region"),
+        ],
+    )
+    @mock_aws
+    def test_copy_snapshot_omits_unset_optional_params(
+        self, db_type, method, identifier, operator_kwargs, expected_optional_params
+    ):
+        operator = RdsCopyDbSnapshotOperator(
+            task_id="test_copy_snapshot",
+            db_type=db_type,
+            source_db_snapshot_identifier="source",
+            target_db_snapshot_identifier="target",
+            aws_conn_id=AWS_CONN,
+            region_name=REGION,
+            wait_for_completion=False,
+            **operator_kwargs,
+        )
+        _patch_hook_get_connection(operator.hook)
+
+        with Stubber(operator.hook.conn) as stubber:
+            stubber.add_response(
+                method,
+                {},
+                {
+                    f"Source{identifier}": "source",
+                    f"Target{identifier}": "target",
+                    "Tags": [],
+                    "CopyTags": False,
+                    **expected_optional_params,
+                },
+            )
+            operator.execute(None)
+            stubber.assert_no_pending_responses()
 
     def test_template_fields(self):
         operator = RdsCopyDbSnapshotOperator(
@@ -460,7 +515,9 @@ class TestRdsDeleteDbSnapshotOperator:
             dag=self.dag,
         )
         _patch_hook_get_connection(instance_snapshot_operator.hook)
-        with patch.object(instance_snapshot_operator.hook, "wait_for_db_snapshot_state") as mock_wait:
+        with patch.object(
+            instance_snapshot_operator.hook, "wait_for_db_snapshot_state", autospec=True
+        ) as mock_wait:
             instance_snapshot_operator.execute(None)
         mock_wait.assert_called_once_with(DB_INSTANCE_SNAPSHOT, target_state="deleted")
 
@@ -485,7 +542,9 @@ class TestRdsDeleteDbSnapshotOperator:
             wait_for_completion=False,
         )
         _patch_hook_get_connection(instance_snapshot_operator.hook)
-        with patch.object(instance_snapshot_operator.hook, "wait_for_db_snapshot_state") as mock_wait:
+        with patch.object(
+            instance_snapshot_operator.hook, "wait_for_db_snapshot_state", autospec=True
+        ) as mock_wait:
             instance_snapshot_operator.execute(None)
         mock_wait.assert_not_called()
 
@@ -505,7 +564,9 @@ class TestRdsDeleteDbSnapshotOperator:
             dag=self.dag,
         )
         _patch_hook_get_connection(cluster_snapshot_operator.hook)
-        with patch.object(cluster_snapshot_operator.hook, "wait_for_db_cluster_snapshot_state") as mock_wait:
+        with patch.object(
+            cluster_snapshot_operator.hook, "wait_for_db_cluster_snapshot_state", autospec=True
+        ) as mock_wait:
             cluster_snapshot_operator.execute(None)
         mock_wait.assert_called_once_with(DB_CLUSTER_SNAPSHOT, target_state="deleted")
 
@@ -530,7 +591,9 @@ class TestRdsDeleteDbSnapshotOperator:
             wait_for_completion=False,
         )
         _patch_hook_get_connection(cluster_snapshot_operator.hook)
-        with patch.object(cluster_snapshot_operator.hook, "wait_for_db_cluster_snapshot_state") as mock_wait:
+        with patch.object(
+            cluster_snapshot_operator.hook, "wait_for_db_cluster_snapshot_state", autospec=True
+        ) as mock_wait:
             cluster_snapshot_operator.execute(None)
         mock_wait.assert_not_called()
 
@@ -591,7 +654,7 @@ class TestRdsStartExportTaskOperator:
         assert export_tasks[0]["Status"] == "complete"
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_export_task_state")
+    @patch.object(RdsHook, "wait_for_export_task_state", autospec=True)
     def test_start_export_task_no_wait(self, mock_await_status):
         _create_db_instance(self.hook)
         _create_db_instance_snapshot(self.hook)
@@ -672,7 +735,7 @@ class TestRdsCancelExportTaskOperator:
         assert export_tasks[0]["Status"] == "canceled"
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_export_task_state")
+    @patch.object(RdsHook, "wait_for_export_task_state", autospec=True)
     def test_cancel_export_task_no_wait(self, mock_await_status):
         _create_db_instance(self.hook)
         _create_db_instance_snapshot(self.hook)
@@ -746,7 +809,7 @@ class TestRdsCreateEventSubscriptionOperator:
         assert subscriptions[0]["Status"] == "active"
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_event_subscription_state")
+    @patch.object(RdsHook, "wait_for_event_subscription_state", autospec=True)
     def test_create_event_subscription_no_wait(self, mock_await_status):
         _create_db_instance(self.hook)
 
@@ -866,7 +929,7 @@ class TestRdsCreateDbInstanceOperator:
         assert db_instances[0]["DBInstanceStatus"] == "available"
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_instance_state")
+    @patch.object(RdsHook, "wait_for_db_instance_state", autospec=True)
     def test_create_db_instance_no_wait(self, mock_await_status):
         create_db_instance_operator = RdsCreateDbInstanceOperator(
             task_id="test_create_db_instance_no_wait",
@@ -892,8 +955,8 @@ class TestRdsCreateDbInstanceOperator:
         mock_await_status.assert_not_called()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RdsCreateDbInstanceOperator, "defer")
-    @mock.patch.object(RdsHook, "conn")
+    @mock.patch.object(RdsCreateDbInstanceOperator, "defer", autospec=True)
+    @mock.patch.object(RdsHook, "conn", spec=get_client_class("rds"))
     def test_deferred(self, conn_mock, defer_mock, wait_for_completion):
         op = RdsCreateDbInstanceOperator(
             task_id="test_create_db_instance",
@@ -962,7 +1025,7 @@ class TestRdsDeleteDbInstanceOperator:
             self.hook.conn.describe_db_instances(DBInstanceIdentifier=DB_INSTANCE_NAME)
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_instance_state")
+    @patch.object(RdsHook, "wait_for_db_instance_state", autospec=True)
     def test_delete_db_instance_no_wait(self, mock_await_status):
         _create_db_instance(self.hook)
 
@@ -984,8 +1047,8 @@ class TestRdsDeleteDbInstanceOperator:
         mock_await_status.assert_not_called()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RdsDeleteDbInstanceOperator, "defer")
-    @mock.patch.object(RdsHook, "conn")
+    @mock.patch.object(RdsDeleteDbInstanceOperator, "defer", autospec=True)
+    @mock.patch.object(RdsHook, "conn", spec=get_client_class("rds"))
     def test_deferred(self, conn_mock, defer_mock, wait_for_completion):
         op = RdsDeleteDbInstanceOperator(
             task_id="test_delete_db_instance",
@@ -1042,7 +1105,7 @@ class TestRdsStopDbOperator:
         assert status == "stopped"
 
     @mock_aws
-    @patch.object(RdsHook, "get_waiter")
+    @patch.object(RdsHook, "get_waiter", autospec=True)
     def test_stop_db_instance_no_wait(self, mock_get_waiter):
         _create_db_instance(self.hook)
         stop_db_instance = RdsStopDbOperator(
@@ -1056,7 +1119,7 @@ class TestRdsStopDbOperator:
         mock_get_waiter.assert_not_called()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RdsHook, "conn")
+    @mock.patch.object(RdsHook, "conn", spec=get_client_class("rds"))
     def test_deferred(self, conn_mock, wait_for_completion):
         op = RdsStopDbOperator(
             task_id="test_stop_db_instance_no_wait",
@@ -1187,7 +1250,7 @@ class TestRdsStartDbOperator:
         assert status_after == "available"
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RdsHook, "conn")
+    @mock.patch.object(RdsHook, "conn", spec=get_client_class("rds"))
     def test_deferred(self, conn_mock, wait_for_completion):
         op = RdsStartDbOperator(
             task_id="test_stop_db_instance_no_wait",
@@ -1213,3 +1276,187 @@ class TestRdsStartDbOperator:
             db_type="cluster",
         )
         validate_template_fields(operator)
+
+
+class TestRdsResyncIntegrationOperator:
+    @pytest.fixture
+    def hook(self):
+        hook = mock.create_autospec(RdsHook, instance=True)
+        hook.config = Config()
+        hook.get_client_type.return_value = mock.Mock(spec=["resync_integration", "close"])
+        hook.get_client_type.return_value.resync_integration.return_value = {
+            "IntegrationArn": "integration-arn",
+            "Status": "syncing",
+        }
+        return hook
+
+    @pytest.mark.parametrize(
+        ("scope", "request_scope"),
+        [
+            ({"tables": ["shop.public.sales"]}, {"Tables": ["shop.public.sales"]}),
+            ({"full_resync": True}, {"FullResync": True}),
+        ],
+    )
+    def test_submit_without_waiting(self, hook, scope, request_scope):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync",
+            integration_identifier="my-integration",
+            wait_for_completion=False,
+            deferrable=True,
+            waiter_delay=-1,
+            waiter_max_attempts=0,
+            **scope,
+        )
+        op.hook = hook
+        assert op.execute({}) == "integration-arn"
+        hook.get_client_type.return_value.resync_integration.assert_called_once_with(
+            IntegrationIdentifier="my-integration", **request_scope
+        )
+        hook.get_waiter.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "scope", [{}, {"tables": []}, {"tables": ["shop.public.sales"], "full_resync": True}]
+    )
+    def test_reject_invalid_scope(self, hook, scope):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", **scope)
+        op.hook = hook
+        with pytest.raises(ValueError, match="tables"):
+            op.execute({})
+        hook.get_client_type.return_value.resync_integration.assert_not_called()
+
+    @pytest.mark.parametrize(("name", "value"), [("waiter_delay", -1), ("waiter_max_attempts", 0)])
+    def test_invalid_waiter_config_does_not_submit(self, hook, name, value):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync", integration_identifier="id", full_resync=True, **{name: value}
+        )
+        op.hook = hook
+        with pytest.raises(ValueError, match=name):
+            op.execute({})
+        hook.get_client_type.return_value.resync_integration.assert_not_called()
+
+    @pytest.mark.parametrize("error_type", [ReadTimeoutError, ConnectionClosedError])
+    def test_uncertain_submission_prevents_retry(self, hook, error_type):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        op.hook = hook
+        error = error_type(endpoint_url="https://rds.us-east-1.amazonaws.com")
+        hook.get_client_type.return_value.resync_integration.side_effect = error
+        with pytest.raises(AirflowFailException, match="for id.*may have accepted") as exc:
+            op.execute({})
+        assert exc.value.__cause__ is error
+        hook.get_client_type.return_value.resync_integration.assert_called_once_with(
+            IntegrationIdentifier="id", FullResync=True
+        )
+        hook.get_waiter.assert_not_called()
+
+    @pytest.mark.parametrize("retries", [None, {"total_max_attempts": 3}])
+    def test_submission_retry_config(self, hook, retries):
+        hook.config = Config(read_timeout=41, retries=retries)
+        op = RdsResyncIntegrationOperator(
+            task_id="resync", integration_identifier="id", full_resync=True, wait_for_completion=False
+        )
+        op.hook = hook
+        op.execute({})
+        config = hook.get_client_type.call_args.kwargs["config"]
+        assert config.retries == (retries or {"total_max_attempts": 1})
+        assert config.read_timeout == 41
+        assert hook.config.retries == retries
+
+    def test_old_sdk(self, hook):
+        hook.get_client_type.return_value = mock.Mock(spec=["close"])
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        op.hook = hook
+        with pytest.raises(RuntimeError, match="botocore >= 1.44.18"):
+            op.execute({})
+
+    def test_wait_requires_evidence_of_start(self, hook):
+        hook.get_client_type.return_value.resync_integration.return_value["Status"] = "active"
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        op.hook = hook
+        with pytest.raises(AirflowFailException, match="Cannot confirm the reload started"):
+            op.execute({})
+        hook.get_waiter.assert_not_called()
+
+    def test_wait(self, hook):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync",
+            integration_identifier="id",
+            full_resync=True,
+            waiter_delay=5,
+            waiter_max_attempts=8,
+            deferrable=False,
+        )
+        op.hook = hook
+        assert op.execute({}) == "integration-arn"
+        hook.get_waiter.assert_called_once_with("integration_resynced")
+        hook.get_waiter.return_value.wait.assert_called_once_with(
+            IntegrationIdentifier="integration-arn", WaiterConfig={"Delay": 5, "MaxAttempts": 8}
+        )
+
+    def test_defer(self, hook):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync",
+            integration_identifier="id",
+            full_resync=True,
+            waiter_delay=7,
+            waiter_max_attempts=9,
+            deferrable=True,
+            aws_conn_id="reporting",
+            region_name="us-west-2",
+            verify="ca.pem",
+            botocore_config={"read_timeout": 15},
+        )
+        op.hook = hook
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute({})
+        assert exc.value.method_name == "execute_complete"
+        assert exc.value.timeout == timedelta(seconds=123)
+        trigger = exc.value.trigger
+        assert isinstance(trigger, RdsIntegrationResyncedTrigger)
+        assert trigger.aws_conn_id == "reporting"
+        assert trigger.verify == "ca.pem"
+        assert trigger.botocore_config == {"read_timeout": 15}
+        assert trigger.waiter_name == "integration_resynced"
+        assert trigger.waiter_args == {"IntegrationIdentifier": "integration-arn"}
+        assert (trigger.waiter_delay, trigger.attempts, trigger.region_name) == (
+            7,
+            9,
+            "us-west-2",
+        )
+        assert (
+            op.resume_execution(
+                "execute_complete",
+                {"event": {"status": "success", trigger.return_key: trigger.return_value}},
+                {},
+            )
+            == "integration-arn"
+        )
+
+    def test_wait_timeout_fails_without_retry(self, hook):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        op.hook = hook
+        error = WaiterError(name="integration_resynced", reason="Max attempts exceeded", last_response={})
+        hook.get_waiter.return_value.wait.side_effect = error
+        with pytest.raises(AirflowFailException, match="integration-arn") as exc:
+            op.execute({})
+        assert exc.value.__cause__ is error
+
+    def test_resume_failure(self):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        event = {"status": "error", "message": "max attempts reached", "integration_arn": "integration-arn"}
+        with pytest.raises(AirflowFailException, match="integration-arn.*max attempts reached"):
+            op.execute_complete({}, event)
+
+    @pytest.mark.parametrize("reason", ["Trigger timeout", "Trigger failure"])
+    def test_deferral_failure_prevents_retry(self, reason):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync", integration_identifier="my-integration", full_resync=True, retries=1
+        )
+        with pytest.raises(AirflowFailException, match="my-integration") as exc:
+            op.resume_execution("__fail__", {"error": reason}, {})
+        assert isinstance(exc.value.__cause__, AirflowException)
+        assert str(exc.value.__cause__) == reason
+
+    def test_template_fields(self):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        assert {"integration_identifier", "tables"} <= set(op.template_fields)
+        validate_template_fields(op)

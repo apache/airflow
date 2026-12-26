@@ -189,7 +189,7 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
         :param context: the context object
         :return: ``True`` if message is available or ``False``
         """
-        message_batch: list[Any] = []
+        messages_by_id: dict[str, Any] = {}
 
         # perform multiple SQS call to retrieve messages in series
         for _ in range(self.num_batches):
@@ -204,9 +204,16 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
             if not messages:
                 continue
 
-            message_batch.extend(messages)
+            for message in messages:
+                messages_by_id[message["MessageId"]] = message
 
-            if self.delete_message_on_reception:
+        message_batch = list(messages_by_id.values())
+
+        # Delete only once every batch is received, so a failure in a later batch
+        # leaves the earlier ones in the queue instead of losing them.
+        if self.delete_message_on_reception:
+            for start in range(0, len(message_batch), 10):
+                messages = message_batch[start : start + 10]
                 self.log.info("Deleting %d messages", len(messages))
 
                 entries = [

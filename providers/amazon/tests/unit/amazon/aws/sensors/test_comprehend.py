@@ -28,6 +28,8 @@ from airflow.providers.amazon.aws.sensors.comprehend import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 class TestComprehendStartPiiEntitiesDetectionJobCompletedSensor:
     SENSOR = ComprehendStartPiiEntitiesDetectionJobCompletedSensor
@@ -62,7 +64,7 @@ class TestComprehendStartPiiEntitiesDetectionJobCompletedSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_poke_success_state(self, mock_conn, state):
         mock_conn.describe_pii_entities_detection_job.return_value = {
             "PiiEntitiesDetectionJobProperties": {"JobStatus": state}
@@ -70,15 +72,22 @@ class TestComprehendStartPiiEntitiesDetectionJobCompletedSensor:
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_intermediate_state(self, mock_conn, state):
         mock_conn.describe_pii_entities_detection_job.return_value = {
             "PiiEntitiesDetectionJobProperties": {"JobStatus": state}
         }
         assert self.sensor.poke({}) is False
 
+    @mock.patch.object(ComprehendHook, "conn", spec=["describe_pii_entities_detection_job"])
+    def test_poke_waits_for_submitted_job(self, mock_conn):
+        mock_conn.describe_pii_entities_detection_job.return_value = {
+            "PiiEntitiesDetectionJobProperties": {"JobStatus": "SUBMITTED"}
+        }
+        assert self.sensor.poke({}) is False
+
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.describe_pii_entities_detection_job.return_value = {
             "PiiEntitiesDetectionJobProperties": {"JobStatus": state}
@@ -166,7 +175,7 @@ class TestComprehendCreateDocumentClassifierCompletedSensor:
             ),
         ],
     )
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_poke_success_state(self, mock_conn, state, message, output):
         mock_conn.describe_document_classifier.return_value = {
             "DocumentClassifierProperties": {
@@ -180,7 +189,7 @@ class TestComprehendCreateDocumentClassifierCompletedSensor:
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_intermediate_state(self, mock_conn, state):
         mock_conn.describe_document_classifier.return_value = {
             "DocumentClassifierProperties": {"Status": state}
@@ -188,7 +197,7 @@ class TestComprehendCreateDocumentClassifierCompletedSensor:
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.describe_document_classifier.return_value = {
             "DocumentClassifierProperties": {"Status": state}

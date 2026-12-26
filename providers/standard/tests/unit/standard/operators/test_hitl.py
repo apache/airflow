@@ -49,6 +49,7 @@ from airflow.providers.standard.operators.hitl import (
     HITLOperator,
 )
 from airflow.sdk import Param, timezone
+from airflow.sdk.bases.notifier import BaseNotifier
 from airflow.sdk.definitions.param import ParamsDict
 from airflow.sdk.execution_time.hitl import HITLUser
 from airflow.utils.state import TaskInstanceState
@@ -81,12 +82,12 @@ def _run_execute_until_park(op: HITLOperator, context: Any) -> None:
     AWAITING_INPUT) and the < 3.3 fallback (calls ``self.defer()``, mocked here), so the
     ``hitl_summary`` enriched just before the pause can be asserted afterwards.
     """
-    with patch("airflow.providers.standard.operators.hitl.upsert_hitl_detail"):
+    with patch("airflow.providers.standard.operators.hitl.upsert_hitl_detail", autospec=True):
         if AIRFLOW_V_3_3_PLUS:
             with pytest.raises(TaskAwaitingInput):
                 op.execute(context)
         else:
-            with patch.object(op, "defer"):
+            with patch.object(op, "defer", autospec=True):
                 op.execute(context)
 
 
@@ -258,7 +259,7 @@ class TestHITLOperator:
             )
 
     def test_execute(self, dag_maker: DagMaker, session: Session) -> None:
-        notifier = MagicMock()
+        notifier = MagicMock(spec=BaseNotifier)
 
         with dag_maker("test_dag"):
             task = HITLOperator(
@@ -1121,7 +1122,7 @@ class TestHITLSummaryForListeners:
             response_timeout=datetime.timedelta(minutes=10),
         )
 
-        _run_execute_until_park(op, {"task_instance": MagicMock(id=uuid4())})
+        _run_execute_until_park(op, {"task_instance": MagicMock(spec=["id"], id=uuid4())})
 
         s = op.hitl_summary
         # Validate the timeout value is a parseable ISO string
@@ -1147,7 +1148,7 @@ class TestHITLSummaryForListeners:
             options=["OK"],
         )
 
-        _run_execute_until_park(op, {"task_instance": MagicMock(id=uuid4())})
+        _run_execute_until_park(op, {"task_instance": MagicMock(spec=["id"], id=uuid4())})
 
         assert op.hitl_summary == {
             "subject": "Review",
@@ -1376,7 +1377,7 @@ class TestHITLSummaryForListeners:
         }
 
         # -- After execute (mocked defer): timeout_datetime added --
-        _run_execute_until_park(op, {"task_instance": MagicMock(id=uuid4())})
+        _run_execute_until_park(op, {"task_instance": MagicMock(spec=["id"], id=uuid4())})
 
         s = op.hitl_summary
         timeout_dt_str = s["timeout_datetime"]

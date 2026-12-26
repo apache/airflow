@@ -32,26 +32,30 @@ import datetime
 import subprocess
 import sys
 import uuid
-from typing import Literal
+from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
 import pytest
-from cadwyn import (
+from cadwyn_core import (
     HeadVersion,
     Version,
     VersionBundle,
     VersionChange,
     convert_request_to_next_version_for,
+    convert_response_to_previous_version_for,
+    enum,
     generate_versioned_models,
     schema,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, RootModel, ValidationError
 from task_sdk.execution_time.schema._mock_version_bundle import (
     MOCK_REGISTRY,
     _LangSdkRequest,
     _SupervisorResponse,
 )
 
+from airflow.dag_processing.bundles.base import BundleParseContext
+from airflow.dag_processing.processor import DagFileParseRequest
 from airflow.sdk import TaskInstanceState
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
@@ -60,11 +64,18 @@ from airflow.sdk.api.datamodels._generated import (
     DagRunType,
     LoopContext,
     PreviousTIResponse,
+    TaskArgBinding,
     TaskInstance,
+    TaskParam,
+    TaskParamSource,
     TIRunContext,
 )
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
+    ArgBindingsFailed,
+    ArgBindingsResult,
+    AssetResult,
+    DeferTask,
     ErrorResponse,
     GetXCom,
     GetXComCount,
@@ -72,14 +83,21 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceSlice,
     PreviousTIResult,
     PutVariable,
+    ResolveArgBindings,
+    ResolvedLiteralArgBinding,
     StartupDetails,
     TaskState,
     VariableResult,
+    XComResult,
 )
 from airflow.sdk.execution_time.schema import (
     SchemaVersionMigrator,
     get_schema_version_migrator,
     resolve_body_class,
+)
+from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+    AddMappedStubArgBindingsToSupervisorTIRunContext,
+    is_mapped_arg_binding,
 )
 
 
@@ -90,6 +108,22 @@ class _MockBody(BaseModel):
     ti_id: str
     queue_capacity: int | None = None
     sentry_trace_id: str | None = None
+
+
+@pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+def test_parser_bundle_settings_follow_supervisor_version(version):
+    message = DagFileParseRequest(
+        file="dag.py",
+        bundle_path="/bundles/payments",
+        bundle_name="payments",
+        bundle_config=BundleParseContext(team_name="payments"),
+    )
+    result = get_schema_version_migrator().downgrade(message, version).model_dump()
+    assert result["bundle_name"] == "payments"
+    if version != "2027-02-28":
+        assert "bundle_config" not in result
+    else:
+        assert result["bundle_config"] == {"importers": None, "team_name": "payments"}
 
 
 @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30"])
@@ -132,6 +166,20 @@ def test_loop_selectors_follow_supervisor_version(model, extra, field):
     assert migrator.downgrade(message, "2026-10-30").model_dump()[field] is True
 
 
+def test_xcom_region_follows_supervisor_version():
+    message = GetXCom(
+        dag_id="dag", run_id="run", task_id="task", key="key", region_id=UUID(int=1), region_index=3
+    )
+    migrator = get_schema_version_migrator()
+
+    released = migrator.downgrade(message, "2026-10-30").model_dump()
+    assert "region_id" not in released
+    assert "region_index" not in released
+    current = migrator.downgrade(message, "2027-02-28").model_dump()
+    assert current["region_id"] == UUID(int=1)
+    assert current["region_index"] == 3
+
+
 def test_put_variable_null_from_older_runtime_is_stored_as_none_string():
     body = {"type": "PutVariable", "key": "key", "value": None, "description": None}
 
@@ -160,6 +208,40 @@ def test_put_variable_value_from_older_runtime_is_kept():
     upgraded = get_schema_version_migrator().upgrade(body, PutVariable, "2026-10-30")
 
     assert upgraded["value"] == "x"
+
+
+@pytest.mark.parametrize(
+    ("trigger_kwargs", "accepted"),
+    [
+        pytest.param({"key": "value"}, True, id="dict"),
+        pytest.param('{"key": "value"}', False, id="string"),
+    ],
+)
+def test_defer_task_trigger_kwargs_from_older_runtime(trigger_kwargs, accepted):
+    body = {
+        "type": "DeferTask",
+        "classpath": "my-classpath",
+        "trigger_kwargs": trigger_kwargs,
+        "next_method": "execute_callback",
+    }
+
+    if accepted:
+        upgraded = get_schema_version_migrator().upgrade(body, DeferTask, "2026-10-30")
+        assert upgraded["trigger_kwargs"] == trigger_kwargs
+    else:
+        with pytest.raises(ValidationError):
+            get_schema_version_migrator().upgrade(body, DeferTask, "2026-10-30")
+
+
+def test_defer_task_trigger_kwargs_is_string_only_before_2026_12_01():
+    from airflow.sdk.execution_time.schema.versions import bundle
+
+    versioned = generate_versioned_models(bundle)
+    fields = {"classpath": "my-classpath", "trigger_kwargs": "{}", "next_method": "execute_callback"}
+
+    assert versioned["2026-10-30"][DeferTask](**fields).trigger_kwargs == "{}"
+    with pytest.raises(ValidationError):
+        versioned["2026-12-01"][DeferTask](**fields)
 
 
 @pytest.mark.parametrize(
@@ -412,6 +494,83 @@ class TestGetSchemaVersionMigrator:
         assert get_schema_version_migrator()._supervisor_version == bundle.versions[0].value
 
 
+class TestMappedStubArgBindingsChange:
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "totals", "kind": "sequence", "task_id": "transform"}, id="sequence"),
+            pytest.param({"name": "row", "kind": "param"}, id="param"),
+            pytest.param({"kind": "kwargs"}, id="kwargs"),
+        ],
+    )
+    def test_is_mapped_arg_binding(self, binding):
+        assert is_mapped_arg_binding(binding)
+
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "row", "kind": "xcom", "task_id": "extract"}, id="xcom"),
+            pytest.param({"name": "row", "kind": "literal", "value": 1}, id="literal"),
+            pytest.param({"name": "row", "kind": "later"}, id="a-later-kind"),
+        ],
+    )
+    def test_the_kinds_this_version_did_not_add_are_not_mapped_arg_bindings(self, binding):
+        assert not is_mapped_arg_binding(binding)
+
+    @pytest.mark.parametrize(
+        ("version", "expected"), [("2026-10-30", False), ("2027-02-28", True)], ids=["before", "from"]
+    )
+    def test_handles(self, version, expected):
+        migrator = get_schema_version_migrator()
+        assert migrator.handles(version, AddMappedStubArgBindingsToSupervisorTIRunContext) is expected
+
+    def test_handles_rejects_a_version_the_bundle_lacks(self):
+        with pytest.raises(ValueError, match="not found in supervisor schema bundle"):
+            get_schema_version_migrator().handles(
+                "2999-01-01", AddMappedStubArgBindingsToSupervisorTIRunContext
+            )
+
+    def test_get_change_version(self):
+        migrator = get_schema_version_migrator()
+        assert migrator.get_change_version(AddMappedStubArgBindingsToSupervisorTIRunContext) == "2027-02-28"
+
+    def test_get_change_version_rejects_a_change_the_bundle_lacks(self):
+        class NotInBundle(VersionChange):
+            description = "Not in the bundle."
+            instructions_to_migrate_to_previous_version = ()
+
+        with pytest.raises(ValueError, match="NotInBundle is not in the supervisor schema bundle"):
+            get_schema_version_migrator().get_change_version(NotInBundle)
+
+
+class TestArgBindingsMessages:
+    @pytest.fixture
+    def result(self):
+        return ArgBindingsResult(
+            bindings=[
+                ResolvedLiteralArgBinding(name="a", kind="literal", value=1, fallback=None),
+                ResolvedLiteralArgBinding(name="b", kind="literal", value=2),
+            ]
+        )
+
+    @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+    def test_a_fallback_of_none_survives_a_hop_between_versions(self, result, version):
+        migrated = get_schema_version_migrator().downgrade(result, version)
+
+        assert migrated.model_dump() == result.model_dump()
+
+    def test_the_outcome_is_one_of_the_three_ways_to_end_a_task(self):
+        with pytest.raises(ValidationError):
+            ArgBindingsFailed(outcome="retry", error="e")
+
+    def test_a_resolve_request_carries_the_serialized_dag(self):
+        request = ResolveArgBindings(dag={"dag_id": "d", "tasks": []})
+
+        assert get_schema_version_migrator().upgrade(
+            request.model_dump(), ResolveArgBindings, "2027-02-28"
+        ) == {"type": "ResolveArgBindings", "dag": {"dag_id": "d", "tasks": []}}
+
+
 class TestResolveBodyClass:
     """All branches of :func:`resolve_body_class` with the mock registry."""
 
@@ -451,11 +610,11 @@ class TestResolveBodyClass:
 
 
 class TestLazyCadwynImport:
-    """``cadwyn`` (which imports FastAPI/Starlette/Jinja2) must stay off the worker import path.
+    """``cadwyn_core`` must stay off the worker import path, and ``cadwyn`` and FastAPI must never load.
 
-    The Task SDK supervisor imports the schema package on every Celery pool worker, but ``cadwyn`` is
-    only needed on the foreign-language-SDK migration path, so its import is deferred. Each check runs
-    in a fresh interpreter because ``sys.modules`` is process-global and other tests import cadwyn.
+    The Task SDK supervisor imports the schema package on every Celery pool worker, but ``cadwyn_core``
+    is only needed on the foreign-language-SDK migration path, so its import is deferred. Each check
+    runs in a fresh interpreter because ``sys.modules`` is process-global and other tests import Cadwyn.
     """
 
     @pytest.mark.parametrize(
@@ -468,17 +627,20 @@ class TestLazyCadwynImport:
     def test_importing_worker_path_does_not_load_cadwyn(self, module):
         code = (
             f"import sys; import {module}; "
-            "assert 'cadwyn' not in sys.modules, sorted(m for m in sys.modules if 'cadwyn' in m); "
+            "loaded = sorted(m for m in sys.modules if m.partition('.')[0] in ('cadwyn', 'cadwyn_core')); "
+            "assert not loaded, loaded; "
             "assert 'fastapi' not in sys.modules, 'fastapi was imported'"
         )
         subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
-    def test_accessing_bundle_loads_cadwyn(self):
-        # The foreign-SDK migration path does need cadwyn; accessing the bundle is where it loads.
+    def test_accessing_bundle_loads_cadwyn_core_only(self):
+        # The foreign-SDK migration path does need cadwyn_core; accessing the bundle is where it loads.
         code = (
             "import sys; from airflow.sdk.execution_time.schema import bundle; "
             "assert bundle.versions, 'bundle should be built'; "
-            "assert 'cadwyn' in sys.modules, 'cadwyn should load when the bundle is accessed'"
+            "assert 'cadwyn_core' in sys.modules, 'cadwyn_core should load when the bundle is accessed'; "
+            "assert 'cadwyn' not in sys.modules, 'cadwyn was imported'; "
+            "assert 'fastapi' not in sys.modules, 'fastapi was imported'"
         )
         subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
@@ -612,6 +774,70 @@ class TestRealBundleArgBindingsDowngrade:
         else:
             assert "execution_timeout" not in context
 
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_needs_mapped_length_follows_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.needs_mapped_length = True
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["needs_mapped_length"] is True
+        else:
+            assert "needs_mapped_length" not in context
+
+    @pytest.fixture
+    def mapped_bindings(self):
+        return [
+            TaskArgBinding.model_validate(binding)
+            for binding in (
+                {"name": "totals", "kind": "sequence", "task_id": "transform"},
+                {"name": "row", "kind": "param", "default": None},
+                {"kind": "kwargs"},
+            )
+        ]
+
+    def test_mapped_arg_binding_kinds_are_kept_at_the_version_that_added_them(
+        self, real_migrator, startup_details, mapped_bindings
+    ):
+        startup_details.ti_context.arg_bindings = mapped_bindings
+        out = real_migrator.downgrade(startup_details, "2027-02-28")
+
+        assert [b.root.kind for b in out.ti_context.arg_bindings] == ["sequence", "param", "kwargs"]
+        param = out.ti_context.arg_bindings[1].root
+        assert param.model_dump(exclude_unset=True) == {"name": "row", "kind": "param", "default": None}
+
+    def test_mapped_arg_binding_kinds_are_refused_for_an_older_version(
+        self, real_migrator, startup_details, mapped_bindings
+    ):
+        startup_details.ti_context.arg_bindings = mapped_bindings
+
+        with pytest.raises(
+            ValidationError, match="does not match any of the expected tags: 'xcom', 'literal'"
+        ):
+            real_migrator.downgrade(startup_details, "2026-10-30")
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_params_follow_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.params = {
+            "region": TaskParam(value="us", json_schema={"enum": ["us", "eu"]}, source=TaskParamSource.DAG)
+        }
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["params"]["region"]["value"] == "us"
+            assert context["params"]["region"]["source"] == "dag"
+        else:
+            assert "params" not in context
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_returns_dag_result_follows_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.returns_dag_result = True
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["returns_dag_result"] is True
+        else:
+            assert "returns_dag_result" not in context
+
     @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
     def test_arg_bindings_kept_from_version_that_added_them(self, real_migrator, startup_details, version):
         out = real_migrator.downgrade(startup_details, version)
@@ -658,6 +884,23 @@ class TestRealBundleRetryReason:
         body = {"type": "TaskState", "state": "failed", "end_date": None, "rendered_map_index": None}
         out = real_migrator.upgrade(body, TaskState, "2026-06-16")
         assert out["retry_reason"] is None
+
+
+class TestRealBundleAssetDescription:
+    """A runtime on a version before ``AddDescriptionToAssetResult`` gets an asset without a description."""
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [("2026-12-01", {}), ("2027-02-28", {"description": "One row per order"})],
+    )
+    def test_description_follows_supervisor_version(self, version, expected):
+        msg = AssetResult(
+            name="orders", uri="s3://bucket/orders", group="asset", description="One row per order"
+        )
+
+        out = get_schema_version_migrator().downgrade(msg, version).model_dump()
+
+        assert {k: v for k, v in out.items() if k == "description"} == expected
 
 
 class TestRealBundleXComBackendError:
@@ -742,3 +985,225 @@ class TestRealBundleFirstTaskRescheduleStartDate:
     def test_head_version_keeps_field(self, real_migrator, startup_details):
         out = real_migrator.downgrade(startup_details, "2026-10-30")
         assert out.ti_context.first_task_reschedule_start_date == self.FIRST_RESCHEDULE
+
+
+class _RequestA(BaseModel):
+    type: Literal["RequestA"] = "RequestA"
+    key: str
+
+
+class _RequestB(BaseModel):
+    type: Literal["RequestB"] = "RequestB"
+    key: str
+
+
+class _ErrorReply(BaseModel):
+    type: Literal["ErrorReply"] = "ErrorReply"
+    error: str
+    trail: list[str] = Field(default_factory=list)
+
+
+class _ResultReply(BaseModel):
+    type: Literal["ResultReply"] = "ResultReply"
+    value: str | None = None
+    note: str | None = None
+    trail: list[str] = Field(default_factory=list)
+
+
+class _RequestAReply(RootModel[Annotated[_ResultReply | _ErrorReply, Field(discriminator="type")]]):
+    reply_to: ClassVar[type[BaseModel]] = _RequestA
+
+
+class _Change06(VersionChange):
+    """3026-06-16: a member and an envelope converter in one change."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+    @convert_response_to_previous_version_for(_ErrorReply)  # type: ignore[arg-type]
+    def tag_error(response):
+        response.body["trail"].append("error-06")
+
+    @convert_response_to_previous_version_for(_RequestAReply)  # type: ignore[arg-type]
+    def tag_envelope(response):
+        response.body["trail"].append("envelope-06")
+
+
+class _Change04(VersionChange):
+    """3026-04-17: replies to RequestA turn an error into a result."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+    @convert_response_to_previous_version_for(_ErrorReply)  # type: ignore[arg-type]
+    def tag_error(response):
+        response.body["trail"].append("error-04")
+
+    @convert_response_to_previous_version_for(_ResultReply)  # type: ignore[arg-type]
+    def tag_result(response):
+        response.body["trail"].append("result-04")
+
+    @convert_response_to_previous_version_for(_RequestAReply)  # type: ignore[arg-type]
+    def error_reads_as_result(response):
+        if response.body["type"] == "ErrorReply":
+            response.body = {
+                "type": "ResultReply",
+                "note": "converted",
+                "trail": [*response.body["trail"], "envelope-04"],
+            }
+
+
+class _Change02(VersionChange):
+    """3026-02-01: introduce ResultReply.note."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (schema(_ResultReply).field("note").didnt_exist,)
+
+    @convert_response_to_previous_version_for(_ErrorReply)  # type: ignore[arg-type]
+    def tag_error(response):
+        response.body["trail"].append("error-02")
+
+    @convert_response_to_previous_version_for(_ResultReply)  # type: ignore[arg-type]
+    def tag_result(response):
+        response.body["trail"].append("result-02")
+
+
+_ENVELOPE_BUNDLE = VersionBundle(
+    HeadVersion(),
+    Version("3026-06-16", _Change06),
+    Version("3026-04-17", _Change04),
+    Version("3026-02-01", _Change02),
+    Version("3025-01-01"),
+)
+
+
+class TestReplyEnvelopes:
+    """Drive ``downgrade(request=...)`` for a request whose replies migrate as an envelope."""
+
+    @pytest.fixture
+    def migrator(self) -> SchemaVersionMigrator:
+        return SchemaVersionMigrator(bundle=_ENVELOPE_BUNDLE, supervisor_version="3026-06-16")
+
+    def test_runs_member_then_envelope_converters_and_follows_type_change(self, migrator):
+        out = migrator.downgrade(_ErrorReply(error="missing"), "3025-01-01", request=_RequestA)
+        assert out.model_dump() == {
+            "type": "ResultReply",
+            "value": None,
+            "trail": ["error-06", "envelope-06", "error-04", "envelope-04", "result-02"],
+        }
+
+    @pytest.mark.parametrize("request_type", [_RequestB, None], ids=["no-envelope", "no-request"])
+    def test_runs_only_member_converters_without_envelope(self, migrator, request_type):
+        out = migrator.downgrade(_ErrorReply(error="missing"), "3025-01-01", request=request_type)
+        assert out.model_dump() == {
+            "type": "ErrorReply",
+            "error": "missing",
+            "trail": ["error-06", "error-04", "error-02"],
+        }
+
+    def test_stops_at_target_version(self, migrator):
+        out = migrator.downgrade(_ErrorReply(error="missing"), "3026-04-17", request=_RequestA)
+        assert out.model_dump() == {
+            "type": "ErrorReply",
+            "error": "missing",
+            "trail": ["error-06", "envelope-06"],
+        }
+
+    def test_validates_against_the_target_version_envelope(self, migrator):
+        out = migrator.downgrade(_ErrorReply(error="missing"), "3026-02-01", request=_RequestA)
+        assert type(out) is generate_versioned_models(_ENVELOPE_BUNDLE)["3026-02-01"][_RequestAReply]
+        assert out.model_dump()["note"] == "converted"
+
+    def test_rejects_a_body_that_leaves_the_envelope(self):
+        class _LeaveEnvelope(VersionChange):
+            """3026-06-16: turn the reply into a request body."""
+
+            description = __doc__
+            instructions_to_migrate_to_previous_version = ()
+
+            @convert_response_to_previous_version_for(_RequestAReply)  # type: ignore[arg-type]
+            def leave(response):
+                response.body = {"type": "RequestB", "key": "k"}
+
+        class _Noop(VersionChange):
+            """3026-04-17: nothing."""
+
+            description = __doc__
+            instructions_to_migrate_to_previous_version = ()
+
+        bundle = VersionBundle(
+            HeadVersion(),
+            Version("3026-06-16", _LeaveEnvelope),
+            Version("3026-04-17", _Noop),
+            Version("3025-01-01"),
+        )
+        migrator = SchemaVersionMigrator(bundle=bundle, supervisor_version="3026-06-16")
+        with pytest.raises(ValueError, match="is not one of its members"):
+            migrator.downgrade(_ErrorReply(error="missing"), "3025-01-01", request=_RequestA)
+
+    def test_rejects_two_envelopes_for_one_request(self):
+        class _OtherRequestAReply(RootModel[_ErrorReply]):
+            reply_to: ClassVar[type[BaseModel]] = _RequestA
+
+        class _ConvertOne(VersionChange):
+            """3026-08-01: one envelope for RequestA."""
+
+            description = __doc__
+            instructions_to_migrate_to_previous_version = ()
+
+            @convert_response_to_previous_version_for(_RequestAReply)  # type: ignore[arg-type]
+            def convert(response):
+                pass
+
+        class _ConvertOther(VersionChange):
+            """3026-04-01: a second envelope for RequestA."""
+
+            description = __doc__
+            instructions_to_migrate_to_previous_version = ()
+
+            @convert_response_to_previous_version_for(_OtherRequestAReply)  # type: ignore[arg-type]
+            def convert(response):
+                pass
+
+        bundle = VersionBundle(
+            HeadVersion(),
+            Version("3026-08-01", _ConvertOne),
+            Version("3026-04-01", _ConvertOther),
+            Version("3025-01-01"),
+        )
+        migrator = SchemaVersionMigrator(bundle=bundle, supervisor_version="3026-08-01")
+        with pytest.raises(
+            TypeError, match="_RequestA has more than one reply envelope: _OtherRequestAReply, _RequestAReply"
+        ):
+            migrator.downgrade(_ErrorReply(error="missing"), "3025-01-01", request=_RequestA)
+
+
+class _GetXComReply(RootModel[Annotated[XComResult | ErrorResponse, Field(discriminator="type")]]):
+    reply_to: ClassVar[type[BaseModel]] = GetXCom
+
+
+class _BackendErrorReadsAsGeneric(VersionChange):
+    """3026-06-16: XCom backend errors, under an envelope for GetXCom."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (enum(ErrorType).didnt_have("XCOM_BACKEND_ERROR"),)
+
+    @convert_response_to_previous_version_for(ErrorResponse)  # type: ignore[arg-type]
+    def report_as_a_generic_error(response):
+        if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
+            response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+    @convert_response_to_previous_version_for(_GetXComReply)  # type: ignore[arg-type]
+    def envelope_is_used(response):
+        pass
+
+
+def test_reply_keyed_converter_with_a_versioned_enum_runs_inside_an_envelope():
+    """The real ``ErrorType`` is a plain enum the bundle versions, as ``AddXComBackendErrorType`` does."""
+    bundle = VersionBundle(
+        HeadVersion(), Version("3026-06-16", _BackendErrorReadsAsGeneric), Version("3025-01-01")
+    )
+    migrator = SchemaVersionMigrator(bundle=bundle, supervisor_version="3026-06-16")
+    out = migrator.downgrade(ErrorResponse(error=ErrorType.XCOM_BACKEND_ERROR), "3025-01-01", request=GetXCom)
+    assert type(out) is generate_versioned_models(bundle)["3025-01-01"][_GetXComReply]
+    assert out.model_dump(mode="json")["error"] == "GENERIC_ERROR"
