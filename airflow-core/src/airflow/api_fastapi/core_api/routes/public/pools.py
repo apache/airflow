@@ -46,9 +46,41 @@ from airflow.api_fastapi.core_api.security import (
 )
 from airflow.api_fastapi.core_api.services.public.pools import BulkPoolService, update_orm_from_pydantic
 from airflow.api_fastapi.logging.decorators import action_logging
-from airflow.models.pool import Pool
+from airflow.models.pool import Pool, PoolStats
 
 pools_router = AirflowRouter(tags=["Pool"], prefix="/pools")
+
+
+def _build_pool_response(
+    pool: Pool, stats: PoolStats, *, resuming_scheduled: int | None = None
+) -> PoolResponse:
+    occupied_slots = stats["running"] + stats["queued"]
+    if pool.include_deferred:
+        if resuming_scheduled is not None:
+            occupied_slots += stats["deferred"] + resuming_scheduled
+        elif stats["total"] != float("inf"):
+            occupied_slots = max(
+                occupied_slots + stats["deferred"],
+                int(stats["total"] - stats["open"]),
+            )
+        else:
+            occupied_slots += stats["deferred"]
+    open_slots = -1 if pool.slots == -1 else pool.slots - occupied_slots
+    return PoolResponse.model_validate(
+        {
+            "pool": pool.pool,
+            "slots": pool.slots,
+            "description": pool.description,
+            "include_deferred": pool.include_deferred,
+            "team_name": pool.team_name,
+            "occupied_slots": occupied_slots,
+            "running_slots": stats["running"],
+            "queued_slots": stats["queued"],
+            "scheduled_slots": stats["scheduled"],
+            "open_slots": open_slots,
+            "deferred_slots": stats["deferred"],
+        }
+    )
 
 
 @pools_router.delete(
@@ -119,10 +151,43 @@ def get_pools(
         session=session,
     )
 
-    pools = session.scalars(pools_select)
+    pools = session.scalars(pools_select).all()
+    if not pools:
+        return PoolCollectionResponse(pools=[], total_entries=total_entries)
+
+    pool_stats = Pool.slots_stats(
+        pool_names=[cast("str", pool.pool) for pool in pools],
+        session=session,
+    )
+
+    # Unlimited include_deferred pools have open=inf so resuming SCHEDULED slots cannot be
+    # derived from total - open; fetch them in a single batched query when any exist on the page.
+    unlimited_deferred_pools = [
+        cast("str", pool.pool)
+        for pool in pools
+        if pool.pool in pool_stats
+        and pool.include_deferred
+        and pool_stats[pool.pool]["total"] == float("inf")
+    ]
+    resuming_scheduled_by_pool = (
+        Pool.get_resuming_scheduled_slots(unlimited_deferred_pools, session=session)
+        if unlimited_deferred_pools
+        else {}
+    )
 
     return PoolCollectionResponse(
-        pools=[PoolResponse.model_validate(pool) for pool in pools],
+        pools=[
+            _build_pool_response(
+                pool,
+                pool_stats[pool.pool],
+                resuming_scheduled=resuming_scheduled_by_pool.get(pool.pool)
+                if pool.pool in resuming_scheduled_by_pool
+                else None,
+            )
+            for pool in pools
+            # Skip a pool deleted between the two reads.
+            if pool.pool in pool_stats
+        ],
         total_entries=total_entries,
     )
 

@@ -22,6 +22,9 @@ from unittest.mock import Mock, patch
 import pytest
 
 from airflow.models import Pool
+from airflow.models.hitl import HITLDetail
+from airflow.models.trigger import TRIGGER_FAIL_REPR
+from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.ti_deps.dependencies_states import EXECUTION_STATES
 from airflow.ti_deps.deps.pool_slots_available_dep import PoolSlotsAvailableDep
 from airflow.utils.session import create_session
@@ -69,6 +72,56 @@ class TestPoolSlotsAvailableDep:
         assert PoolSlotsAvailableDep().is_met(ti=ti)
         ti_to_fail = Mock(pool="test_pool", state=TaskInstanceState.DEFERRED, pool_slots=1)
         assert not PoolSlotsAvailableDep().is_met(ti=ti_to_fail)
+
+    @pytest.mark.parametrize(
+        ("include_deferred", "next_method", "pool_slots", "is_hitl", "add_running_blocker", "expected_met"),
+        [
+            pytest.param(True, "execute_complete", 1, False, False, True, id="resuming_include_deferred"),
+            pytest.param(True, TRIGGER_FAIL_REPR, 1, False, False, True, id="trigger_fail_include_deferred"),
+            pytest.param(True, "execute_complete", 3, False, False, True, id="resuming_multi_slot"),
+            pytest.param(False, "execute_complete", 1, False, True, False, id="resuming_exclude_deferred"),
+            pytest.param(True, None, 1, False, True, False, id="first_lifetime_scheduled"),
+            pytest.param(True, "execute_complete", 1, True, True, False, id="hitl_resumed_scheduled"),
+        ],
+    )
+    def test_scheduled_task_pool_slots_dep(
+        self,
+        include_deferred,
+        next_method,
+        pool_slots,
+        is_hitl,
+        add_running_blocker,
+        expected_met,
+        dag_maker,
+        session,
+    ):
+        pool_name = "dep_scheduled_pool"
+        session.add(Pool(pool=pool_name, slots=pool_slots, include_deferred=include_deferred))
+        with dag_maker(dag_id="test_scheduled_task_pool_slots_dep", session=session):
+            EmptyOperator(task_id="target", pool=pool_name, pool_slots=pool_slots)
+            if add_running_blocker:
+                EmptyOperator(task_id="blocker", pool=pool_name, pool_slots=pool_slots)
+        dr = dag_maker.create_dagrun(session=session)
+        ti = dr.get_task_instance("target", session=session)
+        ti.state = TaskInstanceState.SCHEDULED
+        ti.next_method = next_method
+        if add_running_blocker:
+            blocker = dr.get_task_instance("blocker", session=session)
+            blocker.state = TaskInstanceState.RUNNING
+        if is_hitl:
+            session.add(
+                HITLDetail(
+                    ti_id=ti.id,
+                    options=["Approve", "Reject"],
+                    subject="approve?",
+                    defaults=["Approve"],
+                    multiple=False,
+                    params={},
+                )
+            )
+        session.flush()
+
+        assert PoolSlotsAvailableDep().is_met(ti=ti, session=session) is expected_met
 
     def test_task_with_nonexistent_pool(self):
         ti = Mock(pool="nonexistent_pool", pool_slots=1)

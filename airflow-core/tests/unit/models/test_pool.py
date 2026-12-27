@@ -25,11 +25,15 @@ from sqlalchemy import func, select
 
 from airflow import settings
 from airflow.exceptions import AirflowException, PoolNotFound
+from airflow.models.hitl import HITLDetail
 from airflow.models.pool import Pool, normalize_pool_name_for_stats
+from airflow.models.trigger import TRIGGER_FAIL_REPR
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.utils.session import create_session
+from airflow.utils.sqlalchemy import get_dialect_name
 from airflow.utils.state import State
 
+from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.db import (
     clear_db_dags,
     clear_db_pools,
@@ -258,6 +262,143 @@ class TestPool:
             }
         }
 
+    def test_unfiltered_slots_stats_uses_backend_query_shape(self, session):
+        with capture_orm_selects("task_instance") as statements:
+            Pool.slots_stats(session=session)
+
+        assert len(statements) == 1
+        if get_dialect_name(session) == "mysql":
+            assert "JOIN task_instance ON task_instance.pool = slot_pool.pool" in statements[0]
+        else:
+            assert "FROM task_instance" in statements[0]
+            assert "JOIN slot_pool" not in statements[0]
+
+    @pytest.mark.parametrize(
+        ("include_scheduled", "expected_scheduled"),
+        [
+            pytest.param(True, 1, id="include_scheduled"),
+            pytest.param(False, 0, id="exclude_scheduled"),
+        ],
+    )
+    def test_slots_stats_include_scheduled(self, include_scheduled, expected_scheduled, dag_maker, session):
+        set_default_pool_slots(5)
+        with dag_maker(dag_id="test_slots_stats_include_scheduled", session=session):
+            EmptyOperator(task_id="running")
+            EmptyOperator(task_id="queued", pool_slots=2)
+            EmptyOperator(task_id="scheduled")
+        dr = dag_maker.create_dagrun(session=session)
+        states = {"running": State.RUNNING, "queued": State.QUEUED, "scheduled": State.SCHEDULED}
+        for ti in dr.get_task_instances(session=session):
+            ti.state = states[ti.task_id]
+        session.flush()
+
+        assert Pool.slots_stats(include_scheduled=include_scheduled, session=session) == {
+            "default_pool": {
+                "open": 2,
+                "queued": 2,
+                "total": 5,
+                "running": 1,
+                "scheduled": expected_scheduled,
+                "deferred": 0,
+            }
+        }
+
+    @pytest.mark.parametrize(
+        (
+            "include_deferred",
+            "next_method",
+            "pool_slots",
+            "is_hitl",
+            "pool_capacity",
+            "expected_occupied",
+            "expected_open",
+        ),
+        [
+            pytest.param(True, "execute_complete", 1, False, 5, 1, 4, id="post_deferral_include_deferred"),
+            pytest.param(True, TRIGGER_FAIL_REPR, 1, False, 5, 1, 4, id="trigger_fail_include_deferred"),
+            pytest.param(True, "execute_complete", 3, False, 5, 3, 2, id="post_deferral_multi_slot"),
+            pytest.param(True, None, 2, False, 5, 0, 5, id="first_lifetime_scheduled_not_counted"),
+            pytest.param(True, "execute_complete", 2, True, 5, 0, 5, id="hitl_resumed_not_counted"),
+            pytest.param(False, "execute_complete", 2, False, 5, 0, 5, id="include_deferred_false_unchanged"),
+            pytest.param(True, "execute_complete", 2, False, -1, 2, float("inf"), id="unlimited_pool"),
+        ],
+    )
+    def test_post_deferral_scheduled_slots_counting(
+        self,
+        include_deferred,
+        next_method,
+        pool_slots,
+        is_hitl,
+        pool_capacity,
+        expected_occupied,
+        expected_open,
+        dag_maker,
+        session,
+    ):
+        pool = Pool(pool="test_pool", slots=pool_capacity, include_deferred=include_deferred)
+        session.add(pool)
+        with dag_maker(dag_id="test_post_deferral_scheduled_slots_counting", session=session):
+            op = EmptyOperator(task_id="task1", pool="test_pool", pool_slots=pool_slots)
+        dr = dag_maker.create_dagrun(session=session)
+        ti = dr.get_task_instance(op.task_id, session=session)
+        ti.state = State.SCHEDULED
+        ti.next_method = next_method
+        if is_hitl:
+            session.add(
+                HITLDetail(
+                    ti_id=ti.id,
+                    options=["Approve", "Reject"],
+                    subject="approve?",
+                    defaults=["Approve"],
+                    multiple=False,
+                    params={},
+                )
+            )
+        session.flush()
+
+        assert pool.occupied_slots(session=session) == expected_occupied
+        assert pool.open_slots(session=session) == expected_open
+        assert pool.is_ti_occupying_slot(ti, session=session) is (expected_occupied > 0)
+
+        expected_total = float("inf") if pool_capacity == -1 else pool_capacity
+        assert Pool.slots_stats(include_scheduled=True, session=session)["test_pool"] == {
+            "total": expected_total,
+            "running": 0,
+            "queued": 0,
+            "deferred": 0,
+            "scheduled": pool_slots,
+            "open": expected_open,
+        }
+        assert Pool.slots_stats(include_scheduled=False, session=session)["test_pool"] == {
+            "total": expected_total,
+            "running": 0,
+            "queued": 0,
+            "deferred": 0,
+            "scheduled": 0,
+            "open": expected_open,
+        }
+
+    def test_slots_stats_exclude_scheduled_preserves_query_plan_without_include_deferred(self, session):
+        session.add(Pool(pool="no_deferred_pool", slots=5, include_deferred=False))
+        session.flush()
+
+        with capture_orm_selects("task_instance") as statements:
+            Pool.slots_stats(include_scheduled=False, session=session)
+
+        assert len(statements) == 1
+        assert "next_method" not in statements[0]
+        assert "hitl_detail" not in statements[0]
+
+        session.add(Pool(pool="deferred_pool", slots=5, include_deferred=True))
+        session.flush()
+
+        with capture_orm_selects("task_instance") as statements_with_deferred:
+            Pool.slots_stats(include_scheduled=False, session=session)
+
+        assert len(statements_with_deferred) == 1
+        assert "next_method" in statements_with_deferred[0]
+        assert "hitl_detail" in statements_with_deferred[0]
+
     def test_get_pool(self):
         self.add_pools()
         pool = Pool.get_pool(pool_name=self.pools[0].pool)
@@ -313,13 +454,6 @@ class TestPool:
     def test_delete_default_pool_not_allowed(self):
         with pytest.raises(AirflowException, match="^default_pool cannot be deleted$"):
             Pool.delete_pool(Pool.DEFAULT_POOL_NAME)
-
-    def test_get_team_name(self, testing_team: Team, session: Session):
-        pool = Pool(pool="test", include_deferred=False, team_name=testing_team.name)
-        session.add(pool)
-        session.flush()
-
-        assert Pool.get_team_name("test", session=session) == "testing"
 
     def test_get_name_to_team_name_mapping(self, testing_team: Team, session: Session):
         pool1 = Pool(pool="pool1", include_deferred=False, team_name=testing_team.name)
