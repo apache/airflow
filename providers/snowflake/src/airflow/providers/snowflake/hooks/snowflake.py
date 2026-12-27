@@ -50,6 +50,7 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.snowflake.utils.openlineage import fix_snowflake_sqlalchemy_uri
 from airflow.utils.strings import to_boolean
 
+
 OAUTH_REQUEST_TIMEOUT = 30  # seconds, avoid hanging tasks on token request
 OAUTH_EXPIRY_BUFFER = 30
 SUPPORTED_GRANT_TYPES = {"refresh_token", "client_credentials", "password"}
@@ -1085,7 +1086,7 @@ class SnowflakeHook(DbApiHook):
             *None* otherwise.
         """
         from snowflake.connector import util_text
-
+        from snowflake.connector.errors import DatabaseError
         self.query_ids = []
         self.descriptions = []
 
@@ -1125,14 +1126,20 @@ class SnowflakeHook(DbApiHook):
 
             with self._get_cursor(conn, return_dictionaries) as cur:
                 results = []
-                for sql_statement in sql_list:
-                    self._run_command(
+                for position, sql_statement in enumerate(sql_list, start=1):
+                    try:
+                        self._run_command(
                         cur,
                         sql_statement,
                         parameters,
                         num_statements=0 if is_multi_statement else None,
                     )
-
+                    except DatabaseError as e:
+                        note = f"Failed on statement {position}"
+                        if self.log_sql:
+                            note += f": {sql_statement[:500]}"
+                        e.add_note(note)
+                        raise
                     if handler is not None:
                         result = self._make_common_data_structure(handler(cur))
                         if return_single_query_results(sql, return_last, split_statements):
