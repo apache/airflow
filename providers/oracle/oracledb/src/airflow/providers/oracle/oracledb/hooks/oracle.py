@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Connection
     from airflow.providers.openlineage.sqlparser import DatabaseInfo
 
+from airflow.providers.common.compat.sdk import mask_secret
 from airflow.providers.common.sql.hooks.lineage import send_sql_hook_lineage
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.oracle.oracledb.hooks import handlers
@@ -547,7 +548,10 @@ class OracleHook(DbApiHook):
         """Get the URI for the Oracle connection."""
         conn = self.get_connection(self.get_conn_id())
         login = quote(conn.login, safe="") if conn.login else conn.login
-        password = quote(conn.password, safe="") if conn.password else conn.password
+        password = conn.password
+        if password:
+            password = quote(password, safe="")
+            mask_secret(password)
         host = conn.host
         port = conn.port or DEFAULT_DB_PORT
         service_name = conn.extra_dejson.get("service_name")

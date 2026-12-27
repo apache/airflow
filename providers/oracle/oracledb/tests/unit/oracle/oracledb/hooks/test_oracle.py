@@ -369,6 +369,13 @@ class TestOracleHookConn:
 
         assert self.db_hook.get_uri() == expected_uri
 
+    @mock.patch("airflow.providers.oracle.oracledb.hooks.oracle.mask_secret", autospec=True)
+    def test_get_uri_masks_percent_encoded_password(self, mock_mask_secret):
+        self.connection.password = "S3cret!pass"
+
+        assert "S3cret%21pass" in self.db_hook.get_uri()
+        mock_mask_secret.assert_called_once_with("S3cret%21pass")
+
     # ``pool_name`` is missing from ``oracledb.connect`` in the lowest supported oracledb, so the call
     # signature is not enforced here (``autospec`` would reject it there).
     @mock.patch("airflow.providers.oracle.oracledb.hooks.oracle.oracledb.connect", spec=oracledb.connect)
