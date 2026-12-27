@@ -261,8 +261,8 @@ class TestFabAirflowSecurityManagerOverride:
         """The insert can also lose to a user the database only considers to have the same username."""
         found = Mock(spec=User, username="alice", is_active=True)
         sm = EmptySecurityManager()
-        sm.add_user = Mock(return_value=None)
-        sm.find_user = Mock(return_value=found)
+        sm.add_user = Mock(spec=EmptySecurityManager.add_user, return_value=None)
+        sm.find_user = Mock(spec=EmptySecurityManager.find_user, return_value=found)
 
         result = sm._register_user_on_login(
             username=username,
@@ -285,24 +285,24 @@ class TestFabAirflowSecurityManagerOverride:
         ],
     )
     @pytest.mark.parametrize("method", ["oauth", "ldap", "remote_user"])
-    @mock.patch.object(EmptySecurityManager, "auth_roles_sync_at_login", new_callable=mock.PropertyMock)
-    @mock.patch.object(EmptySecurityManager, "auth_user_registration", new_callable=mock.PropertyMock)
+    @mock.patch.object(EmptySecurityManager, "auth_roles_sync_at_login", True)
+    @mock.patch.object(EmptySecurityManager, "auth_user_registration", True)
     @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_login_refuses_user_found_with_other_username(
-        self, mock_log, mock_registration, mock_sync, method, username, oauth_accepted, other_accepted
+        self, mock_log, method, username, oauth_accepted, other_accepted
     ):
         """``find_user`` ignores case, and accents and trailing spaces with some database collations."""
-        mock_registration.return_value = True
-        mock_sync.return_value = True
         roles = [Mock(spec=Role)]
         user = Mock(spec=User, username="alice", is_active=True, roles=roles)
         new_roles = [Mock(spec=Role)]
         sm = EmptySecurityManager()
-        sm.find_user = Mock(return_value=user)
-        sm.add_user = Mock()
-        sm._oauth_calculate_user_roles = Mock(return_value=new_roles)
-        sm._rotate_session_id = Mock()
-        sm.update_user_auth_stat = Mock()
+        sm.find_user = Mock(spec=EmptySecurityManager.find_user, return_value=user)
+        sm.add_user = Mock(spec=EmptySecurityManager.add_user)
+        sm._oauth_calculate_user_roles = Mock(
+            spec=EmptySecurityManager._oauth_calculate_user_roles, return_value=new_roles
+        )
+        sm._rotate_session_id = Mock(spec=EmptySecurityManager._rotate_session_id)
+        sm.update_user_auth_stat = Mock(spec=EmptySecurityManager.update_user_auth_stat)
         accepted = oauth_accepted if method == "oauth" else other_accepted
 
         if method == "oauth":
