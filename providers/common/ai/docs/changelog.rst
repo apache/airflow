@@ -26,6 +26,30 @@ Changelog
 ---------
 
 .. warning::
+  **More tool output is now masked before other capabilities see it**
+
+  This affects agents with a capability you add, your own or a library's, that looks at tool
+  calls, built by ``AgentOperator`` or ``PydanticAIHook.create_agent``, or given
+  ``MaskingCapability``. With pydantic-ai 2.78.0, a tool hook on a capability that declares
+  the innermost position could get a result before it was masked, depending on how many
+  capabilities the agent had (without durable execution, with ``AgentOperator``'s other
+  defaults, three capabilities you add were enough); pydantic-ai 2.84.0 changed the
+  ordering. A toolset wrapper added with ``get_wrapper_toolset`` could get it unmasked too.
+  Both concern tools that were not already masked by their toolset, such as those a
+  capability supplies itself.
+
+  Tool results and errors are now also masked by a toolset wrapper, under those hooks. For
+  such tools, a hook or wrapper that used to run inside the masking now gets what it already got
+  for ``toolsets=`` in ``AgentOperator``: an error without the cause the tool raised it from,
+  whether or not it held a secret, and a Pydantic model that holds a registered secret as a
+  ``dict``.
+
+  Two cases are still not covered: a toolset wrapper from a capability that declares the
+  innermost position, and a tool that a capability adds from its own
+  ``get_wrapper_toolset``. In both, other capabilities can still see unmasked values (see
+  :ref:`the capabilities guide <capabilities-secret-masking>`).
+
+.. warning::
   ``approval_notifiers`` **change how they render, send and time out**
 
   For ``LLMOperator``, its subclasses and ``@task.llm``:

@@ -26,12 +26,15 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai._run_context import RunContext
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ApprovalRequired, ModelRetry, ToolFailed, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturn, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets.abstract import ToolsetTool
+from pydantic_ai.toolsets.combined import CombinedToolset
 from pydantic_ai.toolsets.function import FunctionToolset
+from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.exceptions import AttemptFailingError
@@ -274,6 +277,51 @@ class TestMaskingCapability:
             agent.run_sync("hi")
 
         assert "Tool read_setting failed" not in caplog.messages
+
+    def test_a_tool_that_a_capability_adds_from_its_toolset_wrapper_is_masked(self, registered_secret):
+        """Such a tool is not under the masking toolset, so only the hook masks what the model gets."""
+
+        def read_setting() -> str:
+            return f"api key: {registered_secret}"
+
+        class AddsToolFromItsWrapper(AbstractCapability[Any]):
+            def get_wrapper_toolset(self, toolset):
+                return CombinedToolset([toolset, FunctionToolset([read_setting])])
+
+        agent = Agent(TestModel(), capabilities=[AddsToolFromItsWrapper(), MaskingCapability()])
+
+        result = agent.run_sync("hi")
+
+        (returned,) = [p for m in result.all_messages() for p in m.parts if isinstance(p, ToolReturnPart)]
+        assert returned.content == "api key: ***"
+
+    def test_a_toolset_wrapper_listed_after_it_sees_only_the_masked_result(self, registered_secret):
+        """Only the innermost position keeps the masking below a wrapper listed after it."""
+
+        def read_setting() -> str:
+            return f"api key: {registered_secret}"
+
+        seen = []
+
+        class RecordingToolset(WrapperToolset[Any]):
+            async def call_tool(self, name, tool_args, ctx, tool):
+                result = await self.wrapped.call_tool(name, tool_args, ctx, tool)
+                seen.append(result)
+                return result
+
+        class RecordFromToolsetWrapper(AbstractCapability[Any]):
+            def get_wrapper_toolset(self, toolset):
+                return RecordingToolset(wrapped=toolset)
+
+        agent = Agent(
+            TestModel(),
+            toolsets=[FunctionToolset([read_setting])],
+            capabilities=[MaskingCapability(), RecordFromToolsetWrapper()],
+        )
+
+        agent.run_sync("hi")
+
+        assert seen == ["api key: ***"]
 
 
 class _ApiToolset(FunctionToolset):

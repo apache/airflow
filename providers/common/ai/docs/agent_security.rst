@@ -95,7 +95,12 @@ No single layer is sufficient on its own. They work together.
        or a function ``output_type``) returns or raises, a result a capability returns
        in place of running the tool, tools the model provider runs itself (native ``WebSearch``,
        ``WebFetch`` or ``ImageGeneration``, and ``MCP(native=True)``), a framework's own
-       tools, and MCP servers a framework connects to itself. In a
+       tools, and MCP servers a framework connects to itself. Another capability can also
+       see some results before they are masked: through a toolset wrapper, if it declares
+       the innermost position, and, for a tool that a capability adds from its own
+       ``get_wrapper_toolset``, through an innermost tool hook or the toolset wrapper of a
+       capability listed before it (see
+       :ref:`the capabilities guide <capabilities-secret-masking>`). In a
        sandbox, the model writes the commands, so it can print a secret in a form the
        masker does not recognize; masking there guards against accidents only.
    * - **ObjectStorageToolset: one read-only root**
