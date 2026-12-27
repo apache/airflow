@@ -209,8 +209,8 @@ uv tool install twine
 
 ## Setup and authorize GitHub client
 
-Breeze can not install GitHub client for you thus it is required to set it manually.
-Follow instructions listed in `Prerequisites <dev/breeze/doc/01_installation.rst#The ``gh`` cli needed for release managers>`_ to install GitHub client.
+Breeze does not install the GitHub CLI. Follow the
+[GitHub CLI installation instructions](breeze/doc/01_installation.rst#the-gh-cli-needed-for-release-managers) to install `gh`.
 
 ## Hardware used to prepare and verify the packages
 
