@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import textwrap
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -52,6 +53,48 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Connection extras that name a local file. They describe the worker, where the
+# operators run, so a repair, which runs in the API server (the webserver on Airflow 2), does not use them.
+_WORKER_ONLY_EXTRAS = (
+    "k8s_projected_volume_token_path",
+    "k8s_token_path",
+    "k8s_namespace_path",
+)
+
+# Authentication methods that use code or the identity of the process they run in. Each one is selected
+# by an extra, and the last two also by the login of the connection.
+_WORKER_ONLY_AUTH = (
+    "federated_token_provider",
+    "use_azure_managed_identity",
+    "use_default_azure_credential",
+    "federated_k8s",
+    "federated_aws",
+)
+
+
+class RepairConnectionNotSupportedError(ValueError):
+    """Raised when the Databricks connection has settings that only work on a worker."""
+
+
+def _get_repair_hook(databricks_conn_id: str) -> DatabricksHook:
+    """
+    Return the hook for a repair, after checking that its connection can be used outside a worker.
+
+    The hook caches the connection, so use the returned hook for every call of the repair.
+
+    :param databricks_conn_id: The Databricks connection ID.
+    """
+    hook = DatabricksHook(databricks_conn_id=databricks_conn_id)
+    connection = hook.databricks_conn
+    extra = connection.extra_dejson
+    found = [name for name in _WORKER_ONLY_EXTRAS if name in extra]
+    found += [name for name in _WORKER_ONLY_AUTH if extra.get(name) or connection.login == name]
+    if found:
+        raise RepairConnectionNotSupportedError(
+            f"Repair is not supported for a Databricks connection that uses {', '.join(found)}."
+        )
+    return hook
+
 
 def get_databricks_task_ids(
     group_id: str, task_map: dict[str, DatabricksTaskBaseOperator], log: Logger
@@ -80,6 +123,7 @@ def _repair_task(
     databricks_run_id: int,
     tasks_to_repair: list[str],
     logger: Logger | logging.Logger,
+    hook: DatabricksHook | None = None,
 ) -> int:
     """
     Repair a Databricks task using the Databricks API.
@@ -91,9 +135,11 @@ def _repair_task(
     :param databricks_run_id: The Databricks run ID.
     :param tasks_to_repair: A list of Databricks task IDs to repair.
     :param logger: The logger to use for logging.
+    :param hook: The hook from ``_get_repair_hook``, when the caller already has one.
     :return: the repair id returned by the Databricks API.
     """
-    hook = DatabricksHook(databricks_conn_id=databricks_conn_id)
+    if hook is None:
+        hook = _get_repair_hook(databricks_conn_id)
 
     repair_history_id = hook.get_latest_repair_id(databricks_run_id)
     logger.debug("Latest repair ID is %s", repair_history_id)
@@ -166,12 +212,17 @@ if not AIRFLOW_V_3_0_PLUS:
                 return redirect(return_url)
 
             self.log.info("Repairing databricks job %s", databricks_run_id)
-            res = _repair_task(
-                databricks_conn_id=databricks_conn_id,
-                databricks_run_id=int(databricks_run_id),
-                tasks_to_repair=tasks_to_repair.split(","),
-                logger=self.log,
-            )
+            try:
+                res = _repair_task(
+                    databricks_conn_id=databricks_conn_id,
+                    databricks_run_id=int(databricks_run_id),
+                    tasks_to_repair=tasks_to_repair.split(","),
+                    logger=self.log,
+                )
+            except RepairConnectionNotSupportedError as e:
+                self.log.warning("Not repairing Databricks run %s: %s", databricks_run_id, e)
+                flash("Repair is not supported for the Databricks connection of this run.")
+                return redirect(return_url)
             self.log.info("Repairing databricks job query for run %s sent", databricks_run_id)
 
             self.log.info("Clearing tasks to rerun in airflow")
@@ -640,6 +691,19 @@ if AIRFLOW_V_3_1_1_PLUS:
 
         return hashlib.md5(f"{dag_id}__{task_id}".encode()).hexdigest()
 
+    def _is_launch_metadata(value: Any) -> bool:
+        """Return whether ``value`` has the shape of the dict that the launch task returns."""
+        if not isinstance(value, dict):
+            return False
+        task_key_map = value.get("task_key_map", {})
+        return (
+            isinstance(value.get("conn_id"), str)
+            and type(value.get("job_id")) is int
+            and type(value.get("run_id")) is int
+            and isinstance(task_key_map, dict)
+            and all(isinstance(key, str) for key in task_key_map.values())
+        )
+
     def _read_launch_metadata(dag_id: str, run_id: str, launch_task_id: str, session) -> Any:
         """
         Read the launch task's trusted ``WorkflowRunMetadata`` XCom (conn_id, job_id, run_id).
@@ -661,7 +725,21 @@ if AIRFLOW_V_3_1_1_PLUS:
         ).first()
         if result is None:
             raise HTTPException(status_code=404, detail="Databricks workflow run metadata not found.")
-        return WorkflowRunMetadata(**XComModel.deserialize_value(result))
+        # The launch task returns a plain dict, so plain JSON is all that is needed here.
+        value = result.value
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                value = None
+        if not _is_launch_metadata(value):
+            raise HTTPException(status_code=400, detail="Databricks workflow run metadata is not valid.")
+        return WorkflowRunMetadata(
+            conn_id=value["conn_id"],
+            job_id=value["job_id"],
+            run_id=value["run_id"],
+            task_key_map=value.get("task_key_map", {}),
+        )
 
     def _clear_repaired_and_downstream(
         dag, run_id: str, task_ids: list[str], session, logger: logging.Logger
@@ -826,8 +904,8 @@ if AIRFLOW_V_3_1_1_PLUS:
             # Databricks API calls can fail (e.g. expired/invalid connection token); surface a
             # generic error to the UI without leaking the upstream exception text.
             try:
+                hook = _get_repair_hook(metadata.conn_id)
                 if repair_all:
-                    hook = DatabricksHook(databricks_conn_id=metadata.conn_id)
                     task_keys = hook.get_run_failed_task_keys(metadata.run_id)
                     key_to_task_id = {
                         _task_id_to_key(dag_id, tid, metadata.task_key_map): tid for tid in run_task_ids
@@ -859,9 +937,16 @@ if AIRFLOW_V_3_1_1_PLUS:
                     databricks_run_id=metadata.run_id,
                     tasks_to_repair=task_keys,
                     logger=log,
+                    hook=hook,
                 )
             except HTTPException:
                 raise
+            except RepairConnectionNotSupportedError as e:
+                log.warning("Not repairing Databricks run %s: %s", metadata.run_id, e)
+                raise HTTPException(
+                    status_code=400,
+                    detail="Repair is not supported for the Databricks connection of this run.",
+                )
             except Exception:
                 log.exception("Databricks repair failed for run %s", metadata.run_id)
                 raise HTTPException(status_code=502, detail="Databricks repair request failed.")
