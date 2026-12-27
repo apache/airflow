@@ -282,7 +282,7 @@ class TestFileSensor:
         )
 
         # The file is there for the sync path's poke and gone by any second one.
-        with patch.object(FileSensor, "poke", side_effect=[True, False]) as mock_poke:
+        with patch.object(FileSensor, "poke", side_effect=[True, False], autospec=True) as mock_poke:
             task.execute({})
 
         assert mock_poke.call_count == 1, "the sensor poked again after the sync path completed"

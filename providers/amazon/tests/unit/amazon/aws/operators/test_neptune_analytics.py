@@ -22,6 +22,7 @@ from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
+from botocore.waiter import Waiter
 
 from airflow.providers.amazon.aws.exceptions import (
     NeptuneGraphDeletionFailedError,
@@ -45,6 +46,7 @@ from airflow.providers.amazon.aws.triggers.neptune_analytics import (
 )
 from airflow.providers.common.compat.sdk import TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 
 GRAPH_NAME = "test_graph"
@@ -60,6 +62,15 @@ VERIFY = False
 BOTOCORE_CONFIG = {"read_timeout": 42}
 
 
+@pytest.fixture(autouse=True)
+def mock_conn_metadata():
+    with (
+        mock.patch.object(NeptuneAnalyticsHook, "conn_region_name", REGION_NAME),
+        mock.patch.object(NeptuneAnalyticsHook, "conn_partition", "aws"),
+    ):
+        yield
+
+
 class TestNeptuneCreateGraphOperator:
     def test_template_fields(self):
         # Verify template_fields includes the expected fields
@@ -73,8 +84,10 @@ class TestNeptuneCreateGraphOperator:
         assert len(NeptuneCreateGraphOperator.operator_extra_links) == 1
         assert isinstance(NeptuneCreateGraphOperator.operator_extra_links[0], NeptuneGraphLink)
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist", autospec=True
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_defaults(self, mock_conn, mock_persist):
         mock_conn.create_graph.return_value = {"id": GRAPH_ID, "status": "CREATING"}
 
@@ -100,8 +113,10 @@ class TestNeptuneCreateGraphOperator:
             deletionProtection=False,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist", autospec=True
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_custom_args(self, mock_conn, mock_persist):
         mock_conn.create_graph.return_value = {"id": GRAPH_ID, "status": "CREATING"}
 
@@ -136,8 +151,10 @@ class TestNeptuneCreateGraphOperator:
             tags={"key1": "test"},
         )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist", autospec=True
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_create_graph(self, mock_hook_get_waiter, mock_conn, mock_persist):
         mock_conn.create_graph.return_value = {"id": GRAPH_ID, "status": "CREATING"}
@@ -155,8 +172,10 @@ class TestNeptuneCreateGraphOperator:
         assert "graph_id" in resp
         assert resp["graph_id"] == GRAPH_ID
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist", autospec=True
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_create_graph_wait_for_completion(self, mock_hook_get_waiter, mock_conn, mock_persist):
         mock_conn.create_graph.return_value = {"id": GRAPH_ID, "status": "CREATING"}
@@ -174,7 +193,7 @@ class TestNeptuneCreateGraphOperator:
         assert "graph_id" in resp
         assert resp["graph_id"] == GRAPH_ID
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_persist_called_with_correct_args(self, mock_conn):
         """Test that NeptuneGraphLink.persist is called with the correct arguments."""
         mock_conn.create_graph.return_value = {"id": GRAPH_ID, "status": "CREATING"}
@@ -187,9 +206,9 @@ class TestNeptuneCreateGraphOperator:
             wait_for_completion=False,
         )
 
-        mock_context = mock.MagicMock()
+        mock_context = {"ti": mock.sentinel.ti}
         with mock.patch(
-            "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist"
+            "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist", autospec=True
         ) as mock_persist:
             operator.execute(mock_context)
 
@@ -201,8 +220,10 @@ class TestNeptuneCreateGraphOperator:
                 graph_id=GRAPH_ID,
             )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist", autospec=True
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferrable_defers_with_graph_available_trigger(self, mock_conn, mock_persist):
         """Test that deferrable mode defers with NeptuneGraphAvailableTrigger."""
         mock_conn.create_graph.return_value = {"id": GRAPH_ID, "status": "CREATING"}
@@ -223,8 +244,10 @@ class TestNeptuneCreateGraphOperator:
         assert exc_info.value.method_name == "execute_complete"
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneGraphLink.persist", autospec=True
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferred_trigger_receives_hook_configuration(self, mock_conn, mock_persist, wait_for_completion):
         mock_conn.create_graph.return_value = {"id": GRAPH_ID, "status": "CREATING"}
 
@@ -258,7 +281,7 @@ class TestNeptuneCreateGraphOperator:
 
 
 class TestNeptuneCreatePrivateGraphEndpointOperator:
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_defaults(self, mock_conn):
         mock_conn.create_private_graph_endpoint.return_value = {
             "status": "CREATING",
@@ -297,7 +320,7 @@ class TestNeptuneCreatePrivateGraphEndpointOperator:
         assert result["graph_id"] == GRAPH_ID
         assert result["vpc_id"] == VPC_ID
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_custom_args(self, mock_conn):
         mock_conn.create_private_graph_endpoint.return_value = {
             "status": "CREATING",
@@ -334,7 +357,7 @@ class TestNeptuneCreatePrivateGraphEndpointOperator:
             vpcSecurityGroupIds=SECURITY_GROUP_IDS,
         )
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_create_endpoint_no_wait(self, mock_hook_get_waiter, mock_conn):
         mock_conn.create_private_graph_endpoint.return_value = {
@@ -356,7 +379,7 @@ class TestNeptuneCreatePrivateGraphEndpointOperator:
 
         mock_hook_get_waiter.assert_not_called()
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_create_endpoint_wait_for_completion(self, mock_hook_get_waiter, mock_conn):
         mock_conn.create_private_graph_endpoint.return_value = {
@@ -384,7 +407,7 @@ class TestNeptuneCreatePrivateGraphEndpointOperator:
         )
         assert result == {"vpc_endpoint_id": ENDPOINT_ID, "graph_id": GRAPH_ID, "vpc_id": VPC_ID}
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_create_endpoint_sets_vpc_id_from_response(self, mock_conn):
         """When vpc_id is not provided, the operator should use the vpc_id from the API response."""
         mock_conn.create_private_graph_endpoint.return_value = {
@@ -408,7 +431,7 @@ class TestNeptuneCreatePrivateGraphEndpointOperator:
         assert operator.vpc_id == VPC_ID
         assert result["vpc_id"] == VPC_ID
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_create_endpoint_failed_status(self, mock_conn):
 
         mock_conn.create_private_graph_endpoint.return_value = {
@@ -429,7 +452,7 @@ class TestNeptuneCreatePrivateGraphEndpointOperator:
         ):
             operator.execute(None)
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "_get_graph_endpoint_id", autospec=True)
     def test_execute_complete(self, mock_get_endpoint, mock_conn):
         mock_get_endpoint.return_value = ENDPOINT_ID
@@ -456,8 +479,10 @@ class TestNeptuneCreatePrivateGraphEndpointOperator:
         assert result == {"vpc_endpoint_id": ENDPOINT_ID, "graph_id": GRAPH_ID, "vpc_id": VPC_ID}
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.VpcEndpointLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.VpcEndpointLink.persist", autospec=True
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferred_trigger_receives_hook_configuration(self, mock_conn, mock_persist, wait_for_completion):
         mock_conn.create_private_graph_endpoint.return_value = {
             "status": "CREATING",
@@ -496,7 +521,7 @@ class TestNeptuneCreatePrivateGraphEndpointOperator:
 
 
 class TestNeptuneDeletePrivateGraphEndpointOperator:
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_defaults(self, mock_conn):
         mock_conn.delete_private_graph_endpoint.return_value = {
             "status": "DELETING",
@@ -523,7 +548,7 @@ class TestNeptuneDeletePrivateGraphEndpointOperator:
             vpcId=VPC_ID,
         )
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_custom_args(self, mock_conn):
         mock_conn.delete_private_graph_endpoint.return_value = {
             "status": "DELETING",
@@ -551,7 +576,7 @@ class TestNeptuneDeletePrivateGraphEndpointOperator:
             vpcId=VPC_ID,
         )
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_delete_endpoint_no_wait(self, mock_hook_get_waiter, mock_conn):
         mock_conn.delete_private_graph_endpoint.return_value = {
@@ -570,7 +595,7 @@ class TestNeptuneDeletePrivateGraphEndpointOperator:
 
         mock_hook_get_waiter.assert_not_called()
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_delete_endpoint_wait_for_completion(self, mock_hook_get_waiter, mock_conn):
         mock_conn.delete_private_graph_endpoint.return_value = {
@@ -589,7 +614,7 @@ class TestNeptuneDeletePrivateGraphEndpointOperator:
 
         mock_hook_get_waiter.assert_called_once_with(ANY, "private_graph_endpoint_deleted")
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_delete_endpoint_failed_status(self, mock_conn):
         mock_conn.delete_private_graph_endpoint.return_value = {
             "status": "FAILED",
@@ -626,7 +651,7 @@ class TestNeptuneDeletePrivateGraphEndpointOperator:
         # Verify the method completes without error and logs the endpoint_id
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferred_trigger_receives_hook_configuration(self, mock_conn, wait_for_completion):
         mock_conn.delete_private_graph_endpoint.return_value = {
             "status": "DELETING",
@@ -665,7 +690,7 @@ class TestNeptuneDeletePrivateGraphEndpointOperator:
 
 
 class TestNeptuneDeleteGraphOperator:
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_defaults(self, mock_conn):
         mock_conn.delete_graph.return_value = {
             "id": GRAPH_ID,
@@ -692,7 +717,7 @@ class TestNeptuneDeleteGraphOperator:
             skipSnapshot=True,
         )
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_custom_args(self, mock_conn):
         mock_conn.delete_graph.return_value = {
             "id": GRAPH_ID,
@@ -720,7 +745,7 @@ class TestNeptuneDeleteGraphOperator:
             skipSnapshot=False,
         )
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_delete_graph_no_wait(self, mock_get_waiter, mock_conn):
         mock_conn.delete_graph.return_value = {
@@ -740,7 +765,7 @@ class TestNeptuneDeleteGraphOperator:
         mock_conn.delete_graph.assert_called_once()
         mock_get_waiter.assert_not_called()
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_delete_graph_wait_for_completion(self, mock_get_waiter, mock_conn):
         mock_conn.delete_graph.return_value = {
@@ -748,7 +773,7 @@ class TestNeptuneDeleteGraphOperator:
             "name": GRAPH_NAME,
             "status": "DELETING",
         }
-        mock_waiter = mock.MagicMock()
+        mock_waiter = mock.MagicMock(spec=Waiter)
         mock_get_waiter.return_value = mock_waiter
 
         operator = NeptuneDeleteGraphOperator(
@@ -765,7 +790,7 @@ class TestNeptuneDeleteGraphOperator:
             WaiterConfig={"Delay": 30, "MaxAttempts": 60},
         )
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_delete_graph_resource_not_found(self, mock_conn):
 
         # Simulate ResourceNotFoundException
@@ -794,7 +819,7 @@ class TestNeptuneDeleteGraphOperator:
             skipSnapshot=True,
         )
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_delete_graph_other_client_error(self, mock_conn):
 
         # Simulate other ClientError
@@ -820,7 +845,7 @@ class TestNeptuneDeleteGraphOperator:
             operator.execute(None)
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferred_trigger_receives_hook_configuration(self, mock_conn, wait_for_completion):
         mock_conn.delete_graph.return_value = {
             "id": GRAPH_ID,
@@ -859,7 +884,7 @@ class TestNeptuneDeleteGraphOperator:
 class TestNeptuneCreateGraphWithImportOperator:
     IMPORT_TASK_ID = "import-task-12345"
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_defaults(self, mock_conn):
         mock_conn.create_graph_using_import_task.return_value = {
             "graphId": GRAPH_ID,
@@ -904,7 +929,7 @@ class TestNeptuneCreateGraphWithImportOperator:
             roleArn=ROLE_ARN,
         )
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_with_all_optional_params(self, mock_conn):
         mock_conn.create_graph_using_import_task.return_value = {
             "graphId": GRAPH_ID,
@@ -973,7 +998,7 @@ class TestNeptuneCreateGraphWithImportOperator:
         assert call_args["importOptions"]["neptune-analytics:parquet-type"] == "COLUMNAR"
         assert call_args["importOptions"]["custom-option"] == "value"
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_import_options_handling(self, mock_conn):
         mock_conn.create_graph_using_import_task.return_value = {
             "graphId": GRAPH_ID,
@@ -998,7 +1023,7 @@ class TestNeptuneCreateGraphWithImportOperator:
         assert call_args["importOptions"]["neptune-analytics:blank-node-handling"] == "convertToIri"
         assert call_args["importOptions"]["another-option"] == "test"
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_create_graph_with_import_no_wait(self, mock_hook_get_waiter, mock_conn):
         mock_conn.create_graph_using_import_task.return_value = {
@@ -1020,7 +1045,7 @@ class TestNeptuneCreateGraphWithImportOperator:
         mock_hook_get_waiter.assert_not_called()
         assert result == {"graph_id": GRAPH_ID}
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_create_graph_with_import_wait_for_completion(self, mock_hook_get_waiter, mock_conn):
         mock_conn.create_graph_using_import_task.return_value = {
@@ -1045,7 +1070,7 @@ class TestNeptuneCreateGraphWithImportOperator:
         mock_hook_get_waiter.assert_any_call(ANY, "import_task_successful")
         assert result == {"graph_id": GRAPH_ID}
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_import_options_none_values_filtered(self, mock_conn):
         mock_conn.create_graph_using_import_task.return_value = {
             "graphId": GRAPH_ID,
@@ -1070,7 +1095,7 @@ class TestNeptuneCreateGraphWithImportOperator:
         # importOptions should not be in call_args if all values are None
         assert "importOptions" not in call_args
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_defer_wait_for_task(self, mock_conn):
         """Test that defer_wait_for_task defers with the import task trigger."""
 
@@ -1095,7 +1120,7 @@ class TestNeptuneCreateGraphWithImportOperator:
         assert isinstance(trigger, NeptuneImportTaskCompleteTrigger)
         assert exc_info.value.method_name == "execute_complete"
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferrable_defers_with_graph_available_trigger(self, mock_conn):
         """Test that execute defers with graph_available trigger and passes import_task_id."""
 
@@ -1123,7 +1148,7 @@ class TestNeptuneCreateGraphWithImportOperator:
         assert exc_info.value.kwargs == {"import_task_id": self.IMPORT_TASK_ID}
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferred_trigger_receives_hook_configuration(self, mock_conn, wait_for_completion):
         mock_conn.create_graph_using_import_task.return_value = {
             "graphId": GRAPH_ID,
@@ -1160,7 +1185,7 @@ class TestNeptuneCreateGraphWithImportOperator:
             "botocore_config": BOTOCORE_CONFIG,
         }
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_defer_wait_for_task_trigger_receives_hook_configuration(self, mock_conn):
         operator = NeptuneCreateGraphWithImportOperator(
             task_id="test_task",
@@ -1206,8 +1231,11 @@ class TestNeptuneStartImportTaskOperator:
         assert len(NeptuneStartImportTaskOperator.operator_extra_links) == 1
         assert isinstance(NeptuneStartImportTaskOperator.operator_extra_links[0], NeptuneImportTaskLink)
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist",
+        autospec=True,
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_defaults(self, mock_conn, mock_persist):
         mock_conn.start_import_task.return_value = {
             "taskId": TASK_ID,
@@ -1244,8 +1272,11 @@ class TestNeptuneStartImportTaskOperator:
             parquetType="COLUMNAR",
         )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist",
+        autospec=True,
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_custom_args(self, mock_conn, mock_persist):
         mock_conn.start_import_task.return_value = {
             "taskId": TASK_ID,
@@ -1286,8 +1317,11 @@ class TestNeptuneStartImportTaskOperator:
             importOptions={"neptune.csv.allowEmptyStrings": True},
         )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist",
+        autospec=True,
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_start_import_no_wait(self, mock_get_waiter, mock_conn, mock_persist):
         mock_conn.start_import_task.return_value = {
@@ -1308,8 +1342,11 @@ class TestNeptuneStartImportTaskOperator:
         mock_get_waiter.assert_not_called()
         assert result == {"import_task_id": TASK_ID, "graph_id": GRAPH_ID}
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist",
+        autospec=True,
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_start_import_wait_for_completion(self, mock_get_waiter, mock_conn, mock_persist):
         mock_conn.start_import_task.return_value = {
@@ -1330,7 +1367,7 @@ class TestNeptuneStartImportTaskOperator:
         mock_get_waiter.assert_called_once_with(ANY, "import_task_successful")
         assert result == {"import_task_id": TASK_ID, "graph_id": GRAPH_ID}
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_persist_called_with_correct_args(self, mock_conn):
         """Test that NeptuneImportTaskLink.persist is called with the correct arguments."""
         mock_conn.start_import_task.return_value = {
@@ -1347,9 +1384,10 @@ class TestNeptuneStartImportTaskOperator:
             wait_for_completion=False,
         )
 
-        mock_context = mock.MagicMock()
+        mock_context = {"ti": mock.sentinel.ti}
         with mock.patch(
-            "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist"
+            "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist",
+            autospec=True,
         ) as mock_persist:
             operator.execute(mock_context)
 
@@ -1361,8 +1399,11 @@ class TestNeptuneStartImportTaskOperator:
                 import_task_id=TASK_ID,
             )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist",
+        autospec=True,
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferrable_defers_with_import_task_trigger(self, mock_conn, mock_persist):
         """Test that deferrable mode defers with NeptuneImportTaskCompleteTrigger."""
 
@@ -1401,8 +1442,11 @@ class TestNeptuneStartImportTaskOperator:
         assert result == {"graph_id": GRAPH_ID, "import_task_id": TASK_ID}
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch("airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist")
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.neptune_analytics.NeptuneImportTaskLink.persist",
+        autospec=True,
+    )
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferred_trigger_receives_hook_configuration(self, mock_conn, mock_persist, wait_for_completion):
         mock_conn.start_import_task.return_value = {
             "taskId": TASK_ID,
@@ -1440,7 +1484,7 @@ class TestNeptuneStartImportTaskOperator:
 
 
 class TestNeptuneCancelImportTaskOperator:
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_defaults(self, mock_conn):
         mock_conn.cancel_import_task.return_value = {
             "taskId": TASK_ID,
@@ -1462,7 +1506,7 @@ class TestNeptuneCancelImportTaskOperator:
 
         mock_conn.cancel_import_task.assert_called_once_with(taskIdentifier=TASK_ID)
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_init_custom_args(self, mock_conn):
         mock_conn.cancel_import_task.return_value = {
             "taskId": TASK_ID,
@@ -1481,7 +1525,7 @@ class TestNeptuneCancelImportTaskOperator:
         assert operator.waiter_delay == 60
         assert operator.waiter_max_attempts == 100
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_cancel_no_wait(self, mock_get_waiter, mock_conn):
         mock_conn.cancel_import_task.return_value = {
@@ -1500,7 +1544,7 @@ class TestNeptuneCancelImportTaskOperator:
         mock_get_waiter.assert_not_called()
         assert result == {"import_task_id": TASK_ID}
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     @mock.patch.object(NeptuneAnalyticsHook, "get_waiter", autospec=True)
     def test_cancel_wait_for_completion(self, mock_get_waiter, mock_conn):
         mock_conn.cancel_import_task.return_value = {
@@ -1531,7 +1575,7 @@ class TestNeptuneCancelImportTaskOperator:
         assert result == {"import_task_id": TASK_ID}
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_deferred_trigger_receives_hook_configuration(self, mock_conn, wait_for_completion):
         mock_conn.cancel_import_task.return_value = {
             "taskId": TASK_ID,

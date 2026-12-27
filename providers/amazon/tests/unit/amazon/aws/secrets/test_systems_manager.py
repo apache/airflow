@@ -21,6 +21,7 @@ import logging
 from unittest import mock
 
 import pytest
+from boto3.session import Session
 from moto import mock_aws
 
 from airflow.configuration import initialize_secrets_backends
@@ -30,6 +31,7 @@ from airflow.providers.amazon.aws.secrets.systems_manager import (
 )
 
 from tests_common.test_utils.config import conf_vars
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 multi_team_enabled = conf_vars({("core", "multi_team"): "True"})
 
@@ -321,12 +323,9 @@ class TestSsmSecrets:
         )
 
         # Mock SessionFactory, session and client
-        mock_session_factory_instance = mock_session_factory.return_value
-        mock_ssm_client = mock.MagicMock(return_value="mock-ssm-client")
-        mock_session = mock.MagicMock()
-        mock_session.client = mock_ssm_client
-        mock_create_session = mock.MagicMock(return_value=mock_session)
-        mock_session_factory_instance.create_session = mock_create_session
+        mock_session = mock.MagicMock(spec=Session)
+        mock_session.client.return_value = "mock-ssm-client"
+        mock_session_factory.return_value.create_session.return_value = mock_session
 
         systems_manager.client
         assert mock_session_factory.call_count == 1
@@ -337,7 +336,7 @@ class TestSsmSecrets:
         assert conn_wrapper.conn_id == "SystemsManagerParameterStoreBackend__connection"
         assert conn_wrapper.role_arn == "arn:aws:iam::222222222222:role/awesome-role"
 
-        mock_ssm_client.assert_called_once_with(service_name="ssm", use_ssl=False)
+        mock_session.client.assert_called_once_with(service_name="ssm", use_ssl=False)
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend._get_secret",
@@ -392,7 +391,7 @@ class TestSsmSecrets:
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("ssm"),
     )
     @pytest.mark.parametrize(
         ("connection_id", "connections_lookup_pattern", "num_client_calls"),
@@ -410,7 +409,7 @@ class TestSsmSecrets:
         """
         Test that if Connection ID is looked up in AWS Parameter Store
         """
-        mock_client().get_parameter.return_value = {
+        mock_client.get_parameter.return_value = {
             "Parameter": {
                 "Value": None,
             },
@@ -419,11 +418,11 @@ class TestSsmSecrets:
 
         secrets_manager_backend = SystemsManagerParameterStoreBackend(**kwargs)
         secrets_manager_backend.get_conn_value(connection_id)
-        assert mock_client().get_parameter.call_count == num_client_calls
+        assert mock_client.get_parameter.call_count == num_client_calls
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("ssm"),
     )
     @pytest.mark.parametrize(
         ("variable_key", "variables_lookup_pattern", "num_client_calls"),
@@ -441,7 +440,7 @@ class TestSsmSecrets:
         """
         Test that if Variable key is looked up in AWS Parameter Store
         """
-        mock_client().get_parameter.return_value = {
+        mock_client.get_parameter.return_value = {
             "Parameter": {
                 "Value": None,
             },
@@ -450,11 +449,11 @@ class TestSsmSecrets:
 
         secrets_manager_backend = SystemsManagerParameterStoreBackend(**kwargs)
         secrets_manager_backend.get_variable(variable_key)
-        assert mock_client().get_parameter.call_count == num_client_calls
+        assert mock_client.get_parameter.call_count == num_client_calls
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("ssm"),
     )
     @pytest.mark.parametrize(
         ("config_key", "config_lookup_pattern", "num_client_calls"),
@@ -470,7 +469,7 @@ class TestSsmSecrets:
         """
         Test that if Variable key is looked up in AWS Parameter Store
         """
-        mock_client().get_parameter.return_value = {
+        mock_client.get_parameter.return_value = {
             "Parameter": {
                 "Value": None,
             },
@@ -479,17 +478,17 @@ class TestSsmSecrets:
 
         secrets_manager_backend = SystemsManagerParameterStoreBackend(**kwargs)
         secrets_manager_backend.get_config(config_key)
-        assert mock_client().get_parameter.call_count == num_client_calls
+        assert mock_client.get_parameter.call_count == num_client_calls
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("ssm"),
     )
     def test_connection_prefix_with_no_leading_slash(self, mock_client):
         """
         Test that if Connection ID is looked up in AWS Parameter Store with the added leading "/"
         """
-        mock_client().get_parameter.return_value = {
+        mock_client.get_parameter.return_value = {
             "Parameter": {
                 "Value": None,
             },
@@ -498,19 +497,19 @@ class TestSsmSecrets:
 
         secrets_manager_backend = SystemsManagerParameterStoreBackend(**kwargs)
         secrets_manager_backend.get_conn_value("test_mysql")
-        mock_client().get_parameter.assert_called_with(
+        mock_client.get_parameter.assert_called_with(
             Name="/airflow/connections/test_mysql", WithDecryption=True
         )
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("ssm"),
     )
     def test_variable_prefix_with_no_leading_slash(self, mock_client):
         """
         Test that if Variable key is looked up in AWS Parameter Store with the added leading "/"
         """
-        mock_client().get_parameter.return_value = {
+        mock_client.get_parameter.return_value = {
             "Parameter": {
                 "Value": None,
             },
@@ -519,17 +518,17 @@ class TestSsmSecrets:
 
         secrets_manager_backend = SystemsManagerParameterStoreBackend(**kwargs)
         secrets_manager_backend.get_variable("hello")
-        mock_client().get_parameter.assert_called_with(Name="/airflow/variables/hello", WithDecryption=True)
+        mock_client.get_parameter.assert_called_with(Name="/airflow/variables/hello", WithDecryption=True)
 
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("ssm"),
     )
     def test_config_prefix_with_no_leading_slash(self, mock_client):
         """
         Test that if Config key is looked up in AWS Parameter Store with the added leading "/"
         """
-        mock_client().get_parameter.return_value = {
+        mock_client.get_parameter.return_value = {
             "Parameter": {
                 "Value": None,
             },
@@ -538,4 +537,4 @@ class TestSsmSecrets:
 
         secrets_manager_backend = SystemsManagerParameterStoreBackend(**kwargs)
         secrets_manager_backend.get_config("config")
-        mock_client().get_parameter.assert_called_with(Name="/airflow/config/config", WithDecryption=True)
+        mock_client.get_parameter.assert_called_with(Name="/airflow/config/config", WithDecryption=True)

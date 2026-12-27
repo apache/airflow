@@ -39,12 +39,20 @@ def get_bundle() -> VersionBundle:
     from airflow.sdk.importers.yaml_importer.versions.v2027_02_28 import (
         AddDagDocMdFile,
         AddImportMarker,
+        AddTaskGroups,
         AddTaskMapping,
         FlattenKeyedXComReference,
     )
 
     return VersionBundle(
         HeadVersion(),
-        Version("2027-02-28", AddDagDocMdFile, AddImportMarker, AddTaskMapping, FlattenKeyedXComReference),
+        Version(
+            "2027-02-28",
+            AddDagDocMdFile,
+            AddImportMarker,
+            AddTaskGroups,
+            AddTaskMapping,
+            FlattenKeyedXComReference,
+        ),
         Version("2026-10-30"),
     )
