@@ -68,6 +68,12 @@ const TaskInstanceTooltip = ({
       ? sortStateEntries(taskInstance.child_states)
       : [];
 
+  // A group's state is its highest-priority child state (`failed` hides `running`), and its
+  // `max_end_date` is only the latest finished child, so check the child counts instead.
+  const hasRunningOrDeferredChild = childEntries.some(
+    ([state]) => state === "running" || state === "deferred",
+  );
+
   return taskInstance === undefined && !hasTooltip ? (
     children
   ) : (
@@ -171,19 +177,23 @@ const TaskInstanceTooltip = ({
                   <Text>
                     {translate("startDate")}: <Time datetime={taskInstance.min_start_date} />
                   </Text>
-                  {taskInstance.max_end_date !== null && (
+                  {taskInstance.max_end_date !== null && !hasRunningOrDeferredChild && (
                     <Text>
                       {translate("endDate")}: <Time datetime={taskInstance.max_end_date} />
                     </Text>
                   )}
-                  {(taskInstance.max_end_date !== null ||
-                    taskInstance.state === "running" ||
-                    taskInstance.state === "deferred") && (
+                  {taskInstance.max_end_date !== null ||
+                  hasRunningOrDeferredChild ||
+                  taskInstance.state === "running" ||
+                  taskInstance.state === "deferred" ? (
                     <Text>
                       {translate("duration")}:{" "}
-                      {formatElapsed(taskInstance.min_start_date, taskInstance.max_end_date)}
+                      {formatElapsed(
+                        taskInstance.min_start_date,
+                        hasRunningOrDeferredChild ? null : taskInstance.max_end_date,
+                      )}
                     </Text>
-                  )}
+                  ) : undefined}
                 </>
               ) : undefined}
               {childEntries.length > 0 ? (

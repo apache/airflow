@@ -164,6 +164,99 @@ describe("TaskInstanceTooltip", () => {
     expect(screen.getByText(/duration/iu)).toHaveTextContent("2h");
   });
 
+  it.each(["running", "deferred"] as const)(
+    "shows elapsed duration without an end date for a %s group with a finished child",
+    (state) => {
+      const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+      const taskInstance: LightGridTaskInstanceSummary = {
+        child_states: { [state]: 1, success: 1 },
+        max_end_date: new Date(twoHoursAgo + 1000).toISOString(),
+        min_start_date: new Date(twoHoursAgo).toISOString(),
+        state,
+        task_display_name: "My Group",
+        task_id: "my_group",
+      };
+
+      render(
+        <TaskInstanceTooltip open taskInstance={taskInstance}>
+          <span>trigger</span>
+        </TaskInstanceTooltip>,
+        { wrapper: Wrapper },
+      );
+
+      expect(screen.getByText(/startDate/iu)).toBeInTheDocument();
+      expect(screen.queryByText(/endDate/iu)).toBeNull();
+      expect(screen.getByText(/duration/iu)).toHaveTextContent("2h");
+    },
+  );
+
+  it.each(["running", "deferred"] as const)(
+    "shows final timing only after the %s child of a failed group finishes",
+    (activeState) => {
+      const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+      const taskInstance: LightGridTaskInstanceSummary = {
+        child_states: { [activeState]: 1, failed: 1 },
+        max_end_date: new Date(twoHoursAgo + 1000).toISOString(),
+        min_start_date: new Date(twoHoursAgo).toISOString(),
+        state: "failed",
+        task_display_name: "My Group",
+        task_id: "my_group",
+      };
+
+      const { rerender } = render(
+        <TaskInstanceTooltip open taskInstance={taskInstance}>
+          <span>trigger</span>
+        </TaskInstanceTooltip>,
+        { wrapper: Wrapper },
+      );
+
+      expect(screen.getByText("state: common:states.failed")).toBeInTheDocument();
+      expect(screen.getByText(/startDate/iu)).toBeInTheDocument();
+      expect(screen.queryByText(/endDate/iu)).toBeNull();
+      expect(screen.getByText(/duration/iu)).toHaveTextContent("2h");
+
+      rerender(
+        <TaskInstanceTooltip
+          open
+          taskInstance={{
+            ...taskInstance,
+            child_states: { failed: 1, success: 1 },
+            max_end_date: new Date(twoHoursAgo + 60 * 60 * 1000).toISOString(),
+          }}
+        >
+          <span>trigger</span>
+        </TaskInstanceTooltip>,
+      );
+
+      expect(screen.getByText("state: common:states.failed")).toBeInTheDocument();
+      expect(screen.getByText(/endDate/iu)).toBeInTheDocument();
+      expect(screen.getByText(/duration/iu)).toHaveTextContent("1h");
+    },
+  );
+
+  it("shows elapsed duration for a restarting group with a deferred child and no finished child", () => {
+    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+    const taskInstance: LightGridTaskInstanceSummary = {
+      child_states: { deferred: 1, restarting: 1 },
+      max_end_date: null,
+      min_start_date: new Date(twoHoursAgo).toISOString(),
+      state: "restarting",
+      task_display_name: "My Group",
+      task_id: "my_group",
+    };
+
+    render(
+      <TaskInstanceTooltip open taskInstance={taskInstance}>
+        <span>trigger</span>
+      </TaskInstanceTooltip>,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText(/startDate/iu)).toBeInTheDocument();
+    expect(screen.queryByText(/endDate/iu)).toBeNull();
+    expect(screen.getByText(/duration/iu)).toHaveTextContent("2h");
+  });
+
   it("shows only start date for a queued grid summary without an end date", () => {
     const taskInstance: LightGridTaskInstanceSummary = {
       child_states: null,
