@@ -48,6 +48,7 @@ from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsing
 from airflow.exceptions import UnknownExecutorException
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.sdk import DAG, BaseOperator, task
+from airflow.sdk._shared.secrets_masker import reset_secrets_masker
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import VariableResponse
 from airflow.sdk.exceptions import AirflowRuntimeError
@@ -55,6 +56,7 @@ from airflow.sdk.execution_time import supervisor
 from airflow.sdk.execution_time.comms import GetVariable, MaskSecret, _RequestFrame
 from airflow.sdk.execution_time.supervisor import PsutilTracker
 from airflow.sdk.importers import DagSourceCode
+from airflow.sdk.log import mask_secret
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 from tests_common.test_utils.config import conf_vars
@@ -68,6 +70,14 @@ from unit.dag_processing.fake_lang_sdk import (
 
 # The oldest supervisor schema version, so the parse request is downgraded.
 OLDEST_SCHEMA_VERSION = "2026-06-16"
+
+
+@pytest.fixture
+def empty_secrets_masker():
+    """Start with no masked values, and leave none for the tests that follow."""
+    reset_secrets_masker()
+    yield
+    reset_secrets_masker()
 
 
 def _serialize_dag(dag_id: str, description: str | None = None) -> LazyDeserializedDAG:
@@ -872,3 +882,22 @@ def test_tasks_in_the_default_pool_move_to_the_teams_pool(mock_bundles_manager):
         "load": "custom",
         "fan_out": "default_pool_team_a",
     }
+
+
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("empty_secrets_masker")
+def test_import_errors_do_not_show_masked_values():
+    mask_secret("value-of-the-token")
+    proc = _make_process()
+
+    proc._handle_request(
+        DagFileParsingResult(
+            fileloc="/b/dag.native",
+            serialized_dags=[],
+            import_errors={"dag.native": "cannot use value-of-the-token"},
+        ),
+        MagicMock(spec=FilteringBoundLogger),
+        1,
+    )
+
+    assert proc.parsing_result.import_errors == {"dag.native": "cannot use ***"}
