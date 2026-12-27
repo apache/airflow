@@ -79,7 +79,7 @@ class TestJenkinsBuildSensor:
             (
                 2,
                 False,
-                "FAILED",
+                "FAILURE",
             ),
         ],
     )
