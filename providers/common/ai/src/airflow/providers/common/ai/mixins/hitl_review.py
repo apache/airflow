@@ -42,7 +42,7 @@ from airflow.providers.common.ai.utils.hitl_review import (
 from airflow.providers.common.ai.utils.notifiers import render_notifiers, send_notifications
 from airflow.providers.common.ai.utils.output_type import dump_output_for_display
 from airflow.providers.common.ai.utils.prompt import describe_prompt
-from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
+from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
 from airflow.providers.standard.exceptions import (
     HITLRejectException,
     HITLTimeoutError,
@@ -122,6 +122,30 @@ def _review_state_dropped_unless_parked(context: Context, logger: logging.Logger
         _delete_review_state(context, logger)
 
 
+def _push_review_xcom(ti: Any, *, key: str, value: dict[str, Any]) -> None:
+    """
+    Write a review XCom straight to the metadata database, not through the configured XCom backend.
+
+    The plugin reads these entries on the API server as the plain JSON stored there. A backend could store
+    a reference instead, which the API server would have to run the backend to resolve.
+    """
+    if not AIRFLOW_V_3_1_PLUS:
+        # The plugin needs Airflow 3.1+, so nothing reads the entries on the API server.
+        ti.xcom_push(key=key, value=value)
+        return
+
+    from airflow.sdk.bases.xcom import BaseXCom
+
+    BaseXCom._set_xcom_in_db(
+        key=key,
+        value=value,
+        dag_id=ti.dag_id,
+        task_id=ti.task_id,
+        run_id=ti.run_id,
+        map_index=ti.map_index if ti.map_index is not None else -1,
+    )
+
+
 def _pull_session(ti: Any) -> AgentSessionData:
     raw = ti.xcom_pull(key=XCOM_AGENT_SESSION, task_ids=ti.task_id, map_indexes=ti.map_index)
     if isinstance(raw, str):
@@ -131,7 +155,7 @@ def _pull_session(ti: Any) -> AgentSessionData:
 
 def _push_session(ti: Any, session: AgentSessionData, status: SessionStatus) -> None:
     ended = session.model_copy(update={"status": status})
-    ti.xcom_push(key=XCOM_AGENT_SESSION, value=ended.model_dump(mode="json"))
+    _push_review_xcom(ti, key=XCOM_AGENT_SESSION, value=ended.model_dump(mode="json"))
 
 
 class HITLReviewProtocol(Protocol):
@@ -300,8 +324,10 @@ class HITLReviewMixin:
                 )
 
         notifications = self._render_review_notifiers(context)
-        ti.xcom_push(key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
-        ti.xcom_push(key=f"{XCOM_AGENT_OUTPUT_PREFIX}1", value=wrap_review_text(output_str, dag_id=ti.dag_id))
+        _push_review_xcom(ti, key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
+        _push_review_xcom(
+            ti, key=f"{XCOM_AGENT_OUTPUT_PREFIX}1", value=wrap_review_text(output_str, dag_id=ti.dag_id)
+        )
         send_notifications(notifications)
 
         self.log.info(
@@ -347,11 +373,13 @@ class HITLReviewMixin:
                 feedback,
             )
             # The HITL Review tab shows each round from these.
-            ti.xcom_push(
+            _push_review_xcom(
+                ti,
                 key=f"{XCOM_AGENT_OUTPUT_PREFIX}{session.iteration}",
                 value=wrap_review_text(session.current_output, dag_id=ti.dag_id),
             )
-            ti.xcom_push(
+            _push_review_xcom(
+                ti,
                 key=f"{XCOM_HUMAN_FEEDBACK_PREFIX}{session.iteration}",
                 value=wrap_review_text(feedback, dag_id=ti.dag_id),
             )
@@ -424,8 +452,9 @@ class HITLReviewMixin:
             },
             assigned_users=self.hitl_assigned_users,
         )
-        ti.xcom_push(key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
-        ti.xcom_push(
+        _push_review_xcom(ti, key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
+        _push_review_xcom(
+            ti,
             key=f"{XCOM_AGENT_OUTPUT_PREFIX}{session.iteration}",
             value=wrap_review_text(session.current_output, dag_id=ti.dag_id),
         )
@@ -514,7 +543,8 @@ class HITLReviewMixin:
 
             if answered_elsewhere:
                 # The HITL Review tab shows the feedback from this XCom.
-                ti.xcom_push(
+                _push_review_xcom(
+                    ti,
                     key=f"{XCOM_HUMAN_FEEDBACK_PREFIX}{iteration}",
                     value=wrap_review_text(feedback, dag_id=ti.dag_id),
                 )
@@ -636,8 +666,9 @@ class HITLReviewMixin:
                 )
 
                 notifications = self._render_review_notifiers(context)
-                ti.xcom_push(key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
-                ti.xcom_push(
+                _push_review_xcom(ti, key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
+                _push_review_xcom(
+                    ti,
                     key=f"{XCOM_AGENT_OUTPUT_PREFIX}{new_iteration}",
                     value=wrap_review_text(new_output, dag_id=ti.dag_id),
                 )

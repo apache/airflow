@@ -1751,126 +1751,75 @@ class TestRejectEndpoint:
         assert response.json()["status"] == "rejected"
 
 
-class _ReferenceXComBackend(BaseXCom):
-    """Keep values outside the metadata database and store a reference there, as object-storage backends do."""
-
-    stored: dict[str, Any] = {}
-
-    @staticmethod
-    def deserialize_value(result) -> Any:
-        value = BaseXCom.deserialize_value(result)
-        if isinstance(value, str):
-            return _ReferenceXComBackend.stored.get(value, value)
-        return value
-
-
-class _LoadValueReferenceXComBackend(BaseXCom):
-    """Resolve the same references through ``load_value`` only, as ``store_value`` backends do."""
-
-    @classmethod
-    def load_value(cls, stored) -> Any:
-        value = super().load_value(stored)
-        if isinstance(value, str):
-            return _ReferenceXComBackend.stored.get(value, value)
-        return value
-
-
-class TestReferenceStoringXComBackend:
-    """Review XComs a custom backend stored as references are read through the backend."""
+class TestReviewXComsAreReadAsStored:
+    """The API server shows what is in the database, without running an XCom backend or rebuilding objects."""
 
     PARAMS = {"dag_id": TEST_DAG_ID, "run_id": TEST_RUN_ID, "task_id": TEST_TASK_ID}
 
-    @pytest.fixture(
-        autouse=True,
-        params=[
-            pytest.param(_ReferenceXComBackend, id="deserialize_value"),
-            pytest.param(
-                _LoadValueReferenceXComBackend,
-                id="load_value",
-                marks=pytest.mark.skipif(
-                    not hasattr(BaseXCom, "load_value"), reason="This Airflow version has no load_value hook"
-                ),
-            ),
-        ],
-    )
-    def setup(self, request, monkeypatch, dag_maker, session):
-        monkeypatch.setattr(
-            "airflow.providers.common.ai.plugins.hitl_review.XCom", request.param, raising=False
-        )
+    @pytest.fixture(autouse=True)
+    def setup(self, dag_maker, session):
         _clear_db()
         with dag_maker(TEST_DAG_ID, schedule=None, start_date=logical_date, serialized=True):
             EmptyOperator(task_id=TEST_TASK_ID)
         dag_maker.create_dagrun(run_id=TEST_RUN_ID, run_type=DagRunType.MANUAL, logical_date=logical_date)
         dag_maker.sync_dagbag_to_db()
-        sess = AgentSessionData(
-            status=SessionStatus.PENDING_REVIEW,
-            iteration=2,
-            max_iterations=5,
-            prompt="Summarize",
-            current_output="Second output",
-        )
-        by_reference = {
-            XCOM_AGENT_SESSION: sess.model_dump(mode="json"),
-            f"{XCOM_AGENT_OUTPUT_PREFIX}2": wrap_review_text("Second output", dag_id=TEST_DAG_ID),
-        }
-        stored_natively = {
-            f"{XCOM_AGENT_OUTPUT_PREFIX}1": wrap_review_text("First output", dag_id=TEST_DAG_ID),
-            f"{XCOM_HUMAN_FEEDBACK_PREFIX}1": wrap_review_text("Add more detail", dag_id=TEST_DAG_ID),
-        }
-        for key, value in by_reference.items():
-            reference = f"file:///xcom-store/{key}.json"
-            _ReferenceXComBackend.stored[reference] = value
-            stored_natively[key] = reference
-        for key, value in stored_natively.items():
-            _write_xcom(
-                session,
-                key=key,
-                value=value,
-                region_id=NO_REGION,
-                dag_id=TEST_DAG_ID,
-                task_id=TEST_TASK_ID,
-                run_id=TEST_RUN_ID,
-                map_index=MAP_INDEX,
-            )
+        _create_hitl_session(iteration=1, current_output="Initial output", session=session)
         session.commit()
-        yield
-        _ReferenceXComBackend.stored.clear()
+        with mock.patch.object(
+            BaseXCom, "deserialize_value", autospec=True, side_effect=AssertionError("ran the XCom backend")
+        ):
+            yield
         _clear_db()
 
-    def test_find_resolves_references(self, test_client):
+    def _write(self, session, key: str, value: Any) -> None:
+        _write_xcom(
+            session,
+            key=key,
+            value=value,
+            region_id=NO_REGION,
+            dag_id=TEST_DAG_ID,
+            task_id=TEST_TASK_ID,
+            run_id=TEST_RUN_ID,
+            map_index=MAP_INDEX,
+        )
+        session.commit()
+
+    def test_find(self, test_client):
         response = test_client.get("/hitl-review/sessions/find", params=self.PARAMS)
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "pending_review"
-        assert data["iteration"] == 2
-        assert data["current_output"] == "Second output"
-        assert [(e["role"], e["content"], e["iteration"]) for e in data["conversation"]] == [
-            ("assistant", "First output", 1),
-            ("human", "Add more detail", 1),
-            ("assistant", "Second output", 2),
-        ]
+        assert response.json()["current_output"] == "Initial output"
+        assert [e["content"] for e in response.json()["conversation"]] == ["Initial output"]
 
-    @pytest.mark.parametrize(
-        ("endpoint", "body", "expected_status"),
-        [
-            ("feedback", {"feedback": "Shorter, please"}, "changes_requested"),
-            ("approve", None, "approved"),
-            ("reject", None, "rejected"),
-        ],
-    )
-    def test_action_resolves_references(self, test_client, endpoint, body, expected_status):
-        response = test_client.post(f"/hitl-review/sessions/{endpoint}", params=self.PARAMS, json=body)
+    def test_serialized_object_in_an_output_is_not_rebuilt(self, test_client, session):
+        value = {"__classname__": "builtins.dict", "__version__": 1, "__data__": {"a": 1}}
+        self._write(session, f"{XCOM_AGENT_OUTPUT_PREFIX}1", value)
+
+        response = test_client.get("/hitl-review/sessions/find", params=self.PARAMS)
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == expected_status
-        assert data["iteration"] == 2
-        assert data["current_output"] == "Second output"
-        assert [e["content"] for e in data["conversation"] if e["role"] == "assistant"] == [
-            "First output",
-            "Second output",
-        ]
+        assert [e["content"] for e in response.json()["conversation"]] == [str(value)]
+
+    @pytest.mark.parametrize(
+        ("http_method", "endpoint", "body"),
+        [
+            ("GET", "find", None),
+            ("POST", "feedback", {"feedback": "Shorter, please"}),
+            ("POST", "approve", None),
+            ("POST", "reject", None),
+        ],
+    )
+    def test_session_stored_as_a_reference_is_reported(
+        self, test_client, session, http_method, endpoint, body
+    ):
+        self._write(session, XCOM_AGENT_SESSION, "s3://bucket/xcom-store/session.json")
+
+        response = test_client.request(
+            http_method, f"/hitl-review/sessions/{endpoint}", params=self.PARAMS, json=body
+        )
+
+        assert response.status_code == 409
+        assert "clear the task" in response.json()["detail"]
 
 
 class TestReviewTextHoldingAStoragePath:
@@ -1991,8 +1940,8 @@ class TestReviewTextHoldingAStoragePath:
             other_dag_xcom
         ]
 
-    def test_wrapped_text_in_storage_is_resolved(self, test_client, session, tmp_path, other_dag_xcom):
-        """From ``xcom_objectstorage_threshold`` up, the row holds a reference to the wrapped output, which is shown."""
+    def test_reference_to_wrapped_text_is_shown_as_is(self, test_client, session, tmp_path, other_dag_xcom):
+        """An output an earlier worker stored through the backend is shown as the reference it left."""
         stored = tmp_path / TEST_DAG_ID / TEST_RUN_ID / TEST_TASK_ID / "output.json"
         stored.parent.mkdir(parents=True)
         stored.write_text(json.dumps(wrap_review_text("Stored output", dag_id=TEST_DAG_ID)))
@@ -2001,7 +1950,7 @@ class TestReviewTextHoldingAStoragePath:
             test_client, session, f"{XCOM_AGENT_OUTPUT_PREFIX}1", f"file://{stored}"
         )
 
-        assert [e["content"] for e in response.json()["conversation"]] == ["Stored output"]
+        assert [e["content"] for e in response.json()["conversation"]] == [f"file://{stored}"]
 
 
 class TestConflictOnWrongStatus:

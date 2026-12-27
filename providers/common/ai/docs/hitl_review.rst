@@ -395,23 +395,22 @@ All keys use the prefix ``airflow_hitl_review_``.
      - Plugin, and the worker when it resumes
      - Per-iteration human feedback text, as ``{"text": ..., "dag_id": ...}``
 
-The plugin reads these XComs through the configured ``[core] xcom_backend``, as the
-worker does. A custom backend that keeps values outside the metadata database, such as
-``XComObjectStorageBackend`` from the ``common.io`` provider, must therefore also be
-installed and configured on the API server, with access to its storage. The plugin
-writes its own entries straight to the metadata database, all of them dictionaries, so the
-backend must return a dictionary it did not store itself unchanged, as
-``XComObjectStorageBackend`` does.
+The worker and the plugin write these XComs straight to the metadata database, and the plugin
+reads them from there as plain JSON. A custom ``[core] xcom_backend`` does not store them, so
+the full review text stays in the database however large it is, and the API server needs
+neither the backend nor access to its storage. The worker still reads the session and the
+action through the backend, so the backend must return a dictionary it did not store itself
+unchanged, as ``XComObjectStorageBackend`` from the ``common.io`` provider does.
 
 Outputs and feedback are stored as ``{"text": ..., "dag_id": ...}`` rather than as bare
-strings because their text comes from the model and the reviewer: a bare string that is a
-path under ``xcom_objectstorage_path`` would be opened by the backend on the API server,
-with its storage credentials, even when it holds another Dag's XCom. The plugin shows only
-the ``text`` of such a dictionary written for the Dag under review. Any other value under
-these keys, such as one written before this format, is shown as stored, never what a
-reference in it points to. An output or feedback written by an earlier version of the
-provider is therefore shown as the reference, not the text, when the backend kept it in its
-storage.
+strings because their text comes from the model and the reviewer: a task that pulls a bare
+string that is a path under ``xcom_objectstorage_path`` would have the backend open that path.
+The plugin shows the ``text`` of such a dictionary written for the Dag under review, and any
+other value under these keys as stored.
+
+A review that an earlier version of the provider started with a backend that keeps values
+outside the metadata database cannot be shown after the upgrade. Clear the task to start the
+review again, or, on Airflow 3.3+, answer it on the **Required Actions** page.
 
 Session lifecycle
 ^^^^^^^^^^^^^^^^^

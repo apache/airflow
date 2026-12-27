@@ -81,10 +81,9 @@ def wrap_review_text(text: str, *, dag_id: str) -> dict[str, str]:
     """
     Wrap an agent output or human feedback for its per-iteration XCom.
 
-    The plugin reads these XComs through the XCom backend, which may open a string that looks like a
-    reference to its storage (``XComObjectStorageBackend`` does), and the text comes from the model or
-    the reviewer. Wrapped, the text is never such a string, and naming the Dag keeps the plugin from
-    showing another Dag's entry that a stored reference resolves to.
+    A task that pulls these XComs reads them through the XCom backend, which may open a string that looks
+    like a reference to its storage (``XComObjectStorageBackend`` does), and the text comes from the model
+    or the reviewer. Wrapped, the text is never such a string.
     """
     return {"text": text, "dag_id": dag_id}
 

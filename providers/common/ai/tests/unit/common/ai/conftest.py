@@ -248,6 +248,15 @@ def xcom_backed_ti() -> Any:
 
 
 @pytest.fixture
+def review_xcoms_on_ti(monkeypatch) -> None:
+    """Send the review XComs a task writes to its ``xcom_push``, where the mocked task instances record them."""
+    monkeypatch.setattr(
+        "airflow.providers.common.ai.mixins.hitl_review._push_review_xcom",
+        lambda ti, *, key, value: ti.xcom_push(key=key, value=value),
+    )
+
+
+@pytest.fixture
 def review_context(xcom_backed_ti, task_state_store_accessor, mock_supervisor_comms) -> Any:
     """A context for a HITL review that parks: the task instance, its task state store, and supervisor comms."""
     return {"task_instance": xcom_backed_ti, "task_state_store": task_state_store_accessor}

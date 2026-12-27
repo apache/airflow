@@ -66,7 +66,10 @@ from unit.common.ai.durable.capabilities import BuiltForRun, IdlessLedger
 from unit.common.ai.durable.memory_storage import MemoryStorage
 from unit.common.ai.tool_parts import is_tool_result
 
-pytestmark = pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="HITL review needs Airflow 3.1+.")
+pytestmark = [
+    pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="HITL review needs Airflow 3.1+."),
+    pytest.mark.usefixtures("review_xcoms_on_ti"),
+]
 parks = pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Parking a review needs Airflow 3.3+.")
 
 REQUEST_CHANGES = {"chosen_options": ["Request changes"], "params_input": {"feedback": "Shorter please"}}
