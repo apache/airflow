@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import ast
+
 import pytest
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
@@ -1798,7 +1800,9 @@ class TestReviewXComsAreReadAsStored:
         response = test_client.get("/hitl-review/sessions/find", params=self.PARAMS)
 
         assert response.status_code == 200
-        assert [e["content"] for e in response.json()["conversation"]] == [str(value)]
+        [entry] = response.json()["conversation"]
+        # The database may return the keys in another order.
+        assert ast.literal_eval(entry["content"]) == value
 
     @pytest.mark.parametrize(
         ("http_method", "endpoint", "body"),
