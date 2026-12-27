@@ -664,6 +664,14 @@ def test_execute_openlineage_events_resolves_unqualified_table_to_connection_sch
             },
             "trino://user@host.example.com/hive?param1=value1&param2=value2",
         ),
+        (
+            {"host": "localhost", "extra": json.dumps({"allow_insecure_auth": True})},
+            "trino://localhost?allow_insecure_auth=true",
+        ),
+        (
+            {"host": "localhost", "extra": json.dumps({"allow_insecure_auth": "True"})},
+            "trino://localhost?allow_insecure_auth=true",
+        ),
     ],
     ids=[
         "basic-connection",
@@ -671,6 +679,8 @@ def test_execute_openlineage_events_resolves_unqualified_table_to_connection_sch
         "special-chars",
         "no-credentials",
         "extra-params",
+        "allow-insecure-auth-bool",
+        "allow-insecure-auth-str",
     ],
 )
 def test_get_uri(conn_params, expected_uri):

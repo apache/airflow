@@ -455,7 +455,8 @@ class TrinoHook(DbApiHook):
         if "schema" in extra:
             extra.pop("schema")
 
-        query_params = {k: str(v) for k, v in extra.items() if v is not None}
+        extra = {k: _boolify(v) for k, v in extra.items() if v is not None}
+        query_params = {k: json.dumps(v) if isinstance(v, bool) else str(v) for k, v in extra.items()}
         if query_params:
             uri = f"{uri}?{urlencode(query_params)}"
 

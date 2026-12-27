@@ -70,4 +70,4 @@ Extra (optional, connection parameters)
         or JWT token) are sent in cleartext. Airflow cannot verify whether the connection is encrypted
         below the application layer, so only enable it when that encryption is guaranteed by your
         environment (for example, an mTLS service mesh sidecar such as Istio). A warning is logged each
-        time a connection with this option enabled is created.
+        time a connection with this option enabled is created with ``TrinoHook.get_conn()``.
