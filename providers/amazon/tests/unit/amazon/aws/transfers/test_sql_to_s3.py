@@ -85,7 +85,7 @@ class TestSqlToS3Operator:
         s3_bucket = "bucket"
         s3_key = "key"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         test_df = pd.DataFrame({"a": "1", "b": "2"}, index=[0, 1])
         get_df_mock = mock_dbapi_hook.return_value.get_df
         get_df_mock.return_value = test_df
@@ -152,7 +152,7 @@ class TestSqlToS3Operator:
         self, mock_s3_hook, file_format, df_kwargs, expected_key, read_back
     ):
         test_df = pl.DataFrame({"a": [1, 2], "b": ["x", None]})
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         mock_dbapi_hook.return_value.get_df.return_value = test_df
         uploaded = {}
 
@@ -185,7 +185,7 @@ class TestSqlToS3Operator:
         s3_bucket = "bucket"
         s3_key = "key.csv.gz"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         test_df = pd.DataFrame({"a": "1", "b": "2"}, index=[0, 1])
         get_df_mock = mock_dbapi_hook.return_value.get_df
         get_df_mock.return_value = test_df
@@ -251,7 +251,7 @@ class TestSqlToS3Operator:
         s3_bucket = "bucket"
         s3_key = "key"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         test_df = pd.DataFrame({"a": "1", "b": "2"}, index=[0, 1])
 
         get_df_mock = mock_dbapi_hook.return_value.get_df
@@ -272,7 +272,7 @@ class TestSqlToS3Operator:
 
         op._get_hook = mock_dbapi_hook
 
-        with mock.patch.object(SqlToS3Operator, "_fix_dtypes") as mock_fix_dtypes:
+        with mock.patch.object(SqlToS3Operator, "_fix_dtypes", autospec=True) as mock_fix_dtypes:
             op.execute(None)
 
         mock_fix_dtypes.assert_not_called()
@@ -332,7 +332,7 @@ class TestSqlToS3Operator:
     @mock.patch("importlib.util.find_spec", autospec=True)
     def test_execute_checks_parquet_engine_before_querying(self, mock_find_spec, mock_s3_hook):
         mock_find_spec.side_effect = build_find_spec_stub(set())
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         mock_dbapi_hook.return_value.get_df.return_value = pd.DataFrame({"a": [1]})
         op = SqlToS3Operator(
             query="query",
@@ -512,7 +512,7 @@ class TestSqlToS3Operator:
     def test_execute_with_page_size_writes_one_file_per_page(self, mock_s3_hook):
         """Paged like GenericTransfer: one query per page, one file per page, stop on a short page."""
         pages = [pd.DataFrame({"a": [1, 2]}), pd.DataFrame({"a": [3, 4]}), pd.DataFrame({"a": [5]})]
-        mock_dbapi_hook = mock.Mock(return_value=mock.Mock(spec=DbApiHook))
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         get_df_mock = mock_dbapi_hook.return_value.get_df
         get_df_mock.side_effect = pages
         uploaded: dict[str, bytes] = {}
@@ -561,7 +561,7 @@ class TestSqlToS3Operator:
     )
     @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     def test_execute_with_page_size_empty_pages(self, mock_s3_hook, pages, expected_keys):
-        mock_dbapi_hook = mock.Mock(return_value=mock.Mock(spec=DbApiHook))
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         mock_dbapi_hook.return_value.get_df.side_effect = pages
 
         op = SqlToS3Operator(
@@ -584,7 +584,7 @@ class TestSqlToS3Operator:
     @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     def test_execute_with_page_size_uses_the_pagination_clause(self, mock_s3_hook):
         """The clause is formatted with the query, the page size and the offset, as GenericTransfer does."""
-        mock_dbapi_hook = mock.Mock(return_value=mock.Mock(spec=DbApiHook))
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         mock_dbapi_hook.return_value.get_df.side_effect = [pd.DataFrame({"a": [1]})]
 
         op = SqlToS3Operator(
@@ -618,7 +618,7 @@ class TestSqlToS3Operator:
             page_refs.append(weakref.ref(df))
             return df
 
-        mock_dbapi_hook = mock.Mock(return_value=mock.Mock(spec=DbApiHook))
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         mock_dbapi_hook.return_value.get_df.side_effect = get_df
 
         op = SqlToS3Operator(
@@ -762,7 +762,7 @@ class TestSqlToS3Operator:
         s3_bucket = "bucket"
         s3_key = "key.csv"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         if expected_df_type == "polars":
             test_df = pl.DataFrame({"a": ["1", "1"], "b": ["2", "2"]})
         else:
@@ -916,7 +916,7 @@ class TestSqlToS3Operator:
         s3_bucket = "bucket"
         s3_key = "key"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         if df_type == "polars":
             test_df = pl.DataFrame({"a": ["1", "1"], "b": ["2", "2"]})
         else:
@@ -937,7 +937,7 @@ class TestSqlToS3Operator:
         )
         op._get_hook = mock_dbapi_hook
 
-        with mock.patch.object(SqlToS3Operator, "_fix_dtypes") as mock_fix_dtypes:
+        with mock.patch.object(SqlToS3Operator, "_fix_dtypes", autospec=True) as mock_fix_dtypes:
             op.execute(None)
 
         if should_call_fix_dtypes:

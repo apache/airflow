@@ -170,7 +170,7 @@ def test_on_kill_auto_remove_force_api_error(docker_api_client_patcher):
 def test_on_kill_client_not_created(docker_api_client_patcher):
     """Test operator on_kill method if APIClient not created in case of error."""
     docker_api_client_patcher.side_effect = APIError("Fake Client Error")
-    mock_container = mock.MagicMock()
+    mock_container = mock.MagicMock(spec=dict)
 
     op = DockerOperator(image=TEST_IMAGE, hostname=TEST_DOCKER_URL, task_id="test_on_kill")
     op.container = mock_container
@@ -179,13 +179,15 @@ def test_on_kill_client_not_created(docker_api_client_patcher):
         op.hook.get_conn()
     op.on_kill()
     docker_api_client_patcher.return_value.stop.assert_not_called()
-    mock_container.assert_not_called()
+    assert not mock_container.mock_calls
 
 
 class TestDockerOperator:
     @pytest.fixture(autouse=True)
     def setup_patchers(self, docker_api_client_patcher):
-        self.tempdir_patcher = mock.patch("airflow.providers.docker.operators.docker.TemporaryDirectory")
+        self.tempdir_patcher = mock.patch(
+            "airflow.providers.docker.operators.docker.TemporaryDirectory", autospec=True
+        )
         self.tempdir_mock = self.tempdir_patcher.start()
         self.tempdir_mock.return_value.__enter__.return_value = TEMPDIR_MOCK_RETURN_VALUE
 
@@ -194,7 +196,7 @@ class TestDockerOperator:
         self.client_mock.images.return_value = []
         self.client_mock.pull.return_value = {"status": "pull log"}
         self.client_mock.wait.return_value = {"StatusCode": 0}
-        self.client_mock.create_host_config.return_value = mock.Mock()
+        self.client_mock.create_host_config.return_value = mock.sentinel.host_config
         self.log_messages = ["container log  😁   \n", b"byte string container log\n"]
         self.client_mock.attach.return_value = self.log_messages
 
@@ -213,7 +215,9 @@ class TestDockerOperator:
                 env_dict[key] = val
             return env_dict
 
-        self.dotenv_patcher = mock.patch("airflow.providers.docker.operators.docker.dotenv_values")
+        self.dotenv_patcher = mock.patch(
+            "airflow.providers.docker.operators.docker.dotenv_values", autospec=True
+        )
         self.dotenv_mock = self.dotenv_patcher.start()
         self.dotenv_mock.side_effect = dotenv_mock_return_value
 
@@ -223,7 +227,7 @@ class TestDockerOperator:
         self.dotenv_patcher.stop()
 
     def test_execute(self):
-        stringio_patcher = mock.patch("airflow.providers.docker.operators.docker.StringIO")
+        stringio_patcher = mock.patch("airflow.providers.docker.operators.docker.StringIO", autospec=True)
         stringio_mock = stringio_patcher.start()
         stringio_mock.side_effect = lambda *args: args[0]
 
@@ -306,7 +310,7 @@ class TestDockerOperator:
         stringio_patcher.stop()
 
     def test_execute_no_temp_dir(self):
-        stringio_patcher = mock.patch("airflow.providers.docker.operators.docker.StringIO")
+        stringio_patcher = mock.patch("airflow.providers.docker.operators.docker.StringIO", autospec=True)
         stringio_mock = stringio_patcher.start()
         stringio_mock.side_effect = lambda *args: args[0]
 
@@ -384,7 +388,7 @@ class TestDockerOperator:
             {"Id": "some_id"},
         ]
 
-        stringio_patcher = mock.patch("airflow.providers.docker.operators.docker.StringIO")
+        stringio_patcher = mock.patch("airflow.providers.docker.operators.docker.StringIO", autospec=True)
         stringio_mock = stringio_patcher.start()
         stringio_mock.side_effect = lambda *args: args[0]
 
@@ -521,7 +525,7 @@ class TestDockerOperator:
             "To keep this private, it must be an underscored attribute."
         )
 
-    @mock.patch("airflow.providers.docker.operators.docker.StringIO")
+    @mock.patch("airflow.providers.docker.operators.docker.StringIO", autospec=True)
     def test_environment_overrides_env_file(self, stringio_mock):
         stringio_mock.side_effect = lambda *args: args[0]
         operator = DockerOperator(
@@ -569,7 +573,7 @@ class TestDockerOperator:
 
         operator = DockerOperator(image=TEST_IMAGE, owner="unittest", task_id="unittest")
 
-        with mock.patch("traceback.print_exception") as print_exception_mock:
+        with mock.patch("traceback.print_exception", autospec=True) as print_exception_mock:
             operator.execute(None)
             logging.raiseExceptions = original_raise_exceptions
             print_exception_mock.assert_not_called()
@@ -739,7 +743,7 @@ class TestDockerOperator:
         assert no_xcom_push_result is None
 
     def test_extra_hosts(self):
-        hosts_obj = mock.Mock()
+        hosts_obj = {"test.host": "10.0.0.1"}
         operator = DockerOperator(task_id="test", image="test", extra_hosts=hosts_obj)
         operator.execute(None)
         self.client_mock.create_container.assert_called_once()
@@ -748,7 +752,7 @@ class TestDockerOperator:
         assert hosts_obj is self.client_mock.create_host_config.call_args.kwargs["extra_hosts"]
 
     def test_privileged(self):
-        privileged = mock.Mock()
+        privileged = mock.sentinel.privileged
         operator = DockerOperator(task_id="test", image="test", privileged=privileged)
         operator.execute(None)
         self.client_mock.create_container.assert_called_once()
@@ -836,7 +840,7 @@ class TestDockerOperator:
             ),
         ],
     )
-    @mock.patch("logging.Logger")
+    @mock.patch("logging.Logger", autospec=True)
     def test_fetch_logs(self, logger_mock, log_lines, expected_lines):
         fetch_logs(log_lines, logger_mock)
         assert logger_mock.info.call_args_list == [call("%s", line) for line in expected_lines]

@@ -21,6 +21,8 @@ from unittest import mock
 from unittest.mock import ANY
 
 import pytest
+from botocore.client import ClientMeta
+from botocore.hooks import HierarchicalEmitter
 from botocore.waiter import Waiter
 
 from airflow.providers.amazon.aws.hooks.emr import EmrHook
@@ -30,9 +32,13 @@ from airflow.providers.amazon.aws.operators.emr import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 from unit.amazon.aws.utils.test_waiter import assert_expected_waiter_type
 
+CLIENT_META = mock.MagicMock(
+    spec=ClientMeta, region_name="us-east-1", partition="aws", events=HierarchicalEmitter()
+)
 PARAMS = {
     "EditorId": "test_editor",
     "RelativePath": "test_relative_path",
@@ -51,7 +57,7 @@ PARAMS = {
 
 class TestEmrStartNotebookExecutionOperator:
     @mock.patch("botocore.waiter.get_service_module_name", return_value="emr", autospec=True)
-    @mock.patch.object(EmrHook, "conn")
+    @mock.patch.object(EmrHook, "conn", spec=get_client_class("emr"), meta=CLIENT_META)
     @mock.patch.object(Waiter, "wait", autospec=True)
     def test_start_notebook_execution_wait_for_completion(self, mock_waiter, mock_conn, _):
         test_execution_id = "test-execution-id"
@@ -82,7 +88,9 @@ class TestEmrStartNotebookExecutionOperator:
         assert_expected_waiter_type(mock_waiter, "notebook_running")
         assert op_response == test_execution_id
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"), meta=CLIENT_META
+    )
     def test_start_notebook_execution_no_wait_for_completion(self, mock_conn):
         test_execution_id = "test-execution-id"
         mock_conn.start_notebook_execution.return_value = {
@@ -111,7 +119,9 @@ class TestEmrStartNotebookExecutionOperator:
         assert not mock_conn.describe_notebook_execution.called
         assert op_response == test_execution_id
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"), meta=CLIENT_META
+    )
     def test_start_notebook_execution_http_code_fail(self, mock_conn):
         test_execution_id = "test-execution-id"
         mock_conn.start_notebook_execution.return_value = {
@@ -139,7 +149,7 @@ class TestEmrStartNotebookExecutionOperator:
 
     @mock.patch("botocore.waiter.get_service_module_name", return_value="emr", autospec=True)
     @mock.patch("time.sleep", return_value=None, autospec=True)
-    @mock.patch.object(EmrHook, "conn")
+    @mock.patch.object(EmrHook, "conn", spec=get_client_class("emr"), meta=CLIENT_META)
     @mock.patch.object(Waiter, "wait", autospec=True)
     def test_start_notebook_execution_wait_for_completion_multiple_attempts(self, mock_waiter, mock_conn, *_):
         test_execution_id = "test-execution-id"
@@ -171,7 +181,7 @@ class TestEmrStartNotebookExecutionOperator:
         assert op_response == test_execution_id
 
     @mock.patch("botocore.waiter.get_service_module_name", return_value="emr", autospec=True)
-    @mock.patch.object(EmrHook, "conn")
+    @mock.patch.object(EmrHook, "conn", spec=get_client_class("emr"), meta=CLIENT_META)
     @mock.patch.object(Waiter, "wait", autospec=True)
     def test_start_notebook_execution_wait_for_completion_fail_state(self, mock_waiter, mock_conn, _):
         test_execution_id = "test-execution-id"
@@ -206,7 +216,9 @@ class TestEmrStartNotebookExecutionOperator:
 
 
 class TestStopEmrNotebookExecutionOperator:
-    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"), meta=CLIENT_META
+    )
     def test_stop_notebook_execution(self, mock_conn):
         mock_conn.stop_notebook_execution.return_value = None
         test_execution_id = "test-execution-id"
@@ -222,7 +234,7 @@ class TestStopEmrNotebookExecutionOperator:
         assert not mock_conn.describe_notebook_execution.called
 
     @mock.patch("botocore.waiter.get_service_module_name", return_value="emr", autospec=True)
-    @mock.patch.object(EmrHook, "conn")
+    @mock.patch.object(EmrHook, "conn", spec=get_client_class("emr"), meta=CLIENT_META)
     @mock.patch.object(Waiter, "wait", autospec=True)
     def test_stop_notebook_execution_wait_for_completion(self, mock_waiter, mock_conn, _):
         mock_conn.stop_notebook_execution.return_value = None
@@ -238,7 +250,7 @@ class TestStopEmrNotebookExecutionOperator:
         assert_expected_waiter_type(mock_waiter, "notebook_stopped")
 
     @mock.patch("botocore.waiter.get_service_module_name", return_value="emr", autospec=True)
-    @mock.patch.object(EmrHook, "conn")
+    @mock.patch.object(EmrHook, "conn", spec=get_client_class("emr"), meta=CLIENT_META)
     @mock.patch.object(Waiter, "wait", autospec=True)
     def test_stop_notebook_execution_wait_for_completion_fail_state(self, mock_waiter, mock_conn, _):
         mock_conn.stop_notebook_execution.return_value = None
@@ -256,7 +268,7 @@ class TestStopEmrNotebookExecutionOperator:
     @mock.patch("botocore.waiter.get_service_module_name", return_value="emr", autospec=True)
     @mock.patch("time.sleep", return_value=None, autospec=True)
     @mock.patch.object(Waiter, "wait", autospec=True)
-    @mock.patch.object(EmrHook, "conn")
+    @mock.patch.object(EmrHook, "conn", spec=get_client_class("emr"), meta=CLIENT_META)
     def test_stop_notebook_execution_wait_for_completion_multiple_attempts(self, mock_conn, mock_waiter, *_):
         mock_conn.stop_notebook_execution.return_value = None
         test_execution_id = "test-execution-id"
@@ -272,7 +284,7 @@ class TestStopEmrNotebookExecutionOperator:
 
     @mock.patch("botocore.waiter.get_service_module_name", return_value="emr", autospec=True)
     @mock.patch.object(Waiter, "wait", autospec=True)
-    @mock.patch.object(EmrHook, "conn")
+    @mock.patch.object(EmrHook, "conn", spec=get_client_class("emr"), meta=CLIENT_META)
     def test_stop_notebook_execution_waiter_config(self, mock_conn, mock_waiter, _):
         test_execution_id = "test-execution-id"
         waiter_max_attempts = 35

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from unittest import mock
 
 import duckdb
@@ -26,7 +27,7 @@ from airflow.models.connection import Connection
 from airflow.providers.duckdb.hooks.duckdb import IN_MEMORY_DATABASE, DuckDBHook
 from airflow.providers.duckdb.version_compat import AirflowNotFoundException
 
-GET_CONNECTION = "airflow.providers.duckdb.hooks.duckdb.DuckDBHook.get_connection"
+GET_CONNECTION = "airflow.providers.common.compat.sdk.BaseHook.get_connection"
 
 
 def make_connection(**kwargs) -> Connection:
@@ -39,7 +40,7 @@ def make_connection(**kwargs) -> Connection:
     )
 
 
-@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"))
+@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True)
 class TestDuckDBHookWithoutConnection:
     """The Airflow connection is optional; a missing one must degrade to an in-memory database."""
 
@@ -62,7 +63,7 @@ class TestDuckDBHookWithoutConnection:
 
     def test_missing_default_connection_is_reported_at_info(self, mock_get_connection):
         """The fallback is intended, but it must be visible: DEBUG is hidden at the default log level."""
-        with mock.patch.object(DuckDBHook, "log") as mock_log:
+        with mock.patch.object(DuckDBHook, "log", spec=logging.Logger) as mock_log:
             assert DuckDBHook().airflow_connection is None
         mock_log.info.assert_called_once()
         mock_log.debug.assert_not_called()
@@ -100,11 +101,13 @@ class TestDuckDBHookDatabaseResolution:
         ],
     )
     def test_database_precedence(self, connection_kwargs, expected):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(**connection_kwargs)):
+        with mock.patch(GET_CONNECTION, return_value=make_connection(**connection_kwargs), autospec=True):
             assert DuckDBHook().get_database() == expected
 
     def test_database_argument_overrides_the_connection(self):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(host="/tmp/ignored.duckdb")):
+        with mock.patch(
+            GET_CONNECTION, return_value=make_connection(host="/tmp/ignored.duckdb"), autospec=True
+        ):
             assert DuckDBHook(database=IN_MEMORY_DATABASE).get_database() == IN_MEMORY_DATABASE
 
     @pytest.mark.parametrize(
@@ -115,7 +118,7 @@ class TestDuckDBHookDatabaseResolution:
         ],
     )
     def test_motherduck_database(self, connection_kwargs):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(**connection_kwargs)):
+        with mock.patch(GET_CONNECTION, return_value=make_connection(**connection_kwargs), autospec=True):
             assert DuckDBHook().get_database() == "md:analytics?motherduck_token=tok"
 
     def test_motherduck_token_is_redacted_for_logging(self):
@@ -124,11 +127,11 @@ class TestDuckDBHookDatabaseResolution:
         assert redacted == "md:db?motherduck_token=***"
 
     def test_get_uri(self):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(host="/tmp/a.duckdb")):
+        with mock.patch(GET_CONNECTION, return_value=make_connection(host="/tmp/a.duckdb"), autospec=True):
             assert DuckDBHook().get_uri() == "duckdb:////tmp/a.duckdb"
 
 
-@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"))
+@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True)
 class TestDuckDBHookExtensions:
     def test_no_extensions_by_default(self, mock_get_connection):
         assert DuckDBHook().get_extensions() == []
@@ -144,12 +147,12 @@ class TestDuckDBHookExtensions:
         ]
 
     def test_load_is_attempted_before_install(self, mock_get_connection):
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=duckdb.DuckDBPyConnection)
         DuckDBHook(extensions=["httpfs"]).load_extensions(conn)
         assert [call.args[0] for call in conn.execute.call_args_list] == ["LOAD httpfs;"]
 
     def test_install_only_happens_when_load_fails(self, mock_get_connection):
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=duckdb.DuckDBPyConnection)
         conn.execute.side_effect = [duckdb.Error("not installed"), None, None]
         DuckDBHook(extensions=["httpfs"], autoinstall_extensions=True).load_extensions(conn)
         assert [call.args[0] for call in conn.execute.call_args_list] == [
@@ -160,14 +163,14 @@ class TestDuckDBHookExtensions:
 
     def test_a_missing_extension_raises_by_default(self, mock_get_connection):
         """Downloads are off unless asked for, so a missing extension fails rather than fetching."""
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=duckdb.DuckDBPyConnection)
         conn.execute.side_effect = duckdb.Error("not installed")
         with pytest.raises(ValueError, match="autoinstall_extensions is disabled"):
             DuckDBHook(extensions=["httpfs"]).load_extensions(conn)
         assert conn.execute.call_count == 1
 
     def test_autoinstall_disabled_raises_an_actionable_error(self, mock_get_connection):
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=duckdb.DuckDBPyConnection)
         conn.execute.side_effect = duckdb.Error("not installed")
         hook = DuckDBHook(extensions=["httpfs"], autoinstall_extensions=False)
         with pytest.raises(ValueError, match="autoinstall_extensions is disabled"):
@@ -179,18 +182,20 @@ class TestDuckDBHookExtensions:
     )
     def test_extension_names_are_validated(self, mock_get_connection, extension):
         with pytest.raises(ValueError, match="Invalid DuckDB extension name"):
-            DuckDBHook(extensions=[extension]).load_extensions(mock.MagicMock())
+            DuckDBHook(extensions=[extension]).load_extensions(mock.MagicMock(spec=duckdb.DuckDBPyConnection))
 
     def test_extensions_can_come_from_the_connection_extra(self, mock_get_connection):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(extra={"extensions": ["json"]})):
-            assert DuckDBHook().get_extensions() == ["json"]
+        mock_get_connection.side_effect = None
+        mock_get_connection.return_value = make_connection(extra={"extensions": ["json"]})
+        assert DuckDBHook().get_extensions() == ["json"]
 
     def test_extensions_argument_overrides_the_connection_extra(self, mock_get_connection):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(extra={"extensions": ["json"]})):
-            assert DuckDBHook(extensions=["icu"]).get_extensions() == ["icu"]
+        mock_get_connection.side_effect = None
+        mock_get_connection.return_value = make_connection(extra={"extensions": ["json"]})
+        assert DuckDBHook(extensions=["icu"]).get_extensions() == ["icu"]
 
 
-@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"))
+@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True)
 class TestDuckDBHookConnectConfig:
     def test_extension_downloads_are_off_by_default(self, mock_get_connection):
         """A locked-down environment usually cannot reach DuckDB's extension repository."""
@@ -226,14 +231,14 @@ class TestDuckDBHookConnectConfig:
         assert "temp_directory" not in config
 
     def test_settings_argument_wins_over_the_connection_extra(self, mock_get_connection):
-        with mock.patch(
-            GET_CONNECTION,
-            return_value=make_connection(extra={"memory_limit": "1GB", "settings": {"threads": 1}}),
-        ):
-            hook = DuckDBHook(settings={"threads": 8})
-            config = hook.get_connect_config()
-            assert config["memory_limit"] == "1GB"
-            assert config["threads"] == 8
+        mock_get_connection.side_effect = None
+        mock_get_connection.return_value = make_connection(
+            extra={"memory_limit": "1GB", "settings": {"threads": 1}}
+        )
+        hook = DuckDBHook(settings={"threads": 8})
+        config = hook.get_connect_config()
+        assert config["memory_limit"] == "1GB"
+        assert config["threads"] == 8
 
     def test_resource_limits_are_actually_applied_to_the_database(self, mock_get_connection):
         # DuckDB reports memory_limit back in binary units, so ask for binary units to compare.
@@ -242,10 +247,10 @@ class TestDuckDBHookConnectConfig:
             assert conn.execute("SELECT current_setting('memory_limit')").fetchone() == ("512.0 MiB",)
 
 
-@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"))
+@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True)
 class TestDuckDBHookSecrets:
     def test_configure_secrets_is_a_no_op_by_default(self, mock_get_connection):
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=duckdb.DuckDBPyConnection)
         DuckDBHook().configure_secrets(conn)
         conn.execute.assert_not_called()
 
@@ -254,7 +259,7 @@ class TestDuckDBHookSecrets:
             def configure_secrets(self, conn):
                 raise RuntimeError("boom")
 
-        with mock.patch.object(duckdb, "connect") as mock_connect:
+        with mock.patch.object(duckdb, "connect", autospec=True) as mock_connect:
             with pytest.raises(RuntimeError, match="boom"):
                 FailingHook().get_conn()
         mock_connect.return_value.close.assert_called_once()
@@ -315,7 +320,9 @@ class TestDuckDBHookConnectionExtraResolution:
         ],
     )
     def test_parameter_can_come_from_the_connection_extra(self, extra_key, extra_value, probe, expected):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(extra={extra_key: extra_value})):
+        with mock.patch(
+            GET_CONNECTION, return_value=make_connection(extra={extra_key: extra_value}), autospec=True
+        ):
             assert probe(DuckDBHook()) == expected
 
     @pytest.mark.parametrize(
@@ -357,24 +364,32 @@ class TestDuckDBHookConnectionExtraResolution:
     def test_explicit_argument_wins_over_the_connection_extra(
         self, kwarg, extra_value, explicit_value, probe
     ):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(extra={kwarg: extra_value})):
+        with mock.patch(
+            GET_CONNECTION, return_value=make_connection(extra={kwarg: extra_value}), autospec=True
+        ):
             assert probe(DuckDBHook(**{kwarg: explicit_value})) == explicit_value
 
     def test_enabling_autoinstall_on_the_connection_reaches_the_duckdb_config(self):
         """Downloads are off by default, so a deployment that wants them opts in on the connection."""
-        with mock.patch(GET_CONNECTION, return_value=make_connection(extra={"autoinstall_extensions": True})):
+        with mock.patch(
+            GET_CONNECTION,
+            return_value=make_connection(extra={"autoinstall_extensions": True}),
+            autospec=True,
+        ):
             config = DuckDBHook().get_connect_config()
         assert config["autoinstall_known_extensions"] is True
         assert config["autoload_known_extensions"] is True
 
     def test_disabling_autoload_on_the_connection_reaches_the_duckdb_config(self):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(extra={"autoload_extensions": False})):
+        with mock.patch(
+            GET_CONNECTION, return_value=make_connection(extra={"autoload_extensions": False}), autospec=True
+        ):
             config = DuckDBHook().get_connect_config()
         assert config["autoload_known_extensions"] is False
         assert config["autoinstall_known_extensions"] is False
 
 
-@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"))
+@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True)
 class TestDuckDBHookAutocommit:
     """
     DuckDB is transactional but exposes no ``autocommit`` attribute, so the hook declares no support.
@@ -401,7 +416,7 @@ class TestDuckDBHookAutocommit:
         assert DuckDBHook(database=database).get_records("SELECT x FROM t") == [(1,)]
 
 
-@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"))
+@mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True)
 class TestDuckDBHookDialect:
     """
     ``dialect_name`` is pinned rather than inferred, and no DuckDB dialect is registered yet.
@@ -423,13 +438,16 @@ class TestDuckDBHookDialect:
         that third-party package is present.
         """
         with mock.patch(
-            "airflow.providers.common.sql.hooks.sql.make_url", side_effect=AssertionError("resolved")
+            "airflow.providers.common.sql.hooks.sql.make_url",
+            side_effect=AssertionError("resolved"),
+            autospec=True,
         ):
             assert DuckDBHook().dialect_name == "duckdb"
 
     def test_dialect_name_can_still_be_overridden_on_the_connection(self, mock_get_connection):
-        with mock.patch(GET_CONNECTION, return_value=make_connection(extra={"dialect": "postgresql"})):
-            assert DuckDBHook().dialect_name == "postgresql"
+        mock_get_connection.side_effect = None
+        mock_get_connection.return_value = make_connection(extra={"dialect": "postgresql"})
+        assert DuckDBHook().dialect_name == "postgresql"
 
     def test_dialect_falls_back_to_the_generic_implementation(self, mock_get_connection):
         """No ``duckdb`` entry exists in the common.sql dialect registry yet."""

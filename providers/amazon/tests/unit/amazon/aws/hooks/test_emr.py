@@ -30,6 +30,8 @@ from moto import mock_aws
 from airflow.providers.amazon.aws.hooks.emr import EmrHook
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 class TestEmrHook:
     def test_service_waiters(self):
@@ -86,7 +88,7 @@ class TestEmrHook:
         for step_id in response:
             assert re.match("s-[A-Z0-9]{13}$", step_id)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"))
     def test_add_job_flow_steps_wait_for_completion(self, mock_conn):
         hook = EmrHook(aws_conn_id="aws_default", emr_conn_id="emr_default", region_name="us-east-1")
         mock_conn.run_job_flow.return_value = {
@@ -118,7 +120,7 @@ class TestEmrHook:
         mock_conn.get_waiter.assert_called_once_with("step_complete")
 
     @mock.patch("time.sleep", return_value=True, autospec=True)
-    @mock.patch.object(EmrHook, "conn")
+    @mock.patch.object(EmrHook, "conn", spec=get_client_class("emr"))
     def test_add_job_flow_steps_raises_exception_on_failure(self, mock_conn, mock_sleep, caplog):
         hook = EmrHook(aws_conn_id="aws_default", emr_conn_id="emr_default", region_name="us-east-1")
         mock_conn.describe_step.return_value = {
@@ -185,8 +187,7 @@ class TestEmrHook:
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn", autospec=True)
     def test_empty_emr_conn_id(self, mock_boto3_client):
         """Test empty ``emr_conn_id``."""
-        mock_run_job_flow = mock.MagicMock()
-        mock_boto3_client.return_value.run_job_flow = mock_run_job_flow
+        mock_run_job_flow = mock_boto3_client.return_value.run_job_flow
         job_flow_overrides = {"foo": "bar"}
 
         hook = EmrHook(aws_conn_id="aws_default", emr_conn_id=None)
@@ -197,8 +198,7 @@ class TestEmrHook:
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn", autospec=True)
     def test_missing_emr_conn_id(self, mock_boto3_client, sdk_connection_not_found):
         """Test not exists ``emr_conn_id``."""
-        mock_run_job_flow = mock.MagicMock()
-        mock_boto3_client.return_value.run_job_flow = mock_run_job_flow
+        mock_run_job_flow = mock_boto3_client.return_value.run_job_flow
         job_flow_overrides = {"foo": "bar"}
 
         hook = EmrHook(aws_conn_id="aws_default", emr_conn_id="not-exists-emr-conn-id")
@@ -210,8 +210,7 @@ class TestEmrHook:
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn", autospec=True)
     def test_emr_conn_id_wrong_conn_type(self, mock_boto3_client):
         """Test exists ``emr_conn_id`` have unexpected ``conn_type``."""
-        mock_run_job_flow = mock.MagicMock()
-        mock_boto3_client.return_value.run_job_flow = mock_run_job_flow
+        mock_run_job_flow = mock_boto3_client.return_value.run_job_flow
         job_flow_overrides = {"foo": "bar"}
 
         with mock.patch.dict("os.environ", AIRFLOW_CONN_WRONG_TYPE_CONN="aws://"):
@@ -300,7 +299,7 @@ class TestEmrHook:
         # from the boto api
         assert second_page_cluster_id == second_page_cluster["Id"]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"))
     def test_add_job_flow_steps_execution_role_arn(self, mock_conn):
         """
         Test that execution_role_arn only gets passed when it is not None.

@@ -20,6 +20,7 @@ import importlib
 from unittest.mock import ANY, Mock, patch
 
 import pytest
+from botocore.paginate import Paginator
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
@@ -30,8 +31,9 @@ from airflow.cli import cli_parser
 from airflow.providers.amazon.aws.auth_manager.cli.avp_commands import init_avp, update_schema
 
 from tests_common.test_utils.config import conf_vars
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
-mock_boto3 = Mock()
+mock_boto3 = Mock(spec=get_client_class("verifiedpermissions"))
 
 
 @pytest.mark.db_test
@@ -63,7 +65,7 @@ class TestAvpCommands:
         policy_store_description = "test-policy-store"
         policy_store_id = "test-policy-store-id"
 
-        paginator = Mock()
+        paginator = Mock(spec=Paginator)
         paginator.paginate.return_value = []
 
         mock_boto3.get_paginator.return_value = paginator
@@ -108,7 +110,7 @@ class TestAvpCommands:
         policy_store_description = "test-policy-store"
         policy_store_id = "test-policy-store-id"
 
-        paginator = Mock()
+        paginator = Mock(spec=Paginator)
         paginator.paginate.return_value = [
             {"policyStores": [{"description": policy_store_description, "policyStoreId": policy_store_id}]}
         ]

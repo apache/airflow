@@ -197,7 +197,7 @@ class TestGlueJobSensor:
 
     @mock.patch.object(GlueJobSensor, "defer", autospec=True)
     def test_default_timeout(self, mock_defer):
-        mock_defer.side_effect = TaskDeferred(trigger=mock.Mock(), method_name="execute_complete")
+        mock_defer.side_effect = TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute_complete")
         sensor = GlueJobSensor(
             task_id="test_glue_job_sensor",
             job_name="job_name",

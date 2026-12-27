@@ -278,16 +278,18 @@ class TestRunCommand:
 
     def test_command_runs_through_a_login_shell_under_gnu_timeout(self, backend):
         with patch.object(
-            SbxSandboxBackend, "_exec_capped", return_value=(0, "", "", False, False)
+            SbxSandboxBackend, "_exec_capped", return_value=(0, "", "", False, False), autospec=True
         ) as exec_capped:
             backend.run_command("box", "echo hi", timeout=5, max_output_bytes=1024)
 
-        args = exec_capped.call_args[0][0]
+        args = exec_capped.call_args[0][1]
         assert args[:3] == ["exec", "box", "timeout"]
         assert args[-3:] == ["sh", "-lc", "echo hi"]
 
     def test_per_stream_truncation_flags_are_carried_through(self, backend):
-        with patch.object(SbxSandboxBackend, "_exec_capped", return_value=(0, "a", "b", True, False)):
+        with patch.object(
+            SbxSandboxBackend, "_exec_capped", return_value=(0, "a", "b", True, False), autospec=True
+        ):
             result = backend.run_command("box", "x", timeout=5, max_output_bytes=1024)
 
         assert result.stdout_truncated

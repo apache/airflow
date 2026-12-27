@@ -346,14 +346,16 @@ budget; pass ``max_retries=None`` to use the agent's tool retry budget instead.
     )
 
 An integer ``retries`` sets both the tool budget and the output-validation budget; a
-dict such as ``{"tools": 3}`` or ``{"output": 3}`` raises only one of them. The toolsets
-other than ``SandboxToolset`` used to allow exactly one correction whatever ``retries``
-said, so an agent that sets ``retries`` now applies it to them too: ``retries=0`` fails the
-run on the first bad query, and a large integer ``retries`` meant for output validation also
-lets a failing database be queried that many times. Pass ``max_retries=1`` to a toolset to
-keep the old behaviour. Outside a pydantic-ai agent (the LangChain, Strands, Google ADK, Anthropic
-tool runner, OpenAI Agents SDK, Claude Agent SDK and OpenAI Codex SDK bridges) there is no agent
-budget, so each tool gets one correction unless its toolset sets ``max_retries``.
+dict such as ``{"tools": 3}`` or ``{"output": 3}`` raises only one of them.
+``SQLToolset``, ``HookToolset``, ``DataFusionToolset`` and ``AgentSkillsToolset`` used to
+allow exactly one correction whatever ``retries`` said, so an agent that sets ``retries``
+now applies it to them too: ``retries=0`` fails the run on the first bad query, and a large
+integer ``retries`` meant for output validation also lets a failing database be queried
+that many times. Pass ``max_retries=1`` to a toolset to keep the old behaviour. Outside a
+pydantic-ai agent (the LangChain, Strands, Google ADK, Anthropic tool runner, OpenAI Agents
+SDK, Claude Agent SDK and OpenAI Codex SDK bridges) there is no agent budget, so each tool
+gets one correction unless its toolset sets ``max_retries``. ``SandboxToolset`` sets it to
+2 by default, so its tools get two.
 
 Layering
 --------
