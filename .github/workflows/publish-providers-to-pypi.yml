@@ -300,8 +300,9 @@ jobs:
           dist="${GITHUB_WORKSPACE}/dist"
           mkdir "${dist}"
           move_verified() {
-            cd "$1"
-            echo "$2  SHA256SUMS" | sha256sum --check --strict -
+            local artifact_dir=$1 manifest_sha256=$2
+            cd "${artifact_dir}"
+            echo "${manifest_sha256}  SHA256SUMS" | sha256sum --check --strict -
             sha256sum --check --strict SHA256SUMS
             awk '{print $2}' SHA256SUMS | while read -r file; do mv -- "${file}" "${dist}/"; done
           }

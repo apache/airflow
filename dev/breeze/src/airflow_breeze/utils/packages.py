@@ -59,6 +59,7 @@ from airflow_breeze.utils.version_utils import remove_local_version_suffix
 from airflow_breeze.utils.versions import get_version_tag, strip_leading_zeros_from_version
 
 MIN_AIRFLOW_VERSION = "2.11.0"
+PROVIDER_YAML_FILE_NAME = "provider.yaml"
 HTTPS_REMOTE = "apache-https-for-providers"
 
 LONG_PROVIDERS_PREFIX = "apache-airflow-providers-"
@@ -208,7 +209,7 @@ def get_provider_id_from_path(file_path: Path) -> str | None:
         # the top-level of the provider and this code finding "providers"  will find the "providers" package
         # in old structure and "providers" directory in new structure - in both cases we can determine
         # the provider id from the relative folders
-        if (parent / "provider.yaml").exists():
+        if (parent / PROVIDER_YAML_FILE_NAME).exists():
             for providers_root_candidate in parent.parents:
                 if providers_root_candidate.name in ("providers", "deprecated-providers"):
                     return parent.relative_to(providers_root_candidate).as_posix().replace("/", ".")
@@ -493,7 +494,8 @@ def get_possible_old_provider_paths(provider_id: str) -> list[Path]:
         # Listed one by one because other providers can be in subfolders of the old folder.
         old_root_path = AIRFLOW_PROVIDERS_ROOT_PATH.joinpath(*provider_id.split("."))
         paths.extend(
-            old_root_path / name for name in ("docs", "provider.yaml", "pyproject.toml", "src", "tests")
+            old_root_path / name
+            for name in ("docs", PROVIDER_YAML_FILE_NAME, "pyproject.toml", "src", "tests")
         )
     return paths
 
@@ -565,7 +567,7 @@ def apply_version_suffix(install_clause: str, version_suffix: str) -> str:
 
 
 def get_provider_yaml(provider_id: str) -> Path:
-    return get_provider_root_path(provider_id) / "provider.yaml"
+    return get_provider_root_path(provider_id) / PROVIDER_YAML_FILE_NAME
 
 
 def load_pyproject_toml(pyproject_toml_file_path: Path) -> dict[str, Any]:
