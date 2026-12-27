@@ -154,9 +154,9 @@ dependencies = [
     "uuid6>=2024.7.10",
     "apache-airflow-task-sdk<1.6.0,>=1.5.0",
     # pre-installed providers
-    "apache-airflow-providers-common-compat>=1.7.4",
+    "apache-airflow-providers-common-compat>=1.13.0",
     "apache-airflow-providers-common-io>=1.6.3",
-    "apache-airflow-providers-common-sql>=1.28.1",
+    "apache-airflow-providers-common-sql>=1.30.2",
     "apache-airflow-providers-smtp>=3.2.0",
     "apache-airflow-providers-standard>=1.9.0",
     # Start of shared logging dependencies

@@ -1188,6 +1188,9 @@ class TestSameOutcomeAsExternalTaskSensor:
         remote.poke(context_for(LOGICAL_DATE))
         local.poke(self.local_context(ti))
 
+        # http does not depend on standard, so the installed release can predate the attribute.
+        if not hasattr(local, "external_dates_filter"):
+            pytest.skip("Needs a newer standard provider")
         assert remote.external_dates_filter == local.external_dates_filter
 
 
