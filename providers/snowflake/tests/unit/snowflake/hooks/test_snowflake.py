@@ -1296,8 +1296,6 @@ class TestPytestSnowflakeHook:
         for call in cur.execute.call_args_list:
             assert "num_statements" not in call.kwargs
 
-
-
     @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_error_names_failed_statement(self, mock_conn):
         """When a statement fails, the error has a note with its position and SQL."""
@@ -1311,6 +1309,7 @@ class TestPytestSnowflakeHook:
 
         assert exc_info.value.__notes__ == ["Failed on statement 2: SELECT * FROM missing;"]
         assert cur.execute.call_count == 2
+
     @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_sql_list_does_not_pass_num_statements(self, mock_conn):
         """When sql is a list, cursor.execute() does not receive num_statements."""
