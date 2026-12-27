@@ -257,7 +257,10 @@ class BaseTrigger(abc.ABC, Templater, LoggingMixin):
 
         This method runs in the triggerer's asyncio event loop and must be
         async-safe. Implementations should be idempotent, as the hook may be
-        invoked again after a triggerer crash or restart.
+        invoked again after a triggerer crash or restart. In that case it runs
+        on a new instance built from the serialized kwargs: ``run()`` has not
+        been called and ``task_instance`` is ``None``, so read only what
+        ``serialize()`` returns.
 
         Exceptions are logged and do not affect the task state. Execution is
         bounded by the triggerer, so implementations should use appropriate

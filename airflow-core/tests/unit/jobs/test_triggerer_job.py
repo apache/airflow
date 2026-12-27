@@ -43,7 +43,7 @@ from socket import MSG_WAITALL, socket, socketpair
 from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest import mock
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, create_autospec, patch
 
 import greenback
 import httpx2
@@ -2010,8 +2010,9 @@ async def test_create_triggers_timeout_cleanup_only(
 ):
     """Cleanup-only workloads run on_timeout without starting run()."""
     trigger = MagicMock(spec=BaseTrigger)
-    trigger.on_timeout = AsyncMock(spec=BaseTrigger.on_timeout)
-    trigger.cleanup = AsyncMock(spec=BaseTrigger.cleanup)
+    hooks = create_autospec(BaseTrigger, instance=True, spec_set=True)
+    trigger.on_timeout = hooks.on_timeout
+    trigger.cleanup = hooks.cleanup
     mock_get_classpath.return_value = lambda **kwargs: trigger
 
     runner = TriggerRunner()
@@ -2047,6 +2048,45 @@ async def test_create_triggers_timeout_cleanup_only(
     assert timeout_finished == [1]
     assert 1 not in runner.triggers
     assert not runner.failed_triggers
+
+    msg = runner.process_trigger_events(finished, timeout_finished)
+
+    assert msg.finished == [1]
+    assert msg.timeout_cleanup_finished == [1]
+    assert msg.running_ids == set()
+
+
+@pytest.mark.asyncio
+@patch(
+    "airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs",
+    autospec=True,
+    side_effect=ValueError("Invalid serialized kwargs"),
+)
+async def test_failed_timeout_cleanup_load_is_not_acknowledged(mock_decrypt_kwargs):
+    """A cleanup-only workload that cannot load must remain eligible for recovery."""
+    runner = TriggerRunner()
+    runner.to_create.append(
+        RunTrigger.model_construct(
+            id=1,
+            classpath="test.TimeoutTrigger",
+            encrypted_kwargs="invalid",
+            timeout_cleanup_only=True,
+            ti=None,
+        )
+    )
+
+    await runner.create_triggers()
+
+    assert 1 not in runner.triggers
+    assert list(runner.failed_timeout_cleanups) == [1]
+
+    finished, timeout_finished = await runner.cleanup_finished_triggers()
+    msg = runner.process_trigger_events(finished, timeout_finished)
+
+    assert msg.finished == [1]
+    assert msg.timeout_cleanup_finished == []
+    assert msg.running_ids == set()
+    assert not runner.failed_timeout_cleanups
 
 
 @pytest.mark.asyncio
@@ -4893,7 +4933,7 @@ class TestTriggerRunner:
         mock_trigger.run.side_effect = asyncio.CancelledError(_TIMEOUT_CANCEL_MSG)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.cleanup = AsyncMock(spec=BaseTrigger.cleanup)
+        mock_trigger.cleanup = create_autospec(BaseTrigger, instance=True, spec_set=True).cleanup
 
         portal_available = None
 
@@ -5026,8 +5066,8 @@ class TestTriggerRunner:
 
         # Queued by the task's done callback in create_triggers(), which a mock task never runs.
         trigger_runner._finished_trigger_ids.append(1)
-        assert await trigger_runner.cleanup_finished_triggers() == [1]
         assert await trigger_runner.cleanup_finished_triggers() == ([1], [])
+        assert await trigger_runner.cleanup_finished_triggers() == ([], [])
 
         new_task = MagicMock(spec=asyncio.Task)
         trigger_runner.triggers = {1: {"task": new_task, "is_watcher": False, "name": "t2", "events": 0}}
@@ -5077,6 +5117,197 @@ class TestTriggerRunner:
         assert task.done()
         assert on_kill_completed.is_set()
         assert await trigger_runner.cleanup_finished_triggers() == ([1], [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.execution_timeout(15)
+    async def test_running_trigger_timeout_cleanup_acknowledged(self) -> None:
+        """A running trigger reports timeout cleanup only after its hook completes."""
+        run_started = asyncio.Event()
+        on_timeout_started = asyncio.Event()
+        release_on_timeout = asyncio.Event()
+
+        class _TimeoutTrigger(BaseTrigger):
+            def serialize(self):
+                return (f"{type(self).__module__}.{type(self).__qualname__}", {})
+
+            async def run(self):
+                run_started.set()
+                await asyncio.sleep(3600)
+                yield TriggerEvent(True)  # pragma: no cover
+
+            async def on_timeout(self):
+                on_timeout_started.set()
+                await release_on_timeout.wait()
+
+        runner = TriggerRunner()
+        trigger = _TimeoutTrigger()
+        with patch.object(
+            trigger, "cleanup", new_callable=AsyncMock, spec=BaseTrigger.cleanup
+        ) as cleanup_mock:
+            task = asyncio.create_task(runner.run_trigger(1, trigger))
+
+            def record_finished_task(_task: asyncio.Task[Any]) -> None:
+                runner._finished_trigger_ids.append(1)
+
+            task.add_done_callback(record_finished_task)
+            runner.triggers = {
+                1: {
+                    "task": task,
+                    "is_watcher": False,
+                    "is_asset_watcher": False,
+                    "name": "timeout",
+                    "events": 0,
+                    "timeout_cleanup_completed": False,
+                }
+            }
+
+            await asyncio.wait_for(run_started.wait(), timeout=5)
+
+            runner.to_timeout.append(1)
+            await runner.cancel_triggers()
+            await asyncio.wait_for(on_timeout_started.wait(), timeout=5)
+
+            assert runner.triggers[1]["timeout_cleanup_completed"] is False
+
+            release_on_timeout.set()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5)
+
+            finished, timeout_finished = await runner.cleanup_finished_triggers()
+            msg = runner.process_trigger_events(finished, timeout_finished)
+
+            assert msg.finished == [1]
+            assert msg.timeout_cleanup_finished == [1]
+            assert msg.running_ids == set()
+            cleanup_mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_running_trigger_interrupted_timeout_cleanup_not_acknowledged(self):
+        """An interrupted timeout hook must not acknowledge successful cleanup."""
+        runner = TriggerRunner()
+        run_started = asyncio.Event()
+        on_timeout_started = asyncio.Event()
+        release_on_timeout = asyncio.Event()
+
+        trigger = MagicMock(spec=BaseTrigger)
+
+        async def run():
+            run_started.set()
+            await asyncio.Event().wait()
+            yield TriggerEvent(True)
+
+        async def on_timeout():
+            on_timeout_started.set()
+            await release_on_timeout.wait()
+
+        trigger.run = run
+        hooks = create_autospec(BaseTrigger, instance=True, spec_set=True)
+        hooks.on_timeout.side_effect = on_timeout
+        trigger.on_timeout = hooks.on_timeout
+        trigger.cleanup = hooks.cleanup
+
+        task = asyncio.create_task(runner.run_trigger(1, trigger))
+        task.add_done_callback(lambda _, trigger_id=1: runner._finished_trigger_ids.append(trigger_id))
+        runner.triggers[1] = {
+            "task": task,
+            "is_watcher": False,
+            "is_asset_watcher": False,
+            "timeout_cleanup_only": False,
+            "timeout_cleanup_completed": False,
+            "name": "interrupted_timeout_trigger",
+            "events": 0,
+        }
+
+        try:
+            await asyncio.wait_for(run_started.wait(), timeout=5)
+
+            runner.to_timeout.append(1)
+            await runner.cancel_triggers()
+
+            await asyncio.wait_for(on_timeout_started.wait(), timeout=5)
+
+            assert not runner.triggers[1]["timeout_cleanup_completed"]
+
+            # Simulate the triggerer being interrupted before on_timeout() completes.
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+            finished, timeout_finished = await runner.cleanup_finished_triggers()
+            msg = runner.process_trigger_events(finished, timeout_finished)
+
+            assert msg.finished == [1]
+            assert msg.timeout_cleanup_finished == []
+            assert msg.running_ids == set()
+
+            trigger.on_timeout.assert_awaited_once()
+            trigger.cleanup.assert_awaited_once()
+        finally:
+            release_on_timeout.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.execution_timeout(15)
+    async def test_repeated_timeout_does_not_interrupt_recovered_cleanup(self) -> None:
+        """A second timeout must not interrupt an active cleanup-only workload."""
+        on_timeout_started = asyncio.Event()
+        release_on_timeout = asyncio.Event()
+        on_timeout_completed = asyncio.Event()
+
+        class _TimeoutTrigger(BaseTrigger):
+            def serialize(self):
+                return (f"{type(self).__module__}.{type(self).__qualname__}", {})
+
+            async def run(self):
+                raise AssertionError("run() must not execute")
+                yield TriggerEvent(True)  # pragma: no cover
+
+            async def on_timeout(self):
+                on_timeout_started.set()
+                await release_on_timeout.wait()
+                on_timeout_completed.set()
+
+        runner = TriggerRunner()
+        trigger = _TimeoutTrigger()
+        with patch.object(
+            trigger, "cleanup", new_callable=AsyncMock, spec=BaseTrigger.cleanup
+        ) as cleanup_mock:
+            task = asyncio.create_task(runner.run_timeout_cleanup(1, trigger))
+
+            def record_finished_task(_task: asyncio.Task[Any]) -> None:
+                runner._finished_trigger_ids.append(1)
+
+            task.add_done_callback(record_finished_task)
+            runner.triggers = {
+                1: {
+                    "task": task,
+                    "is_watcher": False,
+                    "is_asset_watcher": False,
+                    "name": "recovered",
+                    "events": 0,
+                    "timeout_cleanup_only": True,
+                    "timeout_cleanup_completed": False,
+                }
+            }
+
+            await asyncio.wait_for(on_timeout_started.wait(), timeout=5)
+
+            runner.to_timeout.append(1)
+            await runner.cancel_triggers()
+
+            assert not task.done()
+            assert not on_timeout_completed.is_set()
+
+            release_on_timeout.set()
+            await asyncio.wait_for(task, timeout=5)
+
+            finished, timeout_finished = await runner.cleanup_finished_triggers()
+            msg = runner.process_trigger_events(finished, timeout_finished)
+
+            assert on_timeout_completed.is_set()
+            cleanup_mock.assert_awaited_once()
+            assert msg.timeout_cleanup_finished == [1]
 
     @pytest.mark.asyncio
     async def test_sync_state_to_supervisor_queues_cancellation_reasons(self) -> None:
@@ -5677,9 +5908,12 @@ class TestTriggerRunner:
         try:
             await asyncio.wait([runner.triggers[101]["task"]])
 
-            finished_ids, yields = await _await_counting_yields(runner.cleanup_finished_triggers())
+            (finished_ids, timeout_finished), yields = await _await_counting_yields(
+                runner.cleanup_finished_triggers()
+            )
 
             assert finished_ids == [101]
+            assert timeout_finished == []
             assert set(runner.triggers) == running_ids
             assert yields == 1
         finally:
@@ -5708,9 +5942,9 @@ class TestTriggerRunner:
         runner._finished_trigger_ids.remove(2)
         ids_finishing_during_yield.append(2)
 
-        assert await runner.cleanup_finished_triggers() == [1]
+        assert await runner.cleanup_finished_triggers() == ([1], [])
         assert set(runner.triggers) == {2}
-        assert await runner.cleanup_finished_triggers() == [2]
+        assert await runner.cleanup_finished_triggers() == ([2], [])
         assert not runner.triggers
 
     @pytest.mark.asyncio
@@ -5734,9 +5968,12 @@ class TestTriggerRunner:
             runner.to_cancel.extend(trigger_ids)
             _, cancel_yields = await _await_counting_yields(runner.cancel_triggers())
             await asyncio.wait([details["task"] for details in runner.triggers.values()])
-            finished_ids, cleanup_yields = await _await_counting_yields(runner.cleanup_finished_triggers())
+            (finished_ids, timeout_finished), cleanup_yields = await _await_counting_yields(
+                runner.cleanup_finished_triggers()
+            )
 
             assert sorted(finished_ids) == trigger_ids
+            assert timeout_finished == []
         finally:
             for details in runner.triggers.values():
                 details["task"].cancel()
@@ -6871,6 +7108,30 @@ def test_finalize_timeout_cleanups(session, supervisor_builder, dag_maker, case,
 
     with create_session() as db_session:
         assert (db_session.get(Trigger, trigger_id) is None) is should_delete
+
+
+def test_failed_timeout_cleanup_preserves_trigger_row(session, supervisor_builder):
+    """A failed cleanup-only workload must not cause its timeout marker to be deleted."""
+
+    supervisor = supervisor_builder()
+
+    trigger = Trigger.from_object(TimeDeltaTrigger(datetime.timedelta(days=7)))
+    trigger.triggerer_id = supervisor.job.id
+    trigger.cancel_reason = TriggerCancelReason.TRIGGER_TIMEOUT
+
+    session.add(trigger)
+    session.commit()
+    trigger_id = trigger.id
+
+    # A failed load reports the workload as finished, not successfully cleaned up.
+    supervisor.running_triggers.add(trigger_id)
+    supervisor.running_triggers.difference_update({trigger_id})
+
+    session.expire_all()
+    preserved = session.get(Trigger, trigger_id)
+
+    assert preserved is not None
+    assert preserved.cancel_reason == TriggerCancelReason.TRIGGER_TIMEOUT
 
 
 def test_update_triggers_splits_cancel_set_by_row_existence(supervisor_builder, mocker):
@@ -8734,6 +8995,20 @@ class TestCreationFailureInFinished:
         )
 
         assert finished_ids == [10]
+
+    def test_failed_timeout_cleanup_not_acknowledged(self):
+        runner = TriggerRunner()
+        runner.failed_timeout_cleanups.append(42)
+
+        msg = runner.process_trigger_events(
+            finished_ids=[10],
+            timeout_cleanup_finished=[20],
+        )
+
+        assert msg.finished == [10, 42]
+        assert msg.timeout_cleanup_finished == [20]
+        assert msg.running_ids == set()
+        assert not runner.failed_timeout_cleanups
 
 
 class TestEncryptPlaintextTriggerKwargs:

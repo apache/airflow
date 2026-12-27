@@ -1432,30 +1432,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 break
             yield queue.popleft()
 
-    def _check_timeout_triggers(self) -> None:
-        """Identify running triggers marked for timeout cleanup."""
-        if not self.running_triggers:
-            return
-
-        if self.job is None:
-            return
-
-        with create_session() as session:
-            timeout_ids = set(
-                session.scalars(
-                    select(Trigger.id).where(
-                        Trigger.triggerer_id == self.job.id,
-                        Trigger.cancel_reason == "execution_timeout",
-                    )
-                )
-            )
-
-        timeout_ids.intersection_update(self.running_triggers)
-
-        self.cancelling_triggers.difference_update(timeout_ids)
-        self.releasing_triggers.difference_update(timeout_ids)
-        self.timing_out_triggers.update(timeout_ids)
-
     def handle_events(self):
         """Dispatch a bounded batch of events to wake the relevant task instances."""
         for entry in self._trigger_batch(self.events):
@@ -2165,6 +2141,7 @@ class TriggerDetails(TypedDict):
     is_asset_watcher: NotRequired[bool]
     name: str
     events: int
+    timeout_cleanup_only: NotRequired[bool]
     timeout_cleanup_completed: NotRequired[bool]
 
 
@@ -2284,13 +2261,6 @@ class TriggerRunner:
     # Inbound queue of triggers paused or unassigned (dropped locally; on_kill() skipped)
     to_pause: deque[int]
 
-    # Monotonic time at which each id's cancel/release was delivered to its task. The supervisor
-    # re-sends the full cancelling/releasing sets on every sync until a trigger reports finished, and
-    # a repeat task.cancel() would land inside run_trigger()'s on_kill() await and abort it long
-    # before the [triggerer] on_kill_timeout grace expires. A task still running after
-    # _CANCEL_REDELIVERY_DELAY has outlived that grace, for example because the trigger or a library
-    # swallowed the cancellation, so the repeat is delivered then.
-    _cancel_delivered_at: dict[int, float]
     # Track the cancellation reason and time.monotonic() timestamp of each delivered cancellation.
     # The supervisor re-sends cancellation, release, and timeout requests on every sync until the
     # trigger finishes. Repeated task.cancel() calls could interrupt an in-progress on_kill() or
@@ -2335,7 +2305,6 @@ class TriggerRunner:
         self.to_cancel = deque()
         self.to_release = deque()
         self.to_pause = deque()
-        self._cancel_delivered_at = {}
         self._cancel_delivered = {}
         self.to_timeout = deque()
         self.events = deque()
@@ -2650,16 +2619,6 @@ class TriggerRunner:
                     tags=prune_dict({"team_name": self.team_name}),
                 )
 
-            task = asyncio.create_task(
-                self.run_trigger(trigger_id, trigger_instance, workload.timeout_after, context),
-                name=trigger_name,
-            )
-            task.add_done_callback(
-                lambda _, trigger_id=trigger_id: self._finished_trigger_ids.append(trigger_id)
-            )
-            self.triggers[trigger_id] = {
-                "task": task,
-                "is_watcher": isinstance(trigger_instance, BaseEventTrigger),
             if workload.timeout_cleanup_only:
                 coro = self.run_timeout_cleanup(trigger_id, trigger_instance)
             else:
@@ -2670,8 +2629,13 @@ class TriggerRunner:
                     context,
                 )
 
+            task = asyncio.create_task(coro, name=trigger_name)
+            task.add_done_callback(
+                lambda _, trigger_id=trigger_id: self._finished_trigger_ids.append(trigger_id)
+            )
+
             self.triggers[trigger_id] = {
-                "task": asyncio.create_task(coro, name=trigger_name),
+                "task": task,
                 "is_watcher": (
                     isinstance(trigger_instance, BaseEventTrigger) and not workload.timeout_cleanup_only
                 ),
@@ -2690,9 +2654,9 @@ class TriggerRunner:
             )
 
     async def cancel_triggers(self):
-        """Cancel triggers according to their lifecycle reason."""
-        last_yield = time.monotonic()
         """Cancel triggers, prioritizing execution timeout over other cancellation reasons."""
+        last_yield = time.monotonic()
+
         for queue, cancel_msg in (
             (self.to_timeout, _TIMEOUT_CANCEL_MSG),
             (self.to_release, _REASSIGNED_CANCEL_MSG),
@@ -2700,24 +2664,16 @@ class TriggerRunner:
             (self.to_cancel, _USER_ACTION_CANCEL_MSG),
         ):
             while queue:
-                trigger_id = queue.popleft()
-                if trigger_id in self.triggers and trigger_id not in self.cancel_requested:
-                    now = self.clock()
-                    delivered_at = self._cancel_delivered_at.get(trigger_id)
-                    if delivered_at is None or now - delivered_at >= _CANCEL_REDELIVERY_DELAY:
-                        self.triggers[trigger_id]["task"].cancel(cancel_msg)
-                        self._cancel_delivered_at[trigger_id] = now
                 last_yield = await _maybe_yield(last_yield)
+                trigger_id = queue.popleft()
                 details = self.triggers.get(trigger_id)
 
                 if details is None:
-                    await asyncio.sleep(0)
                     continue
 
                 # Recovered timeout cleanups already execute on_timeout() directly.
                 # Do not cancel them again while their cleanup is in progress.
                 if details.get("timeout_cleanup_only", False):
-                    await asyncio.sleep(0)
                     continue
 
                 now = self.clock()
@@ -2732,7 +2688,6 @@ class TriggerRunner:
                     # Once timeout cancellation has been delivered, do not replace it
                     # with a lower-priority cancellation reason.
                     if previous_reason == _TIMEOUT_CANCEL_MSG and cancel_msg != _TIMEOUT_CANCEL_MSG:
-                        await asyncio.sleep(0)
                         continue
 
                     # Do not interrupt a cancellation hook already in progress.
@@ -2741,8 +2696,6 @@ class TriggerRunner:
                     if previous_reason == cancel_msg and now - delivered_at >= _CANCEL_REDELIVERY_DELAY:
                         details["task"].cancel(cancel_msg)
                         self._cancel_delivered[trigger_id] = (cancel_msg, now)
-
-                await asyncio.sleep(0)
 
     async def cleanup_finished_triggers(
         self,
@@ -2754,16 +2707,27 @@ class TriggerRunner:
         Optionally warn users if the exit was not normal.
         """
         finished_ids: list[int] = []
+        timeout_cleanup_finished: list[int] = []
         last_yield = time.monotonic()
+
         # Ids queued while this pass yields are left for the next pass.
         for _ in range(len(self._finished_trigger_ids)):
             last_yield = await _maybe_yield(last_yield)
             trigger_id = self._finished_trigger_ids.popleft()
-            details = self.triggers.pop(trigger_id)
+            details = self.triggers.pop(trigger_id, None)
+
+            if details is None:
+                continue
+
             finished_ids.append(trigger_id)
+
+            if details.get("timeout_cleanup_completed", False):
+                timeout_cleanup_finished.append(trigger_id)
+
             # The supervisor re-creates an id only after it is reported finished, so the next
             # trigger with this id gets its cancel delivered at once.
-            self._cancel_delivered_at.pop(trigger_id, None)
+            self._cancel_delivered.pop(trigger_id, None)
+
             # Check to see if it exited for good reasons
             saved_exc = None
             try:
@@ -2787,41 +2751,19 @@ class TriggerRunner:
                         trigger=details["name"],
                         trigger_id=trigger_id,
                     )
+
             # See if this exited without sending an event, or if a watcher
             # failed after sending an event. A deferred task is resumed by
             # its first event, but a watcher is restarted and must still
             # record a failure so repeated crashes are visible.
-            if details["events"] == 0 or (details.get("is_asset_watcher", False) and saved_exc is not None):
+            if not details.get("timeout_cleanup_only", False) and (
+                details["events"] == 0 or (details.get("is_asset_watcher", False) and saved_exc is not None)
+            ):
                 if details["events"] == 0:
                     self.log.error(
                         "Trigger exited without sending an event. Dependent tasks will be failed.",
                         name=details["name"],
                         trigger_id=trigger_id,
-        timeout_cleanup_finished: list[int] = []
-
-        for trigger_id, details in list(self.triggers.items()):
-            if details["task"].done():
-                if details.get("timeout_cleanup_completed", False):
-                    timeout_cleanup_finished.append(trigger_id)
-                finished_ids.append(trigger_id)
-                # The supervisor re-creates an id only after it is reported finished, so the next
-                # trigger with this id gets its cancel delivered at once.
-                self._cancel_delivered.pop(trigger_id, None)
-
-                # Check to see if it exited for good reasons
-                saved_exc = None
-                try:
-                    result = details["task"].result()
-                except (asyncio.CancelledError, SystemExit, KeyboardInterrupt):
-                    # These are "expected" exceptions and we stop processing here
-                    # If we don't, then the system requesting a trigger be removed -
-                    # which turns into CancelledError - results in a failure.
-                    del self.triggers[trigger_id]
-                    continue
-                except BaseException as e:
-                    # This is potentially bad, so log it.
-                    self.log.exception(
-                        "Trigger %s exited with error %s", details["name"], e, trigger_id=trigger_id
                     )
                 else:
                     self.log.error(
@@ -2829,41 +2771,9 @@ class TriggerRunner:
                         name=details["name"],
                         trigger_id=trigger_id,
                     )
+
                 # TODO: better formatting of the exception?
                 self.failed_triggers.append((trigger_id, saved_exc))
-                    # See if they foolishly returned a TriggerEvent
-                    if isinstance(result, TriggerEvent):
-                        self.log.error(
-                            "Trigger returned a TriggerEvent rather than yielding it",
-                            trigger=details["name"],
-                            trigger_id=trigger_id,
-                        )
-                # See if this exited without sending an event, or if a watcher
-                # failed after sending an event. A deferred task is resumed by
-                # its first event, but a watcher is restarted and must still
-                # record a failure so repeated crashes are visible.
-                if not details.get("timeout_cleanup_only", False) and (
-                    details["events"] == 0
-                    or (details.get("is_asset_watcher", False) and saved_exc is not None)
-                ):
-                    if details["events"] == 0:
-                        self.log.error(
-                            "Trigger exited without sending an event. Dependent tasks will be failed.",
-                            name=details["name"],
-                            trigger_id=trigger_id,
-                        )
-                    else:
-                        self.log.error(
-                            "Watcher exited with an error after sending an event.",
-                            name=details["name"],
-                            trigger_id=trigger_id,
-                        )
-                    # TODO: better formatting of the exception?
-                    self.failed_triggers.append((trigger_id, saved_exc))
-
-                del self.triggers[trigger_id]
-
-            await asyncio.sleep(0)
 
         return finished_ids, timeout_cleanup_finished
 
@@ -2892,7 +2802,6 @@ class TriggerRunner:
 
         while self.failed_timeout_cleanups:
             trigger_id = self.failed_timeout_cleanups.popleft()
-            timeout_cleanup_to_send.append(trigger_id)
 
             if trigger_id not in finished_to_send:
                 finished_to_send.append(trigger_id)

@@ -12361,8 +12361,11 @@ class TestSchedulerJob:
         assert ti2.next_method != "__fail__"
         assert trigger.finished_at is None
 
-    def test_timeout_triggers_processes_multiple_batches(self, dag_maker, session):
-        """Expired deferred tasks across multiple batches are marked for cleanup."""
+    def test_timeout_triggers_processes_multiple_batches(self, dag_maker, session, monkeypatch):
+        """Expired deferred tasks are processed in bounded batches."""
+
+        monkeypatch.setattr("airflow.jobs.scheduler_job_runner.TRIGGER_TIMEOUT_BATCH_SIZE", 2)
+        monkeypatch.setattr("airflow.jobs.scheduler_job_runner.MAX_TRIGGER_TIMEOUT_BATCHES", 2)
 
         with dag_maker(
             dag_id="test_timeout_triggers_multiple_batches",
@@ -12370,7 +12373,7 @@ class TestSchedulerJob:
             schedule="@once",
             session=session,
         ):
-            for index in range(105):
+            for index in range(5):
                 EmptyOperator(task_id=f"task_{index}")
 
         dr = dag_maker.create_dagrun()
@@ -12381,7 +12384,7 @@ class TestSchedulerJob:
                 classpath="airflow.triggers.testing.SuccessTrigger",
                 kwargs={},
             )
-            for _ in range(105)
+            for _ in range(5)
         ]
         session.add_all(triggers)
         session.flush()
@@ -12395,18 +12398,19 @@ class TestSchedulerJob:
             ti.trigger_id = trigger.id
             ti.trigger_timeout = expired_at
 
-        session.flush()
-
-        runner = SchedulerJobRunner(job=Job())
         session.commit()
 
-        runner.check_trigger_timeouts()
+        runner = SchedulerJobRunner(job=Job())
 
-        session.expire_all()
+        for expected_processed in (4, 5):
+            runner.check_trigger_timeouts()
+            session.expire_all()
 
-        with create_session() as db_session:
+            processed = 0
+            deferred = 0
+
             for index, trigger_id in enumerate(trigger_ids):
-                ti = db_session.scalar(
+                ti = session.scalar(
                     select(TaskInstance).where(
                         TaskInstance.dag_id == dr.dag_id,
                         TaskInstance.run_id == dr.run_id,
@@ -12415,14 +12419,23 @@ class TestSchedulerJob:
                 )
                 assert ti is not None
 
-                assert ti.state == State.SCHEDULED
-                assert ti.next_method == "__fail__"
-                assert ti.next_kwargs == {"error": "Trigger timeout"}
-                assert ti.trigger_id is None
-
-                trigger = db_session.get(Trigger, trigger_id)
+                trigger = session.get(Trigger, trigger_id)
                 assert trigger is not None
-                assert trigger.cancel_reason == TriggerCancelReason.TRIGGER_TIMEOUT
+
+                if ti.state == State.SCHEDULED:
+                    processed += 1
+                    assert ti.next_method == "__fail__"
+                    assert ti.next_kwargs == {"error": "Trigger timeout"}
+                    assert ti.trigger_id is None
+                    assert trigger.cancel_reason == TriggerCancelReason.TRIGGER_TIMEOUT
+                else:
+                    deferred += 1
+                    assert ti.state == State.DEFERRED
+                    assert ti.trigger_id == trigger_id
+                    assert trigger.cancel_reason is None
+
+            assert processed == expected_processed
+            assert deferred == 5 - expected_processed
 
     def test_awaiting_input_timeout_with_defaults_resumes(self, dag_maker):
         """
