@@ -191,7 +191,6 @@ body:
         - openlineage
         - opensearch
         - opsgenie
-        - oracle
         - oracle-oracledb
         - pagerduty
         - papermill

@@ -48,6 +48,7 @@ from airflow_breeze.utils.packages import (
     get_provider_info_dict,
     get_provider_jinja_context,
     get_provider_requirements,
+    get_provider_root_path,
     get_removed_provider_ids,
     get_short_package_name,
     get_suspended_provider_folders,
@@ -56,7 +57,11 @@ from airflow_breeze.utils.packages import (
     render_template,
     validate_provider_info_with_runtime_schema,
 )
-from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
+from airflow_breeze.utils.path_utils import (
+    AIRFLOW_DEPRECATED_PROVIDERS_ROOT_PATH,
+    AIRFLOW_PROVIDERS_ROOT_PATH,
+    AIRFLOW_ROOT_PATH,
+)
 
 
 def test_get_available_packages():
@@ -656,33 +661,75 @@ def test_process_line_with_next_version_comment(
 
 
 @pytest.mark.parametrize(
-    ("provider_id", "extends_path"),
+    ("provider_id", "root_path"),
     [
-        pytest.param("oracle", True, id="other-providers-are-nested-in-it"),
-        pytest.param("oracle.oracledb", False, id="nested-in-another-provider"),
-        pytest.param("microsoft.mssql", False, id="namespace-is-not-a-provider"),
-        pytest.param("asana", False, id="no-namespace"),
+        pytest.param("oracle", AIRFLOW_DEPRECATED_PROVIDERS_ROOT_PATH / "oracle", id="deprecated"),
+        pytest.param("oracle.oracledb", AIRFLOW_PROVIDERS_ROOT_PATH / "oracle" / "oracledb", id="regular"),
     ],
 )
-def test_provider_init_template_extends_path_for_nested_providers(provider_id: str, extends_path: bool):
+def test_provider_paths(provider_id: str, root_path: Path):
+    details = get_provider_details(provider_id)
+
+    assert get_provider_root_path(provider_id) == root_path
+    assert details.root_provider_path == root_path
+    assert details.documentation_provider_distribution_path == root_path / "docs"
+    assert packages.get_provider_id_from_path(root_path / "provider.yaml") == provider_id
+
+
+def test_deprecated_provider_history_excludes_providers_in_its_old_folder():
+    old_paths = get_provider_details("oracle").possible_old_provider_paths
+
+    assert AIRFLOW_PROVIDERS_ROOT_PATH / "oracle" / "src" in old_paths
+    assert not any(get_provider_root_path("oracle.oracledb").is_relative_to(path) for path in old_paths)
+
+
+@pytest.mark.parametrize(
+    ("short_packages", "filters", "selected"),
+    [
+        pytest.param(("oracle",), None, True, id="named"),
+        pytest.param((), ("apache-airflow-providers-oracle",), True, id="exact-filter"),
+        pytest.param((), ("apache-airflow-providers-*",), False, id="glob-filter"),
+        pytest.param(("all-providers",), None, False, id="all-providers"),
+        pytest.param((), None, False, id="default"),
+    ],
+)
+def test_deprecated_provider_is_selected_only_by_name(short_packages, filters, selected):
+    long_packages = find_matching_long_package_names(
+        expand_all_provider_distributions(short_packages, include_removed=True, include_not_ready=True),
+        filters,
+    )
+
+    assert ("apache-airflow-providers-oracle" in long_packages) is selected
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "extends_path"),
+    [pytest.param("oracle", True, id="deprecated"), pytest.param("oracle.oracledb", False, id="regular")],
+)
+def test_provider_init_template_extends_path_of_deprecated_provider(provider_id: str, extends_path: bool):
     context = get_provider_jinja_context(provider_id, current_release_version="1.0.0", version_suffix="")
     rendered = render_template(
         template_name="PROVIDER__INIT__PY", context=context, extension=".py", keep_trailing_newline=True
     )
+
     assert ("extend_path(__path__, __name__)" in rendered) is extends_path
     assert '\n\n__version__ = "1.0.0"\n' in rendered
 
 
 @pytest.mark.parametrize(
-    ("provider_id", "has_sources"),
+    ("provider_id", "source_name", "expected_source"),
     [
-        pytest.param("oracle", True, id="other-providers-are-nested-in-it"),
-        pytest.param("oracle.oracledb", False, id="nested-in-another-provider"),
-        pytest.param("microsoft.mssql", True, id="namespace-is-not-a-provider"),
+        pytest.param(
+            "oracle",
+            "apache-airflow-providers-oracle-oracledb",
+            {"path": "../../providers/oracle/oracledb", "editable": True},
+            id="deprecated",
+        ),
+        pytest.param("oracle.oracledb", "apache-airflow", {"workspace": True}, id="regular"),
     ],
 )
-def test_pyproject_template_has_no_uv_sources_when_nested_in_provider(
-    tmp_path: Path, provider_id: str, has_sources: bool
+def test_pyproject_template_uv_sources(
+    tmp_path: Path, provider_id: str, source_name: str, expected_source: dict
 ):
     details = get_provider_details(provider_id)
     pyproject_path = tmp_path / "pyproject.toml"
@@ -691,6 +738,5 @@ def test_pyproject_template_has_no_uv_sources_when_nested_in_provider(
 
     regenerate_pyproject_toml(context, details._replace(root_provider_path=tmp_path), version_suffix=None)
 
-    assert (
-        "sources" in tomllib.loads(pyproject_path.read_text()).get("tool", {}).get("uv", {})
-    ) is has_sources
+    sources = tomllib.loads(pyproject_path.read_text())["tool"]["uv"]["sources"]
+    assert sources[source_name] == expected_source

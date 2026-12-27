@@ -124,13 +124,13 @@ docs = [
     "apache-airflow-devel-common[docs]"
 ]
 
-{% if IS_NESTED_IN_PROVIDER %}
-# There is no [tool.uv.sources] here on purpose. uv looks for the workspace in the closest parent
-# pyproject.toml, which is the one of the provider this provider is nested in, so it would reject
-# ``workspace = true``. The sources in the root pyproject.toml apply when the workspace is synced. Select
-# this provider with ``--package``, not with ``--project``.
-{% else %}
 [tool.uv.sources]
+{% if IS_DEPRECATED_PROVIDER %}
+# Deprecated providers are not members of the uv workspace, so they refer to its members by path.
+{% for name, path in DEPRECATED_PROVIDER_SOURCES.items() %}
+{{ name }} = {path = "{{ path }}", editable = true}
+{% endfor %}
+{% else %}
 # These names must match the names as defined in the pyproject.toml of the workspace items,
 # *not* the workspace folder paths
 apache-airflow = {workspace = true}

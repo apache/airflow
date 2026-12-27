@@ -41,7 +41,6 @@ from in_container_utils import (
     AIRFLOW_CORE_SOURCES_PATH,
     AIRFLOW_PROVIDERS_PATH,
     AIRFLOW_ROOT_PATH,
-    get_provider_base_dir_from_path,
 )
 from jsonpath_ng.ext import parse
 from provider_suspension import remove_suspended_doc_urls, remove_suspended_import_errors
@@ -68,10 +67,6 @@ DEPRECATED_MODULES = [
     "airflow.providers.yandex.operators.yandexcloud_dataproc",
     "airflow.providers.google.cloud.hooks.stackdriver",
     "airflow.providers.google.cloud.operators.stackdriver",
-    "airflow.providers.oracle.hooks.handlers",
-    "airflow.providers.oracle.hooks.oracle",
-    "airflow.providers.oracle.operators.oracle",
-    "airflow.providers.oracle.transfers.oracle_to_oracle",
 ]
 
 KNOWN_DEPRECATED_CLASSES = [
@@ -352,10 +347,7 @@ def parse_module_data(provider_data, resource_type, yaml_file_path):
     expected_modules = {
         _filepath_to_module(f)
         for f in py_files
-        if f.name != "__init__.py"
-        and f"{module.replace('.', '/')}/tests/" not in f.as_posix()
-        # skip files of providers nested in the folder of this provider
-        and get_provider_base_dir_from_path(f) == package_dir
+        if f.name != "__init__.py" and f"{module.replace('.', '/')}/tests/" not in f.as_posix()
     }
     resource_data = provider_data.get(resource_type, [])
     return expected_modules, _filepath_to_module(provider_dir), resource_data

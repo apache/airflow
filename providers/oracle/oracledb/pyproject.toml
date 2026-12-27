@@ -108,10 +108,14 @@ docs = [
     "apache-airflow-devel-common[docs]"
 ]
 
-# There is no [tool.uv.sources] here on purpose. uv looks for the workspace in the closest parent
-# pyproject.toml, which is the one of the provider this provider is nested in, so it would reject
-# ``workspace = true``. The sources in the root pyproject.toml apply when the workspace is synced. Select
-# this provider with ``--package``, not with ``--project``.
+[tool.uv.sources]
+# These names must match the names as defined in the pyproject.toml of the workspace items,
+# *not* the workspace folder paths
+apache-airflow = {workspace = true}
+apache-airflow-devel-common = {workspace = true}
+apache-airflow-task-sdk = {workspace = true}
+apache-airflow-providers-common-sql = {workspace = true}
+apache-airflow-providers-standard = {workspace = true}
 
 [project.urls]
 "Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-oracle-oracledb/4.8.0"

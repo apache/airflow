@@ -30,7 +30,7 @@ from sphinx_exts.operators_and_hooks_ref import (
     BaseJinjaReferenceDirective,
     _render_template,
 )
-from sphinx_exts.provider_yaml_utils import load_package_data
+from sphinx_exts.provider_yaml_utils import load_deprecated_package_data, load_package_data
 
 
 def find_class_methods_with_specific_calls(
@@ -515,7 +515,7 @@ class OpenLineageSupportedClassesDirective(BaseJinjaReferenceDirective):
 
 
 def _find_provider_package_data(package_name: str) -> dict[str, Any]:
-    for provider in load_package_data():
+    for provider in [*load_package_data(), *load_deprecated_package_data()]:
         if provider["package-name"] == package_name:
             return provider
     raise ValueError(f"No provider.yaml found for package '{package_name}'")

@@ -3539,7 +3539,7 @@ def test_expected_output_fork_push(
                 "selected-providers-list-as-string": "amazon apache.beam apache.cassandra apache.kafka "
                 "cncf.kubernetes common.ai common.compat common.messaging common.sql databricks "
                 "facebook google hashicorp http microsoft.azure microsoft.mssql mongo mysql "
-                "openlineage oracle postgres presto salesforce samba sftp ssh standard trino",
+                "openlineage oracle.oracledb postgres presto salesforce samba sftp ssh standard trino",
                 "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                 "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                 "ci-image-build": "true",
@@ -3550,7 +3550,7 @@ def test_expected_output_fork_push(
                 "docs-build": "true",
                 "docs-list-as-string": "apache-airflow helm-chart task-sdk amazon apache.beam apache.cassandra "
                 "apache.kafka cncf.kubernetes common.ai common.compat common.messaging common.sql databricks facebook google hashicorp http microsoft.azure "
-                "microsoft.mssql mongo mysql openlineage oracle postgres "
+                "microsoft.mssql mongo mysql openlineage oracle.oracledb postgres "
                 "presto salesforce samba sftp ssh standard trino",
                 "skip-prek-hooks": (
                     "check-ts-sdk-supervisor-schema,identity,ktlint,mypy-airflow-ctl,mypy-airflow-ctl-tests,mypy-airflow-e2e-tests,"
@@ -3574,7 +3574,7 @@ def test_expected_output_fork_push(
                             "test_types": "Providers[amazon] Providers[apache.beam,apache.cassandra,"
                             "apache.kafka,cncf.kubernetes,common.ai,common.compat,common.messaging,common.sql,databricks,facebook,"
                             "hashicorp,http,microsoft.azure,microsoft.mssql,mongo,mysql,"
-                            "openlineage,oracle,postgres,presto,salesforce,samba,sftp,ssh,trino] "
+                            "openlineage,oracle.oracledb,postgres,presto,salesforce,samba,sftp,ssh,trino] "
                             "Providers[google] "
                             "Providers[standard]",
                         }
@@ -3947,7 +3947,7 @@ def test_generate_constraints(files, pr_labels, github_event, expected_constrain
             {
                 "docs-list-as-string": "amazon apache.beam apache.cassandra apache.kafka "
                 "cncf.kubernetes common.ai common.compat common.messaging common.sql databricks facebook google hashicorp http "
-                "microsoft.azure microsoft.mssql mongo mysql openlineage oracle "
+                "microsoft.azure microsoft.mssql mongo mysql openlineage oracle.oracledb "
                 "postgres presto salesforce samba sftp ssh standard trino",
             },
             id="Google provider docs changed",

@@ -127,6 +127,11 @@ def get_package_version(package_name: str, airflow_root: Path) -> str | None:
         if version:
             return version
 
+        provider_yaml = airflow_root / "deprecated-providers" / provider_short_name / "provider.yaml"
+        version = get_version_from_provider_yaml(provider_yaml)
+        if version:
+            return version
+
         # Fallback to Airflow 2.x location (airflow/providers/{provider}/provider.yaml)
         provider_yaml = airflow_root / "airflow" / "providers" / provider_short_name / "provider.yaml"
         return get_version_from_provider_yaml(provider_yaml)

@@ -226,7 +226,7 @@ Dependent package                                                               
 `apache-airflow-providers-mongo <https://airflow.apache.org/docs/apache-airflow-providers-mongo>`_                        ``mongo``
 `apache-airflow-providers-mysql <https://airflow.apache.org/docs/apache-airflow-providers-mysql>`_                        ``mysql``
 `apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_            ``openlineage``
-`apache-airflow-providers-oracle <https://airflow.apache.org/docs/apache-airflow-providers-oracle>`_                      ``oracle``
+`apache-airflow-providers-oracle-oracledb <https://airflow.apache.org/docs/apache-airflow-providers-oracle-oracledb>`_    ``oracle.oracledb``
 `apache-airflow-providers-postgres <https://airflow.apache.org/docs/apache-airflow-providers-postgres>`_                  ``postgres``
 `apache-airflow-providers-presto <https://airflow.apache.org/docs/apache-airflow-providers-presto>`_                      ``presto``
 `apache-airflow-providers-salesforce <https://airflow.apache.org/docs/apache-airflow-providers-salesforce>`_              ``salesforce``
@@ -254,7 +254,7 @@ Extra                 Dependencies
 ``cncf.kubernetes``   ``apache-airflow-providers-cncf-kubernetes>=11.1.0``
 ``fab``               ``apache-airflow-providers-fab>=2.0.0``
 ``leveldb``           ``plyvel>=1.5.1; python_version < '3.13'``
-``oracle``            ``apache-airflow-providers-oracle>=3.1.0``
+``oracle``            ``apache-airflow-providers-oracle-oracledb>=4.8.0``
 ``facebook``          ``apache-airflow-providers-facebook>=2.2.0``
 ``amazon``            ``apache-airflow-providers-amazon>=2.6.0``
 ``apache.cassandra``  ``apache-airflow-providers-apache-cassandra``
@@ -274,6 +274,7 @@ Extra                 Dependencies
 ``common.ai``         ``apache-airflow-providers-common-ai>=0.11.0``
 ``common.messaging``  ``apache-airflow-providers-common-messaging>=2.0.0``
 ``datafusion``        ``datafusion>=50.0.0,<52.0.0``, ``apache-airflow-providers-common-sql>=1.33.0``
+``oracle.oracledb``   ``apache-airflow-providers-oracle-oracledb``
 ====================  ===============================================================================
 
 Downloading official packages

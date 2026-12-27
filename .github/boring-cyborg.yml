@@ -262,7 +262,7 @@ labelPRBasedOnFilePath:
     - providers/opsgenie/**
 
   provider:oracle:
-    - providers/oracle/**
+    - deprecated-providers/oracle/**
 
   provider:oracle-oracledb:
     - providers/oracle/oracledb/**

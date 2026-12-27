@@ -77,10 +77,21 @@ PROVIDER is the name of the provider distribution. It might be single directory 
 cases we have a nested structure one level down (``apache/cassandra``, ``apache/druid``, ``microsoft/winrm``,
 ``common.io`` for example).
 
-The parent folder of a nested provider is normally not a provider itself. The exception is ``oracle``, which is
-deprecated and only redirects the old import paths to ``oracle.oracledb``. Because ``uv`` then finds the project in
-``providers/oracle`` before it finds the workspace, select the nested provider by name from the root of the
-repository, for example ``uv sync --package apache-airflow-providers-oracle-oracledb``, and not with ``--project``.
+Deprecated providers
+--------------------
+
+When a provider is replaced by another one, its last versions can stay as a package that only redirects the
+old import paths. Such a provider is in the top-level ``deprecated-providers`` folder, for example
+``deprecated-providers/oracle``, which redirects to ``oracle.oracledb``. It has the same structure as the other
+providers, but it is not in the uv workspace, so ``uv sync`` does not install it, and it is not part of the
+provider test jobs in CI. Run its tests from the root of the repository:
+
+.. code:: bash
+
+    uv run --project deprecated-providers/oracle pytest deprecated-providers/oracle/tests
+
+``breeze`` commands that work on all providers leave it out. Name it to build its docs or its distributions,
+for example ``breeze build-docs oracle``.
 
 What are the pyproject.toml and provider.yaml files
 ---------------------------------------------------

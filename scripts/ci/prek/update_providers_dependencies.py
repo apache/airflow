@@ -85,8 +85,7 @@ def find_all_providers_and_provider_files():
                 # this avoids descending into .venv or "build" directories in case
                 # someone works on providers in a separate virtualenv
                 if "src" in dirs:
-                    # besides "src", only descend to providers nested in the namespace of this provider
-                    dirs[:] = ["src", *(d for d in dirs if Path(root, d, "provider.yaml").exists())]
+                    dirs[:] = ["src"]
                 else:
                     raise ValueError(
                         f"The provider {provider_name} does not have 'src' folder"

@@ -130,7 +130,6 @@ apache-airflow-providers-openfaas = false
 apache-airflow-providers-openlineage = false
 apache-airflow-providers-opensearch = false
 apache-airflow-providers-opsgenie = false
-apache-airflow-providers-oracle = false
 apache-airflow-providers-oracle-oracledb = false
 apache-airflow-providers-pagerduty = false
 apache-airflow-providers-papermill = false
@@ -280,7 +279,6 @@ members = [
     "apache-airflow-providers-openlineage",
     "apache-airflow-providers-opensearch",
     "apache-airflow-providers-opsgenie",
-    "apache-airflow-providers-oracle",
     "apache-airflow-providers-oracle-oracledb",
     "apache-airflow-providers-pagerduty",
     "apache-airflow-providers-papermill",
@@ -1173,7 +1171,6 @@ all = [
     { name = "apache-airflow-providers-openlineage" },
     { name = "apache-airflow-providers-opensearch" },
     { name = "apache-airflow-providers-opsgenie" },
-    { name = "apache-airflow-providers-oracle" },
     { name = "apache-airflow-providers-oracle-oracledb" },
     { name = "apache-airflow-providers-pagerduty" },
     { name = "apache-airflow-providers-papermill" },
@@ -1859,8 +1856,7 @@ requires-dist = [
     { name = "apache-airflow-providers-opensearch", marker = "extra == 'opensearch'", editable = "providers/opensearch" },
     { name = "apache-airflow-providers-opsgenie", marker = "extra == 'all'", editable = "providers/opsgenie" },
     { name = "apache-airflow-providers-opsgenie", marker = "extra == 'opsgenie'", editable = "providers/opsgenie" },
-    { name = "apache-airflow-providers-oracle", marker = "extra == 'all'", editable = "providers/oracle" },
-    { name = "apache-airflow-providers-oracle", marker = "extra == 'oracle'", editable = "providers/oracle" },
+    { name = "apache-airflow-providers-oracle", marker = "extra == 'oracle'", editable = "deprecated-providers/oracle" },
     { name = "apache-airflow-providers-oracle-oracledb", marker = "extra == 'all'", editable = "providers/oracle/oracledb" },
     { name = "apache-airflow-providers-oracle-oracledb", marker = "extra == 'oracle-oracledb'", editable = "providers/oracle/oracledb" },
     { name = "apache-airflow-providers-pagerduty", marker = "extra == 'all'", editable = "providers/pagerduty" },
@@ -1931,7 +1927,7 @@ requires-dist = [
     { name = "sentry-sdk", marker = "extra == 'sentry'", specifier = ">=2.30.0" },
     { name = "uv", marker = "extra == 'uv'", specifier = ">=0.13.13" },
 ]
-provides-extras = ["all-core", "async", "graphviz", "gunicorn", "kerberos", "memray", "otel", "statsd", "all-task-sdk", "airbyte", "akeyless", "alibaba", "amazon", "anthropic", "apache-arrow", "apache-beam", "apache-cassandra", "apache-drill", "apache-druid", "apache-flink", "apache-hdfs", "apache-hive", "apache-iceberg", "apache-impala", "apache-kafka", "apache-kylin", "apache-livy", "apache-pig", "apache-pinot", "apache-polaris", "apache-spark", "apache-tinkerpop", "apprise", "arangodb", "asana", "atlassian-jira", "celery", "clickhousedb", "cloudant", "cncf-kubernetes", "cohere", "common-ai", "common-compat", "common-io", "common-messaging", "common-sql", "databricks", "datadog", "datalab", "dbt-cloud", "dingding", "discord", "docker", "duckdb", "edge3", "elasticsearch", "exasol", "fab", "facebook", "ftp", "git", "github", "google", "grpc", "hashicorp", "http", "huggingface", "ibm-db2", "ibm-mq", "imap", "influxdb", "informatica", "jdbc", "jenkins", "keycloak", "microsoft-azure", "microsoft-mssql", "microsoft-psrp", "microsoft-winrm", "modal", "mongo", "mysql", "neo4j", "odbc", "openai", "openfaas", "openlineage", "opensearch", "opsgenie", "oracle", "oracle-oracledb", "pagerduty", "papermill", "pgvector", "pinecone", "postgres", "presto", "qdrant", "redis", "salesforce", "samba", "segment", "sendgrid", "sftp", "singularity", "slack", "smtp", "snowflake", "sqlite", "ssh", "standard", "tableau", "telegram", "teradata", "trino", "vertica", "vespa", "weaviate", "yandex", "ydb", "zendesk", "all", "aiobotocore", "apache-atlas", "apache-webhdfs", "amazon-aws-auth", "cloudpickle", "fab-oauth", "github-enterprise", "google-auth", "ldap", "pandas", "polars", "rabbitmq", "sentry", "s3fs", "uv"]
+provides-extras = ["all-core", "async", "graphviz", "gunicorn", "kerberos", "memray", "otel", "statsd", "all-task-sdk", "airbyte", "akeyless", "alibaba", "amazon", "anthropic", "apache-arrow", "apache-beam", "apache-cassandra", "apache-drill", "apache-druid", "apache-flink", "apache-hdfs", "apache-hive", "apache-iceberg", "apache-impala", "apache-kafka", "apache-kylin", "apache-livy", "apache-pig", "apache-pinot", "apache-polaris", "apache-spark", "apache-tinkerpop", "apprise", "arangodb", "asana", "atlassian-jira", "celery", "clickhousedb", "cloudant", "cncf-kubernetes", "cohere", "common-ai", "common-compat", "common-io", "common-messaging", "common-sql", "databricks", "datadog", "datalab", "dbt-cloud", "dingding", "discord", "docker", "duckdb", "edge3", "elasticsearch", "exasol", "fab", "facebook", "ftp", "git", "github", "google", "grpc", "hashicorp", "http", "huggingface", "ibm-db2", "ibm-mq", "imap", "influxdb", "informatica", "jdbc", "jenkins", "keycloak", "microsoft-azure", "microsoft-mssql", "microsoft-psrp", "microsoft-winrm", "modal", "mongo", "mysql", "neo4j", "odbc", "openai", "openfaas", "openlineage", "opensearch", "opsgenie", "oracle-oracledb", "pagerduty", "papermill", "pgvector", "pinecone", "postgres", "presto", "qdrant", "redis", "salesforce", "samba", "segment", "sendgrid", "sftp", "singularity", "slack", "smtp", "snowflake", "sqlite", "ssh", "standard", "tableau", "telegram", "teradata", "trino", "vertica", "vespa", "weaviate", "yandex", "ydb", "zendesk", "all", "aiobotocore", "apache-atlas", "apache-webhdfs", "amazon-aws-auth", "cloudpickle", "fab-oauth", "github-enterprise", "google-auth", "oracle", "ldap", "pandas", "polars", "rabbitmq", "sentry", "s3fs", "uv"]
 
 [package.metadata.requires-dev]
 ci-image = [
@@ -6262,7 +6258,10 @@ openlineage = [
     { name = "apache-airflow-providers-openlineage" },
 ]
 oracle = [
-    { name = "apache-airflow-providers-oracle" },
+    { name = "apache-airflow-providers-oracle-oracledb" },
+]
+oracle-oracledb = [
+    { name = "apache-airflow-providers-oracle-oracledb" },
 ]
 postgres = [
     { name = "apache-airflow-providers-postgres" },
@@ -6307,7 +6306,7 @@ dev = [
     { name = "apache-airflow-providers-mongo" },
     { name = "apache-airflow-providers-mysql" },
     { name = "apache-airflow-providers-openlineage" },
-    { name = "apache-airflow-providers-oracle" },
+    { name = "apache-airflow-providers-oracle-oracledb" },
     { name = "apache-airflow-providers-postgres" },
     { name = "apache-airflow-providers-presto" },
     { name = "apache-airflow-providers-salesforce" },
@@ -6341,7 +6340,8 @@ requires-dist = [
     { name = "apache-airflow-providers-mongo", marker = "extra == 'mongo'", editable = "providers/mongo" },
     { name = "apache-airflow-providers-mysql", marker = "extra == 'mysql'", editable = "providers/mysql" },
     { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
-    { name = "apache-airflow-providers-oracle", marker = "extra == 'oracle'", editable = "providers/oracle" },
+    { name = "apache-airflow-providers-oracle-oracledb", marker = "extra == 'oracle'", editable = "providers/oracle/oracledb" },
+    { name = "apache-airflow-providers-oracle-oracledb", marker = "extra == 'oracle-oracledb'", editable = "providers/oracle/oracledb" },
     { name = "apache-airflow-providers-postgres", marker = "extra == 'postgres'", editable = "providers/postgres" },
     { name = "apache-airflow-providers-presto", marker = "extra == 'presto'", editable = "providers/presto" },
     { name = "apache-airflow-providers-salesforce", marker = "extra == 'salesforce'", editable = "providers/salesforce" },
@@ -6431,7 +6431,7 @@ requires-dist = [
     { name = "tenacity", specifier = ">=8.3.0" },
     { name = "tqdm", specifier = ">=4.67.1" },
 ]
-provides-extras = ["apache-beam", "cncf-kubernetes", "fab", "leveldb", "oracle", "facebook", "amazon", "apache-cassandra", "microsoft-azure", "microsoft-mssql", "mongo", "mysql", "openlineage", "postgres", "presto", "salesforce", "sftp", "ssh", "trino", "http", "standard", "common-ai", "common-messaging", "datafusion"]
+provides-extras = ["apache-beam", "cncf-kubernetes", "fab", "leveldb", "oracle", "facebook", "amazon", "apache-cassandra", "microsoft-azure", "microsoft-mssql", "mongo", "mysql", "openlineage", "postgres", "presto", "salesforce", "sftp", "ssh", "trino", "http", "standard", "common-ai", "common-messaging", "datafusion", "oracle-oracledb"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -6455,7 +6455,7 @@ dev = [
     { name = "apache-airflow-providers-mongo", editable = "providers/mongo" },
     { name = "apache-airflow-providers-mysql", editable = "providers/mysql" },
     { name = "apache-airflow-providers-openlineage", editable = "providers/openlineage" },
-    { name = "apache-airflow-providers-oracle", editable = "providers/oracle" },
+    { name = "apache-airflow-providers-oracle-oracledb", editable = "providers/oracle/oracledb" },
     { name = "apache-airflow-providers-postgres", editable = "providers/postgres" },
     { name = "apache-airflow-providers-presto", editable = "providers/presto" },
     { name = "apache-airflow-providers-salesforce", editable = "providers/salesforce" },
@@ -7092,7 +7092,10 @@ openlineage = [
     { name = "apache-airflow-providers-openlineage" },
 ]
 oracle = [
-    { name = "apache-airflow-providers-oracle" },
+    { name = "apache-airflow-providers-oracle-oracledb" },
+]
+oracle-oracledb = [
+    { name = "apache-airflow-providers-oracle-oracledb" },
 ]
 sftp = [
     { name = "apache-airflow-providers-sftp" },
@@ -7108,7 +7111,7 @@ dev = [
     { name = "apache-airflow-providers-duckdb" },
     { name = "apache-airflow-providers-google" },
     { name = "apache-airflow-providers-openlineage" },
-    { name = "apache-airflow-providers-oracle" },
+    { name = "apache-airflow-providers-oracle-oracledb" },
     { name = "apache-airflow-providers-sftp" },
     { name = "apache-airflow-task-sdk" },
     { name = "moto" },
@@ -7129,7 +7132,8 @@ requires-dist = [
     { name = "apache-airflow-providers-duckdb", marker = "extra == 'duckdb'", editable = "providers/duckdb" },
     { name = "apache-airflow-providers-google", marker = "extra == 'google'", editable = "providers/google" },
     { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
-    { name = "apache-airflow-providers-oracle", marker = "extra == 'oracle'", editable = "providers/oracle" },
+    { name = "apache-airflow-providers-oracle-oracledb", marker = "extra == 'oracle'", editable = "providers/oracle/oracledb" },
+    { name = "apache-airflow-providers-oracle-oracledb", marker = "extra == 'oracle-oracledb'", editable = "providers/oracle/oracledb" },
     { name = "apache-airflow-providers-sftp", marker = "extra == 'sftp'", editable = "providers/sftp" },
     { name = "azure-ai-projects", specifier = ">=2.2.0" },
     { name = "azure-batch", specifier = ">=15.1.0" },
@@ -7161,7 +7165,7 @@ requires-dist = [
     { name = "msgraphfs", specifier = ">=0.3.0" },
     { name = "msrestazure", specifier = ">=0.6.4.post1" },
 ]
-provides-extras = ["amazon", "oracle", "sftp", "common-messaging", "google", "openlineage", "duckdb"]
+provides-extras = ["amazon", "oracle", "sftp", "common-messaging", "google", "openlineage", "duckdb", "oracle-oracledb"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -7173,7 +7177,7 @@ dev = [
     { name = "apache-airflow-providers-duckdb", editable = "providers/duckdb" },
     { name = "apache-airflow-providers-google", editable = "providers/google" },
     { name = "apache-airflow-providers-openlineage", editable = "providers/openlineage" },
-    { name = "apache-airflow-providers-oracle", editable = "providers/oracle" },
+    { name = "apache-airflow-providers-oracle-oracledb", editable = "providers/oracle/oracledb" },
     { name = "apache-airflow-providers-sftp", editable = "providers/sftp" },
     { name = "apache-airflow-task-sdk", editable = "task-sdk" },
     { name = "moto", specifier = ">=5.1.2" },
@@ -7773,36 +7777,16 @@ docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "d
 [[package]]
 name = "apache-airflow-providers-oracle"
 version = "4.8.0"
-source = { editable = "providers/oracle" }
+source = { editable = "deprecated-providers/oracle" }
 dependencies = [
     { name = "apache-airflow" },
     { name = "apache-airflow-providers-oracle-oracledb" },
 ]
 
-[package.optional-dependencies]
-numpy = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-]
-openlineage = [
-    { name = "apache-airflow-providers-openlineage" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "apache-airflow" },
-    { name = "apache-airflow-devel-common" },
-    { name = "apache-airflow-providers-oracle-oracledb" },
-    { name = "apache-airflow-task-sdk" },
-]
-docs = [
-    { name = "apache-airflow-devel-common", extra = ["docs"] },
-]
-
 [package.metadata]
 requires-dist = [
     { name = "apache-airflow", editable = "." },
-    { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
+    { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'" },
     { name = "apache-airflow-providers-oracle-oracledb", editable = "providers/oracle/oracledb" },
     { name = "numpy", marker = "python_full_version == '3.11.*' and extra == 'numpy'", specifier = ">=1.23.2" },
     { name = "numpy", marker = "python_full_version == '3.12.*' and extra == 'numpy'", specifier = ">=1.26.0" },
@@ -7857,10 +7841,10 @@ docs = [
 
 [package.metadata]
 requires-dist = [
-    { name = "apache-airflow", specifier = ">=2.11.0" },
-    { name = "apache-airflow-providers-common-compat", specifier = ">=1.8.0" },
-    { name = "apache-airflow-providers-common-sql", specifier = ">=1.32.0" },
-    { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'" },
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "apache-airflow-providers-common-sql", editable = "providers/common/sql" },
+    { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
     { name = "numpy", marker = "python_full_version == '3.11.*' and extra == 'numpy'", specifier = ">=1.23.2" },
     { name = "numpy", marker = "python_full_version == '3.12.*' and extra == 'numpy'", specifier = ">=1.26.0" },
     { name = "numpy", marker = "python_full_version == '3.13.*' and extra == 'numpy'", specifier = ">=2.1.0" },
@@ -7871,18 +7855,18 @@ provides-extras = ["numpy", "openlineage"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "apache-airflow" },
-    { name = "apache-airflow-devel-common" },
-    { name = "apache-airflow-providers-common-compat" },
-    { name = "apache-airflow-providers-common-sql" },
-    { name = "apache-airflow-providers-openlineage" },
-    { name = "apache-airflow-task-sdk" },
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-devel-common", editable = "devel-common" },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "apache-airflow-providers-common-sql", editable = "providers/common/sql" },
+    { name = "apache-airflow-providers-openlineage", editable = "providers/openlineage" },
+    { name = "apache-airflow-task-sdk", editable = "task-sdk" },
     { name = "numpy", marker = "python_full_version == '3.11.*'", specifier = ">=1.23.2" },
     { name = "numpy", marker = "python_full_version == '3.12.*'", specifier = ">=1.26.0" },
     { name = "numpy", marker = "python_full_version == '3.13.*'", specifier = ">=2.1.0" },
     { name = "numpy", marker = "python_full_version >= '3.14'", specifier = ">=2.4.3" },
 ]
-docs = [{ name = "apache-airflow-devel-common", extras = ["docs"] }]
+docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
 
 [[package]]
 name = "apache-airflow-providers-pagerduty"

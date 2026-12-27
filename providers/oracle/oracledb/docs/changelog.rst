@@ -32,7 +32,8 @@ Changelog
 
 This is the first release of ``apache-airflow-providers-oracle-oracledb``. It contains the code of
 ``apache-airflow-providers-oracle`` 4.7.1, which is now deprecated, and continues its version numbers. For earlier
-changes, see the :doc:`changelog of the old provider <apache-airflow-providers-oracle:changelog>`.
+changes, see the `changelog of the old provider
+<https://airflow.apache.org/docs/apache-airflow-providers-oracle/stable/changelog.html>`__.
 
 The code works as before, and the ``oracle`` connection type and the ``oracle_default`` connection did not change.
 Only the import paths did:
