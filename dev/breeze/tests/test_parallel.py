@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import threading
 import time
+from multiprocessing.pool import Pool
 from unittest import mock
 
 import pytest
@@ -32,10 +33,10 @@ def _monitor_threads() -> list[threading.Thread]:
 
 @pytest.fixture
 def fake_pool():
-    pool = mock.MagicMock()
+    pool = mock.MagicMock(spec=Pool)
     with (
-        mock.patch.object(parallel, "create_pool", return_value=pool),
-        mock.patch.object(parallel, "get_output_files", return_value=[]),
+        mock.patch.object(parallel, "create_pool", autospec=True, return_value=pool),
+        mock.patch.object(parallel, "get_output_files", autospec=True, return_value=[]),
     ):
         yield pool
 
