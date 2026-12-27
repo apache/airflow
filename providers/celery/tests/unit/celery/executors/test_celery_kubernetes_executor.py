@@ -120,7 +120,7 @@ class TestCeleryKubernetesExecutor:
         k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         cke = CeleryKubernetesExecutor(celery_executor_mock, k8s_executor_mock)
 
-        ti = mock.MagicMock()
+        ti = mock.MagicMock(spec=["queue"])
         ti.queue = test_queue
 
         kwargs = dict(
