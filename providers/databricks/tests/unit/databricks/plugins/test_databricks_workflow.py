@@ -65,18 +65,18 @@ DATABRICKS_CONN_ID = "databricks_default"
 DATABRICKS_RUN_ID = 12345
 GROUP_ID = "test_group"
 WORKER_ONLY_CONNECTIONS = [
-    pytest.param(name, conn_args, id=f"{name}-{next(iter(conn_args))}")
-    for name, conn_args in [
-        ("federated_token_provider", {"extra": {"federated_token_provider": "x"}}),
-        ("k8s_projected_volume_token_path", {"extra": {"k8s_projected_volume_token_path": "x"}}),
-        ("k8s_token_path", {"extra": {"k8s_token_path": "x"}}),
-        ("k8s_namespace_path", {"extra": {"k8s_namespace_path": "x"}}),
-        ("use_azure_managed_identity", {"extra": {"use_azure_managed_identity": True}}),
-        ("use_default_azure_credential", {"extra": {"use_default_azure_credential": True}}),
-        ("federated_k8s", {"extra": {"federated_k8s": True}}),
-        ("federated_k8s", {"login": "federated_k8s"}),
-        ("federated_aws", {"extra": {"federated_aws": True}}),
-        ("federated_aws", {"login": "federated_aws"}),
+    pytest.param(name, {field: value}, id=f"{name}-{field}")
+    for name, field, value in [
+        ("federated_token_provider", "extra", {"federated_token_provider": "x"}),
+        ("k8s_projected_volume_token_path", "extra", {"k8s_projected_volume_token_path": "x"}),
+        ("k8s_token_path", "extra", {"k8s_token_path": "x"}),
+        ("k8s_namespace_path", "extra", {"k8s_namespace_path": "x"}),
+        ("use_azure_managed_identity", "extra", {"use_azure_managed_identity": True}),
+        ("use_default_azure_credential", "extra", {"use_default_azure_credential": True}),
+        ("federated_k8s", "extra", {"federated_k8s": True}),
+        ("federated_k8s", "login", "federated_k8s"),
+        ("federated_aws", "extra", {"federated_aws": True}),
+        ("federated_aws", "login", "federated_aws"),
     ]
 ]
 LOG = MagicMock()
