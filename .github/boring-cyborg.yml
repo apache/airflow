@@ -246,6 +246,9 @@ labelPRBasedOnFilePath:
   provider:odbc:
     - providers/odbc/**
 
+  provider:onepassword:
+    - providers/onepassword/**
+
   provider:openai:
     - providers/openai/**
 

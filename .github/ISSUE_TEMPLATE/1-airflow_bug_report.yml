@@ -186,6 +186,7 @@ body:
         - mysql
         - neo4j
         - odbc
+        - onepassword
         - openai
         - openfaas
         - openlineage

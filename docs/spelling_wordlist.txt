@@ -1262,6 +1262,7 @@ Ollama
 onboarded
 onboarding
 OneLake
+onepassword
 OnFailure
 Oozie
 OPA
