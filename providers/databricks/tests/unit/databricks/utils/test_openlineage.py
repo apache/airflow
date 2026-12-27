@@ -47,8 +47,18 @@ FROZEN_NOW = timezone.datetime(2025, 1, 1, 12, 0, 0)
 
 def test_get_parent_run_facet():
     logical_date = timezone.datetime(2025, 1, 1)
-    dr = mock.MagicMock(logical_date=logical_date, clear_number=0)
-    mock_ti = mock.MagicMock(
+    dr = SimpleNamespace(logical_date=logical_date, clear_number=0, conf=None)
+    mock_ti = mock.Mock(
+        spec=[
+            "dag_id",
+            "task_id",
+            "map_index",
+            "try_number",
+            "logical_date",
+            "state",
+            "dag_run",
+            "get_template_context",
+        ],
         dag_id="dag_id",
         task_id="task_id",
         map_index=1,
@@ -70,42 +80,36 @@ def test_get_parent_run_facet():
 
 
 def test_run_api_call_success():
-    mock_hook = mock.MagicMock()
+    mock_hook = mock.Mock(spec=["_get_token", "host"])
     mock_hook._get_token.return_value = "mock_token"
     mock_hook.host = "mock_host"
 
-    mock_response = mock.MagicMock()
+    mock_response = mock.Mock(spec=["status_code", "json", "raise_for_status"])
     mock_response.status_code = 200
     mock_response.json.return_value = {"res": [{"query_id": "123", "status": "success"}]}
 
-    with mock.patch("requests.get", return_value=mock_response):
+    with mock.patch("requests.get", return_value=mock_response, autospec=True):
         result = _run_api_call(mock_hook, ["123"])
 
     assert result == [{"query_id": "123", "status": "success"}]
 
 
 def test_run_api_call_request_error():
-    mock_hook = mock.MagicMock()
+    mock_hook = mock.Mock(spec=["_get_token", "host"])
     mock_hook._get_token.return_value = "mock_token"
     mock_hook.host = "mock_host"
 
-    mock_response = mock.MagicMock()
-    mock_response.status_code = 200
-
-    with mock.patch("requests.get", side_effect=RuntimeError("request error")):
+    with mock.patch("requests.get", side_effect=RuntimeError("request error"), autospec=True):
         with pytest.raises(RuntimeError):
             _run_api_call(mock_hook, ["123"])
 
 
 def test_run_api_call_token_error():
-    mock_hook = mock.MagicMock()
+    mock_hook = mock.Mock(spec=["_get_token", "host"])
     mock_hook._get_token.side_effect = RuntimeError("Token error")
     mock_hook.host = "mock_host"
 
-    mock_response = mock.MagicMock()
-    mock_response.status_code = 200
-
-    with mock.patch("requests.get", return_value=mock_response):
+    with mock.patch("requests.get", autospec=True):
         with pytest.raises(RuntimeError):
             _run_api_call(mock_hook, ["123"])
 
@@ -156,7 +160,7 @@ def test_get_queries_details_from_databricks_empty_query_ids():
     assert details == {}
 
 
-@mock.patch("airflow.providers.databricks.utils.openlineage._run_api_call")
+@mock.patch("airflow.providers.databricks.utils.openlineage._run_api_call", autospec=True)
 def test_get_queries_details_from_databricks_error(mock_api_call):
     mock_api_call.side_effect = RuntimeError("Token error")
 
@@ -168,7 +172,7 @@ def test_get_queries_details_from_databricks_error(mock_api_call):
     assert details == {}
 
 
-@mock.patch("airflow.providers.databricks.utils.openlineage._run_api_call")
+@mock.patch("airflow.providers.databricks.utils.openlineage._run_api_call", autospec=True)
 def test_get_queries_details_from_databricks(mock_api_call):
     hook = DatabricksSqlHook()
     query_ids = ["ABC"]
@@ -197,7 +201,7 @@ def test_get_queries_details_from_databricks(mock_api_call):
     }
 
 
-@mock.patch("airflow.providers.databricks.utils.openlineage._run_api_call")
+@mock.patch("airflow.providers.databricks.utils.openlineage._run_api_call", autospec=True)
 def test_get_queries_details_from_databricks_no_data_found(mock_api_call):
     hook = DatabricksSqlHook()
     query_ids = ["ABC", "DEF"]
@@ -208,13 +212,14 @@ def test_get_queries_details_from_databricks_no_data_found(mock_api_call):
     assert details == {}
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_databricks_queries(mock_emit_query_lineage, mock_version):
     query_ids = ["query1", "query2", "query3"]
     original_query_ids = copy.deepcopy(query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = mock.Mock(
+        spec=["dag_id", "task_id", "state"],
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.FAILED,  # This will be query default state if no metadata found
@@ -246,12 +251,13 @@ def test_emit_openlineage_events_for_databricks_queries(mock_emit_query_lineage,
     with mock.patch(
         "airflow.providers.databricks.utils.openlineage._get_queries_details_from_databricks",
         return_value=fake_metadata,
+        autospec=True,
     ):
         emit_openlineage_events_for_databricks_queries(
             query_ids=query_ids,
             query_source_namespace="databricks_ns",
             task_instance=mock_ti,
-            hook=mock.MagicMock(),
+            hook=mock.Mock(spec=DatabricksHook),
             query_for_extra_metadata=True,
             default_database=default_database,
             default_schema=default_schema,
@@ -317,15 +323,16 @@ def test_emit_openlineage_events_for_databricks_queries(mock_emit_query_lineage,
     assert mock_emit_query_lineage.call_args_list == expected_calls
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_databricks_queries_without_metadata(
     mock_emit_query_lineage, mock_version
 ):
     query_ids = ["query1"]
     original_query_ids = copy.deepcopy(query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = mock.Mock(
+        spec=["dag_id", "task_id", "state"],
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.SUCCESS,  # This will be query default state if no metadata found
@@ -338,7 +345,7 @@ def test_emit_openlineage_events_for_databricks_queries_without_metadata(
         query_ids=query_ids,
         query_source_namespace="databricks_ns",
         task_instance=mock_ti,
-        hook=mock.MagicMock(),
+        hook=mock.Mock(spec=DatabricksHook),
         # query_for_extra_metadata=False,  # False by default
         additional_run_facets=additional_run_facets,
         additional_job_facets=additional_job_facets,
@@ -362,17 +369,20 @@ def test_emit_openlineage_events_for_databricks_queries_without_metadata(
     )
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_databricks_queries_without_explicit_query_ids(
     mock_emit_query_lineage, mock_version
 ):
     query_ids = ["query1"]
-    hook = mock.MagicMock()
-    hook.query_ids = query_ids
+    hook = mock.Mock(
+        spec=["query_ids", "get_openlineage_database_info", "get_conn_id", "get_connection"],
+        query_ids=query_ids,
+    )
     original_query_ids = copy.deepcopy(query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = mock.Mock(
+        spec=["dag_id", "task_id", "state"],
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.RUNNING,  # This will be query default state if no metadata found
@@ -409,19 +419,24 @@ def test_emit_openlineage_events_for_databricks_queries_without_explicit_query_i
 
 
 @mock.patch(
-    "airflow.providers.openlineage.sqlparser.SQLParser.create_namespace", return_value="databricks_ns"
+    "airflow.providers.openlineage.sqlparser.SQLParser.create_namespace",
+    return_value="databricks_ns",
+    autospec=True,
 )
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_databricks_queries_without_explicit_query_ids_and_namespace(
     mock_emit_query_lineage, mock_version, mock_parser
 ):
     query_ids = ["query1"]
-    hook = mock.MagicMock()
-    hook.query_ids = query_ids
+    hook = mock.Mock(
+        spec=["query_ids", "get_openlineage_database_info", "get_conn_id", "get_connection"],
+        query_ids=query_ids,
+    )
     original_query_ids = copy.deepcopy(query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = mock.Mock(
+        spec=["dag_id", "task_id", "state"],
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.RUNNING,  # This will be query default state if no metadata found
@@ -456,8 +471,8 @@ def test_emit_openlineage_events_for_databricks_queries_without_explicit_query_i
     )
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_databricks_queries_without_explicit_query_ids_and_namespace_raw_ns(
     mock_emit_query_lineage, mock_version
@@ -467,7 +482,8 @@ def test_emit_openlineage_events_for_databricks_queries_without_explicit_query_i
     hook.query_ids = query_ids
     hook.host = "some_host"
     original_query_ids = copy.deepcopy(query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = mock.Mock(
+        spec=["dag_id", "task_id", "state"],
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.RUNNING,  # This will be query default state if no metadata found
@@ -502,8 +518,8 @@ def test_emit_openlineage_events_for_databricks_queries_without_explicit_query_i
     )
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_databricks_queries_ith_query_ids_and_hook_query_ids(
     mock_emit_query_lineage, mock_version
@@ -512,7 +528,8 @@ def test_emit_openlineage_events_for_databricks_queries_ith_query_ids_and_hook_q
     hook.query_ids = ["query2", "query3"]
     query_ids = ["query1"]
     original_query_ids = copy.deepcopy(query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = mock.Mock(
+        spec=["dag_id", "task_id", "state"],
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.SUCCESS,  # This will be query default state if no metadata found
@@ -550,19 +567,18 @@ def test_emit_openlineage_events_for_databricks_queries_ith_query_ids_and_hook_q
     )
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
 def test_emit_openlineage_events_for_databricks_queries_missing_query_ids_and_hook(mock_version):
     query_ids = []
     original_query_ids = copy.deepcopy(query_ids)
 
-    fake_adapter = mock.MagicMock()
-    fake_adapter.emit = mock.MagicMock()
-    fake_listener = mock.MagicMock()
-    fake_listener.adapter = fake_adapter
+    fake_adapter = mock.Mock(spec=["emit"])
+    fake_listener = SimpleNamespace(adapter=fake_adapter)
 
     with mock.patch(
         "airflow.providers.openlineage.plugins.listener.get_openlineage_listener",
         return_value=fake_listener,
+        autospec=True,
     ):
         with pytest.raises(ValueError, match="If 'hook' is not provided, 'query_ids' must be set."):
             emit_openlineage_events_for_databricks_queries(
@@ -575,19 +591,18 @@ def test_emit_openlineage_events_for_databricks_queries_missing_query_ids_and_ho
         fake_adapter.emit.assert_not_called()  # No events should be emitted
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
 def test_emit_openlineage_events_for_databricks_queries_missing_query_namespace_and_hook(mock_version):
     query_ids = ["1", "2"]
     original_query_ids = copy.deepcopy(query_ids)
 
-    fake_adapter = mock.MagicMock()
-    fake_adapter.emit = mock.MagicMock()
-    fake_listener = mock.MagicMock()
-    fake_listener.adapter = fake_adapter
+    fake_adapter = mock.Mock(spec=["emit"])
+    fake_listener = SimpleNamespace(adapter=fake_adapter)
 
     with mock.patch(
         "airflow.providers.openlineage.plugins.listener.get_openlineage_listener",
         return_value=fake_listener,
+        autospec=True,
     ):
         with pytest.raises(
             ValueError, match="If 'hook' is not provided, 'query_source_namespace' must be set."
@@ -601,21 +616,20 @@ def test_emit_openlineage_events_for_databricks_queries_missing_query_namespace_
         fake_adapter.emit.assert_not_called()  # No events should be emitted
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
 def test_emit_openlineage_events_for_databricks_queries_missing_hook_and_query_for_extra_metadata_true(
     mock_version,
 ):
     query_ids = ["1", "2"]
     original_query_ids = copy.deepcopy(query_ids)
 
-    fake_adapter = mock.MagicMock()
-    fake_adapter.emit = mock.MagicMock()
-    fake_listener = mock.MagicMock()
-    fake_listener.adapter = fake_adapter
+    fake_adapter = mock.Mock(spec=["emit"])
+    fake_listener = SimpleNamespace(adapter=fake_adapter)
 
     with mock.patch(
         "airflow.providers.openlineage.plugins.listener.get_openlineage_listener",
         return_value=fake_listener,
+        autospec=True,
     ):
         with pytest.raises(
             ValueError, match="If 'hook' is not provided, 'query_for_extra_metadata' must be False."
@@ -631,19 +645,18 @@ def test_emit_openlineage_events_for_databricks_queries_missing_hook_and_query_f
         fake_adapter.emit.assert_not_called()  # No events should be emitted
 
 
-@mock.patch("importlib.metadata.version", return_value="1.99.0")
+@mock.patch("importlib.metadata.version", return_value="1.99.0", autospec=True)
 def test_emit_openlineage_events_with_old_openlineage_provider(mock_version):
     query_ids = ["q1", "q2"]
     original_query_ids = copy.deepcopy(query_ids)
 
-    fake_adapter = mock.MagicMock()
-    fake_adapter.emit = mock.MagicMock()
-    fake_listener = mock.MagicMock()
-    fake_listener.adapter = fake_adapter
+    fake_adapter = mock.Mock(spec=["emit"])
+    fake_listener = SimpleNamespace(adapter=fake_adapter)
 
     with mock.patch(
         "airflow.providers.openlineage.plugins.listener.get_openlineage_listener",
         return_value=fake_listener,
+        autospec=True,
     ):
         expected_err = (
             "OpenLineage provider version `1.99.0` is lower than required `2.16.0`, "
@@ -830,37 +843,37 @@ def test_extract_new_clusters_from_databricks_job_existing_cluster_only():
     assert _extract_new_clusters_from_databricks_job({"existing_cluster_id": "existing"}) == []
 
 
-@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True)
+@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True, autospec=True)
 def test_inject_openlineage_properties_disabled_returns_job_unchanged(mock_accessible):
     job = {"new_cluster": {"spark_conf": {}}}
     result = inject_openlineage_properties_into_databricks_job(
-        job, context=mock.MagicMock(), inject_parent_job_info=False, inject_transport_info=False
+        job, context={}, inject_parent_job_info=False, inject_transport_info=False
     )
     assert result == job
     mock_accessible.assert_not_called()
 
 
-@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=False)
+@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=False, autospec=True)
 def test_inject_openlineage_properties_provider_inaccessible_returns_job_unchanged(mock_accessible):
     job = {"new_cluster": {"spark_conf": {}}}
     result = inject_openlineage_properties_into_databricks_job(
-        job, context=mock.MagicMock(), inject_parent_job_info=True, inject_transport_info=True
+        job, context={}, inject_parent_job_info=True, inject_transport_info=True
     )
     assert result == job
 
 
-@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True)
+@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True, autospec=True)
 def test_inject_openlineage_properties_no_new_cluster_returns_job_unchanged(mock_accessible):
     job = {"existing_cluster_id": "existing"}
     result = inject_openlineage_properties_into_databricks_job(
-        job, context=mock.MagicMock(), inject_parent_job_info=True, inject_transport_info=True
+        job, context={}, inject_parent_job_info=True, inject_transport_info=True
     )
     assert result == job
 
 
-@mock.patch(f"{OL_UTILS}.inject_transport_information_into_spark_properties")
-@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties")
-@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True)
+@mock.patch(f"{OL_UTILS}.inject_transport_information_into_spark_properties", autospec=True)
+@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties", autospec=True)
+@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True, autospec=True)
 def test_inject_openlineage_properties_into_top_level_new_cluster(
     mock_accessible, mock_parent, mock_transport
 ):
@@ -875,7 +888,7 @@ def test_inject_openlineage_properties_into_top_level_new_cluster(
     job = {"new_cluster": {"spark_conf": {"spark.executor.memory": "8g"}}, "notebook_task": {"x": "y"}}
 
     result = inject_openlineage_properties_into_databricks_job(
-        job, context=mock.MagicMock(), inject_parent_job_info=True, inject_transport_info=True
+        job, context={}, inject_parent_job_info=True, inject_transport_info=True
     )
 
     spark_conf = result["new_cluster"]["spark_conf"]
@@ -884,8 +897,8 @@ def test_inject_openlineage_properties_into_top_level_new_cluster(
     assert spark_conf["spark.openlineage.transport.type"] == "http"
 
 
-@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties")
-@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True)
+@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties", autospec=True)
+@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True, autospec=True)
 def test_inject_openlineage_properties_into_multi_task_new_clusters(mock_accessible, mock_parent):
     mock_parent.side_effect = lambda properties, context: {
         **properties,
@@ -900,7 +913,7 @@ def test_inject_openlineage_properties_into_multi_task_new_clusters(mock_accessi
     }
 
     result = inject_openlineage_properties_into_databricks_job(
-        job, context=mock.MagicMock(), inject_parent_job_info=True, inject_transport_info=False
+        job, context={}, inject_parent_job_info=True, inject_transport_info=False
     )
 
     assert result["tasks"][0]["new_cluster"]["spark_conf"]["spark.openlineage.parentJobName"] == (
@@ -912,8 +925,8 @@ def test_inject_openlineage_properties_into_multi_task_new_clusters(mock_accessi
     assert result["tasks"][2] == {"task_key": "c", "existing_cluster_id": "existing"}
 
 
-@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties")
-@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True)
+@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties", autospec=True)
+@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True, autospec=True)
 def test_inject_openlineage_properties_into_shared_job_clusters(mock_accessible, mock_parent):
     mock_parent.side_effect = lambda properties, context: {
         **properties,
@@ -925,15 +938,15 @@ def test_inject_openlineage_properties_into_shared_job_clusters(mock_accessible,
     }
 
     result = inject_openlineage_properties_into_databricks_job(
-        job, context=mock.MagicMock(), inject_parent_job_info=True, inject_transport_info=False
+        job, context={}, inject_parent_job_info=True, inject_transport_info=False
     )
 
     injected = result["job_clusters"][0]["new_cluster"]["spark_conf"]["spark.openlineage.parentJobName"]
     assert injected == "dag_id.task_id"
 
 
-@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties")
-@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True)
+@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties", autospec=True)
+@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True, autospec=True)
 def test_inject_openlineage_properties_into_for_each_task_new_cluster(mock_accessible, mock_parent):
     mock_parent.side_effect = lambda properties, context: {
         **properties,
@@ -949,15 +962,15 @@ def test_inject_openlineage_properties_into_for_each_task_new_cluster(mock_acces
     }
 
     result = inject_openlineage_properties_into_databricks_job(
-        job, context=mock.MagicMock(), inject_parent_job_info=True, inject_transport_info=False
+        job, context={}, inject_parent_job_info=True, inject_transport_info=False
     )
 
     injected = result["tasks"][0]["for_each_task"]["task"]["new_cluster"]["spark_conf"]
     assert injected["spark.openlineage.parentJobName"] == "dag_id.task_id"
 
 
-@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties")
-@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True)
+@mock.patch(f"{OL_UTILS}.inject_parent_job_information_into_spark_properties", autospec=True)
+@mock.patch(f"{OL_UTILS}._is_openlineage_provider_accessible", return_value=True, autospec=True)
 def test_inject_openlineage_properties_does_not_mutate_input(mock_accessible, mock_parent):
     mock_parent.side_effect = lambda properties, context: {
         **properties,
@@ -967,7 +980,7 @@ def test_inject_openlineage_properties_does_not_mutate_input(mock_accessible, mo
     original = copy.deepcopy(job)
 
     inject_openlineage_properties_into_databricks_job(
-        job, context=mock.MagicMock(), inject_parent_job_info=True, inject_transport_info=False
+        job, context={}, inject_parent_job_info=True, inject_transport_info=False
     )
 
     assert job == original

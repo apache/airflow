@@ -72,7 +72,7 @@ class TestDatabricksSqlSensor:
     @pytest.mark.parametrize(
         argnames=("sensor_poke_result", "expected_poke_result"), argvalues=[(True, True), (False, False)]
     )
-    @patch.object(DatabricksSqlSensor, "poke")
+    @patch.object(DatabricksSqlSensor, "poke", autospec=True)
     def test_poke(self, mock_poke, sensor_poke_result, expected_poke_result):
         mock_poke.return_value = sensor_poke_result
         assert self.sensor.poke({}) == expected_poke_result
@@ -125,14 +125,14 @@ class TestDatabricksSqlSensor:
 
     def test_poke_sets_query_tags_on_hook(self):
         sensor = self._make_sensor(query_tags={"env": "test"}, include_airflow_query_tags=False)
-        with patch.object(sensor, "_get_results", return_value=True) as mock_results:
+        with patch.object(sensor, "_get_results", return_value=True, autospec=True) as mock_results:
             sensor.poke(context=None)
         assert sensor.hook.query_tags == {"env": "test"}
         mock_results.assert_called_once()
 
     def test_poke_no_tags_when_disabled_and_no_custom(self):
         sensor = self._make_sensor(include_airflow_query_tags=False)
-        with patch.object(sensor, "_get_results", return_value=True):
+        with patch.object(sensor, "_get_results", return_value=True, autospec=True):
             sensor.poke(context=None)
         assert sensor.hook.query_tags is None
 
@@ -146,7 +146,7 @@ class TestDatabricksSqlSensor:
         mock_ti.map_index = -1
         mock_context = {"ti": mock_ti}
 
-        with patch.object(sensor, "_get_results", return_value=True):
+        with patch.object(sensor, "_get_results", return_value=True, autospec=True):
             sensor.poke(context=mock_context)
 
         tags = sensor.hook.query_tags
@@ -165,7 +165,7 @@ class TestDatabricksSqlSensor:
         mock_ti.map_index = -1
         mock_context = {"ti": mock_ti}
 
-        with patch.object(sensor, "_get_results", return_value=True):
+        with patch.object(sensor, "_get_results", return_value=True, autospec=True):
             sensor.poke(context=mock_context)
 
         assert sensor.hook.query_tags["airflow_dag_id"] == "overridden"

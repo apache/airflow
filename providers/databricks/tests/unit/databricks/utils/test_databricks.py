@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -39,13 +38,6 @@ TASK_RUN_ID_1 = 101
 TASK_RUN_ID_2 = 102
 TASK_KEY_1 = "first_task"
 TASK_KEY_2 = "second_task"
-
-
-def mock_dict(d: dict):
-    """Helper function to create a MagicMock that returns a dict"""
-    m = MagicMock()
-    m.return_value = d
-    return m
 
 
 class TestDatabricksOperatorSharedFunctions:
@@ -112,7 +104,7 @@ class TestDatabricksOperatorSharedFunctions:
 class TestExtractFailedTaskErrors:
     """Test cases for the extract_failed_task_errors utility function (synchronous version)"""
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_success_run(self, mock_hook_class):
         """Test that no errors are extracted for successful runs"""
         hook = mock_hook_class.return_value
@@ -132,7 +124,7 @@ class TestExtractFailedTaskErrors:
         assert result == []
         hook.get_run_output.assert_not_called()
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_failed_run_no_tasks(self, mock_hook_class):
         """Test that no errors are extracted for failed runs with no tasks"""
         hook = mock_hook_class.return_value
@@ -152,11 +144,11 @@ class TestExtractFailedTaskErrors:
         assert result == []
         hook.get_run_output.assert_not_called()
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_single_failed_task_with_error_output(self, mock_hook_class):
         """Test extracting errors from a single failed task with error in run output"""
         hook = mock_hook_class.return_value
-        hook.get_run_output = mock_dict({"error": ERROR_MESSAGE})
+        hook.get_run_output.return_value = {"error": ERROR_MESSAGE}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -191,11 +183,11 @@ class TestExtractFailedTaskErrors:
         assert result == expected
         hook.get_run_output.assert_called_once_with(TASK_RUN_ID_1)
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_sanitizes_error_output(self, mock_hook_class):
         """Error text with jsonb-incompatible characters is sanitized so it can be persisted."""
         hook = mock_hook_class.return_value
-        hook.get_run_output = mock_dict({"error": "PK\x03\x04\x00broken\ud800"})
+        hook.get_run_output.return_value = {"error": "PK\x03\x04\x00broken\ud800"}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -222,11 +214,11 @@ class TestExtractFailedTaskErrors:
 
         assert result == [{"task_key": TASK_KEY_1, "run_id": TASK_RUN_ID_1, "error": "PK\x03\x04broken"}]
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_single_failed_task_without_error_output(self, mock_hook_class):
         """Test extracting errors from a single failed task without error in run output"""
         hook = mock_hook_class.return_value
-        hook.get_run_output = mock_dict({})  # No error in output
+        hook.get_run_output.return_value = {}  # No error in output
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed with general message")
         run_info = {
@@ -261,11 +253,11 @@ class TestExtractFailedTaskErrors:
         assert result == expected
         hook.get_run_output.assert_called_once_with(TASK_RUN_ID_1)
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_multiple_failed_tasks(self, mock_hook_class):
         """Test extracting errors from multiple failed tasks"""
         hook = mock_hook_class.return_value
-        hook.get_run_output = mock_dict({"error": ERROR_MESSAGE})
+        hook.get_run_output.return_value = {"error": ERROR_MESSAGE}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -314,11 +306,11 @@ class TestExtractFailedTaskErrors:
         assert result == expected
         assert hook.get_run_output.call_count == 2
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_mixed_task_states(self, mock_hook_class):
         """Test extracting errors when some tasks succeed and some fail"""
         hook = mock_hook_class.return_value
-        hook.get_run_output = mock_dict({"error": ERROR_MESSAGE})
+        hook.get_run_output.return_value = {"error": ERROR_MESSAGE}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -362,11 +354,11 @@ class TestExtractFailedTaskErrors:
         assert result == expected
         hook.get_run_output.assert_called_once_with(TASK_RUN_ID_2)
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_reports_a_retried_task_once(self, mock_hook_class):
         """A task that was retried and failed again is reported once, from its last attempt"""
         hook = mock_hook_class.return_value
-        hook.get_run_output = mock_dict({"error": ERROR_MESSAGE})
+        hook.get_run_output.return_value = {"error": ERROR_MESSAGE}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -397,11 +389,11 @@ class TestExtractFailedTaskErrors:
         assert result == [{"task_key": TASK_KEY_1, "run_id": TASK_RUN_ID_2, "error": ERROR_MESSAGE}]
         hook.get_run_output.assert_called_once_with(TASK_RUN_ID_2)
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     def test_extract_failed_task_errors_skips_task_that_succeeded_on_retry(self, mock_hook_class):
         """A task whose retry succeeded is not reported, even though its first attempt failed"""
         hook = mock_hook_class.return_value
-        hook.get_run_output = mock_dict({"error": ERROR_MESSAGE})
+        hook.get_run_output.return_value = {"error": ERROR_MESSAGE}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -436,12 +428,11 @@ class TestExtractFailedTaskErrors:
 class TestExtractFailedTaskErrorsAsync:
     """Test cases for the extract_failed_task_errors_async utility function (asynchronous version)"""
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     @pytest.mark.asyncio
     async def test_extract_failed_task_errors_async_success_run(self, mock_hook_class):
         """Test that no errors are extracted for successful runs (async)"""
         hook = mock_hook_class.return_value
-        hook.a_get_run_output = mock.AsyncMock()
 
         run_state = RunState("TERMINATED", "SUCCESS", "")
         run_info = {
@@ -459,12 +450,12 @@ class TestExtractFailedTaskErrorsAsync:
         assert result == []
         hook.a_get_run_output.assert_not_called()
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     @pytest.mark.asyncio
     async def test_extract_failed_task_errors_async_single_failed_task(self, mock_hook_class):
         """Test extracting errors from a single failed task (async)"""
         hook = mock_hook_class.return_value
-        hook.a_get_run_output = mock.AsyncMock(return_value={"error": ERROR_MESSAGE})
+        hook.a_get_run_output.return_value = {"error": ERROR_MESSAGE}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -499,12 +490,12 @@ class TestExtractFailedTaskErrorsAsync:
         assert result == expected
         hook.a_get_run_output.assert_called_once_with(TASK_RUN_ID_1)
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     @pytest.mark.asyncio
     async def test_extract_failed_task_errors_async_sanitizes_error_output(self, mock_hook_class):
         """Error text with jsonb-incompatible characters is sanitized so it can be persisted (async)."""
         hook = mock_hook_class.return_value
-        hook.a_get_run_output = mock.AsyncMock(return_value={"error": "PK\x03\x04\x00broken\ud800"})
+        hook.a_get_run_output.return_value = {"error": "PK\x03\x04\x00broken\ud800"}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -531,12 +522,12 @@ class TestExtractFailedTaskErrorsAsync:
 
         assert result == [{"task_key": TASK_KEY_1, "run_id": TASK_RUN_ID_1, "error": "PK\x03\x04broken"}]
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     @pytest.mark.asyncio
     async def test_extract_failed_task_errors_async_multiple_failed_tasks(self, mock_hook_class):
         """Test extracting errors from multiple failed tasks (async)"""
         hook = mock_hook_class.return_value
-        hook.a_get_run_output = mock.AsyncMock(return_value={"error": ERROR_MESSAGE})
+        hook.a_get_run_output.return_value = {"error": ERROR_MESSAGE}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -585,12 +576,12 @@ class TestExtractFailedTaskErrorsAsync:
         assert result == expected
         assert hook.a_get_run_output.call_count == 2
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     @pytest.mark.asyncio
     async def test_extract_failed_task_errors_async_fallback_to_state_message(self, mock_hook_class):
         """Test async function falls back to state message when no error in output"""
         hook = mock_hook_class.return_value
-        hook.a_get_run_output = mock.AsyncMock(return_value={})  # No error in output
+        hook.a_get_run_output.return_value = {}  # No error in output
 
         run_state = RunState("TERMINATED", "FAILED", "General failure message")
         run_info = {
@@ -625,12 +616,11 @@ class TestExtractFailedTaskErrorsAsync:
         assert result == expected
         hook.a_get_run_output.assert_called_once_with(TASK_RUN_ID_1)
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     @pytest.mark.asyncio
     async def test_extract_failed_task_errors_async_edge_case_empty_tasks(self, mock_hook_class):
         """Test async function with failed run but empty tasks list"""
         hook = mock_hook_class.return_value
-        hook.a_get_run_output = mock.AsyncMock()
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {
@@ -648,12 +638,12 @@ class TestExtractFailedTaskErrorsAsync:
         assert result == []
         hook.a_get_run_output.assert_not_called()
 
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook", autospec=True)
     @pytest.mark.asyncio
     async def test_extract_failed_task_errors_async_reports_a_retried_task_once(self, mock_hook_class):
         """A task that was retried and failed again is reported once, from its last attempt (async)"""
         hook = mock_hook_class.return_value
-        hook.a_get_run_output = mock.AsyncMock(return_value={"error": ERROR_MESSAGE})
+        hook.a_get_run_output.return_value = {"error": ERROR_MESSAGE}
 
         run_state = RunState("TERMINATED", "FAILED", "Job failed")
         run_info = {

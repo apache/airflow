@@ -86,17 +86,20 @@ class TestDatabricksPartitionSensor:
     @pytest.mark.parametrize(
         argnames=("sensor_poke_result", "expected_poke_result"), argvalues=[(True, True), (False, False)]
     )
-    @patch.object(DatabricksPartitionSensor, "poke")
+    @patch.object(DatabricksPartitionSensor, "poke", autospec=True)
     def test_poke(self, mock_poke, sensor_poke_result, expected_poke_result):
         mock_poke.return_value = sensor_poke_result
         assert self.partition_sensor.poke({}) == expected_poke_result
 
-    @patch.object(DatabricksPartitionSensor, "poke")
+    @patch.object(DatabricksPartitionSensor, "poke", autospec=True)
     def test_partition_sensor(self, patched_poke):
         patched_poke.return_value = True
         assert self.partition_sensor.poke({})
 
-    @patch("airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor._sql_sensor")
+    @patch(
+        "airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor._sql_sensor",
+        autospec=True,
+    )
     def test_fail__generate_partition_query(self, _sql_sensor):
         table_name = "test"
         _sql_sensor.return_value = [[[], [], [], [], [], [], [], []]]
@@ -105,7 +108,10 @@ class TestDatabricksPartitionSensor:
                 prefix="", suffix="", joiner_val="", table_name=table_name
             )
 
-    @patch("airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor._sql_sensor")
+    @patch(
+        "airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor._sql_sensor",
+        autospec=True,
+    )
     def test_fail__generate_partition_query_with_partition_col_mismatch(self, _sql_sensor):
         partition_col = "non_existent_col"
         partition_columns = ["col1", "col2"]
@@ -115,7 +121,10 @@ class TestDatabricksPartitionSensor:
                 prefix="", suffix="", joiner_val="", table_name="", opts={partition_col: "1"}
             )
 
-    @patch("airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor._sql_sensor")
+    @patch(
+        "airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor._sql_sensor",
+        autospec=True,
+    )
     def test_fail__generate_partition_query_with_missing_opts(
         self,
         _sql_sensor,
@@ -175,13 +184,13 @@ class TestDatabricksPartitionSensor:
 
     def test_poke_sets_query_tags_on_hook(self):
         sensor = self._make_sensor(query_tags={"env": "test"}, include_airflow_query_tags=False)
-        with patch.object(sensor, "_check_table_partitions", return_value=[True]):
+        with patch.object(sensor, "_check_table_partitions", return_value=[True], autospec=True):
             sensor.poke(context=None)
         assert sensor._get_hook.query_tags == {"env": "test"}
 
     def test_poke_no_tags_when_disabled_and_no_custom(self):
         sensor = self._make_sensor(include_airflow_query_tags=False)
-        with patch.object(sensor, "_check_table_partitions", return_value=[True]):
+        with patch.object(sensor, "_check_table_partitions", return_value=[True], autospec=True):
             sensor.poke(context=None)
         assert sensor._get_hook.query_tags is None
 
@@ -195,7 +204,7 @@ class TestDatabricksPartitionSensor:
         mock_ti.map_index = -1
         mock_context = {"ti": mock_ti}
 
-        with patch.object(sensor, "_check_table_partitions", return_value=[True]):
+        with patch.object(sensor, "_check_table_partitions", return_value=[True], autospec=True):
             sensor.poke(context=mock_context)
 
         tags = sensor._get_hook.query_tags
@@ -212,7 +221,7 @@ class TestDatabricksPartitionSensor:
         mock_ti.try_number = 1
         mock_ti.map_index = -1
 
-        with patch.object(sensor, "_check_table_partitions", return_value=[True]):
+        with patch.object(sensor, "_check_table_partitions", return_value=[True], autospec=True):
             sensor.poke(context={"ti": mock_ti})
 
         assert sensor._get_hook.query_tags["airflow_dag_id"] == "overridden"

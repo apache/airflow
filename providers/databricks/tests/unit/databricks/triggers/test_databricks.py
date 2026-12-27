@@ -217,10 +217,14 @@ class TestDatabricksExecutionTrigger:
         assert restored.caller == CALLER
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_page_url")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output", autospec=True
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_page_url", autospec=True
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state", autospec=True)
     async def test_run_return_success(
         self, mock_get_run_state, mock_get_run_page_url, mock_get_run, mock_get_run_output
     ):
@@ -248,10 +252,14 @@ class TestDatabricksExecutionTrigger:
             )
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_page_url")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output", autospec=True
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_page_url", autospec=True
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state", autospec=True)
     async def test_run_return_failure(
         self, mock_get_run_state, mock_get_run_page_url, mock_get_run, mock_get_run_output
     ):
@@ -282,10 +290,12 @@ class TestDatabricksExecutionTrigger:
             )
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run")
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output", autospec=True
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run", autospec=True)
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state", autospec=True)
     async def test_sleep_between_retries(
         self, mock_get_run_state, mock_sleep, mock_get_run, mock_get_run_output
     ):
@@ -321,10 +331,12 @@ class TestDatabricksExecutionTrigger:
         mock_sleep.assert_called_with(POLLING_INTERVAL_SECONDS)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run")
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output", autospec=True
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run", autospec=True)
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state", autospec=True)
     async def test_run_waits_out_waiting_for_retry_state(
         self, mock_get_run_state, mock_sleep, mock_get_run, mock_get_run_output
     ):
@@ -352,9 +364,9 @@ class TestDatabricksExecutionTrigger:
         mock_sleep.assert_called_once_with(POLLING_INTERVAL_SECONDS)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state")
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state", autospec=True)
     async def test_run_workflow_task_retry_in_flight_succeeds(
         self, mock_get_run_state, mock_get_run_tasks, mock_sleep
     ):
@@ -399,11 +411,13 @@ class TestDatabricksExecutionTrigger:
         mock_sleep.assert_called_once_with(POLLING_INTERVAL_SECONDS)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state")
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output", autospec=True
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state", autospec=True)
     async def test_run_workflow_task_failed_attempt_waits_for_parent(
         self, mock_get_run_state, mock_get_run_tasks, mock_get_run, mock_get_run_output, mock_sleep
     ):
@@ -448,11 +462,13 @@ class TestDatabricksExecutionTrigger:
         mock_sleep.assert_called_once_with(POLLING_INTERVAL_SECONDS)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run")
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output", autospec=True
+    )
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run", autospec=True)
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state", autospec=True)
     async def test_run_workflow_task_reports_failure_once_retries_exhausted(
         self, mock_get_run_state, mock_get_run_tasks, mock_sleep, mock_get_run, mock_get_run_output
     ):
@@ -493,17 +509,17 @@ class TestDatabricksExecutionTrigger:
             )
         ]
         mock_sleep.assert_not_called()
-        mock_get_run_state.assert_called_once_with(TASK_RUN_ID1)
+        mock_get_run_state.assert_called_once_with(trigger.hook, TASK_RUN_ID1)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_run")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_run", autospec=True)
     async def test_on_kill_cancels_run(self, mock_cancel_run):
         await self.trigger.on_kill()
-        mock_cancel_run.assert_called_once_with(RUN_ID)
+        mock_cancel_run.assert_called_once_with(self.trigger.hook, RUN_ID)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_run")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_run", autospec=True)
     async def test_on_kill_workflow_task_cancels_latest_attempt(self, mock_cancel_run, mock_get_run_tasks):
         # The original attempt may be terminal after a retry; on_kill must cancel the latest attempt
         # (under the same task_key) instead of the now-stale run_id the trigger was created with.
@@ -521,8 +537,8 @@ class TestDatabricksExecutionTrigger:
         )
 
         await trigger.on_kill()
-        mock_get_run_tasks.assert_called_once_with(RUN_ID)
-        mock_cancel_run.assert_called_once_with(TASK_RUN_ID2)
+        mock_get_run_tasks.assert_called_once_with(trigger.hook, RUN_ID)
+        mock_cancel_run.assert_called_once_with(trigger.hook, TASK_RUN_ID2)
 
 
 class TestDatabricksSQLStatementExecutionTrigger:
@@ -574,7 +590,10 @@ class TestDatabricksSQLStatementExecutionTrigger:
         assert restored.caller == CALLER
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state",
+        autospec=True,
+    )
     async def test_run_return_success(self, mock_a_get_sql_statement_state):
         mock_a_get_sql_statement_state.return_value = SQLStatementState(state="SUCCEEDED")
 
@@ -589,7 +608,10 @@ class TestDatabricksSQLStatementExecutionTrigger:
             )
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state",
+        autospec=True,
+    )
     async def test_run_return_failure(self, mock_a_get_sql_statement_state):
         mock_a_get_sql_statement_state.return_value = SQLStatementState(
             state="FAILED",
@@ -615,8 +637,11 @@ class TestDatabricksSQLStatementExecutionTrigger:
             )
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state")
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state",
+        autospec=True,
+    )
     async def test_sleep_between_retries(self, mock_a_get_sql_statement_state, mock_sleep):
         mock_a_get_sql_statement_state.side_effect = [
             SQLStatementState(
@@ -640,10 +665,12 @@ class TestDatabricksSQLStatementExecutionTrigger:
         mock_sleep.assert_called_with(POLLING_INTERVAL_SECONDS)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_sql_statement")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_sql_statement", autospec=True
+    )
     async def test_on_kill_cancels_statement(self, mock_cancel_sql_statement):
         await self.trigger.on_kill()
-        mock_cancel_sql_statement.assert_called_once_with(STATEMENT_ID)
+        mock_cancel_sql_statement.assert_called_once_with(self.trigger.hook, STATEMENT_ID)
 
 
 WAREHOUSE_ID = "wh-1"
@@ -704,7 +731,9 @@ class TestDatabricksWarehouseStateTrigger:
         assert restored.end_time == WAREHOUSE_END_TIME
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state", autospec=True
+    )
     async def test_run_return_success(self, mock_a_get_warehouse_state):
         mock_a_get_warehouse_state.return_value = WarehouseState("RUNNING")
 
@@ -723,8 +752,10 @@ class TestDatabricksWarehouseStateTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state", autospec=True
+    )
     async def test_run_keeps_polling_stale_stopped(self, mock_a_get_warehouse_state, mock_sleep):
         mock_a_get_warehouse_state.side_effect = [
             WarehouseState("STOPPED"),
@@ -747,7 +778,9 @@ class TestDatabricksWarehouseStateTrigger:
         mock_sleep.assert_called_once_with(POLLING_INTERVAL_SECONDS)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state", autospec=True
+    )
     async def test_run_return_deleted(self, mock_a_get_warehouse_state):
         mock_a_get_warehouse_state.return_value = WarehouseState("DELETING")
 
@@ -766,9 +799,11 @@ class TestDatabricksWarehouseStateTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.time.time", return_value=0)
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
+    @mock.patch("airflow.providers.databricks.triggers.databricks.time.time", return_value=0, autospec=True)
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state", autospec=True
+    )
     async def test_run_timeout(self, mock_a_get_warehouse_state, mock_sleep, mock_time):
         mock_a_get_warehouse_state.return_value = WarehouseState("STARTING")
         trigger = DatabricksWarehouseStateTrigger(
@@ -797,17 +832,19 @@ class TestDatabricksWarehouseStateTrigger:
                 }
             )
         ]
-        mock_a_get_warehouse_state.assert_called_once_with(WAREHOUSE_ID)
+        mock_a_get_warehouse_state.assert_called_once_with(trigger.hook, WAREHOUSE_ID)
         mock_sleep.assert_called_once_with(WAREHOUSE_TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.time.time", return_value=0)
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
+    @mock.patch("airflow.providers.databricks.triggers.databricks.time.time", return_value=0, autospec=True)
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state", autospec=True
+    )
     async def test_run_accepts_target_received_after_deadline(
         self, mock_a_get_warehouse_state, mock_sleep, mock_time
     ):
-        def get_state_after_deadline(_):
+        def get_state_after_deadline(_hook, _warehouse_id):
             mock_time.return_value = WAREHOUSE_TIMEOUT_SECONDS + 1
             return WarehouseState("RUNNING")
 
@@ -836,7 +873,9 @@ class TestDatabricksWarehouseStateTrigger:
         mock_sleep.assert_not_called()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state", autospec=True
+    )
     async def test_run_times_out_when_serialized_end_time_already_passed(self, mock_a_get_warehouse_state):
         trigger = DatabricksWarehouseStateTrigger(
             warehouse_id=WAREHOUSE_ID,
