@@ -54,7 +54,7 @@ from airflow.api_fastapi.core_api.routes.public.log import (
     _buffered_ndjson_stream,
     ndjson_example_response_for_get_log,
 )
-from airflow.api_fastapi.core_api.security import ReadableDagRunsFilterDep, requires_access_dag
+from airflow.api_fastapi.core_api.security import ReadablePathDagRunsFilterDep, requires_access_dag
 from airflow.models.callback import Callback, CallbackType
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagrun import DagRun
@@ -90,7 +90,7 @@ def get_deadlines(
     session: SessionDep,
     limit: QueryLimit,
     offset: QueryOffset,
-    readable_dag_runs_filter: ReadableDagRunsFilterDep,
+    readable_dag_runs_filter: ReadablePathDagRunsFilterDep,
     order_by: Annotated[
         SortParam,
         Depends(

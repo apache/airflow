@@ -105,6 +105,7 @@ from airflow.api_fastapi.core_api.security import (
     ReadableAssetEventsByAssetFilterDep,
     ReadableAssetEventsFilterDep,
     ReadableDagRunsFilterDep,
+    ReadablePathDagRunsFilterDep,
     requires_access_asset,
     requires_access_dag,
     requires_access_dag_run_bulk,
@@ -588,7 +589,7 @@ def get_dag_runs(
             ).dynamic_depends(default="id")
         ),
     ],
-    readable_dag_runs_filter: ReadableDagRunsFilterDep,
+    readable_dag_runs_filter: ReadablePathDagRunsFilterDep,
     session: SessionDep,
     dag_bag: DagBagDep,
     run_id_pattern: Annotated[_SearchParam, Depends(search_param_factory(DagRun.run_id, "run_id_pattern"))],

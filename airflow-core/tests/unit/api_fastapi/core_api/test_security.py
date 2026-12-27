@@ -1921,6 +1921,29 @@ class TestFastApiSecurity:
         mock_get_team_name.assert_not_called()
 
     @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("GET", "/api/v2/dags/my_dag/dagRuns"),
+            ("GET", "/api/v2/dags/my_dag/dagRuns/~/taskInstances"),
+            ("GET", "/api/v2/dags/my_dag/dagRuns/~/taskInstances/~/xcomEntries"),
+            ("GET", "/api/v2/dags/my_dag/dagRuns/~/hitlDetails"),
+            ("GET", "/api/v2/dags/my_dag/dagVersions"),
+            ("GET", "/ui/dags/my_dag/dagRuns/~/deadlines"),
+        ],
+    )
+    @patch.object(BaseAuthManager, "filter_authorized_dag_ids", autospec=True, return_value={"my_dag"})
+    @patch.object(BaseAuthManager, "get_authorized_dag_ids", autospec=True)
+    def test_routes_under_a_dag_only_authorize_the_path_dag(
+        self, mock_get_authorized_dag_ids, mock_filter_authorized_dag_ids, test_client, method, path
+    ):
+        test_client.request(method, path)
+
+        mock_get_authorized_dag_ids.assert_not_called()
+        mock_filter_authorized_dag_ids.assert_called_once()
+        assert mock_filter_authorized_dag_ids.call_args.kwargs["dag_ids"] == {"my_dag"}
+
+    @pytest.mark.db_test
     @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
     async def test_requires_access_backfill_from_path_calls_the_auth_manager_off_the_event_loop(
