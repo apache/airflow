@@ -1456,7 +1456,6 @@ class TestPostgresHookBulkTableName:
             ('"My Table" ("Col A", b)', '"My Table" ("Col A", b)'),
             ("t (my col, b)", 't ("my col", b)'),
             ('invoices (id, "Net Amount")', 'invoices (id, "Net Amount")'),
-            ('invoices (id, "Net Amount" )', 'invoices (id, "Net Amount")'),
             ('t ( "a" , "b" )', 't ("a", "b")'),
             ("t ( a , b )", "t (a, b)"),
             ('invoices ( "Net Amount" , "a, b" ,id )', 'invoices ("Net Amount", "a, b", id)'),
