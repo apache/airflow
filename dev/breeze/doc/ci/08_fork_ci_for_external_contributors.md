@@ -418,9 +418,9 @@ request for changes stands (see [CI workflows](05_workflows.md#approval-of-pull-
 Otherwise one rule applies:
 
 - The waiting runs of the head commit are approved when the pull request's merge commit changes no
-  file that the reconciler counts as CI-defining: `.github/`, `dev/breeze/src/`,
-  `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
-  `scripts/ci/prek/` (see "Trusting a green fork run"). The approved `ci-amd.yml` run executes only the gate, and the other
+  file that the reconciler counts as CI-defining: `.github/` except its exempt files,
+  `dev/breeze/src/`, `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh`
+  and `scripts/ci/prek/` (see "Trusting a green fork run"). The approved `ci-amd.yml` run executes only the gate, and the other
   `pull_request` workflows (CodeQL for the changed languages, the newsfragment check, dependency
   review) run on GitHub-hosted runners.
 - Otherwise the runs wait for a maintainer, its head commit gets a pending `Workflow approval`
@@ -431,8 +431,9 @@ Otherwise one rule applies:
   workflow that does run, so such a run must not start without a review. The pull request does
   not get the `need workflow approval` label, and loses it if it has it. Approving its runs does
   not start project CI. A maintainer adds `use project ci` for that.
-- A pull request that changes other files CI uses (the rest of `dev/breeze/` and `scripts/ci/`,
-  `scripts/docker/`, `scripts/in_container/`, `Dockerfile*` or `.pre-commit-config.yaml`) is not
+- A pull request that changes other files CI uses (the exempt files of `.github/`, the rest of
+  `dev/breeze/` and `scripts/ci/`, `scripts/docker/`, `scripts/in_container/`, `Dockerfile*` or
+  `.pre-commit-config.yaml`) is not
   held for them, but gets one comment listing them, so the reviewer checks the CI change with the
   rest of the diff. It starts with the marker `<!-- workflow-approval: ci-modification -->` and is
   posted once per pull request, for pull requests that run project CI as well. Like the rest of
@@ -724,9 +725,9 @@ Rules that sit under the table:
 The fork run executes the workflow files and the breeze sources of the pushed commit, and the
 `build-info` job decides from them which jobs run and on which runners. A pull request that
 changes them decides what its own fork CI checks, and could make it pass trivially. CI-defining
-files are only those that change the `build-info` outputs: the workflows and actions, the breeze
-sources whose selective checks compute the outputs, the files that install breeze, and
-`scripts/ci/prek/`. Selective checks runs `scripts/ci/prek/update_providers_dependencies.py` to
+files are those that can change the `build-info` outputs: `.github/` with the workflows, the actions
+and the gate configuration, the breeze sources whose selective checks compute the outputs, the files
+that install breeze, and `scripts/ci/prek/`. Selective checks runs `scripts/ci/prek/update_providers_dependencies.py` to
 generate the gitignored `generated/provider_dependencies.json`, and the script runs with its
 directory first on `sys.path`, so any module added there would run as well. Other CI
 scripts, Dockerfiles and prek configuration change only what a selected job does, so they are
@@ -738,8 +739,8 @@ it lists the pull request's changed files (`GET /repos/apache/airflow/pulls/<n>/
 reads the pull request again: the files endpoint lists the current head and base, so when either
 moved meanwhile nothing is decided or recorded, and the next run decides for the new ones. One
 listing serves both this check and gate protection when both need it in the same run. If any file
-is under `.github/`, `dev/breeze/src/` or `scripts/ci/prek/`, is `dev/breeze/pyproject.toml`,
-`dev/breeze/uv.lock` or `scripts/ci/install_breeze.sh`, or the list reaches GitHub's 3000-file cap
+is under `.github/` and not exempt, is under `dev/breeze/src/` or `scripts/ci/prek/`, is
+`dev/breeze/pyproject.toml`, `dev/breeze/uv.lock` or `scripts/ci/install_breeze.sh`, or the list reaches GitHub's 3000-file cap
 so the rest cannot be seen, the state is `needs_project_ci`, whatever the fork shows. The fork result
 is not used for that head commit, and the fork run's job statuses still show for information only:
 the pull request is not drafted for missing fork CI setup or a
@@ -755,6 +756,13 @@ post for every new commit would bury the CI breakages that channel is for.
 The reconciler removes `needs project ci` as soon as the state is anything else, for example after
 a push that no longer changes these files. A renamed file counts with both its old and its new path,
 so moving a workflow out of `.github/` is a change to `.github/` too.
+
+The exempt files of `.github/` are listed in `NOT_CI_DEFINING_PREFIXES` and `NOT_CI_DEFINING_FILES`:
+`ISSUE_TEMPLATE/`, `instructions/`, `skills/`, `AGENTS.md`, `CODEOWNERS`, `PULL_REQUEST_TEMPLATE.md`,
+`SECURITY.md`, `boring-cyborg.yml`, `dependabot.yml`, `mergeable.yml` and `zizmor.yml`. They do not
+decide which jobs run and are reviewed like any other file. A new file there that is not in the lists
+holds the pull request, so a script a workflow starts to read is held without anyone remembering to
+add it.
 
 The answer is recorded in the state comment's marker with the head commit (`"changes_ci": true` or
 `false`), the way `gate_checked` is, so the files are listed once per head commit. The changed files
@@ -1319,7 +1327,8 @@ The newest eligible gate-only run for the current head is retained
 while the pull request remains gated, allowing the reconciler to
 request an authorized project CI rerun. Older eligible runs are
 removed. A run selected for a project CI rerun is preserved during
-the release reconciliation.
+the release reconciliation. A run approved after waiting is not
+retained, since only a first attempt can be rerun.
 
 A gated run of `ci-amd.yml` lists every project CI job on the pull request as a skipped check,
 next to the fork's result in `Fork CI / Tests (AMD)`. GitHub cannot delete or update single check
@@ -1330,13 +1339,17 @@ other job was skipped. A run in which anything else happened, including a run th
 counts as project CI work, is kept, and so is a run whose commit changes `.github/workflows/` or
 whose change set is too large to check: such a commit could do project CI work under the gate's
 name within its time limit, and its run is the evidence. A re-run is kept too: deleting a run
-deletes every attempt, and an earlier attempt may have run project CI. Nothing is deleted for a
-pull request in the `gate_bypassed` state. A dry run only reports the deletions.
+deletes every attempt, and an earlier attempt may have run project CI. The exception is a run of a
+contributor whose workflow runs need approval: its first attempt ends as `action_required` without
+running a job, and approving it re-runs it as a second attempt. A second attempt whose first one
+ended that way is deleted under the same conditions; the reconciler reads the first attempt to tell,
+and keeps the run when it cannot, or when the run was re-run again. Nothing is deleted for a pull
+request in the `gate_bypassed` state. A dry run only reports the deletions.
 
 A push soon after opening a pull request cancels its first run, often while the gate is still
 deciding, and the run that replaces it is the one left to fork CI. The cancelled run lists its
 jobs as cancelled checks next to the fork's green result, so it is deleted too, under the same
-conditions: completed, first attempt, its commit does not change `.github/workflows/`, and no job
+conditions: completed, first attempt or one approved after waiting, its commit does not change `.github/workflows/`, and no job
 did project CI work by the tampering check's rules. Of its jobs only the gate and the jobs that
 also run in a gated run started, none failed, and at least one was cancelled.
 
@@ -1377,8 +1390,8 @@ as it is and is compared as such:
   files the base branch changed since. `overlap` is the paths in both lists, a renamed file
   counting under both paths.
 
-`CI passed` is reported only when the base is current: fewer than `MAX_BEHIND_COMMITS` (200, about
-four days of `main`) commits behind, and, for a run that did not test the merge, no overlap.
+`CI passed` is reported only when the base is current: fewer than `MAX_BEHIND_COMMITS` (300, a
+median of about nine days of `main`, two to three weeks in quiet periods) commits behind, and, for a run that did not test the merge, no overlap.
 Otherwise the state stays `green` (the pull request can be reviewed, and its status, labels and
 draft state are those of `green`), the state comment says how far behind the base is or lists the
 overlapping files and gives the rebase commands, and `CI passed` is posted as `pending` with a
@@ -1396,8 +1409,17 @@ reported to Slack and the next run compares again. A marker written before this 
 if its base turns out not to be current. A retarget compares again, as it decides green trust again.
 
 A merged run leaves the same gap as project CI: a `pull_request` run is not repeated when the base
-branch moves, so the merged result at merge time is not the one it tested either. The 200-commit
-limit bounds that gap, which project CI does not.
+branch moves, so the merged result at merge time is not the one it tested either. The base is
+therefore judged again on every run of a green pull request to `main` (`StaleBaseFinder`), by the
+rules of the next section: the base commit the marker recorded must be one of the newest
+`MAX_BEHIND_COMMITS` commits of `main` (`GET /repos/apache/airflow/commits?sha=main&per_page=100`,
+as many pages as that takes), and not older than the merge commit of the rebase floor. `main` is linear, so a commit's
+position in that list is how far behind it is. A base that fails either rule gets the same rebase
+request as a base that was too old when the run turned green, naming the reason. The list and the
+floor are read once per run, and only when a green pull request to `main` is reconciled; when they
+cannot be read, the bases are not judged again on that run, and one note for the run goes to Slack. The judgement is not kept in the marker,
+which keeps the base as compared, so on such a run a rebase request already in `CI passed` is kept,
+with its reason, and a success is left as it is.
 
 ### Up-to-date project CI results
 
@@ -1406,12 +1428,13 @@ Project CI has the same gap without a bound: a green `pull_request` run keeps co
 last run can merge on a result that `main` has invalidated, for example by adding a static check
 the pull request fails. After the other passes, the reconciler checks every open pull request that
 is not a draft and has no `fork ci required` (`report_ci_up_to_date`), approved or not, so that the
-status is there before an approval lets auto-merge go ahead.
+status is there before an approval lets auto-merge go ahead. Pull requests with `fork ci required`
+are judged by the same rules from the base their fork run tested (see "Tested base").
 
 Once per run it computes a cutoff time (`find_rebase_cutoff`), the later of:
 
 - when the commit `MAX_BEHIND_COMMITS - 1` behind the tip of `main` landed
-  (`GET /repos/apache/airflow/commits?sha=main&per_page=1&page=200`);
+  (`GET /repos/apache/airflow/commits?sha=main&per_page=1&page=300`);
 - when the rebase floor merged: the newest pull request merged to `main` with the
   `must rebase` label (`LABEL_MUST_REBASE`), found by a search for
   `is:pr is:merged base:main label:"must rebase"`. A maintainer adds the label to a change that
@@ -1446,8 +1469,9 @@ head (see `find_project_ci_run_url`), they are read from REST instead. The pass 
 `use project ci` leaves a rebase request to this one. Writes are limited to
 `MAX_UP_TO_DATE_PER_RUN` per run, and an error on one pull request is listed for Slack without
 stopping the others. A draft that is made ready and approved within one monitor interval can still
-merge before the check. Gated pull requests are not covered: their `CI passed` comes from the fork
-run, checked once when it turns green ("Tested base").
+merge before the check. Gated pull requests are not covered by this pass: their `CI passed` comes
+from the fork run, and `StaleBaseFinder` judges the base it tested by the same rules on every run
+("Tested base").
 
 ### Unknown failures and attention items go to Slack
 

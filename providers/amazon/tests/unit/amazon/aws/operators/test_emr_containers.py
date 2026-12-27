@@ -27,6 +27,7 @@ from airflow.providers.amazon.aws.operators.emr import EmrContainerOperator, Emr
 from airflow.providers.amazon.aws.triggers.emr import EmrContainerTrigger
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -43,7 +44,10 @@ GENERATED_UUID = "800647a9-adda-4237-94e6-f542c85fa55b"
 
 @pytest.fixture
 def mocked_hook_client():
-    with patch("airflow.providers.amazon.aws.hooks.emr.EmrContainerHook.conn") as m:
+    with patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrContainerHook.conn",
+        spec=get_client_class("emr-containers"),
+    ) as m:
         yield m
 
 
@@ -301,7 +305,7 @@ class TestEmrContainerOperatorOpenLineageInjection:
             client_request_token=GENERATED_UUID,
             openlineage_inject_parent_job_info=True,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         mock_inject_parent.assert_called_once()
         call_args = mock_submit_job.call_args.args
@@ -337,7 +341,7 @@ class TestEmrContainerOperatorOpenLineageInjection:
             client_request_token=GENERATED_UUID,
             openlineage_inject_parent_job_info=False,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         mock_inject_parent.assert_not_called()
 
@@ -373,7 +377,7 @@ class TestEmrContainerOperatorOpenLineageInjection:
             client_request_token=GENERATED_UUID,
             openlineage_inject_transport_info=True,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         mock_inject_transport.assert_called_once()
         call_args = mock_submit_job.call_args.args
@@ -432,7 +436,7 @@ class TestEmrContainerOperatorOpenLineageInjection:
             openlineage_inject_parent_job_info=True,
             openlineage_inject_transport_info=True,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         mock_inject_parent.assert_called_once()
         mock_inject_transport.assert_called_once()
@@ -485,7 +489,7 @@ class TestEmrContainerOperatorOpenLineageInjection:
             client_request_token=GENERATED_UUID,
             openlineage_inject_parent_job_info=True,
         )
-        operator.execute(mock.MagicMock())
+        operator.execute({})
 
         call_args = mock_submit_job.call_args.args
         config_overrides = call_args[5]

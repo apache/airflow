@@ -24,6 +24,7 @@ from pydantic import AliasChoices, Discriminator, Field, RootModel, Tag, field_v
 
 from airflow.sdk.importers.yaml_importer.models._values import (
     _MISPLACED_TAG,
+    ARG_KEY,
     CONCAT_KEY,
     EXPAND_KEY,
     EXPAND_KEYWORD,
@@ -72,7 +73,7 @@ def _source_discriminator(v: Any) -> str | None:
         return _LIST_TAG
     if tag := _get_marker_tag(v, (XComRef, ZipRef, ConcatRef)):
         return tag
-    if _get_marker_key(v) in (MAP_KEY, IMPORT_KEY):
+    if _get_marker_key(v) in (ARG_KEY, IMPORT_KEY, MAP_KEY):
         return _MISPLACED_TAG
     return None
 

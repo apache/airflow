@@ -121,6 +121,35 @@ _DEFAULT_NAMES = frozenset(
 _MOCK_CLASSES = frozenset({"Mock", "MagicMock", "AsyncMock", "NonCallableMock", "NonCallableMagicMock"})
 
 _UNSPECCED_FACTORIES = _MOCK_CLASSES | {"PropertyMock"}
+_METHOD_ATTRIBUTE_HINTS = (
+    "await_",
+    "check_",
+    "close",
+    "create_",
+    "delete_",
+    "defer",
+    "execute",
+    "finish",
+    "get_",
+    "has_",
+    "is_",
+    "list_",
+    "open",
+    "pull",
+    "push",
+    "read_",
+    "receive",
+    "run",
+    "save_",
+    "send",
+    "set_",
+    "start",
+    "stop",
+    "update_",
+    "wait",
+    "write_",
+    "xcom_",
+)
 
 
 class _SpecRule(NamedTuple):
@@ -167,10 +196,59 @@ def _is_spec_or_new_argument(param: str, value: ast.expr) -> bool:
     if param == "new":
         return _get_dotted_name(value) not in _DEFAULT_NAMES
     if param == "new_callable":
-        name = _get_dotted_name(value)
-        if name is not None and name.split(".")[-1] in _UNSPECCED_FACTORIES:
-            return False
+        return _is_new_callable_factory_specified(value)
     return not _is_none_or_false(value)
+
+
+def _is_property_mock_return_value_specified(value: ast.expr) -> bool:
+    if not isinstance(value, ast.Call):
+        return True
+    name = _get_dotted_name(value.func)
+    if name is None:
+        return True
+    rule = _get_spec_rule(name)
+    return rule is None or not _is_unspecced(value, rule)
+
+
+def _is_property_mock_configured(arguments: dict[str, ast.expr]) -> bool:
+    if "side_effect" in arguments:
+        return True
+    return "return_value" in arguments and _is_property_mock_return_value_specified(arguments["return_value"])
+
+
+def _is_new_callable_factory_specified(value: ast.expr) -> bool:
+    if _is_none_or_false(value):
+        return False
+    if not isinstance(value, ast.Lambda):
+        name = _get_dotted_name(value)
+        return name is None or name.split(".")[-1] not in _UNSPECCED_FACTORIES
+    if not isinstance(value.body, ast.Call):
+        return True
+    name = _get_dotted_name(value.body.func)
+    if name is None:
+        return True
+    rule = _get_spec_rule(name)
+    if rule is None:
+        return True
+    if name.split(".")[-1] == "PropertyMock":
+        return _is_property_mock_configured(
+            {name: argument for name, argument in _iter_keywords(value.body) if name is not None}
+        )
+    return not _is_unspecced(value.body, rule)
+
+
+def _is_property_mock_factory(value: ast.expr) -> bool:
+    if isinstance(value, ast.Lambda):
+        value = value.body
+    if isinstance(value, ast.Call):
+        value = value.func
+    return (_get_dotted_name(value) or "").split(".")[-1] == "PropertyMock"
+
+
+def _is_property_mock_factory_configured(value: ast.expr, arguments: dict[str, ast.expr]) -> bool:
+    if isinstance(value, ast.Lambda) and isinstance(value.body, ast.Call):
+        arguments = {name: argument for name, argument in _iter_keywords(value.body) if name is not None}
+    return _is_property_mock_configured(arguments)
 
 
 def _iter_keywords(call: ast.Call) -> Iterator[tuple[str | None, ast.expr]]:
@@ -190,21 +268,23 @@ def _iter_keywords(call: ast.Call) -> Iterator[tuple[str | None, ast.expr]]:
 
 
 def _is_unspecced(call: ast.Call, rule: _SpecRule) -> bool:
+    has_unpacking = any(keyword.arg is None for keyword in call.keywords)
+    has_explicit_spec = any(keyword.arg in {"spec", "spec_set"} for keyword in call.keywords)
+    if has_unpacking and not has_explicit_spec:
+        return True
     keywords = list(_iter_keywords(call))
-    if any(name is None for name, _ in keywords):
-        return False
     arguments = dict(zip(rule.positional_params, call.args[rule.target_arg_count :]))
     arguments.update((name, value) for name, value in keywords if name)
+    if "new_callable" in arguments and _is_property_mock_factory(arguments["new_callable"]):
+        return not _is_property_mock_factory_configured(arguments["new_callable"], arguments)
     return not any(
         param in rule.spec_params and _is_spec_or_new_argument(param, value)
         for param, value in arguments.items()
     )
 
 
-def _iter_unspecced_mock_calls(path: Path) -> Iterator[tuple[ast.Call, str]]:
-    """Yield each call in *path* that creates a mock without a spec, with its dotted name."""
-    source = path.read_text(encoding="utf-8", errors="replace")
-    tree = ast.parse(source, str(path))
+def _iter_unspecced_mock_calls(tree: ast.AST) -> Iterator[tuple[ast.Call, str]]:
+    """Yield each call in *tree* that creates a mock without a spec, with its dotted name."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -214,6 +294,91 @@ def _iter_unspecced_mock_calls(path: Path) -> Iterator[tuple[ast.Call, str]]:
         rule = _get_spec_rule(name)
         if rule is not None and _is_unspecced(node, rule):
             yield node, name
+
+
+def _get_keyword_value(call: ast.Call, name: str) -> ast.expr | None:
+    return next(
+        (keyword.value for keyword in call.keywords if keyword.arg == name),
+        None,
+    )
+
+
+def _get_mock_spec(call: ast.Call) -> ast.expr | None:
+    for candidate in (
+        _get_keyword_value(call, "spec"),
+        _get_keyword_value(call, "spec_set"),
+        call.args[0] if call.args else None,
+    ):
+        if candidate is not None and not _is_none_or_false(candidate):
+            return candidate
+    return None
+
+
+def _is_class_reference(value: ast.expr) -> bool:
+    name = _get_dotted_name(value)
+    return name is not None and name.split(".")[-1][:1].isupper()
+
+
+def _is_unbound_method_reference(value: ast.expr, attribute: str) -> bool:
+    name = _get_dotted_name(value)
+    if name is None:
+        return False
+    parts = name.split(".")
+    return parts[-1] == attribute and len(parts) > 1 and parts[-2][:1].isupper()
+
+
+def _is_likely_method_attribute(name: str) -> bool:
+    return name in {
+        "close",
+        "defer",
+        "execute",
+        "finish",
+        "open",
+        "receive",
+        "run",
+        "send",
+        "start",
+        "stop",
+        "wait",
+    } or name.startswith(_METHOD_ATTRIBUTE_HINTS)
+
+
+def _iter_mismatched_mock_assignments(tree: ast.AST) -> Iterator[tuple[ast.Call, str]]:
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not isinstance(node.value, ast.Call):
+            continue
+        name = _get_dotted_name(node.value.func)
+        if name is None or name.split(".")[-1] not in _MOCK_CLASSES:
+            continue
+        if any(keyword.arg is None for keyword in node.value.keywords) and not any(
+            keyword.arg in {"spec", "spec_set"} for keyword in node.value.keywords
+        ):
+            continue
+        spec = _get_mock_spec(node.value)
+        if spec is None or not isinstance(spec, (ast.Name, ast.Attribute)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+        for target in targets:
+            if not isinstance(target, ast.Attribute):
+                continue
+            if _is_class_reference(spec) and _is_likely_method_attribute(target.attr):
+                yield node.value, f"{name} (class spec assigned to method)"
+                break
+
+
+def _iter_unbound_method_mock_calls(tree: ast.AST) -> Iterator[tuple[ast.Call, str]]:
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _get_dotted_name(node.func)
+        if name is None or name.split(".")[-1] not in _MOCK_CLASSES:
+            continue
+        spec = _get_mock_spec(node)
+        if not isinstance(spec, (ast.Name, ast.Attribute)):
+            continue
+        spec_name = _get_dotted_name(spec)
+        if spec_name is not None and _is_unbound_method_reference(spec, spec_name.split(".")[-1]):
+            yield node, f"{name} (unbound method spec)"
 
 
 class UnspeccedMockAllowlistManager(AllowlistManager):
@@ -234,7 +399,15 @@ class UnspeccedMockAllowlistManager(AllowlistManager):
             return 1
 
     def count_occurrences(self, path: Path) -> int:
-        return sum(1 for _ in _iter_unspecced_mock_calls(path))
+        return sum(1 for _ in self._iter_violations(path))
+
+    @staticmethod
+    def _iter_violations(path: Path) -> Iterator[tuple[ast.Call, str]]:
+        source = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source, str(path))
+        yield from _iter_unspecced_mock_calls(tree)
+        yield from _iter_unbound_method_mock_calls(tree)
+        yield from _iter_mismatched_mock_assignments(tree)
 
     def violation_panel_text(self) -> str:
         return textwrap.dedent(
@@ -246,6 +419,9 @@ class UnspeccedMockAllowlistManager(AllowlistManager):
               [cyan]mock.MagicMock(spec=SomeClass)
               mock.patch("package.module.SomeClass.method", autospec=True)[/cyan]
 
+              For a method replacement, use [cyan]create_autospec(bound_method)[/cyan] or
+              [cyan]patch.object(..., autospec=True)[/cyan] instead of using a class spec.
+
             If this usage is intentional and pre-existing, run:
 
               [cyan]uv run ./scripts/ci/prek/check_unspecced_mocks.py --generate[/cyan]
@@ -255,7 +431,7 @@ class UnspeccedMockAllowlistManager(AllowlistManager):
         )
 
     def format_violation_details(self, path: Path) -> list[str]:
-        calls = sorted(_iter_unspecced_mock_calls(path), key=lambda item: item[0].lineno)
+        calls = sorted(self._iter_violations(path), key=lambda item: item[0].lineno)
         return [f"      [dim]L{call.lineno}[/dim] {name}(...)" for call, name in calls]
 
 

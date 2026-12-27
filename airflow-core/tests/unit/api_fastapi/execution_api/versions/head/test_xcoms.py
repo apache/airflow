@@ -26,7 +26,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI, HTTPException, Path, Request, status
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
@@ -1726,6 +1726,124 @@ class TestXComsGetOmittedMapIndex:
         self.assert_redirected_to_slice(other)
         assert own.status_code == 200
         assert own.json() == {"key": XCOM_RETURN_KEY, "value": "plain"}
+
+
+class TestXComsStoredNull:
+    """A null a producer stores is a value like any other: only a missing row is not found."""
+
+    @pytest.fixture(autouse=True)
+    def dag_run(self, dag_maker, session):
+        with dag_maker(dag_id="dag", serialized=True):
+            PythonOperator.partial(task_id="mapped", python_callable=str).expand(op_args=[[1], [2], [3], [4]])
+            PythonOperator(task_id="plain", python_callable=str)
+        dag_run = dag_maker.create_dagrun(run_id="runid")
+        tis = {(ti.task_id, ti.region_index): ti for ti in dag_run.get_task_instances(session=session)}
+        # The mapped task's instance 2 stores no row at all.
+        values = {("mapped", 0): "a", ("mapped", 1): None, ("mapped", 3): "d", ("plain", -1): None}
+        for coordinates, value in values.items():
+            XComModel.set_for_attempt(
+                task_instance_id=tis[coordinates].id,
+                key=XCOM_RETURN_KEY,
+                value=value,
+                serialize=False,
+                session=session,
+            )
+        session.commit()
+        return dag_run
+
+    @staticmethod
+    def url(task_id, suffix=""):
+        return f"/execution/xcoms/dag/runid/{task_id}/{XCOM_RETURN_KEY}{suffix}"
+
+    @staticmethod
+    def count_sql_nulls(session):
+        """Count the rows that hold SQL NULL, which a JSON null is not."""
+        return session.scalar(
+            select(func.count()).select_from(XComModelV2).where(XComModelV2.value.is_(None))
+        )
+
+    def test_a_stored_null_is_not_a_missing_value(self, client, session):
+        assert self.count_sql_nulls(session) == 0
+
+        stored = client.get(self.url("plain"))
+        missing = client.get(self.url("mapped", "?map_index=2"))
+
+        assert (stored.status_code, stored.json()) == (200, {"key": XCOM_RETURN_KEY, "value": None})
+        assert (missing.status_code, missing.json()["detail"]["reason"]) == (404, "not_found")
+
+    @pytest.mark.parametrize(
+        ("map_index", "expected"),
+        [(0, "a"), (1, None), (3, "d")],
+    )
+    def test_the_value_of_a_mapped_instance_can_be_null(self, client, map_index, expected):
+        response = client.get(self.url("mapped"), params={"map_index": map_index})
+
+        assert (response.status_code, response.json()) == (200, {"key": XCOM_RETURN_KEY, "value": expected})
+
+    @pytest.mark.parametrize(
+        ("offset", "expected"),
+        [(0, "a"), (1, None), (2, "d"), (-1, "d"), (-2, None), (-3, "a")],
+    )
+    def test_an_offset_counts_a_stored_null(self, client, offset, expected):
+        response = client.get(self.url("mapped"), params={"offset": offset})
+
+        assert (response.status_code, response.json()) == (200, {"key": XCOM_RETURN_KEY, "value": expected})
+
+    @pytest.mark.parametrize("offset", [3, -4])
+    def test_an_offset_past_the_rows_is_not_found(self, client, offset):
+        assert client.get(self.url("mapped"), params={"offset": offset}).status_code == 404
+
+    @pytest.mark.parametrize(
+        ("offset", "expected"),
+        [(0, "a"), (1, None), (2, "d"), (-1, "d"), (-2, None)],
+    )
+    def test_a_sequence_item_can_be_null(self, client, offset, expected):
+        response = client.get(self.url("mapped", f"/item/{offset}"))
+
+        assert (response.status_code, response.json()) == (200, expected)
+
+    def test_a_sequence_item_past_the_rows_is_not_found(self, client):
+        response = client.get(self.url("mapped", "/item/3"))
+
+        assert (response.status_code, response.json()["detail"]["reason"]) == (404, "not_found")
+
+    @pytest.mark.parametrize("suffix", ["", "/slice"])
+    def test_every_instance_lists_a_stored_null_and_skips_a_missing_row(self, client, suffix):
+        response = client.get(self.url("mapped", suffix))
+
+        assert (response.status_code, response.json()) == (200, ["a", None, "d"])
+
+    def test_the_count_includes_a_stored_null(self, client):
+        assert client.head(self.url("mapped")).headers["Content-Range"] == "map_indexes 3"
+
+    def test_a_null_that_replaces_a_value_is_a_json_null(self, client, session, dag_run):
+        ti = dag_run.get_task_instance("mapped", map_index=3, session=session)
+
+        XComModel.set_for_attempt(
+            task_instance_id=ti.id, key=XCOM_RETURN_KEY, value=None, serialize=False, session=session
+        )
+        session.commit()
+
+        assert self.count_sql_nulls(session) == 0
+        assert client.get(self.url("mapped", "/slice")).json() == ["a", None, None]
+
+    @pytest.mark.parametrize("body", [{"content": "null"}, {"json": None}], ids=["null-body", "empty-body"])
+    def test_a_posted_null_is_stored_as_a_json_null(self, client, session, dag_run, authenticate_as, body):
+        """The API client sends a null value as no body at all, which reads as null as well."""
+        ti = dag_run.get_task_instance("mapped", map_index=2, session=session)
+        authenticate_as(ti)
+
+        posted = client.post(
+            self.url("mapped", "?map_index=2"), headers={"content-type": "application/json"}, **body
+        )
+
+        assert posted.status_code == 201
+        assert self.count_sql_nulls(session) == 0
+        assert client.get(self.url("mapped", "?map_index=2")).json() == {
+            "key": XCOM_RETURN_KEY,
+            "value": None,
+        }
+        assert client.get(self.url("mapped", "/slice")).json() == ["a", None, None, "d"]
 
 
 class TestXComsSetEndpoint:

@@ -100,6 +100,16 @@ class TestSnsHook:
         assert MESSAGE_ID_KEY in response
 
 
+class AsyncSnsClient:
+    """The aiobotocore client methods the hook uses."""
+
+    async def __aenter__(self): ...
+
+    async def __aexit__(self, *exc_info): ...
+
+    async def publish(self, **kwargs): ...
+
+
 @pytest.mark.asyncio
 class TestAsyncSnsHook:
     """The mock_aws decorator uses `moto` which does not currently support async SNS so we mock it manually."""
@@ -110,7 +120,7 @@ class TestAsyncSnsHook:
 
     @pytest.fixture
     def mock_async_client(self):
-        mock_client = mock.AsyncMock()
+        mock_client = mock.AsyncMock(spec=AsyncSnsClient)
         mock_client.publish.return_value = {MESSAGE_ID_KEY: "test-message-id"}
         return mock_client
 

@@ -45,6 +45,12 @@
                 {
                     "matcher": "path",
                     "argument": "JobRun.JobRunState",
+                    "expected": "EXPIRED",
+                    "state": "failure"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "JobRun.JobRunState",
                     "expected": "TIMEOUT",
                     "state": "failure"
                 },

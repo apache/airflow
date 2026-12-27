@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from unittest import mock
 
+from odps.models import Instance
+
 from airflow.providers.alibaba.cloud.operators.maxcompute import MaxComputeSQLOperator
 
 MAXCOMPUTE_OPERATOR_MODULE = "airflow.providers.alibaba.cloud.operators.maxcompute.{}"
@@ -28,10 +30,10 @@ MOCK_INSTANCE_ID = "mock_instance_id"
 
 
 class TestMaxComputeSQLOperator:
-    @mock.patch(MAXCOMPUTE_OPERATOR_MODULE.format("MaxComputeLogViewLink"))
-    @mock.patch(MAXCOMPUTE_OPERATOR_MODULE.format("MaxComputeHook"))
+    @mock.patch(MAXCOMPUTE_OPERATOR_MODULE.format("MaxComputeLogViewLink"), autospec=True)
+    @mock.patch(MAXCOMPUTE_OPERATOR_MODULE.format("MaxComputeHook"), autospec=True)
     def test_execute(self, mock_hook, mock_log_view_link):
-        instance_mock = mock.MagicMock()
+        instance_mock = mock.create_autospec(Instance, instance=True)
         instance_mock.id = MOCK_INSTANCE_ID
         instance_mock.get_logview_address.return_value = "http://mock_logview_address"
 
@@ -42,7 +44,7 @@ class TestMaxComputeSQLOperator:
             sql=MOCK_SQL,
         )
 
-        instance_id = op.execute(context=mock.MagicMock())
+        instance_id = op.execute(context={})
 
         assert instance_id == instance_mock.id
 
@@ -63,9 +65,9 @@ class TestMaxComputeSQLOperator:
             log_view_url=instance_mock.get_logview_address.return_value,
         )
 
-    @mock.patch(MAXCOMPUTE_OPERATOR_MODULE.format("MaxComputeHook"))
+    @mock.patch(MAXCOMPUTE_OPERATOR_MODULE.format("MaxComputeHook"), autospec=True)
     def test_on_kill(self, mock_hook):
-        instance_mock = mock.MagicMock()
+        instance_mock = mock.create_autospec(Instance, instance=True)
         instance_mock.id = MOCK_INSTANCE_ID
 
         mock_hook.return_value.run_sql.return_value = instance_mock
@@ -75,10 +77,10 @@ class TestMaxComputeSQLOperator:
             sql=MOCK_SQL,
             cancel_on_kill=False,
         )
-        op.execute(context=mock.MagicMock())
+        op.execute(context={"task_instance": mock.MagicMock(spec=["xcom_push"])})
 
         op.on_kill()
-        mock_hook.return_value.cancel_job.assert_not_called()
+        mock_hook.return_value.stop_instance.assert_not_called()
 
         op.cancel_on_kill = True
         op.on_kill()

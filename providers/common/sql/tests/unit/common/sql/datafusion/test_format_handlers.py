@@ -16,10 +16,11 @@
 # under the License.
 from __future__ import annotations
 
-from io import FileIO
 from unittest.mock import MagicMock, patch
 
 import pytest
+from datafusion import SessionContext
+from pyiceberg.io import FileIO
 from pyiceberg.table import Table
 
 from airflow.providers.common.sql.config import DataSourceConfig, FormatType
@@ -39,7 +40,7 @@ from airflow.providers.common.sql.datafusion.format_handlers import (
 class TestFormatHandlers:
     @pytest.fixture
     def session_context_mock(self):
-        return MagicMock()
+        return MagicMock(spec=SessionContext)
 
     @pytest.mark.parametrize(
         ("format", "handler_class", "options"),
@@ -86,10 +87,9 @@ class TestFormatHandlers:
         ):
             handler.register_data_source_format(session_context_mock)
 
-    @patch("airflow.providers.apache.iceberg.hooks.iceberg.IcebergHook")
+    @patch("airflow.providers.apache.iceberg.hooks.iceberg.IcebergHook", autospec=True)
     def test_iceberg_handler_success(self, mock_iceberg_hook_cls, session_context_mock):
-        mock_hook = MagicMock()
-        mock_iceberg_hook_cls.return_value = mock_hook
+        mock_hook = mock_iceberg_hook_cls.return_value
         mock_iceberg_table = MagicMock(spec=Table)
         mock_io = MagicMock(spec=FileIO)
         mock_io.properties = {
@@ -116,10 +116,9 @@ class TestFormatHandlers:
         assert mock_iceberg_table.io.properties["s3.access-key-id"] == "test_key"
         assert mock_iceberg_table.io.properties["s3.secret-access-key"] == "test_secret"
 
-    @patch("airflow.providers.apache.iceberg.hooks.iceberg.IcebergHook")
+    @patch("airflow.providers.apache.iceberg.hooks.iceberg.IcebergHook", autospec=True)
     def test_iceberg_handler_failure(self, mock_iceberg_hook_cls, session_context_mock):
-        mock_hook = MagicMock()
-        mock_iceberg_hook_cls.return_value = mock_hook
+        mock_hook = mock_iceberg_hook_cls.return_value
         mock_hook.load_table.side_effect = Exception("catalog error")
         datasource_config = DataSourceConfig(
             table_name="my_table", format="iceberg", conn_id="iceberg_default", db_name="default"
