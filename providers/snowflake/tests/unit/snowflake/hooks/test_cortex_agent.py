@@ -90,7 +90,7 @@ def create_response(
     json_body: JsonResponse | None = None,
     content: bytes = b"{}",
 ):
-    response = mock.MagicMock()
+    response = mock.MagicMock(spec=requests.Response)
     response.status_code = status_code
     response.content = content
     response.json.return_value = {} if json_body is None else json_body
@@ -140,12 +140,11 @@ class TestSnowflakeCortexAgentHook:
             ),
         ],
     )
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", new_callable=mock.PropertyMock)
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_agent_methods_raise_for_unexpected_response_shape(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
         method_name,
@@ -154,7 +153,6 @@ class TestSnowflakeCortexAgentHook:
         expected_error,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response(json_body=json_body)
 
         hook = SnowflakeCortexAgentHook(snowflake_conn_id="mock_conn_id")
@@ -162,20 +160,15 @@ class TestSnowflakeCortexAgentHook:
         with pytest.raises(TypeError, match=expected_error):
             getattr(hook, method_name)(**method_kwargs)
 
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_run_agent(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response(json_body={"status": "completed"})
 
         hook = SnowflakeCortexAgentHook(snowflake_conn_id="mock_conn_id")
@@ -245,20 +238,15 @@ class TestSnowflakeCortexAgentHook:
                 thread_id=123,
             )
 
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_run_agent_includes_thread_fields(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response()
 
         hook = SnowflakeCortexAgentHook(snowflake_conn_id="mock_conn_id")
@@ -278,20 +266,15 @@ class TestSnowflakeCortexAgentHook:
         assert payload["parent_message_id"] == 456
         assert payload["stream"] is False
 
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_run_agent_includes_optional_fields(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response()
 
         hook = SnowflakeCortexAgentHook(snowflake_conn_id="mock_conn_id")
@@ -319,20 +302,15 @@ class TestSnowflakeCortexAgentHook:
         assert payload["tool_resources"] == {"search_tool": {"config": "value"}}
         assert payload["stream"] is False
 
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_run_agent_http_error(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response(
             status_code=400,
             json_body={"error": "boom"},
@@ -350,18 +328,13 @@ class TestSnowflakeCortexAgentHook:
 
     @mock.patch(f"{HOOK_PATH}.get_private_key", autospec=True, return_value=None)
     @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_request_raises_when_no_rest_credentials_available(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_private_key,
     ):
         """Neither OAuth, PAT, nor a private key is configured: this must raise ValueError."""
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_conn_params.return_value = {"account": ACCOUNT}
 
         hook = SnowflakeCortexAgentHook(snowflake_conn_id="mock_conn_id")
@@ -374,17 +347,12 @@ class TestSnowflakeCortexAgentHook:
 
     @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
     @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_request_sends_pat_headers(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
     ):
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_conn_params.return_value = {
             "account": ACCOUNT,
             "authenticator": "programmatic_access_token",
@@ -403,20 +371,15 @@ class TestSnowflakeCortexAgentHook:
     @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
     @mock.patch(f"{HOOK_PATH}.get_private_key", autospec=True, return_value=None)
     @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_request_sends_workload_identity_headers(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_get_private_key,
         mock_request,
         mock_fetch_token,
     ):
         """workload_identity connections without a private key authenticate with a WIF token."""
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_conn_params.return_value = {
             "account": ACCOUNT,
             "authenticator": "workload_identity",
@@ -435,20 +398,15 @@ class TestSnowflakeCortexAgentHook:
     @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
     @mock.patch(f"{HOOK_PATH}.get_private_key", autospec=True)
     @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_request_sends_key_pair_headers(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_private_key,
         mock_request,
     ):
         key = rsa.generate_private_key(backend=default_backend(), public_exponent=65537, key_size=2048)
         mock_private_key.return_value = key
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_conn_params.return_value = {"account": ACCOUNT, "user": "user"}
         mock_request.return_value = create_response(json_body={"name": AGENT_NAME})
 
@@ -462,13 +420,9 @@ class TestSnowflakeCortexAgentHook:
     @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
     @mock.patch(f"{HOOK_PATH}.get_private_key", autospec=True)
     @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_request_reuses_jwt_within_renewal_window(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_private_key,
         mock_request,
@@ -480,7 +434,6 @@ class TestSnowflakeCortexAgentHook:
         (RS256 signing is deterministic and `iat` only has one-second resolution)."""
         key = rsa.generate_private_key(backend=default_backend(), public_exponent=65537, key_size=2048)
         mock_private_key.return_value = key
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_conn_params.return_value = {"account": ACCOUNT, "user": "user"}
         mock_request.return_value = create_response(json_body={"name": AGENT_NAME})
 
@@ -634,15 +587,11 @@ class TestSnowflakeCortexAgentHook:
             ),
         ],
     )
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_create_agent(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
         create_mode,
@@ -657,7 +606,6 @@ class TestSnowflakeCortexAgentHook:
         expected_payload,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response(
             json_body={"status": "created"},
         )
@@ -711,20 +659,15 @@ class TestSnowflakeCortexAgentHook:
                 create_mode="invalid",
             )
 
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_update_agent(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response(content=b"")
 
         hook = SnowflakeCortexAgentHook(
@@ -765,20 +708,15 @@ class TestSnowflakeCortexAgentHook:
             timeout=REQUEST_TIMEOUT,
         )
 
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_describe_agent(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response(
             json_body={"name": AGENT_NAME},
         )
@@ -813,20 +751,15 @@ class TestSnowflakeCortexAgentHook:
             timeout=REQUEST_TIMEOUT,
         )
 
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_list_agents(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response(
             json_body=[{"name": AGENT_NAME}],
         )
@@ -874,22 +807,17 @@ class TestSnowflakeCortexAgentHook:
             pytest.param(False, "false", id="error_if_missing"),
         ],
     )
-    @mock.patch(f"{MODULE_PATH}.requests.request")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
+    @mock.patch(f"{MODULE_PATH}.requests.request", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS)
     def test_delete_agent(
         self,
-        mock_static_conn_params,
         mock_conn_params,
         mock_request,
         if_exists,
         expected,
     ):
         mock_conn_params.return_value = CONN_PARAMS
-        mock_static_conn_params.return_value = STATIC_CONN_PARAMS
         mock_request.return_value = create_response(
             json_body={"status": "deleted"},
         )
@@ -925,25 +853,15 @@ class TestSnowflakeCortexAgentHook:
             timeout=REQUEST_TIMEOUT,
         )
 
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
-    def test_base_url_appends_region(self, mock_static_conn_params):
-        mock_static_conn_params.return_value = {"account": ACCOUNT, "region": "us-east-2.aws"}
-
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", {"account": ACCOUNT, "region": "us-east-2.aws"})
+    def test_base_url_appends_region(self):
         hook = SnowflakeCortexAgentHook(snowflake_conn_id="mock_conn_id")
 
         assert hook._get_base_url() == f"https://{ACCOUNT}.us-east-2.aws.snowflakecomputing.com"
 
-    @mock.patch(
-        f"{HOOK_PATH}._get_static_conn_params",
-        new_callable=mock.PropertyMock,
-    )
-    def test_base_url_rejects_account_outside_charset(self, mock_static_conn_params):
+    @mock.patch(f"{HOOK_PATH}._get_static_conn_params", {"account": "acct.example.com/x"})
+    def test_base_url_rejects_account_outside_charset(self):
         """``account`` is interpolated into the base URL, so it may not carry URL punctuation."""
-        mock_static_conn_params.return_value = {"account": "acct.example.com/x"}
-
         hook = SnowflakeCortexAgentHook(snowflake_conn_id="mock_conn_id")
 
         with pytest.raises(ValueError, match="Invalid Snowflake account"):
@@ -967,16 +885,9 @@ def test_deprecated_import(name, expected):
 @pytest.fixture
 def managed_agent_request():
     with (
-        mock.patch(
-            f"{HOOK_PATH}._get_static_conn_params",
-            new_callable=mock.PropertyMock,
-            return_value=STATIC_CONN_PARAMS,
-        ),
-        mock.patch(
-            f"{HOOK_PATH}._get_conn_params",
-            return_value=CONN_PARAMS,
-        ),
-        mock.patch(f"{MODULE_PATH}.requests.request") as mock_request,
+        mock.patch(f"{HOOK_PATH}._get_static_conn_params", STATIC_CONN_PARAMS),
+        mock.patch(f"{HOOK_PATH}._get_conn_params", return_value=CONN_PARAMS, autospec=True),
+        mock.patch(f"{MODULE_PATH}.requests.request", autospec=True) as mock_request,
     ):
         mock_request.return_value = create_response(
             json_body={"content": [{"type": "text", "text": "Answer"}]},

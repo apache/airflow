@@ -82,6 +82,7 @@ from airflow.providers.fab.www.security.permissions import (
     RESOURCE_DAG_RUN,
     RESOURCE_DOCS,
     RESOURCE_JOB,
+    RESOURCE_PASSWORD,
     RESOURCE_PLUGIN,
     RESOURCE_POOL,
     RESOURCE_PROVIDER,
@@ -231,7 +232,10 @@ class _LockCheckingCache(TTLCache):
 
 def _change_password(auth_manager: FabAuthManager, username: str) -> None:
     FABAuthManagerUsers.update_user(
-        username, UserPatchBody(password=SecretStr("new-password")), update_mask="password"
+        username,
+        UserPatchBody(password=SecretStr("new-password")),
+        update_mask="password",
+        caller=Mock(spec=User, perms={(ACTION_CAN_EDIT, RESOURCE_PASSWORD)}),
     )
 
 
@@ -1779,6 +1783,7 @@ class TestTokenGeneration:
             "test_role_update",
             UserPatchBody(roles=[RoleRef(name="test_role_update_after")]),
             update_mask="roles",
+            caller=Mock(spec=User),
         )
 
         roles = (await auth_manager_with_appbuilder.deserialize_user_async(token)).roles

@@ -293,7 +293,11 @@ class TestDataFusionToolsetGetSchema:
         assert data["name_contains"] == "am"
         assert data["total_columns"] == 3
 
-    @patch("airflow.providers.common.ai.toolsets.datafusion.build_schema_result", return_value="{}")
+    @patch(
+        "airflow.providers.common.ai.toolsets.datafusion.build_schema_result",
+        return_value="{}",
+        autospec=True,
+    )
     def test_get_schema_forwards_the_toolsets_bounds(self, mock_build):
         """The toolset's own max_columns/max_result_bytes reach build_schema_result, not defaults."""
         ts = DataFusionToolset([_make_mock_datasource_config()], max_columns=7, max_result_bytes=123)
@@ -549,6 +553,7 @@ class TestDataFusionToolsetQueryErrors:
     @patch(
         "airflow.providers.common.ai.toolsets.datafusion.build_query_result",
         side_effect=TypeError("unexpected error"),
+        autospec=True,
     )
     def test_unexpected_exception_propagates(self, _):
         cfg = _make_mock_datasource_config()
@@ -569,33 +574,25 @@ class TestDataFusionToolsetQueryErrors:
 class TestDataFusionToolsetEngineResolution:
     @patch("airflow.providers.common.ai.toolsets.datafusion.DataFusionEngine", autospec=True)
     def test_lazy_creates_engine(self, MockEngine):
-        mock_engine_instance = MagicMock()
-        MockEngine.return_value = mock_engine_instance
-
         cfg = _make_mock_datasource_config("my_table")
         ts = DataFusionToolset([cfg])
         engine = ts._get_engine()
 
-        assert engine is mock_engine_instance
+        assert engine is MockEngine.return_value
         MockEngine.assert_called_once()
-        mock_engine_instance.register_datasource.assert_called_once_with(cfg)
+        MockEngine.return_value.register_datasource.assert_called_once_with(cfg)
 
     @patch("airflow.providers.common.ai.toolsets.datafusion.DataFusionEngine", autospec=True)
     def test_registers_multiple_datasources(self, MockEngine):
-        mock_engine_instance = MagicMock()
-        MockEngine.return_value = mock_engine_instance
-
         cfg_a = _make_mock_datasource_config("table_a")
         cfg_b = _make_mock_datasource_config("table_b")
         ts = DataFusionToolset([cfg_a, cfg_b])
         ts._get_engine()
 
-        assert mock_engine_instance.register_datasource.call_count == 2
+        assert MockEngine.return_value.register_datasource.call_count == 2
 
     @patch("airflow.providers.common.ai.toolsets.datafusion.DataFusionEngine", autospec=True)
     def test_caches_engine_after_first_creation(self, MockEngine):
-        MockEngine.return_value = MagicMock()
-
         cfg = _make_mock_datasource_config()
         ts = DataFusionToolset([cfg])
         ts._get_engine()

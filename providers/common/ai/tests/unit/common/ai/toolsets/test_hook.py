@@ -107,7 +107,7 @@ class _FakeHook:
 class TestHookToolsetInit:
     def test_requires_non_empty_allowed_methods(self):
         with pytest.raises(ValueError, match="non-empty"):
-            HookToolset(MagicMock(), allowed_methods=[])
+            HookToolset(_FakeHook(), allowed_methods=[])
 
     def test_rejects_nonexistent_method(self):
         hook = _FakeHook()
@@ -115,10 +115,6 @@ class TestHookToolsetInit:
             HookToolset(hook, allowed_methods=["nonexistent"])
 
     def test_rejects_non_callable_attribute(self):
-        hook = MagicMock()
-        hook.some_attr = "not callable"
-
-        # MagicMock attributes are callable by default, so use a real object
         class HookWithAttr:
             data = [1, 2, 3]
 
@@ -190,13 +186,13 @@ class TestHookToolsetGetTools:
     def test_returns_tools_for_allowed_methods(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys", "read_file"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert set(tools.keys()) == {"list_keys", "read_file"}
 
     def test_tool_definitions_have_correct_schemas(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         tool_def = tools["list_keys"].tool_def
         assert tool_def.name == "list_keys"
@@ -209,7 +205,7 @@ class TestHookToolsetGetTools:
     def test_tool_prefix(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"], tool_prefix="s3")
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert "s3_list_keys" in tools
 
     @pytest.mark.parametrize("tool_prefix", ["my-hook", "1abc", "has space"])
@@ -225,7 +221,7 @@ class TestHookToolsetGetTools:
         hook = _FakeHook()
         with pytest.warns(AirflowProviderDeprecationWarning, match="tool_name_prefix"):
             ts = HookToolset(hook, allowed_methods=["list_keys"], tool_name_prefix=tool_name_prefix)
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert expected in tools
 
     def test_tool_name_prefix_warning_suggests_migrated_value(self):
@@ -255,21 +251,21 @@ class TestHookToolsetGetTools:
     def test_description_from_docstring(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         assert tools["list_keys"].tool_def.description == "List object keys in a bucket."
 
     def test_description_fallback_for_no_docstring(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["no_docstring"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         assert tools["no_docstring"].tool_def.description == "No docstring"
 
     def test_tools_are_sequential(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert tools["list_keys"].tool_def.sequential is True
 
     @pytest.mark.skipif(
@@ -279,13 +275,13 @@ class TestHookToolsetGetTools:
         # call_tool always returns a serialized string, so code mode should see `-> str`.
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert tools["list_keys"].tool_def.return_schema == {"type": "string"}
 
     def test_param_docs_enriched_in_schema(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         props = tools["list_keys"].tool_def.parameters_json_schema["properties"]
         assert "description" in props["bucket"]
@@ -329,7 +325,7 @@ class TestHookToolsetArgsValidator:
     @pytest.fixture
     def list_keys_tool(self):
         ts = HookToolset(_FakeHook(), allowed_methods=["list_keys"])
-        return asyncio.run(ts.get_tools(ctx=MagicMock()))["list_keys"]
+        return asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))["list_keys"]
 
     def test_enforces_method_signature(self, list_keys_tool):
         with pytest.raises(ValidationError, match="bucket"):
@@ -346,7 +342,7 @@ class TestHookToolsetArgsValidator:
 
     def test_preserves_kwargs_accepted_by_method(self):
         ts = HookToolset(_FakeHook(), allowed_methods=["request"])
-        tool = asyncio.run(ts.get_tools(ctx=MagicMock()))["request"]
+        tool = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))["request"]
         args = {"endpoint": None, "data": {"key": "value"}, "timeout": 10}
         assert tool.args_validator.validate_python(args) == args
 
@@ -355,13 +351,13 @@ class TestHookToolsetCallTool:
     def test_dispatches_to_hook_method(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         result = asyncio.run(
             ts.call_tool(
                 "list_keys",
                 {"bucket": "my-bucket", "prefix": "data/"},
-                ctx=MagicMock(),
+                ctx=MagicMock(spec=RunContext),
                 tool=tools["list_keys"],
             )
         )
@@ -378,7 +374,7 @@ class TestHookToolsetCallTool:
         hook = _FakeHook()
         with pytest.warns(expected_warning) if expected_warning else contextlib.nullcontext():
             ts = HookToolset(hook, allowed_methods=["read_file"], **kwargs)
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         result = asyncio.run(
             ts.call_tool(

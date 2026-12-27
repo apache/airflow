@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -50,9 +51,9 @@ class TestSageMakerEndpointConfigOperator:
             config=CREATE_ENDPOINT_CONFIG_PARAMS,
         )
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "create_endpoint_config")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_endpoint_config", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_integer_fields(self, serialize, mock_model, mock_client):
         mock_model.return_value = {
             "EndpointConfigArn": "test_arn",
@@ -63,19 +64,19 @@ class TestSageMakerEndpointConfigOperator:
         for variant in self.sagemaker.config["ProductionVariants"]:
             assert variant["InitialInstanceCount"] == int(variant["InitialInstanceCount"])
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "create_endpoint_config")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_endpoint_config", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_execute(self, serialize, mock_model, mock_client):
         mock_model.return_value = {
             "EndpointConfigArn": "test_arn",
             "ResponseMetadata": {"HTTPStatusCode": 200},
         }
         self.sagemaker.execute(None)
-        mock_model.assert_called_once_with(CREATE_ENDPOINT_CONFIG_PARAMS)
+        mock_model.assert_called_once_with(ANY, CREATE_ENDPOINT_CONFIG_PARAMS)
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "create_model")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_model", autospec=True)
     def test_execute_with_failure(self, mock_model, mock_client):
         mock_model.return_value = {
             "EndpointConfigArn": "test_arn",

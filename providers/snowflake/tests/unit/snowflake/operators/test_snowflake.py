@@ -68,7 +68,9 @@ SINGLE_STMT = "select i from user_test order by i;"
 
 @pytest.mark.db_test
 class TestSnowflakeOperator:
-    @mock.patch("airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator.get_db_hook")
+    @mock.patch(
+        "airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator.get_db_hook", autospec=True
+    )
     def test_snowflake_operator(self, mock_get_db_hook, dag_maker):
         sql = """
         CREATE TABLE IF NOT EXISTS test_airflow (
@@ -85,7 +87,7 @@ class TestSnowflakeOperator:
 
 
 class TestSnowflakeOperatorForParams:
-    @mock.patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.__init__")
+    @mock.patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.__init__", autospec=True)
     def test_overwrite_params(self, mock_base_op):
         sql = "Select * from test_table"
         SQLExecuteQueryOperator(
@@ -102,6 +104,7 @@ class TestSnowflakeOperatorForParams:
             },
         )
         mock_base_op.assert_called_once_with(
+            mock.ANY,
             conn_id="snowflake_default",
             task_id="snowflake_params_check",
             database=None,
@@ -133,7 +136,7 @@ def setup_connections(create_connection_without_db):
 
 
 class TestSnowflakeCheckOperator:
-    @mock.patch("airflow.providers.common.sql.operators.sql.SQLCheckOperator.get_db_hook")
+    @mock.patch("airflow.providers.common.sql.operators.sql.SQLCheckOperator.get_db_hook", autospec=True)
     def test_get_db_hook(
         self,
         mock_get_db_hook,
@@ -151,8 +154,8 @@ class TestSnowflakeCheckOperator:
 
 
 class TestSnowflakeValueCheckOperator:
-    @mock.patch("airflow.providers.common.sql.operators.sql.SQLValueCheckOperator.get_db_hook")
-    @mock.patch("airflow.providers.common.sql.operators.sql.SQLValueCheckOperator.check_value")
+    @mock.patch("airflow.providers.common.sql.operators.sql.SQLValueCheckOperator.get_db_hook", autospec=True)
+    @mock.patch("airflow.providers.common.sql.operators.sql.SQLValueCheckOperator.check_value", autospec=True)
     def test_get_db_hook(
         self,
         mock_check_value,
@@ -170,11 +173,11 @@ class TestSnowflakeValueCheckOperator:
         mock_get_db_hook.assert_has_calls(
             [call().get_first("Select * from test_table", {"param1": "value1"})]
         )
-        assert mock_check_value.call_args == call(["test_value"])
+        assert mock_check_value.call_args == call(mock.ANY, ["test_value"])
 
 
 class TestSnowflakeIntervalCheckOperator:
-    @mock.patch("airflow.providers.common.sql.operators.sql.SQLIntervalCheckOperator.__init__")
+    @mock.patch("airflow.providers.common.sql.operators.sql.SQLIntervalCheckOperator.__init__", autospec=True)
     def test_get_db_hook(
         self,
         mock_snowflake_interval_check_operator,
@@ -183,6 +186,7 @@ class TestSnowflakeIntervalCheckOperator:
             task_id="snowflake_check", table="test-table-id", metrics_thresholds={"COUNT(*)": 1.5}
         )
         assert mock_snowflake_interval_check_operator.call_args == mock.call(
+            mock.ANY,
             table="test-table-id",
             metrics_thresholds={"COUNT(*)": 1.5},
             date_filter_column="ds",
@@ -202,7 +206,7 @@ class TestSnowflakeIntervalCheckOperator:
     ],
 )
 class TestSnowflakeCheckOperatorsForParams:
-    @mock.patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.__init__")
+    @mock.patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.__init__", autospec=True)
     def test_overwrite_params(
         self,
         mock_base_op,
@@ -221,6 +225,7 @@ class TestSnowflakeCheckOperatorsForParams:
             **kwargs,
         )
         mock_base_op.assert_called_once_with(
+            mock.ANY,
             conn_id="snowflake_default",
             database=None,
             task_id="snowflake_params_check",
@@ -263,7 +268,7 @@ def create_context(task, dag=None):
 
         task_instance = TaskInstance(task=task)
     task_instance.dag_run = dag_run
-    task_instance.xcom_push = mock.Mock()
+    task_instance.xcom_push = mock.create_autospec(task_instance.xcom_push)
     date_key = "logical_date" if AIRFLOW_V_3_0_PLUS else "execution_date"
     return {
         "dag": dag,
@@ -281,7 +286,7 @@ def create_context(task, dag=None):
 @pytest.fixture
 def mock_execute_query():
     with mock.patch(
-        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiHook.execute_query"
+        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiHook.execute_query", autospec=True
     ) as execute_query:
         yield execute_query
 
@@ -289,7 +294,8 @@ def mock_execute_query():
 @pytest.fixture
 def mock_get_sql_api_query_status():
     with mock.patch(
-        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiHook.get_sql_api_query_status"
+        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiHook.get_sql_api_query_status",
+        autospec=True,
     ) as get_sql_api_query_status:
         yield get_sql_api_query_status
 
@@ -297,7 +303,8 @@ def mock_get_sql_api_query_status():
 @pytest.fixture
 def mock_check_query_output():
     with mock.patch(
-        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiHook.check_query_output"
+        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiHook.check_query_output",
+        autospec=True,
     ) as check_query_output:
         yield check_query_output
 
@@ -352,7 +359,7 @@ class TestSnowflakeSqlApiOperator:
         operator.execute(context={})
 
         mock_execute_query.assert_called_once()
-        mock_check_query_output.assert_called_once_with(["uuid1", "uuid2"])
+        mock_check_query_output.assert_called_once_with(mock.ANY, ["uuid1", "uuid2"])
 
     def test_snowflake_sql_api_to_fails_when_one_query_fails(
         self, mock_execute_query, mock_get_sql_api_query_status
@@ -402,7 +409,7 @@ class TestSnowflakeSqlApiOperator:
         operator.query_ids = ["uuid1", "uuid2"]
         mock_get_sql_api_query_status.side_effect = [{"status": "success"}, {"status": "error"}]
 
-        with mock.patch("time.sleep") as mock_sleep:
+        with mock.patch("time.sleep", autospec=True) as mock_sleep:
             result = operator.poll_on_queries()
 
         mock_sleep.assert_not_called()
@@ -426,7 +433,7 @@ class TestSnowflakeSqlApiOperator:
             {"status": "success"},
         ]
 
-        with mock.patch("time.sleep") as mock_sleep:
+        with mock.patch("time.sleep", autospec=True) as mock_sleep:
             result = operator.poll_on_queries()
 
         mock_sleep.assert_called_once_with(operator.poll_interval)
@@ -449,7 +456,7 @@ class TestSnowflakeSqlApiOperator:
         operator.query_ids = ["uuid1"]
         mock_get_sql_api_query_status.return_value = statement_status
 
-        with mock.patch("time.sleep") as mock_sleep:
+        with mock.patch("time.sleep", autospec=True) as mock_sleep:
             with pytest.raises(RuntimeError, match="Unexpected Snowflake SQL API status for query uuid1"):
                 operator.poll_on_queries()
 
@@ -459,7 +466,7 @@ class TestSnowflakeSqlApiOperator:
         ("mock_sql", "statement_count"),
         [pytest.param(SQL_MULTIPLE_STMTS, 4, id="multi"), pytest.param(SINGLE_STMT, 1, id="single")],
     )
-    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.execute_query")
+    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.execute_query", autospec=True)
     def test_snowflake_sql_api_execute_operator_async(
         self, mock_execute_query, mock_sql, statement_count, mock_get_sql_api_query_status
     ):
@@ -541,7 +548,9 @@ class TestSnowflakeSqlApiOperator:
             ({"status": "success", "statement_query_ids": ["uuid", "uuid"]}),
         ],
     )
-    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.check_query_output")
+    @mock.patch(
+        "airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.check_query_output", autospec=True
+    )
     def test_snowflake_sql_api_execute_complete(self, mock_conn, mock_event):
         """Tests execute_complete assert with successful message"""
 
@@ -553,7 +562,7 @@ class TestSnowflakeSqlApiOperator:
             deferrable=True,
         )
 
-        with mock.patch.object(operator.log, "info") as mock_log_info:
+        with mock.patch.object(operator.log, "info", autospec=True) as mock_log_info:
             operator.execute_complete(context=None, event=mock_event)
         mock_log_info.assert_called_with("%s completed successfully.", TASK_ID)
 
@@ -564,7 +573,9 @@ class TestSnowflakeSqlApiOperator:
             ({"status": "success", "statement_query_ids": ["uuid", "uuid"]}),
         ],
     )
-    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.check_query_output")
+    @mock.patch(
+        "airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.check_query_output", autospec=True
+    )
     def test_snowflake_sql_api_execute_complete_reassigns_query_ids(self, mock_conn, mock_event):
         """Tests execute_complete assert with successful message"""
 
@@ -599,7 +610,9 @@ class TestSnowflakeSqlApiOperator:
         hook2 = operator._hook
         assert hook1 is hook2
 
-    @mock.patch("airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiOperator.defer")
+    @mock.patch(
+        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiOperator.defer", autospec=True
+    )
     def test_snowflake_sql_api_execute_operator_failed_before_defer(
         self, mock_defer, mock_execute_query, mock_get_sql_api_query_status
     ):
@@ -619,7 +632,9 @@ class TestSnowflakeSqlApiOperator:
             operator.execute(create_context(operator))
         assert not mock_defer.called
 
-    @mock.patch("airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiOperator.defer")
+    @mock.patch(
+        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiOperator.defer", autospec=True
+    )
     def test_snowflake_sql_api_execute_operator_succeeded_before_defer(
         self, mock_defer, mock_execute_query, mock_get_sql_api_query_status
     ):
@@ -639,7 +654,9 @@ class TestSnowflakeSqlApiOperator:
 
         assert not mock_defer.called
 
-    @mock.patch("airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiOperator.defer")
+    @mock.patch(
+        "airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiOperator.defer", autospec=True
+    )
     def test_snowflake_sql_api_execute_operator_running_before_defer(
         self, mock_defer, mock_execute_query, mock_get_sql_api_query_status
     ):
@@ -689,9 +706,9 @@ class TestSnowflakeSqlApiOperator:
             {"status": "success"},
         ]
 
-        with mock.patch("time.sleep") as mock_sleep:
+        with mock.patch("time.sleep", autospec=True) as mock_sleep:
             operator.execute(context=None)
-            mock_check_query_output.assert_called_once_with(["uuid1"])
+            mock_check_query_output.assert_called_once_with(mock.ANY, ["uuid1"])
             # 3 sleeps: durable=False routes straight into poll_until_complete with no
             # separate pre-check, so every "running" cycle (including the first) sleeps;
             # only the cycle that resolves to success skips it.
@@ -723,7 +740,7 @@ class TestSnowflakeSqlApiOperator:
             {"status": "error"},
         ]
 
-        with mock.patch("time.sleep") as mock_sleep:
+        with mock.patch("time.sleep", autospec=True) as mock_sleep:
             with pytest.raises(RuntimeError):
                 operator.execute(context=None)
             # 1 sleep: the first cycle finds "running" and sleeps before the second
@@ -749,7 +766,7 @@ class TestSnowflakeSqlApiOperator:
 
         context["ti"].xcom_push.assert_called_once_with(key="query_ids", value=["uuid1"])
 
-    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.cancel_queries")
+    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.cancel_queries", autospec=True)
     def test_snowflake_sql_api_on_kill_cancels_queries(self, mock_cancel_queries):
         """Test that on_kill cancels running queries."""
         operator = SnowflakeSqlApiOperator(
@@ -762,9 +779,9 @@ class TestSnowflakeSqlApiOperator:
 
         operator.on_kill()
 
-        mock_cancel_queries.assert_called_once_with(["uuid1", "uuid2"])
+        mock_cancel_queries.assert_called_once_with(mock.ANY, ["uuid1", "uuid2"])
 
-    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.cancel_queries")
+    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.cancel_queries", autospec=True)
     def test_snowflake_sql_api_on_kill_no_queries(self, mock_cancel_queries):
         """Test that on_kill does nothing when no query ids exist."""
         operator = SnowflakeSqlApiOperator(
@@ -779,7 +796,7 @@ class TestSnowflakeSqlApiOperator:
 
         mock_cancel_queries.assert_not_called()
 
-    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.cancel_queries")
+    @mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.cancel_queries", autospec=True)
     def test_snowflake_sql_api_on_kill_respects_cancel_on_kill_false(self, mock_cancel_queries):
         """on_kill does not cancel queries when cancel_on_kill is disabled."""
         operator = SnowflakeSqlApiOperator(
@@ -802,7 +819,7 @@ class TestSnowflakeSqlApiOperator:
 class TestSnowflakeSqlApiOperatorDurable:
     @staticmethod
     def _context(task_store=None):
-        ctx: dict = {"ti": MagicMock(stats_tags={})}
+        ctx: dict = {"ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})}
         if task_store is not None:
             ctx["task_state_store"] = task_store
         return ctx
@@ -864,12 +881,12 @@ class TestSnowflakeSqlApiOperatorDurable:
         task_store = MagicMock(spec_set=["get", "set"])
         task_store.get.return_value = ["uuid1", "uuid2"]
 
-        with mock.patch("time.sleep"):
+        with mock.patch("time.sleep", autospec=True):
             operator.execute(self._context(task_store))
 
         mock_execute_query.assert_not_called()
         assert get_non_reserved_task_state_writes(task_store) == []
-        mock_check_query_output.assert_called_once_with(["uuid1", "uuid2"])
+        mock_check_query_output.assert_called_once_with(mock.ANY, ["uuid1", "uuid2"])
         assert operator._hook.query_ids == ["uuid1", "uuid2"]
 
     def test_already_succeeded_returns_result_without_polling(
@@ -883,7 +900,7 @@ class TestSnowflakeSqlApiOperatorDurable:
         operator.execute(self._context(task_store))
 
         mock_execute_query.assert_not_called()
-        mock_check_query_output.assert_called_once_with(["uuid1"])
+        mock_check_query_output.assert_called_once_with(mock.ANY, ["uuid1"])
         # Only the get_job_status check ran; poll_on_queries must never have been entered.
         assert mock_get_sql_api_query_status.call_count == 1
         assert operator._hook.query_ids == ["uuid1"]
@@ -935,7 +952,7 @@ class TestSnowflakeSqlApiOperatorDurable:
     ):
         operator = self._make_operator()
         mock_execute_query.return_value = ["uuid2"]
-        not_found_response = MagicMock()
+        not_found_response = MagicMock(spec=requests.Response)
         not_found_response.status_code = 404
         # get_job_status sees the stored handle expired (404); after fresh resubmit, polling succeeds.
         mock_get_sql_api_query_status.side_effect = [
@@ -970,7 +987,7 @@ class TestSnowflakeSqlApiOperatorDurable:
         mock_get_sql_api_query_status.return_value = {"status": "running"}
         task_store = MagicMock(spec_set=["get", "set"])
 
-        with mock.patch.object(SnowflakeSqlApiOperator, "defer") as mock_defer:
+        with mock.patch.object(SnowflakeSqlApiOperator, "defer", autospec=True) as mock_defer:
             operator.execute(self._context(task_store))
 
         assert mock_defer.called
@@ -997,7 +1014,7 @@ class TestSnowflakeSqlApiOperatorDurable:
 
     def test_get_job_status_not_found_on_404(self, mock_get_sql_api_query_status):
         operator = self._make_operator()
-        response = MagicMock()
+        response = MagicMock(spec=requests.Response)
         response.status_code = 404
         mock_get_sql_api_query_status.side_effect = requests.exceptions.HTTPError(response=response)
 
@@ -1044,7 +1061,7 @@ class TestSnowflakeSqlApiOperatorDurable:
 
     def test_get_job_status_reraises_non_404_http_error(self, mock_get_sql_api_query_status):
         operator = self._make_operator()
-        response = MagicMock()
+        response = MagicMock(spec=requests.Response)
         response.status_code = 500
         mock_get_sql_api_query_status.side_effect = requests.exceptions.HTTPError(response=response)
 
@@ -1250,7 +1267,7 @@ class TestSnowflakeNotebookOperator:
         with pytest.raises(RuntimeError):
             operator.execute(context=None)
 
-    @mock.patch(f"{HOOK_MODULE}.execute_query")
+    @mock.patch(f"{HOOK_MODULE}.execute_query", autospec=True)
     def test_execute_deferred(self, mock_execute_query, mock_get_sql_api_query_status):
         """Running notebook with deferrable=True raises TaskDeferred."""
         operator = SnowflakeNotebookOperator(
@@ -1297,7 +1314,7 @@ class TestSnowflakeNotebookOperator:
             {"status": "success"},
         ]
 
-        with mock.patch("time.sleep"):
+        with mock.patch("time.sleep", autospec=True):
             operator.execute(context=None)
 
     def test_execute_polling_failure(self, mock_execute_query, mock_get_sql_api_query_status):
@@ -1316,7 +1333,7 @@ class TestSnowflakeNotebookOperator:
             {"status": "error", "message": "Notebook execution failed"},
         ]
 
-        with mock.patch("time.sleep"), pytest.raises(RuntimeError):
+        with mock.patch("time.sleep", autospec=True), pytest.raises(RuntimeError):
             operator.execute(context=None)
 
     def test_execute_xcom_push(
@@ -1347,7 +1364,7 @@ class TestSnowflakeNotebookOperator:
             deferrable=True,
         )
         event = {"status": "success", "statement_query_ids": ["uuid1"]}
-        with mock.patch(f"{HOOK_MODULE}.check_query_output"):
+        with mock.patch(f"{HOOK_MODULE}.check_query_output", autospec=True):
             operator.execute_complete(context=None, event=event)
 
     def test_execute_complete_failure(self):
@@ -1383,14 +1400,14 @@ class TestSnowflakeNotebookOperator:
             deferrable=True,
         )
         assert operator.query_ids == []
-        with mock.patch(f"{HOOK_MODULE}.check_query_output"):
+        with mock.patch(f"{HOOK_MODULE}.check_query_output", autospec=True):
             operator.execute_complete(
                 context=None,
                 event={"status": "success", "statement_query_ids": ["uuid1", "uuid2"]},
             )
         assert operator.query_ids == ["uuid1", "uuid2"]
 
-    @mock.patch(f"{HOOK_MODULE}.cancel_queries")
+    @mock.patch(f"{HOOK_MODULE}.cancel_queries", autospec=True)
     def test_on_kill_with_queries(self, mock_cancel_queries):
         """on_kill cancels running queries."""
         operator = SnowflakeNotebookOperator(
@@ -1400,9 +1417,9 @@ class TestSnowflakeNotebookOperator:
         )
         operator.query_ids = ["uuid1", "uuid2"]
         operator.on_kill()
-        mock_cancel_queries.assert_called_once_with(["uuid1", "uuid2"])
+        mock_cancel_queries.assert_called_once_with(mock.ANY, ["uuid1", "uuid2"])
 
-    @mock.patch(f"{HOOK_MODULE}.cancel_queries")
+    @mock.patch(f"{HOOK_MODULE}.cancel_queries", autospec=True)
     def test_on_kill_no_queries(self, mock_cancel_queries):
         """on_kill does nothing when no query ids exist."""
         operator = SnowflakeNotebookOperator(

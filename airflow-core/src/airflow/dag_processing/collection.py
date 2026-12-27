@@ -37,6 +37,7 @@ from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, joinedload, load_only
 
+from airflow._shared.secrets_masker import redact
 from airflow._shared.timezones.timezone import utcnow
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
@@ -62,6 +63,7 @@ from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.plugins_manager import get_scheduling_class_teams
+from airflow.sdk._shared.secrets_masker import redact as redact_with_sdk  # noqa: SDK001
 from airflow.serialization.definitions.assets import (
     SerializedAsset,
     SerializedAssetAlias,
@@ -518,6 +520,12 @@ def _update_import_errors(
     mark_dags_stale: bool = True,
 ):
     from airflow.listeners.listener import get_listener_manager
+
+    # Errors raised in this process, such as by a timetable rebuilt while saving, were not redacted before.
+    # What the server reads itself is registered with core's masker, and what it serves to a parser with the SDK's.
+    import_errors = {
+        key: str(redact(redact_with_sdk(stacktrace))) for key, stacktrace in import_errors.items()
+    }
 
     # Read before the delete below, so an error still present is updated rather than recreated.
     # Scoped to the keys being written: the table is not indexed on (bundle_name, filename) so this
@@ -1359,9 +1367,6 @@ class AssetModelOperation(NamedTuple):
         *,
         session: Session,
     ) -> None:
-        # Optimization: No assets means there are no references to update.
-        if not assets:
-            return
         for dag_id, references in self.schedule_asset_references.items():
             # Optimization: no references at all; this is faster than repeated delete().
             if not references:
@@ -1466,27 +1471,28 @@ class AssetModelOperation(NamedTuple):
         *,
         session: Session,
     ) -> None:
-        # Optimization: No assets means there are no references to update.
-        if not assets:
-            return
-        for dag_id, references in self.inlet_references.items():
-            # Optimization: no references at all; this is faster than repeated delete().
-            if not references:
-                dags[dag_id].task_inlet_asset_references = []
-                continue
-            referenced_inlets = {
-                (task_id, asset.id)
-                for task_id, asset in ((task_id, assets[d.name, d.uri]) for task_id, d in references)
-            }
-            orm_refs = {(r.task_id, r.asset_id): r for r in dags[dag_id].task_inlet_asset_references}
-            for key, ref in orm_refs.items():
-                if key not in referenced_inlets:
-                    session.delete(ref)
-            session.bulk_save_objects(
-                TaskInletAssetReference(asset_id=asset_id, dag_id=dag_id, task_id=task_id)
-                for task_id, asset_id in referenced_inlets
-                if (task_id, asset_id) not in orm_refs
+        referenced_inlets = {
+            (dag_id, task_id, assets[d.name, d.uri].id)
+            for dag_id, references in self.inlet_references.items()
+            for task_id, d in references
+        }
+        # Joining these in find_orm_dags would multiply its rows by the number of outlets.
+        orm_inlets = {
+            (r.dag_id, r.task_id, r.asset_id): r
+            for r in session.scalars(
+                select(TaskInletAssetReference).where(
+                    TaskInletAssetReference.dag_id.in_(self.inlet_references)
+                )
             )
+        }
+        for inlet_key, inlet_ref in orm_inlets.items():
+            if inlet_key not in referenced_inlets:
+                session.delete(inlet_ref)
+        session.bulk_save_objects(
+            TaskInletAssetReference(asset_id=asset_id, dag_id=dag_id, task_id=task_id)
+            for dag_id, task_id, asset_id in referenced_inlets
+            if (dag_id, task_id, asset_id) not in orm_inlets
+        )
         for dag_id, references in self.outlet_references.items():
             # Optimization: no references at all; this is faster than repeated delete().
             if not references:
