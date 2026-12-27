@@ -242,9 +242,9 @@ connection via **CLI**:
    the ``[smtp]`` section. A connection that sets a host is treated as a whole, as
    ``SmtpHook`` treats it: a missing ``disable_tls`` or ``disable_ssl`` then means
    STARTTLS or SSL is on, rather than falling back to the ``[smtp]`` section, so set
-   ``disable_ssl`` to ``true`` for STARTTLS on port 587. Only a connection without a
-   host (for example, one that only supplies credentials) leaves the ``[smtp]``
-   transport settings in place.
+   ``disable_ssl`` to ``true`` for STARTTLS on port 587. A connection without a host
+   (for example, one that only supplies credentials) leaves the ``[smtp]`` transport
+   settings in place, and its ``disable_tls``/``disable_ssl`` extras are ignored.
 
 Using ``SmtpHook`` in a Dag
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

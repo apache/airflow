@@ -268,13 +268,11 @@ def send_mime_email(
                     # connection with disable_tls set but no disable_ssl.
                     smtp_starttls = not disable_tls
                     smtp_ssl = not disable_ssl
-                else:
-                    # A credentials-only connection leaves the [smtp] transport
-                    # settings in place, unless it sets the extras explicitly.
-                    if disable_tls is not None:
-                        smtp_starttls = not disable_tls
-                    if disable_ssl is not None:
-                        smtp_ssl = not disable_ssl
+                # A connection without a host only supplies credentials, so its
+                # disable_tls/disable_ssl extras are ignored and the [smtp]
+                # transport settings stay in place: the connection form
+                # declares false as the default for both, so honoring them
+                # would turn SSL on for a working STARTTLS setup.
                 timeout = _extra_int(extra, "timeout")
                 if timeout is not None:
                     smtp_timeout = timeout
@@ -293,7 +291,9 @@ def send_mime_email(
                 if attempt == smtp_retry_limit:
                     raise
             else:
-                if smtp_starttls:
+                # STARTTLS upgrades a plain connection; an SSL connection is
+                # already encrypted and its port does not offer STARTTLS.
+                if smtp_starttls and not smtp_ssl:
                     smtp_conn.starttls(context=_get_ssl_context())
                 if smtp_user and smtp_password:
                     smtp_conn.login(smtp_user, smtp_password)

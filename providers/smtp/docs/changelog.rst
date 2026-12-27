@@ -27,6 +27,15 @@
 Changelog
 ---------
 
+.. warning::
+   The email backend (:mod:`airflow.providers.smtp.utils.emailer`) now honors the
+   SMTP Connection's host, port and ``disable_tls``/``disable_ssl``/``timeout``/
+   ``retry_limit`` extras when the Connection sets a host, instead of reading server
+   settings only from the ``[smtp]`` section. A Connection with a host on port 587
+   and no ``disable_ssl`` extra now connects with SSL, as ``SmtpHook`` does; set
+   ``disable_ssl: true`` on such a Connection to keep using STARTTLS. Connections
+   without a host only supply credentials and do not change the ``[smtp]`` settings.
+
 3.2.3
 .....
 

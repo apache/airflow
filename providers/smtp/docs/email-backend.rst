@@ -19,9 +19,15 @@ Email backend
 =============
 
 :mod:`airflow.providers.smtp.utils.emailer` sends email over SMTP. SMTP server
-settings are read from the ``[smtp]`` configuration section, and the login and
-password from the Airflow Connection given by ``conn_id`` (``smtp_default`` by
-default). If that Connection does not exist, the email is sent without authentication.
+settings are read from the ``[smtp]`` configuration section, unless the Airflow
+Connection given by ``conn_id`` (``smtp_default`` by default) sets a host: then the
+Connection's host, port and ``disable_tls``/``disable_ssl``/``timeout``/``retry_limit``
+extras take precedence, as they do for
+:class:`~airflow.providers.smtp.hooks.smtp.SmtpHook`, so a missing ``disable_ssl``
+means SSL is on and STARTTLS on port 587 needs ``disable_ssl: true``. The login and
+password always come from the Connection; a Connection without a host only supplies
+credentials and leaves the ``[smtp]`` transport settings in place. If that Connection
+does not exist, the email is sent without authentication.
 
 To send Airflow's email notifications through this module, set:
 
@@ -30,6 +36,6 @@ To send Airflow's email notifications through this module, set:
     [email]
     email_backend = airflow.providers.smtp.utils.emailer.send_email_smtp
 
-Unlike :class:`~airflow.providers.smtp.hooks.smtp.SmtpHook`, which takes all of its
-settings from the SMTP Connection, this module reads the server settings from the
-``[smtp]`` configuration section.
+Like :class:`~airflow.providers.smtp.hooks.smtp.SmtpHook`, this module prefers the
+SMTP Connection's server settings when the Connection sets a host, and otherwise
+falls back to the ``[smtp]`` configuration section.

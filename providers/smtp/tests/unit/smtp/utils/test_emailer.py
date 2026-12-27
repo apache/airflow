@@ -364,6 +364,36 @@ class TestEmailerSmtp:
 
     @mock.patch("smtplib.SMTP_SSL", autospec=True)
     @mock.patch("smtplib.SMTP", autospec=True)
+    def test_send_mime_credentials_only_connection_ignores_disable_extras(
+        self, mock_smtp, mock_smtp_ssl, monkeypatch
+    ):
+        # The connection form declares false as the default for disable_ssl
+        # and disable_tls, so a credentials-only connection can carry both
+        # without the user choosing them. They must not turn SSL on over a
+        # working [smtp] STARTTLS setup.
+        conn = SimpleNamespace(
+            login="test-user",
+            password="test-p@$$word",
+            host=None,
+            port=None,
+            extra_dejson={"disable_ssl": False, "disable_tls": False},
+        )
+        monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
+        with conf_vars(
+            {
+                ("smtp", "smtp_host"): "smtp.example.com",
+                ("smtp", "smtp_port"): "587",
+                ("smtp", "smtp_starttls"): "True",
+                ("smtp", "smtp_ssl"): "False",
+            }
+        ):
+            emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
+        mock_smtp.assert_called_once_with(host="smtp.example.com", port=587, timeout=30)
+        assert not mock_smtp_ssl.called
+        assert mock_smtp.return_value.starttls.called
+
+    @mock.patch("smtplib.SMTP_SSL", autospec=True)
+    @mock.patch("smtplib.SMTP", autospec=True)
     def test_send_mime_connection_host_uses_smtp_hook_ssl_tls_defaults(
         self, mock_smtp, mock_smtp_ssl, monkeypatch
     ):
@@ -388,7 +418,7 @@ class TestEmailerSmtp:
 
     @mock.patch("smtplib.SMTP_SSL", autospec=True)
     @mock.patch("smtplib.SMTP", autospec=True)
-    def test_send_mime_connection_host_without_disable_extras_enables_ssl_and_starttls(
+    def test_send_mime_connection_host_without_disable_extras_enables_ssl_without_starttls(
         self, mock_smtp, mock_smtp_ssl, monkeypatch
     ):
         conn = SimpleNamespace(
@@ -403,7 +433,8 @@ class TestEmailerSmtp:
             emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
         assert not mock_smtp.called
         assert mock_smtp_ssl.called
-        assert mock_smtp_ssl.return_value.starttls.called
+        # An SSL connection is already encrypted; its port offers no STARTTLS.
+        assert not mock_smtp_ssl.return_value.starttls.called
 
     @mock.patch("smtplib.SMTP", autospec=True)
     def test_send_mime_connection_empty_timeout_and_retry_limit_are_unset(self, mock_smtp, monkeypatch):
