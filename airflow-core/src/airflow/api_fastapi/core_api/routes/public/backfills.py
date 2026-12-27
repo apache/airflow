@@ -29,11 +29,7 @@ from sqlalchemy.orm import joinedload
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.models.resource_details import DagDetails
-from airflow.api_fastapi.common.dagbag import (
-    DagBagDep,
-    get_latest_version_of_dag,
-    resolve_run_on_latest_version,
-)
+from airflow.api_fastapi.common.dagbag import DagBagDep, resolve_run_on_latest_version
 from airflow.api_fastapi.common.db.common import (
     SessionDep,
     paginated_select,
@@ -97,12 +93,7 @@ def _attach_dag_for_masking(
 ) -> None:
     if not backfill.dag_run_conf:
         return
-    try:
-        backfill.dag = get_latest_version_of_dag(dag_bag, dag_id or backfill.dag_id, session)
-    except HTTPException as exc:
-        if exc.status_code != status.HTTP_404_NOT_FOUND:
-            raise
-        backfill.dag = None
+    backfill.dag = dag_bag.get_latest_version_of_dag(dag_id or backfill.dag_id, session=session)
 
 
 def _raise_locked_response_or_reraise(e: OperationalError, action: str) -> NoReturn:
