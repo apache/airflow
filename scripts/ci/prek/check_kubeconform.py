@@ -29,7 +29,12 @@ import os
 import subprocess
 import sys
 
-from common_prek_utils import AIRFLOW_ROOT_PATH, console, initialize_breeze_prek
+from common_prek_utils import (
+    AIRFLOW_ROOT_PATH,
+    console,
+    initialize_breeze_prek,
+    read_allowed_kubernetes_versions,
+)
 
 initialize_breeze_prek(__name__, __file__)
 
@@ -40,13 +45,34 @@ if res_setup.returncode != 0:
 
 HELM_BIN_PATH = AIRFLOW_ROOT_PATH / ".venv" / "bin" / "helm"
 
+# Schemas mirrored by download_k8s_schemas.py, the same ones the helm tests validate against.
+# kubeconform falls back to its default GitHub location for a kind the mirror does not have.
+MIRROR_SCHEMA_LOCATION = (
+    "https://airflow.apache.org/k8s-schemas/"
+    "{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json"
+)
+KUBERNETES_VERSION = read_allowed_kubernetes_versions()[0]
+
 ps = subprocess.Popen(
     [os.fspath(HELM_BIN_PATH), "template", ".", "-f", "values.yaml"],
     cwd=AIRFLOW_ROOT_PATH / "chart",
     stdout=subprocess.PIPE,
 )
 result = subprocess.run(
-    ["docker", "run", "--rm", "-i", "ghcr.io/yannh/kubeconform:latest-alpine", "--strict"],
+    [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "ghcr.io/yannh/kubeconform:latest-alpine",
+        "--strict",
+        "-kubernetes-version",
+        KUBERNETES_VERSION,
+        "-schema-location",
+        MIRROR_SCHEMA_LOCATION,
+        "-schema-location",
+        "default",
+    ],
     stdin=ps.stdout,
     check=False,
 )

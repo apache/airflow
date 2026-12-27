@@ -32,19 +32,18 @@ import json
 import os
 import re
 import sys
+import time
 
 import requests
 import yaml
+from common_prek_utils import AIRFLOW_ROOT_PATH
 from jsonschema.exceptions import ValidationError
 from jsonschema.validators import extend, validator_for
 
-if __name__ != "__main__":
-    raise SystemExit(
-        "This file is intended to be executed as an executable program. You cannot use it as a module."
-        "To run this script, run the ./build_docs.py command"
-    )
-
-from common_prek_utils import AIRFLOW_ROOT_PATH
+REQUEST_TIMEOUT_SECONDS = 30
+MAX_RETRIES = 3
+RETRY_BACKOFF_SECONDS = 1
+RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def _cache_dir():
@@ -57,6 +56,25 @@ def _cache_dir():
 def _gethash(string: str):
     hash_object = hashlib.sha256(string.encode())
     return hash_object.hexdigest()[:8]
+
+
+def get_with_retry(url: str, headers: dict[str, str] | None = None) -> requests.Response:
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == MAX_RETRIES:
+                raise
+        else:
+            if response.status_code not in RETRYABLE_STATUS_CODES:
+                response.raise_for_status()
+                return response
+            if attempt == MAX_RETRIES:
+                response.raise_for_status()
+
+        time.sleep(RETRY_BACKOFF_SECONDS * 2**attempt)
+
+    raise RuntimeError("Unreachable retry state")
 
 
 def fetch_and_cache(url: str, output_filename: str):
@@ -79,13 +97,12 @@ def fetch_and_cache(url: str, output_filename: str):
 
     # If we have a file and etag, check the fast path
     if os.path.exists(cache_filepath) and etag:
-        res = requests.get(url, headers={"If-None-Match": etag})
+        res = get_with_retry(url, headers={"If-None-Match": etag})
         if res.status_code == 304:
             return cache_filepath
 
     # Slow patch
-    res = requests.get(url)
-    res.raise_for_status()
+    res = get_with_retry(url)
 
     with open(cache_filepath, "wb") as output_file:
         output_file.write(res.content)
@@ -183,4 +200,5 @@ def main() -> int:
     return exit_code
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
