@@ -58,6 +58,8 @@ export const GridButton = ({
   const targetSearchParams = stripExecutionParams(searchParams);
   const graphTabPath = useGraphTabPath();
 
+  const taskPath = taskId === undefined ? "" : `/tasks/${taskId}`;
+
   return (
     <Tooltip
       content={
@@ -106,7 +108,7 @@ export const GridButton = ({
           <Link
             replace
             to={{
-              pathname: `/dags/${dagId}/runs/${runId}${taskId === undefined ? "" : `/tasks/${taskId}`}${graphTabPath}`,
+              pathname: `/dags/${dagId}/runs/${runId}${taskPath}${graphTabPath}`,
               search: targetSearchParams.toString(),
             }}
           >

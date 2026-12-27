@@ -24,18 +24,30 @@ import { useLocation } from "react-router-dom";
 import { DagVersionSelect } from "src/components/DagVersionSelect";
 import { GraphTaskFilters } from "src/components/GraphTaskFilters";
 
-import { GroupsContext, useGroups } from "src/context/groups";
+import { GroupsContext, type GroupsContextType, useGroups } from "src/context/groups";
 
 import { Graph } from "./Graph";
 import { GraphOptions, OptionsPopover } from "./PanelButtons";
 
-export const GraphTab = () => {
+const useGraphGroups = (): GroupsContextType => {
   const groups = useGroups();
   const { pathname } = useLocation();
   // The Grid next to it pages through the map indexes of all its runs, the Graph through those of one. If they
   // shared a page, the Graph would keep moving the Grid back to the last page of that run.
   const [paged, setPaged] = useState<{ pages: Record<string, number>; pathname: string }>();
   const ownPages = paged?.pathname === pathname ? paged.pages : {};
+
+  return {
+    ...groups,
+    mappedPages: { ...groups.mappedPages, ...ownPages },
+    // The Graph reports only the groups its filters leave, and the Grid can expand all of them.
+    setAllGroupIds: () => undefined,
+    setMappedPage: (taskId, page) => setPaged({ pages: { ...ownPages, [taskId]: page }, pathname }),
+  };
+};
+
+export const GraphTab = () => {
+  const graphGroups = useGraphGroups();
 
   return (
     <Box flex={1} mb={3} minH={0} position="relative">
@@ -46,15 +58,7 @@ export const GraphTab = () => {
           <GraphOptions />
         </OptionsPopover>
       </Flex>
-      <GroupsContext.Provider
-        value={{
-          ...groups,
-          mappedPages: { ...groups.mappedPages, ...ownPages },
-          // The Graph reports only the groups its filters leave, and the Grid can expand all of them.
-          setAllGroupIds: () => undefined,
-          setMappedPage: (taskId, page) => setPaged({ pages: { ...ownPages, [taskId]: page }, pathname }),
-        }}
-      >
+      <GroupsContext.Provider value={graphGroups}>
         <Graph />
       </GroupsContext.Provider>
     </Box>

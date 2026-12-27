@@ -91,11 +91,12 @@ export const SearchMapIndexes = ({
       params.delete(SearchParamsKeys.REGION_INDEX);
       params.delete(SearchParamsKeys.CURSOR);
       const query = params.toString();
+      const querySuffix = query === "" ? "" : `?${query}`;
 
       onClose();
       void Promise.resolve(
         navigate(
-          `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped${getGraphTabPath(pathname)}${query === "" ? "" : `?${query}`}`,
+          `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped${getGraphTabPath(pathname)}${querySuffix}`,
         ),
       );
 

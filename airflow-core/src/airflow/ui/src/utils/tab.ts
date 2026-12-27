@@ -56,7 +56,7 @@ export const getTabPath = (matches: Array<RouteMatch>, entities: Array<TabEntity
 };
 
 // The start of a path that names a level of the Dag detail screen: the Dag, a run, a task, a map index, ...
-const LEVEL_PATH = /^\/dags\/[^/]+(?:\/runs\/[^/]+)?(?:\/tasks\/(?:group\/)?[^/]+(?:\/mapped(?:\/\d+)?)?)?/u;
+const LEVEL_PATH = /^\/dags\/[^/]+(?:\/runs\/[^/]+)?(?:\/tasks\/(?:group\/)?[^/]+(?:\/mapped)?(?:\/\d+)?)?/u;
 
 /**
  * "/graph" if `pathname` is the Graph tab of its level, else "". Links to other levels append it, to keep the

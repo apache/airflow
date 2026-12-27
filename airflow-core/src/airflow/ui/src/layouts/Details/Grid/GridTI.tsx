@@ -81,6 +81,7 @@ export const GridTI = ({
   const [searchParams] = useSearchParams();
 
   const hasTaskInstance = instance.dag_version_number !== null && instance.dag_version_number !== undefined;
+  const groupPath = isGroup ? "group/" : "";
   const taskUrl = hasTaskInstance
     ? buildTaskInstanceUrl({
         currentPathname: location.pathname,
@@ -92,7 +93,7 @@ export const GridTI = ({
         runId,
         taskId,
       })
-    : `/dags/${dagId}/tasks/${isGroup ? "group/" : ""}${taskId}${getGraphTabPath(location.pathname)}`;
+    : `/dags/${dagId}/tasks/${groupPath}${taskId}${getGraphTabPath(location.pathname)}`;
 
   const redirectionSearch = setExecutionCoordinates(
     stripExecutionParams(searchParams),
