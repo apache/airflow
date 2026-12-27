@@ -83,8 +83,9 @@ Deprecated providers
 When a provider is replaced by another one, its last versions can stay as a package that only redirects the
 old import paths. Such a provider is in the top-level ``deprecated-providers`` folder, for example
 ``deprecated-providers/oracle``, which redirects to ``oracle.oracledb``. It has the same structure as the other
-providers, but it is not in the uv workspace, so ``uv sync`` does not install it, and it is not part of the
-provider test jobs in CI. Run its tests from the root of the repository:
+providers, but it is not in the uv workspace, so ``uv sync`` does not install it. In CI, the
+``Deprecated providers tests`` job runs its tests when it or the provider it redirects to changes. To run them
+locally, use this command from the root of the repository:
 
 .. code:: bash
 

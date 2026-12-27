@@ -178,6 +178,7 @@ dependencies = [
 "leveldb" = [
     "plyvel>=1.5.1; python_version < '3.13'",
 ]
+# Deprecated, use the "oracle.oracledb" extra instead.
 "oracle" = [
     "apache-airflow-providers-oracle-oracledb>=4.8.0",
 ]

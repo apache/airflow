@@ -247,35 +247,35 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-google[apache.beam]
 
 
-====================  ===============================================================================
-Extra                 Dependencies
-====================  ===============================================================================
-``apache.beam``       ``apache-airflow-providers-apache-beam>=6.2.2``
-``cncf.kubernetes``   ``apache-airflow-providers-cncf-kubernetes>=11.1.0``
-``fab``               ``apache-airflow-providers-fab>=2.0.0``
-``leveldb``           ``plyvel>=1.5.1; python_version < '3.13'``
-``oracle``            ``apache-airflow-providers-oracle-oracledb>=4.8.0``
-``facebook``          ``apache-airflow-providers-facebook>=2.2.0``
-``amazon``            ``apache-airflow-providers-amazon>=2.6.0``
-``apache.cassandra``  ``apache-airflow-providers-apache-cassandra``
-``microsoft.azure``   ``apache-airflow-providers-microsoft-azure>=13.0.0``
-``microsoft.mssql``   ``apache-airflow-providers-microsoft-mssql``
-``mongo``             ``apache-airflow-providers-mongo``
-``mysql``             ``apache-airflow-providers-mysql``
-``openlineage``       ``apache-airflow-providers-openlineage``
-``postgres``          ``apache-airflow-providers-postgres``
-``presto``            ``apache-airflow-providers-presto``
-``salesforce``        ``apache-airflow-providers-salesforce``
-``sftp``              ``apache-airflow-providers-sftp>=5.3.3``
-``ssh``               ``apache-airflow-providers-ssh``
-``trino``             ``apache-airflow-providers-trino``
-``http``              ``apache-airflow-providers-http``
-``standard``          ``apache-airflow-providers-standard``
-``common.ai``         ``apache-airflow-providers-common-ai>=0.11.0``
-``common.messaging``  ``apache-airflow-providers-common-messaging>=2.0.0``
-``datafusion``        ``datafusion>=50.0.0,<52.0.0``, ``apache-airflow-providers-common-sql>=1.33.0``
-``oracle.oracledb``   ``apache-airflow-providers-oracle-oracledb``
-====================  ===============================================================================
+================================================  ===============================================================================
+Extra                                             Dependencies
+================================================  ===============================================================================
+``apache.beam``                                   ``apache-airflow-providers-apache-beam>=6.2.2``
+``cncf.kubernetes``                               ``apache-airflow-providers-cncf-kubernetes>=11.1.0``
+``fab``                                           ``apache-airflow-providers-fab>=2.0.0``
+``leveldb``                                       ``plyvel>=1.5.1; python_version < '3.13'``
+``oracle`` (deprecated, use ``oracle.oracledb``)  ``apache-airflow-providers-oracle-oracledb>=4.8.0``
+``facebook``                                      ``apache-airflow-providers-facebook>=2.2.0``
+``amazon``                                        ``apache-airflow-providers-amazon>=2.6.0``
+``apache.cassandra``                              ``apache-airflow-providers-apache-cassandra``
+``microsoft.azure``                               ``apache-airflow-providers-microsoft-azure>=13.0.0``
+``microsoft.mssql``                               ``apache-airflow-providers-microsoft-mssql``
+``mongo``                                         ``apache-airflow-providers-mongo``
+``mysql``                                         ``apache-airflow-providers-mysql``
+``openlineage``                                   ``apache-airflow-providers-openlineage``
+``postgres``                                      ``apache-airflow-providers-postgres``
+``presto``                                        ``apache-airflow-providers-presto``
+``salesforce``                                    ``apache-airflow-providers-salesforce``
+``sftp``                                          ``apache-airflow-providers-sftp>=5.3.3``
+``ssh``                                           ``apache-airflow-providers-ssh``
+``trino``                                         ``apache-airflow-providers-trino``
+``http``                                          ``apache-airflow-providers-http``
+``standard``                                      ``apache-airflow-providers-standard``
+``common.ai``                                     ``apache-airflow-providers-common-ai>=0.11.0``
+``common.messaging``                              ``apache-airflow-providers-common-messaging>=2.0.0``
+``datafusion``                                    ``datafusion>=50.0.0,<52.0.0``, ``apache-airflow-providers-common-sql>=1.33.0``
+``oracle.oracledb``                               ``apache-airflow-providers-oracle-oracledb``
+================================================  ===============================================================================
 
 Downloading official packages
 -----------------------------

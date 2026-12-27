@@ -60,6 +60,8 @@ from airflow_breeze.utils.versions import get_version_tag, strip_leading_zeros_f
 
 MIN_AIRFLOW_VERSION = "2.11.0"
 PROVIDER_YAML_FILE_NAME = "provider.yaml"
+# Provider extras kept for existing installations -> the extra to use instead
+DEPRECATED_EXTRAS = {"oracle": "oracle.oracledb"}
 HTTPS_REMOTE = "apache-https-for-providers"
 
 LONG_PROVIDERS_PREFIX = "apache-airflow-providers-"
@@ -705,7 +707,11 @@ def convert_optional_dependencies_to_table(
     for extra_name, dependencies in optional_dependencies.items():
         decoded_deps = [html.unescape(dep) for dep in dependencies]
         formatted_deps = ", ".join(f"`{dep}`" if markdown else f"``{dep}``" for dep in decoded_deps)
-        extra_col = f"`{extra_name}`" if markdown else f"``{extra_name}``"
+        quote = "`" if markdown else "``"
+        extra_col = f"{quote}{extra_name}{quote}"
+        replacement = DEPRECATED_EXTRAS.get(extra_name)
+        if replacement in optional_dependencies:
+            extra_col += f" (deprecated, use {quote}{replacement}{quote})"
         table_data.append((extra_col, formatted_deps))
     return tabulate(table_data, headers=headers, tablefmt="pipe" if markdown else "rst")
 

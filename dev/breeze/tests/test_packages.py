@@ -375,6 +375,17 @@ def test_convert_optional_dependencies_to_table(markdown: bool):
     assert f"{quote}s3fs>=2023.10.0{quote}, {quote}boto3>=1.0{quote}" in table
 
 
+@pytest.mark.parametrize("markdown", [True, False])
+def test_convert_optional_dependencies_to_table_marks_deprecated_extras(markdown: bool):
+    replacement = {"oracle.oracledb": ["apache-airflow-providers-oracle-oracledb"]}
+    optional_dependencies = {"oracle": ["apache-airflow-providers-oracle-oracledb>=4.8.0"]}
+    quote = "`" if markdown else "``"
+    note = f"{quote}oracle{quote} (deprecated, use {quote}oracle.oracledb{quote})"
+
+    assert note in convert_optional_dependencies_to_table(optional_dependencies | replacement, markdown)
+    assert "deprecated" not in convert_optional_dependencies_to_table(optional_dependencies, markdown)
+
+
 def test_provider_index_template_renders_optional_dependencies():
     # Amazon carries plain-PyPI extras (e.g. ``aiobotocore``) that are not cross-provider
     # dependencies, so their only rendering path is the "Optional dependencies" section.

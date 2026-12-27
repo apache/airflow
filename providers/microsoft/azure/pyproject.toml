@@ -108,6 +108,7 @@ dependencies = [
 "amazon" = [
     "apache-airflow-providers-amazon"
 ]
+# Deprecated, use the "oracle.oracledb" extra instead.
 "oracle" = [
     "apache-airflow-providers-oracle-oracledb>=4.8.0"
 ]

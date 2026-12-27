@@ -6978,6 +6978,18 @@ def test_import_graph_narrowing_can_drop_every_provider(
             "airflow-core/src/airflow/models/dag.py",
             id="shared-distributions-tests-mypy-distribution",
         ),
+        pytest.param(
+            "run_deprecated_providers_tests",
+            "deprecated-providers/oracle/src/airflow/providers/oracle/hooks/oracle.py",
+            "providers/amazon/src/airflow/providers/amazon/aws/hooks/s3.py",
+            id="deprecated-providers-tests",
+        ),
+        pytest.param(
+            "run_deprecated_providers_tests",
+            "providers/oracle/oracledb/src/airflow/providers/oracle/oracledb/hooks/oracle.py",
+            "providers/oracle/oracledb/docs/index.rst",
+            id="deprecated-providers-tests-replacement-provider",
+        ),
     ],
 )
 def test_gated_jobs_run_only_for_the_files_they_depend_on(output: str, matching_file: str, other_file: str):
@@ -6994,6 +7006,16 @@ def test_gated_jobs_run_only_for_the_files_they_depend_on(output: str, matching_
     assert get_output((matching_file,)) is True
     assert get_output((other_file,)) is False
     assert get_output((other_file,), ("full tests needed",)) is True
+
+
+def test_deprecated_providers_tests_run_only_on_main():
+    checks = SelectiveChecks(
+        files=("deprecated-providers/oracle/src/airflow/providers/oracle/hooks/oracle.py",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="v3-1-test",
+    )
+    assert checks.run_deprecated_providers_tests is False
 
 
 def test_image_rebuild_check_files_select_the_image_build_time_check():

@@ -180,18 +180,18 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-microsoft-azure[amazon]
 
 
-====================  ====================================================
-Extra                 Dependencies
-====================  ====================================================
-``amazon``            ``apache-airflow-providers-amazon``
-``oracle``            ``apache-airflow-providers-oracle-oracledb>=4.8.0``
-``sftp``              ``apache-airflow-providers-sftp``
-``common.messaging``  ``apache-airflow-providers-common-messaging>=2.0.0``
-``google``            ``apache-airflow-providers-google``
-``openlineage``       ``apache-airflow-providers-openlineage>=2.3.0``
-``duckdb``            ``apache-airflow-providers-duckdb>=0.1.0``
-``oracle.oracledb``   ``apache-airflow-providers-oracle-oracledb``
-====================  ====================================================
+================================================  ====================================================
+Extra                                             Dependencies
+================================================  ====================================================
+``amazon``                                        ``apache-airflow-providers-amazon``
+``oracle`` (deprecated, use ``oracle.oracledb``)  ``apache-airflow-providers-oracle-oracledb>=4.8.0``
+``sftp``                                          ``apache-airflow-providers-sftp``
+``common.messaging``                              ``apache-airflow-providers-common-messaging>=2.0.0``
+``google``                                        ``apache-airflow-providers-google``
+``openlineage``                                   ``apache-airflow-providers-openlineage>=2.3.0``
+``duckdb``                                        ``apache-airflow-providers-duckdb>=0.1.0``
+``oracle.oracledb``                               ``apache-airflow-providers-oracle-oracledb``
+================================================  ====================================================
 
 Downloading official packages
 -----------------------------
