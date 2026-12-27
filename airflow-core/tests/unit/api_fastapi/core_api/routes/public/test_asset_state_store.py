@@ -67,6 +67,37 @@ class TestAssetStateEndpoint:
         self.clear_db()
 
 
+class TestWriterOfUnreadableDag(TestAssetStateEndpoint):
+    @pytest.mark.parametrize("path", ["", "/watermark"], ids=["list", "single-key"])
+    @patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+        return_value={"readable_dag"},
+    )
+    def test_writer_is_hidden_when_its_dag_is_not_readable(self, _, test_client, path):
+        self._session.add(
+            AssetStateStoreModel(
+                asset_id=self.asset.id,
+                key="watermark",
+                value='"v"',
+                last_updated_by_kind="task",
+                last_updated_by_dag_id="unreadable_dag",
+                last_updated_by_run_id="r",
+                last_updated_by_task_id="work",
+                last_updated_by_map_index=-1,
+                last_updated_by_task_instance_id=uuid4(),
+            )
+        )
+        self._session.commit()
+
+        response = test_client.get(f"{self._base_url}{path}")
+
+        assert response.status_code == 200
+        entry = response.json()["asset_state_store"][0] if not path else response.json()
+        assert entry["value"] == "v"
+        assert entry["last_updated_by"] is None
+
+
 class TestAssetNotFound(TestAssetStateEndpoint):
     """All endpoints return 404 when asset_id does not exist."""
 
@@ -88,7 +119,12 @@ class TestAssetNotFound(TestAssetStateEndpoint):
 
 class TestListAssetState(TestAssetStateEndpoint):
     @pytest.mark.parametrize("exact", [False, True])
-    def test_readers_preserve_recorded_writer_identity_without_task_lookup(self, test_client, exact):
+    @patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+        return_value={"removed_dag"},
+    )
+    def test_readers_preserve_recorded_writer_identity_without_task_lookup(self, _, test_client, exact):
         identity = dict(task_instance_id=uuid4(), region_id=uuid4(), region_index=2, try_number=3)
         fields = {f"last_updated_by_{name}": value for name, value in identity.items()} if exact else {}
         row = AssetStateStoreModel(
@@ -116,7 +152,12 @@ class TestListAssetState(TestAssetStateEndpoint):
             )
 
     @pytest.mark.parametrize("region_id", [None, UUID(int=0)])
-    def test_writer_outside_a_region_has_no_region_fields(self, test_client, region_id):
+    @patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+        return_value={"d"},
+    )
+    def test_writer_outside_a_region_has_no_region_fields(self, _, test_client, region_id):
         self._session.add(
             AssetStateStoreModel(
                 asset_id=self.asset.id,

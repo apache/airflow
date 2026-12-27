@@ -79,7 +79,7 @@ class TestExecuteInSubprocess:
 
 
 class TestPrepareVirtualenv:
-    @mock.patch("shutil.which")
+    @mock.patch("shutil.which", autospec=True)
     def test_use_uv(self, mock_shutil_which):
         with conf_vars({("standard", "venv_install_method"): "auto"}):
             mock_shutil_which.side_effect = [True]
@@ -126,7 +126,7 @@ class TestPrepareVirtualenv:
         for term in unexpected_pip_conf_content:
             assert term not in generated_conf
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "pip"})
     def test_should_create_virtualenv_pip(self, mock_execute_in_subprocess):
         python_bin = prepare_virtualenv(
@@ -135,7 +135,7 @@ class TestPrepareVirtualenv:
         assert python_bin == "/VENV/bin/python"
         mock_execute_in_subprocess.assert_called_once_with(["pythonVER", "-m", "venv", "/VENV"])
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "uv"})
     def test_should_create_virtualenv_uv(self, mock_execute_in_subprocess):
         python_bin = prepare_virtualenv(
@@ -147,7 +147,7 @@ class TestPrepareVirtualenv:
             env=mock.ANY,
         )
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "pip"})
     def test_should_create_virtualenv_with_system_packages_pip(self, mock_execute_in_subprocess):
         python_bin = prepare_virtualenv(
@@ -158,7 +158,7 @@ class TestPrepareVirtualenv:
             ["pythonVER", "-m", "venv", "/VENV", "--system-site-packages"]
         )
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "uv"})
     def test_should_create_virtualenv_with_system_packages_uv(self, mock_execute_in_subprocess):
         python_bin = prepare_virtualenv(
@@ -179,7 +179,7 @@ class TestPrepareVirtualenv:
             env=mock.ANY,
         )
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "pip"})
     def test_pip_install_options_pip(self, mock_execute_in_subprocess):
         pip_install_options = ["--no-deps"]
@@ -197,7 +197,7 @@ class TestPrepareVirtualenv:
             env=mock.ANY,
         )
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "uv"})
     def test_pip_install_options_uv(self, mock_execute_in_subprocess):
         pip_install_options = ["--no-deps"]
@@ -223,7 +223,7 @@ class TestPrepareVirtualenv:
             env=mock.ANY,
         )
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "pip"})
     def test_should_create_virtualenv_with_extra_packages_pip(self, mock_execute_in_subprocess):
         python_bin = prepare_virtualenv(
@@ -240,7 +240,7 @@ class TestPrepareVirtualenv:
             ["/VENV/bin/pip", "install", "apache-beam[gcp]"], env=mock.ANY
         )
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "uv"})
     def test_should_create_virtualenv_with_extra_packages_uv(self, mock_execute_in_subprocess):
         python_bin = prepare_virtualenv(
@@ -256,8 +256,8 @@ class TestPrepareVirtualenv:
             env=mock.ANY,
         )
 
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._generate_pip_conf")
-    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess")
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._generate_pip_conf", autospec=True)
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     @conf_vars({("standard", "venv_install_method"): "uv"})
     def test_venv_creation_with_index_urls(
         self, mock_execute_in_subprocess, mock_generate_pip_conf, tmp_path: Path

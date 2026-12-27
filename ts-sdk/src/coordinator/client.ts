@@ -24,17 +24,22 @@ import type { TaskClient, TaskStateStore } from "../sdk/client.js";
 import type {
   ConnectionResult,
   GetXComOpts,
+  JsonCompatible,
   JsonValue,
   SetXComOpts,
   TaskStateStoreSetOpts,
 } from "../sdk/client-types.js";
 import { NEVER_EXPIRE } from "../sdk/client-types.js";
 import { ConnectionNotFoundError, VariableNotFoundError } from "../sdk/client.js";
+import { holdsXComSequence, materializeXComSequences } from "./xcom-sequence.js";
 import type {
   GetVariable,
   PutVariable,
   DeleteVariable,
   GetXCom,
+  GetXComCount,
+  GetXComSequenceItem,
+  GetXComSequenceSlice,
   SetXCom,
   GetConnection,
   SkipDownstreamTasks,
@@ -58,12 +63,16 @@ import type {
  */
 type AbsentRowPolicy = "throw" | { codes: readonly string[]; apiServer404: boolean };
 
-type XComTargetOpts = Pick<GetXComOpts, "key" | "dagId" | "runId" | "taskId" | "mapIndex">;
+/** The key a task's return value is stored under, as Python `@task` does. */
+export const XCOM_RETURN_KEY = "return_value";
+
+type XComTargetOpts = Pick<SetXComOpts, "key" | "dagId" | "runId" | "taskId" | "mapIndex">;
 
 function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
   // The supervisor never replies to a frame with a wrongly typed field, so the
   // task would hang instead of failing fast.
-  assertKey(opts.key, "XCom key");
+  const key = opts.key ?? XCOM_RETURN_KEY;
+  assertKey(key, "XCom key");
   for (const [label, id] of [
     ["dagId", opts.dagId],
     ["taskId", opts.taskId],
@@ -72,24 +81,24 @@ function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
     if (id != null) assertKey(id, `XCom ${label}`);
   }
   assertMapIndex(opts.mapIndex);
-  const dag_id = opts.dagId ?? ctx.dagId;
-  const task_id = opts.taskId ?? ctx.taskId;
-  const run_id = opts.runId ?? ctx.runId;
-  // A map index only names a row of the task that owns it, so another task or
-  // run does not inherit it. `mapIndex` is nullable: an explicit null stays null.
-  const targetsSelf = dag_id === ctx.dagId && task_id === ctx.taskId && run_id === ctx.runId;
-  const mapIndex =
-    opts.mapIndex === undefined ? (targetsSelf ? ctx.mapIndex : null) : opts.mapIndex;
   return {
-    key: opts.key,
-    dag_id,
-    task_id,
-    run_id,
-    map_index: mapIndex === null || mapIndex < 0 ? null : mapIndex,
+    key,
+    dag_id: opts.dagId ?? ctx.dagId,
+    task_id: opts.taskId ?? ctx.taskId,
+    run_id: opts.runId ?? ctx.runId,
   };
 }
 
-function fromWireConnection(body: WireConnectionResult): ConnectionResult {
+function isWireConnection(
+  body: Record<string, unknown> | null,
+): body is Record<string, unknown> & WireConnectionResult {
+  return body !== null && typeof body.conn_id === "string" && typeof body.conn_type === "string";
+}
+
+function fromWireConnection(body: Record<string, unknown> | null): ConnectionResult {
+  if (!isWireConnection(body)) {
+    throw new Error("GetConnection: the supervisor answered without a conn_id and conn_type");
+  }
   return {
     id: body.conn_id,
     type: body.conn_type,
@@ -111,6 +120,22 @@ export interface XComEntry {
 
 const XCOM_ABSENT: XComEntry = { found: false, value: null };
 
+/** Internal: which XCom an internal read is of, beyond what {@link GetXComOpts} names. */
+export interface RuntimeXComOpts extends GetXComOpts {
+  /**
+   * Read the iteration before the running task's own, of a task in the same loop. Only the
+   * runtime reads it, for a loop's previous result, so it is not a public {@link GetXComOpts} field.
+   */
+  readonly previousIteration?: boolean;
+}
+
+/** Internal: which task's values a sequence read is of, in the running task's Dag run. */
+export interface XComSequenceOpts {
+  readonly key: string;
+  readonly taskId: string;
+  readonly previousIteration?: boolean;
+}
+
 /**
  * A task's {@link TaskClient} plus the reads only the runtime itself makes.
  * Handlers are typed against `TaskClient`, so nothing added here is public API.
@@ -123,7 +148,16 @@ export interface CoordinatorClient extends TaskClient {
    * null alike. Argument binding needs them apart: an upstream that pushed no
    * output fails the task, while one that pushed null binds null.
    */
-  getXComEntry(opts: GetXComOpts): Promise<XComEntry>;
+  getXComEntry(opts: RuntimeXComOpts): Promise<XComEntry>;
+
+  /** How many values a sequence read of `opts` covers. */
+  getXComCount(opts: XComSequenceOpts): Promise<number>;
+  /** The value at `offset` of a sequence read, negative counting from the end. */
+  getXComSequenceItem(opts: XComSequenceOpts & { readonly offset: number }): Promise<XComEntry>;
+  /** The values from `start` to `stop` of a sequence read, as Python slices them. */
+  getXComSequenceSlice(
+    opts: XComSequenceOpts & { readonly start?: number; readonly stop?: number },
+  ): Promise<JsonValue[]>;
 
   /** Mark direct downstream tasks of the running task as skipped; none is a no-op. */
   skipDownstreamTasks(taskIds: readonly string[]): Promise<void>;
@@ -265,7 +299,8 @@ export function createCoordinatorClient(
         return null;
       }
       logs?.warning(`${op} failed`, { error: err.code });
-      throw new Error(`${op} failed: ${err.code}`);
+      const detail = err.detail == null ? "" : ` ${JSON.stringify(err.detail)}`;
+      throw new Error(`${op} failed: ${err.code}${detail}`);
     }
     const body = frame.body as Record<string, unknown> | null;
     if (expectedType !== null && body?.type !== expectedType) {
@@ -292,9 +327,9 @@ export function createCoordinatorClient(
       );
     },
 
-    async set(
+    async set<T>(
       key: string,
-      value: NonNullable<JsonValue>,
+      value: NonNullable<JsonValue | JsonCompatible<T>>,
       opts: TaskStateStoreSetOpts = {},
     ): Promise<void> {
       assertKey(key, "task state store key");
@@ -309,7 +344,7 @@ export function createCoordinatorClient(
         type: "SetTaskStateStore",
         ti_id: tiId,
         key,
-        value,
+        value: value as JsonValue,
         expires_at: resolveExpiresAt(opts.retention),
       };
       await rpc("SetTaskStateStore", "OKResponse", msg, () => undefined, "throw");
@@ -372,11 +407,16 @@ export function createCoordinatorClient(
 
     // ---- XCom ----
 
-    async getXComEntry(opts: GetXComOpts): Promise<XComEntry> {
+    async getXComEntry(opts: RuntimeXComOpts): Promise<XComEntry> {
+      assertKey(opts.taskId, "XCom taskId"); // Required: getXCom has no default task.
       const msg: GetXCom = {
         type: "GetXCom",
         ...resolveXComTarget(opts, ctx),
+        // A null map index is resolved by the server by how the task is defined.
+        map_index: opts.mapIndex ?? null,
         include_prior_dates: opts.includePriorDates ?? false,
+        // Only set when asked for, so every other read stays what it was on the wire.
+        ...(opts.previousIteration && { previous_iteration: true }),
       };
       const entry = await rpc<XComEntry>(
         "GetXCom",
@@ -394,16 +434,89 @@ export function createCoordinatorClient(
       return entry ?? XCOM_ABSENT;
     },
 
-    async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
-      const { value } = await client.getXComEntry(opts);
-      return (value as unknown as T) ?? null;
+    async getXComCount(opts: XComSequenceOpts): Promise<number> {
+      const msg: GetXComCount = {
+        type: "GetXComCount",
+        key: opts.key,
+        dag_id: ctx.dagId,
+        run_id: ctx.runId,
+        task_id: opts.taskId,
+        previous_iteration: opts.previousIteration ?? false,
+      };
+      const count = await rpc(
+        "GetXComCount",
+        "XComCountResponse",
+        msg,
+        (body) => body!.len as number,
+        "throw",
+      );
+      return count!;
     },
 
-    async setXCom(opts: SetXComOpts): Promise<void> {
+    async getXComSequenceItem(opts: XComSequenceOpts & { readonly offset: number }) {
+      const msg: GetXComSequenceItem = {
+        type: "GetXComSequenceItem",
+        key: opts.key,
+        dag_id: ctx.dagId,
+        run_id: ctx.runId,
+        task_id: opts.taskId,
+        offset: opts.offset,
+        previous_iteration: opts.previousIteration ?? false,
+      };
+      const entry = await rpc<XComEntry>(
+        "GetXComSequenceItem",
+        "XComSequenceIndexResult",
+        msg,
+        (body) => ({ found: true, value: (body!.root ?? null) as JsonValue }),
+        XCOM_ABSENT_POLICY,
+      );
+      return entry ?? XCOM_ABSENT;
+    },
+
+    async getXComSequenceSlice(
+      opts: XComSequenceOpts & { readonly start?: number; readonly stop?: number },
+    ): Promise<JsonValue[]> {
+      const msg: GetXComSequenceSlice = {
+        type: "GetXComSequenceSlice",
+        key: opts.key,
+        dag_id: ctx.dagId,
+        run_id: ctx.runId,
+        task_id: opts.taskId,
+        start: opts.start ?? null,
+        stop: opts.stop ?? null,
+        step: null,
+        previous_iteration: opts.previousIteration ?? false,
+      };
+      const values = await rpc(
+        "GetXComSequenceSlice",
+        "XComSequenceSliceResult",
+        msg,
+        (body) => (body!.root ?? []) as JsonValue[],
+        "throw",
+      );
+      return values!;
+    },
+
+    async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
+      const { value } = await client.getXComEntry(opts);
+      return (value as T) ?? null;
+    },
+
+    async setXCom<T>(opts: SetXComOpts<T>): Promise<void> {
+      const target = resolveXComTarget(opts, ctx);
+      // A map index only names a row of the task that owns it, so another task or
+      // run does not inherit it. `mapIndex` is nullable: an explicit null stays null.
+      const targetsSelf =
+        target.dag_id === ctx.dagId && target.task_id === ctx.taskId && target.run_id === ctx.runId;
+      const mapIndex =
+        opts.mapIndex === undefined ? (targetsSelf ? ctx.mapIndex : null) : opts.mapIndex;
       const msg: SetXCom = {
         type: "SetXCom",
-        ...resolveXComTarget(opts, ctx),
-        value: opts.value,
+        ...target,
+        value: holdsXComSequence(opts.value)
+          ? ((await materializeXComSequences(opts.value)) as JsonValue)
+          : (opts.value as JsonValue),
+        map_index: mapIndex === null || mapIndex < 0 ? null : mapIndex,
       };
       await rpc("SetXCom", null, msg, () => undefined, "throw");
     },
@@ -479,7 +592,7 @@ export function createCoordinatorClient(
         "GetConnection",
         "ConnectionResult",
         msg,
-        (body) => fromWireConnection(body as unknown as WireConnectionResult),
+        (body) => fromWireConnection(body),
         CONNECTION_ABSENT_POLICY,
       );
     },
@@ -502,11 +615,12 @@ export function createCoordinatorClient(
 interface FrameError {
   code: string;
   statusCode?: number;
+  detail?: unknown;
 }
 
-/** Extract the error code and optional HTTP status from a response frame.
+/** Extract the error code, optional HTTP status, and detail from a response frame.
  *  Returns `null` for non-error frames. */
-function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError | null {
+export function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError | null {
   // Case 1: error field on the frame itself
   if (frame.error != null) {
     if (typeof frame.error === "string") return { code: frame.error };
@@ -514,7 +628,7 @@ function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError 
       const e = frame.error as Record<string, unknown>;
       if (typeof e.error === "string") {
         const detail = e.detail as { status_code?: number } | undefined;
-        return { code: e.error, statusCode: detail?.status_code };
+        return { code: e.error, statusCode: detail?.status_code, detail };
       }
     }
   }
@@ -522,7 +636,7 @@ function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError 
   const body = frame.body as Record<string, unknown> | null;
   if (body?.type === "ErrorResponse" && typeof body.error === "string") {
     const detail = body.detail as { status_code?: number } | undefined;
-    return { code: body.error, statusCode: detail?.status_code };
+    return { code: body.error, statusCode: detail?.status_code, detail };
   }
   return null;
 }

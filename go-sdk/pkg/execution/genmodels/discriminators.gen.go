@@ -24,6 +24,8 @@ import "reflect"
 // in the supervisor wire-schema: the single source of truth for the "type"
 // field's value, so callers never hand-write strings that could drift.
 const (
+	TypeArgBindingsFailed           = "ArgBindingsFailed"
+	TypeArgBindingsResult           = "ArgBindingsResult"
 	TypeAssetEventsResult           = "AssetEventsResult"
 	TypeAssetResult                 = "AssetResult"
 	TypeAssetStateStoreResult       = "AssetStateStoreResult"
@@ -36,6 +38,8 @@ const (
 	TypeCreateHITLDetailPayload     = "CreateHITLDetailPayload"
 	TypeDRCount                     = "DRCount"
 	TypeDagCallbackRequest          = "DagCallbackRequest"
+	TypeDagCallbacksNotFound        = "DagCallbacksNotFound"
+	TypeDagCallbacksStarted         = "DagCallbacksStarted"
 	TypeDagFileParseRequest         = "DagFileParseRequest"
 	TypeDagFileParsingResult        = "DagFileParsingResult"
 	TypeDagResult                   = "DagResult"
@@ -49,6 +53,7 @@ const (
 	TypeDeleteXCom                  = "DeleteXCom"
 	TypeEmailRequest                = "EmailRequest"
 	TypeErrorResponse               = "ErrorResponse"
+	TypeEvaluateRetryPolicy         = "EvaluateRetryPolicy"
 	TypeGetAssetByName              = "GetAssetByName"
 	TypeGetAssetByURI               = "GetAssetByUri"
 	TypeGetAssetEventByAsset        = "GetAssetEventByAsset"
@@ -87,6 +92,8 @@ const (
 	TypePutVariable                 = "PutVariable"
 	TypeRescheduleTask              = "RescheduleTask"
 	TypeResendLoggingFD             = "ResendLoggingFD"
+	TypeResolveArgBindings          = "ResolveArgBindings"
+	TypeRetryDecisionResult         = "RetryDecisionResult"
 	TypeRetryTask                   = "RetryTask"
 	TypeSentFDs                     = "SentFDs"
 	TypeSetAssetStateStoreByName    = "SetAssetStateStoreByName"
@@ -124,6 +131,12 @@ const (
 // only here and call sites can't pair the wrong constant with a struct.
 func EnsureType(m any) any {
 	switch b := m.(type) {
+	case ArgBindingsFailed:
+		b.Type = TypeArgBindingsFailed
+		return b
+	case ArgBindingsResult:
+		b.Type = TypeArgBindingsResult
+		return b
 	case AssetEventsResult:
 		b.Type = TypeAssetEventsResult
 		return b
@@ -159,6 +172,12 @@ func EnsureType(m any) any {
 		return b
 	case DagCallbackRequest:
 		b.Type = TypeDagCallbackRequest
+		return b
+	case DagCallbacksNotFound:
+		b.Type = TypeDagCallbacksNotFound
+		return b
+	case DagCallbacksStarted:
+		b.Type = TypeDagCallbacksStarted
 		return b
 	case DagFileParseRequest:
 		b.Type = TypeDagFileParseRequest
@@ -198,6 +217,9 @@ func EnsureType(m any) any {
 		return b
 	case ErrorResponse:
 		b.Type = TypeErrorResponse
+		return b
+	case EvaluateRetryPolicy:
+		b.Type = TypeEvaluateRetryPolicy
 		return b
 	case GetAssetByName:
 		b.Type = TypeGetAssetByName
@@ -312,6 +334,12 @@ func EnsureType(m any) any {
 		return b
 	case ResendLoggingFD:
 		b.Type = TypeResendLoggingFD
+		return b
+	case ResolveArgBindings:
+		b.Type = TypeResolveArgBindings
+		return b
+	case RetryDecisionResult:
+		b.Type = TypeRetryDecisionResult
 		return b
 	case RetryTask:
 		b.Type = TypeRetryTask

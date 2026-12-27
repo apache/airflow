@@ -39,6 +39,7 @@ from airflow.api_fastapi.common.parameters import (
     QueryOffset,
     QueryParseImportErrorBundleNameFilter,
     QueryParseImportErrorFilenameFilter,
+    QueryParseImportErrorFilenameFolderFilter,
     QueryParseImportErrorFilenamePatternSearch,
     QueryParseImportErrorFilenamePrefixPatternSearch,
     SortParam,
@@ -50,6 +51,7 @@ from airflow.api_fastapi.core_api.datamodels.import_error import (
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
+    REDACTED_FILE_CONTENT,
     AccessView,
     GetUserDep,
     requires_access_view,
@@ -58,7 +60,6 @@ from airflow.models import DagModel
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.errors import ParseImportError
 
-REDACTED_STACKTRACE = "REDACTED - you do not have read permission on all Dags in the file"
 import_error_router = AirflowRouter(tags=["Import Error"], prefix="/importErrors")
 
 
@@ -126,7 +127,7 @@ def get_import_error(
 
     # Check if user has read access to all the Dags defined in the file
     if not file_dag_ids.issubset(readable_dag_ids):
-        error.stacktrace = REDACTED_STACKTRACE
+        error.stacktrace = REDACTED_FILE_CONTENT
     return error
 
 
@@ -160,6 +161,7 @@ def get_import_errors(
     filename_prefix_pattern: QueryParseImportErrorFilenamePrefixPatternSearch,
     filename: QueryParseImportErrorFilenameFilter,
     bundle_name: QueryParseImportErrorBundleNameFilter,
+    filename_folder: QueryParseImportErrorFilenameFolderFilter,
     session: SessionDep,
     user: GetUserDep,
 ) -> ImportErrorCollectionResponse:
@@ -257,7 +259,7 @@ def get_import_errors(
 
     filtered_import_errors_stmt = apply_filters_to_select(
         statement=import_errors_stmt,
-        filters=[filename_pattern, filename_prefix_pattern, filename, bundle_name],
+        filters=[filename_pattern, filename_prefix_pattern, filename, bundle_name, filename_folder],
     )
     import_error_ids_stmt = (
         filtered_import_errors_stmt.with_only_columns(
@@ -319,7 +321,7 @@ def get_import_errors(
         ]
         if not auth_manager.batch_is_authorized_dag(requests, user=user):
             session.expunge(import_error)
-            import_error.stacktrace = REDACTED_STACKTRACE
+            import_error.stacktrace = REDACTED_FILE_CONTENT
         import_errors.append(import_error)
 
     return ImportErrorCollectionResponse(

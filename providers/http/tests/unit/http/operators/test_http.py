@@ -24,7 +24,7 @@ import pickle
 import warnings
 from types import SimpleNamespace
 from unittest import mock
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 import pytest
 import tenacity
@@ -35,6 +35,7 @@ from requests.models import RequestEncodingMixin
 from airflow.hooks import base
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+from airflow.providers.http.exceptions import HttpErrorException
 from airflow.providers.http.hooks.http import HttpHook
 from airflow.providers.http.operators.http import (
     HTTP_DEFERRABLE_DOCS,
@@ -93,7 +94,7 @@ class TestHttpOperator:
             response_check=response_check,
         )
 
-        with mock.patch.object(operator.log, "info") as mock_info:
+        with mock.patch.object(operator.log, "info", autospec=True) as mock_info:
             with pytest.raises(AirflowException):
                 operator.execute({})
             calls = [mock.call("Calling HTTP method"), mock.call("invalid response")]
@@ -162,7 +163,7 @@ class TestHttpOperator:
                 operator.execute(context={})
             else:
                 # Non-deferrable path needs a network mock; only assert no advisory was logged.
-                with mock.patch.object(operator, "execute_sync", return_value="ok") as sync:
+                with mock.patch.object(operator, "execute_sync", return_value="ok", autospec=True) as sync:
                     result = operator.execute(context={})
                 assert result == "ok"
                 sync.assert_called_once()
@@ -503,6 +504,34 @@ class TestHttpOperator:
         )
         assert result == [1, 2, 3]
 
+    def test_execute_complete_raises_the_http_status_the_trigger_reported(self):
+        operator = HttpOperator(task_id="test_HTTP_op", deferrable=True)
+
+        with pytest.raises(
+            HttpErrorException, match="^Unexpected error in the operation: 429:Too Many Requests$"
+        ) as exc_info:
+            operator.execute_complete(
+                context={},
+                event={
+                    "status": "error",
+                    "message": "429:Too Many Requests",
+                    "http_status_code": 429,
+                    "retry_after": 120.0,
+                },
+            )
+
+        assert exc_info.value.http_status_code == 429
+        assert exc_info.value.retry_after == 120.0
+
+    def test_execute_complete_without_a_status_in_the_event_raises_airflow_exception(self):
+        """A failure with no response, or an event from an older provider's trigger, has no status."""
+        operator = HttpOperator(task_id="test_HTTP_op", deferrable=True)
+
+        with pytest.raises(AirflowException, match="Unexpected error in the operation: boom") as exc_info:
+            operator.execute_complete(context={}, event={"status": "error", "message": "boom"})
+
+        assert type(exc_info.value) is AirflowException
+
     def test_async_execute_complete_without_pagination_returns_single_response(self, requests_mock):
         """Without a pagination_function, the resume call must return the lone response as before."""
         operator = HttpOperator(
@@ -520,7 +549,7 @@ class TestHttpOperator:
         )
         assert result == '{"value": 1}'
 
-    @patch.object(HttpHook, "run_with_advanced_retry")
+    @patch.object(HttpHook, "run_with_advanced_retry", autospec=True)
     def test_retry_args(self, mock_run_with_advanced_retry, requests_mock):
         requests_mock.get("http://www.example.com", exc=Exception("Example Exception"))
         retry_args = dict(
@@ -536,10 +565,10 @@ class TestHttpOperator:
             retry_args=retry_args,
         )
         operator.execute({})
-        mock_run_with_advanced_retry.assert_called_with(retry_args, "/", {}, {}, {})
+        mock_run_with_advanced_retry.assert_called_with(ANY, retry_args, "/", {}, {}, {})
         assert mock_run_with_advanced_retry.call_count == 1
 
-    @patch.object(HttpHook, "run_with_advanced_retry")
+    @patch.object(HttpHook, "run_with_advanced_retry", autospec=True)
     def test_pagination_retry_args(
         self,
         mock_run_with_advanced_retry,
@@ -580,8 +609,8 @@ class TestHttpOperator:
         operator.execute({})
         mock_run_with_advanced_retry.assert_has_calls(
             [
-                call(retry_args, "/", {}, {}, {}),
-                call(retry_args, endpoint="/", data={}, headers={}, extra_options={}),
+                call(ANY, retry_args, "/", {}, {}, {}),
+                call(ANY, retry_args, endpoint="/", data={}, headers={}, extra_options={}),
             ]
         )
 

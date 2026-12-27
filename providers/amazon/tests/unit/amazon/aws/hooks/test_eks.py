@@ -62,6 +62,7 @@ from moto.eks.models import (
 from airflow.models.connection import Connection
 from airflow.providers.amazon.aws.hooks.eks import COMMAND, EksHook
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.eks_test_constants import (
     DEFAULT_CONN_ID,
     DEFAULT_NAMESPACE,
@@ -103,8 +104,6 @@ from unit.amazon.aws.utils.eks_test_utils import (
 
 if TYPE_CHECKING:
     from datetime import datetime
-
-    from moto.core.exceptions import AWSError
 
 
 @pytest.fixture
@@ -272,7 +271,7 @@ class TestEksHooks:
         self, cluster_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = cluster_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceInUseException
+        expected_exception: type[Exception] = ResourceInUseException
         expected_msg: str = CLUSTER_EXISTS_MSG.format(
             clusterName=generated_test_data.existing_cluster_name,
         )
@@ -342,7 +341,7 @@ class TestEksHooks:
         self, cluster_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = cluster_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -382,7 +381,7 @@ class TestEksHooks:
         self, cluster_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = cluster_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -432,7 +431,7 @@ class TestEksHooks:
         eks_hook: EksHook = EksHook(aws_conn_id=DEFAULT_CONN_ID, region_name=REGION)
         non_existent_cluster_name: str = NON_EXISTING_CLUSTER_NAME
         non_existent_nodegroup_name: str = NON_EXISTING_NODEGROUP_NAME
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=non_existent_cluster_name,
         )
@@ -455,7 +454,7 @@ class TestEksHooks:
         self, nodegroup_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = nodegroup_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceInUseException
+        expected_exception: type[Exception] = ResourceInUseException
         expected_msg: str = NODEGROUP_EXISTS_MSG.format(
             clusterName=generated_test_data.cluster_name,
             nodegroupName=generated_test_data.existing_nodegroup_name,
@@ -485,7 +484,7 @@ class TestEksHooks:
     ) -> None:
         eks_hook, generated_test_data = nodegroup_builder(count=initial_batch_size)
         non_existent_nodegroup_name: str = NON_EXISTING_NODEGROUP_NAME
-        expected_exception: type[AWSError] = InvalidRequestException
+        expected_exception: type[Exception] = InvalidRequestException
         expected_msg: str = CLUSTER_NOT_READY_MSG.format(
             clusterName=generated_test_data.cluster_name,
         )
@@ -594,7 +593,7 @@ class TestEksHooks:
 
     def test_describe_nodegroup_throws_exception_when_cluster_not_found(self, nodegroup_builder) -> None:
         eks_hook, generated_test_data = nodegroup_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -613,7 +612,7 @@ class TestEksHooks:
 
     def test_describe_nodegroup_throws_exception_when_nodegroup_not_found(self, nodegroup_builder) -> None:
         eks_hook, generated_test_data = nodegroup_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = NODEGROUP_NOT_FOUND_MSG.format(
             nodegroupName=generated_test_data.nonexistent_nodegroup_name,
         )
@@ -632,7 +631,7 @@ class TestEksHooks:
 
     def test_delete_cluster_throws_exception_when_nodegroups_exist(self, nodegroup_builder) -> None:
         eks_hook, generated_test_data = nodegroup_builder()
-        expected_exception: type[AWSError] = ResourceInUseException
+        expected_exception: type[Exception] = ResourceInUseException
         expected_msg: str = CLUSTER_IN_USE_MSG
 
         with pytest.raises(ClientError) as raised_exception:
@@ -678,7 +677,7 @@ class TestEksHooks:
 
     def test_delete_nodegroup_throws_exception_when_cluster_not_found(self, nodegroup_builder) -> None:
         eks_hook, generated_test_data = nodegroup_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -700,7 +699,7 @@ class TestEksHooks:
         self, nodegroup_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = nodegroup_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = NODEGROUP_NOT_FOUND_MSG.format(
             nodegroupName=generated_test_data.nonexistent_nodegroup_name,
         )
@@ -759,7 +758,7 @@ class TestEksHooks:
     ):
         eks_hook, generated_test_data = cluster_builder()
         nodegroup_name: str = NON_EXISTING_NODEGROUP_NAME
-        expected_exception: type[AWSError] = InvalidParameterException
+        expected_exception: type[Exception] = InvalidParameterException
         expected_message: str = ""
 
         test_inputs = dict(
@@ -846,7 +845,7 @@ class TestEksHooks:
         eks_hook: EksHook = EksHook(aws_conn_id=DEFAULT_CONN_ID, region_name=REGION)
         non_existent_cluster_name: str = NON_EXISTING_CLUSTER_NAME
         non_existent_fargate_profile_name: str = NON_EXISTING_FARGATE_PROFILE_NAME
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(clusterName=non_existent_cluster_name)
 
         with pytest.raises(ClientError) as raised_exception:
@@ -867,7 +866,7 @@ class TestEksHooks:
         self, fargate_profile_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceInUseException
+        expected_exception: type[Exception] = ResourceInUseException
         expected_msg: str = FARGATE_PROFILE_EXISTS_MSG
 
         with pytest.raises(ClientError) as raised_exception:
@@ -894,7 +893,7 @@ class TestEksHooks:
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder(count=initial_batch_size)
         non_existent_fargate_profile_name: str = NON_EXISTING_FARGATE_PROFILE_NAME
-        expected_exception: type[AWSError] = InvalidRequestException
+        expected_exception: type[Exception] = InvalidRequestException
         expected_msg: str = CLUSTER_NOT_READY_MSG.format(
             clusterName=generated_test_data.cluster_name,
         )
@@ -955,7 +954,7 @@ class TestEksHooks:
         self, fargate_profile_builder
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -976,7 +975,7 @@ class TestEksHooks:
         self, fargate_profile_builder
     ) -> None:
         client, generated_test_data = fargate_profile_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = FARGATE_PROFILE_NOT_FOUND_MSG.format(
             fargateProfileName=generated_test_data.nonexistent_fargate_profile_name,
         )
@@ -1028,7 +1027,7 @@ class TestEksHooks:
         self, fargate_profile_builder
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -1050,7 +1049,7 @@ class TestEksHooks:
         self, fargate_profile_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = FARGATE_PROFILE_NOT_FOUND_MSG.format(
             fargateProfileName=generated_test_data.nonexistent_fargate_profile_name,
         )
@@ -1183,7 +1182,7 @@ class TestEksHooks:
         client, generated_test_data = cluster_builder()
         cluster_name: str = generated_test_data.existing_cluster_name
         fargate_profile_name: str = NON_EXISTING_FARGATE_PROFILE_NAME
-        expected_exception: type[AWSError] = InvalidParameterException
+        expected_exception: type[Exception] = InvalidParameterException
 
         test_inputs = dict(
             deepcopy(
@@ -1298,7 +1297,7 @@ class TestEksHook:
 
         generate_config.assert_not_called()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn", spec=get_client_class("eks"))
     @pytest.mark.parametrize(
         ("aws_conn_id", "region_name", "expected_region_args"),
         [
@@ -1361,11 +1360,11 @@ class TestEksHook:
             if expected_region_args:
                 assert expected_region_args in command_arg
 
-    @mock.patch.object(EksHook, "conn", new_callable=PropertyMock)
+    @mock.patch.object(EksHook, "conn", spec=get_client_class("eks"))
     def test_generate_config_file_uses_regional_sts_and_keeps_environment(self, mock_conn, monkeypatch):
         """The kubeconfig gets the regional STS endpoint even with "legacy", and the environment is unchanged."""
         monkeypatch.setenv("AWS_STS_REGIONAL_ENDPOINTS", "legacy")
-        mock_conn.return_value.describe_cluster.return_value = {
+        mock_conn.describe_cluster.return_value = {
             "cluster": {"certificateAuthority": {"data": "test-cert"}, "endpoint": "test-endpoint"}
         }
         hook = EksHook(aws_conn_id=None, region_name="us-west-2")
@@ -1382,15 +1381,28 @@ class TestEksHook:
         assert f"--sts-url '{regional_sts_url}'" in command_arg
         assert os.environ["AWS_STS_REGIONAL_ENDPOINTS"] == "legacy"
 
-    @mock.patch.object(EksHook, "get_connection")
-    @mock.patch.object(EksHook, "conn", new_callable=PropertyMock)
-    def test_generate_config_file_uses_sts_endpoint_of_hook_connection(self, mock_conn, mock_get_connection):
-        mock_get_connection.return_value = Connection(
-            conn_id="eks_conn",
-            conn_type="aws",
-            extra={"service_config": {"sts": {"endpoint_url": "https://sts-fips.us-west-2.amazonaws.com"}}},
-        )
-        mock_conn.return_value.describe_cluster.return_value = {
+    @pytest.mark.parametrize(
+        ("extra", "expected_sts_endpoint"),
+        [
+            pytest.param(
+                {"service_config": {"sts": {"endpoint_url": "https://sts-fips.us-west-2.amazonaws.com"}}},
+                "https://sts-fips.us-west-2.amazonaws.com",
+                id="sts-service-config",
+            ),
+            pytest.param(
+                {"endpoint_url": "https://fips.eks.us-west-2.amazonaws.com"},
+                "https://sts.us-west-2.amazonaws.com",
+                id="connection-wide-endpoint-url-is-not-used",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch.object(EksHook, "conn", spec=get_client_class("eks"))
+    def test_generate_config_file_uses_sts_endpoint_of_hook_connection(
+        self, mock_conn, mock_get_connection, extra, expected_sts_endpoint
+    ):
+        mock_get_connection.return_value = Connection(conn_id="eks_conn", conn_type="aws", extra=extra)
+        mock_conn.describe_cluster.return_value = {
             "cluster": {"certificateAuthority": {"data": "test-cert"}, "endpoint": "test-endpoint"}
         }
         hook = EksHook(aws_conn_id="eks_conn", region_name="us-west-2")
@@ -1403,8 +1415,8 @@ class TestEksHook:
             config = yaml.safe_load(Path(config_file).read_text())
 
         command_arg = config["users"][0]["user"]["exec"]["args"][1]
-        fips_sts_url = "https://sts-fips.us-west-2.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15"
-        assert f"--sts-url '{fips_sts_url}'" in command_arg
+        sts_url = f"{expected_sts_endpoint}/?Action=GetCallerIdentity&Version=2011-06-15"
+        assert f"--sts-url '{sts_url}'" in command_arg
         mock_get_connection.assert_called_with("eks_conn")
 
     def test_command_template_captures_stderr_separately(self):
@@ -1488,14 +1500,14 @@ def assert_all_arn_values_are_valid(expected_arn_values, pattern, arn_under_test
 
 
 def assert_client_error_exception_thrown(
-    expected_exception: type[AWSError], expected_msg: str, raised_exception: pytest.ExceptionInfo
+    expected_exception: type[Exception], expected_msg: str, raised_exception: pytest.ExceptionInfo
 ) -> None:
     """
     Asserts that the raised exception is of the expected type
     and the resulting message matches the expected format.
     """
     response = raised_exception.value.response[ErrorAttributes.ERROR]
-    assert response[ErrorAttributes.CODE] == expected_exception.TYPE
+    assert response[ErrorAttributes.CODE] == expected_exception.__name__
     assert response[ErrorAttributes.MESSAGE] == expected_msg
 
 

@@ -21,6 +21,7 @@ import pickle
 import pytest
 
 from airflow.providers.amazon.aws.exceptions import (
+    AthenaQueryNotSucceededError,
     DataSyncLocationNotFoundError,
     DataSyncMultipleLocationsError,
     DataSyncMultipleTasksError,
@@ -36,6 +37,7 @@ from airflow.providers.amazon.aws.exceptions import (
     NeptuneImportTaskFailedError,
     NeptunePrivateEndpointCreationFailedError,
     NeptunePrivateEndpointDeletionFailedError,
+    RemovedFeatureError,
     S3HookPathTraversalError,
     S3HookUriParseFailure,
     WaiterMaxAttemptsError,
@@ -52,6 +54,7 @@ ECS_FAILURES = [
 LAST_RESPONSE = {"Cluster": {"Status": "FAILED", "StatusReason": "Insufficient capacity"}}
 
 AIRFLOW_EXCEPTION_SUBCLASSES = [
+    RemovedFeatureError,
     S3HookUriParseFailure,
     S3HookPathTraversalError,
     NeptuneGraphCreationFailedError,
@@ -122,6 +125,28 @@ class TestWaiterTerminalFailure:
         assert isinstance(restored, WaiterTerminalFailure)
         assert str(restored) == "Waiter reached a terminal failure state"
         assert restored.last_response == LAST_RESPONSE
+
+
+class TestAthenaQueryNotSucceededError:
+    def test_message_and_query_details(self):
+        exc = AthenaQueryNotSucceededError("The query failed", "query-id", "FAILED", "TABLE_NOT_FOUND")
+
+        assert isinstance(exc, RuntimeError)
+        assert str(exc) == "The query failed"
+        assert exc.query_execution_id == "query-id"
+        assert exc.state == "FAILED"
+        assert exc.reason == "TABLE_NOT_FOUND"
+
+    def test_pickle_round_trip(self):
+        exc = AthenaQueryNotSucceededError("The query failed", "query-id", "FAILED", "TABLE_NOT_FOUND")
+
+        restored = pickle.loads(pickle.dumps(exc))
+
+        assert isinstance(restored, AthenaQueryNotSucceededError)
+        assert str(restored) == "The query failed"
+        assert restored.query_execution_id == "query-id"
+        assert restored.state == "FAILED"
+        assert restored.reason == "TABLE_NOT_FOUND"
 
 
 @pytest.mark.parametrize("exc_cls", AIRFLOW_EXCEPTION_SUBCLASSES)

@@ -172,7 +172,18 @@ class BulkConnectionService(BulkService[ConnectionBody]):
                         )
                     ConnectionBody(**connection.model_dump())
 
-                    update_orm_from_pydantic(old_connection, connection)
+                    update_mask = action.update_mask
+                    if update_mask:
+                        # The mask is shared by all entities, and a masked ``extra`` that an entity
+                        # leaves out would be cleared instead of keeping its stored value.
+                        provided_fields = connection.model_dump(by_alias=True, exclude_unset=True)
+                        update_mask = [field for field in update_mask if field in provided_fields]
+                        if not update_mask:
+                            # An empty mask means "update every field"
+                            results.success.append(connection.connection_id)
+                            continue
+
+                    update_orm_from_pydantic(old_connection, connection, update_mask)
                     results.success.append(connection.connection_id)
 
         except HTTPException as e:

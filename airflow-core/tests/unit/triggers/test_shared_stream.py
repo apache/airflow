@@ -2945,6 +2945,48 @@ async def test_unsubscribe_with_unconfirmed_seq_waits_for_confirmation():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "discarded_before_leaving", [True, False], ids=["discard-then-leave", "leave-then-discard"]
+)
+async def test_discarded_event_of_a_departed_subscriber_does_not_hold_back_others(discarded_before_leaving):
+    """A paused watcher's discarded event resolves once it leaves a group another trigger still reads."""
+    cls = _make_ack_required_trigger_class([({"n": 1}, "p1")])
+    cls.advanced.clear()
+    cls.outcomes.clear()
+
+    t1, t2 = cls(), cls()
+    key = t1.shared_stream_key()
+    manager = SharedStreamManager()
+    next_task = None
+    try:
+        s1 = manager.subscribe(trigger_id=1, trigger=t1, key=key)
+        s2 = manager.subscribe(trigger_id=2, trigger=t2, key=key)
+        it1 = s1.__aiter__()
+        it2 = s2.__aiter__()
+        await _pull_raw(it2)
+        next_task = await _resume_past_yield(it2)
+
+        await _pull_raw(it1)
+        seq = manager.bind_pending_event(trigger_id=1, key=key)
+        assert seq is not None
+        if discarded_before_leaving:
+            manager.mark_discarded([seq])
+            await asyncio.sleep(0)
+            assert cls.advanced == [], "a subscriber still in the group keeps its discarded event uncommitted"
+            await manager.unsubscribe(1, key)
+        else:
+            await manager.unsubscribe(1, key)
+            manager.mark_discarded([seq])
+        await asyncio.sleep(0)
+
+        assert cls.advanced == ["p1"]
+        assert cls.outcomes == [AdvanceOutcome(acked=2, failed=0)]
+    finally:
+        await _cancel_quietly(next_task)
+        await manager.unsubscribe(2, key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     (
         "clock_value",
         "advanced_before_confirm",
@@ -3316,6 +3358,62 @@ async def test_advance_failure_fans_out_to_all_subscribers():
             assert str(c2.error) == "all-subscribers boom"
         finally:
             await manager.stop_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_pump", [False, True], ids=["producer-cancelled", "pump-cancelled"])
+async def test_advance_cancellation(cancel_pump):
+    advancing = asyncio.Event()
+
+    class _CancellingProducer(SharedStreamProducer):
+        async def open_stream(self):
+            yield {"n": 1}, "p1"
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            advancing.set()
+            if cancel_pump:
+                await asyncio.Event().wait()
+            raise asyncio.CancelledError()
+
+    class _CancellingTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _CancellingProducer()
+
+    trigger = _CancellingTrigger()
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    s1 = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+    s2 = manager.subscribe(trigger_id=2, trigger=trigger, key=key)
+    group = manager._groups[key]
+
+    async def consume(stream):
+        async for _ in stream:
+            pass
+
+    subscribers = [asyncio.create_task(consume(stream)) for stream in (s1, s2)]
+    try:
+        await asyncio.wait_for(advancing.wait(), timeout=5)
+        pump = group._pump_task
+        assert pump is not None
+        if cancel_pump:
+            pump.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pump
+            assert key in manager._groups
+            assert not any(task.done() for task in subscribers)
+        else:
+            failures = await asyncio.wait_for(asyncio.gather(*subscribers, return_exceptions=True), timeout=5)
+            assert key not in manager._groups
+            for failure in failures:
+                assert isinstance(failure, RuntimeError)
+                assert isinstance(failure.__cause__, asyncio.CancelledError)
+    finally:
+        for task in subscribers:
+            task.cancel()
+        await asyncio.gather(*subscribers, return_exceptions=True)
+        await manager.stop_all()
 
 
 @pytest.mark.asyncio

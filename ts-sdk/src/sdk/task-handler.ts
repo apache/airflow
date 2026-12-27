@@ -58,9 +58,8 @@ function requireId(label: string, value: string): string {
  * it, including any TaskGroup prefix. Both are written out: nothing is derived
  * from the handler's function name, which the build step is free to rename.
  *
- * Identity and a body, and no more. A handler has no factory to call, so wiring
- * one the way a natively declared task is wired is a compile error rather than
- * a runtime throw. For a native Dag, use {@link Dag} instead.
+ * Identity and a body, and no more. A handler is not a task to call, so wiring
+ * one by calling it is a compile error rather than a runtime throw. For a native Dag, use {@link Dag} instead.
  */
 export class TaskHandler<TArgs = void, TReturn = unknown> {
   /** Identifier of the Python Dag this task belongs to. */

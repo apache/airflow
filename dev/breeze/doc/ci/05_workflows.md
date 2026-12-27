@@ -69,13 +69,15 @@ changed. For instance, if the PR involves a "no-code" change, no tests
 will be executed.
 
 Draft PRs get these runs too, on `opened` and `synchronize`. Marking a draft
-ready for review starts another run, which finishes at once when the head of
-the PR already has a passing `CI passed` check: its first job, `Check if the run
-is needed`, finds that check and every other job is skipped. The earlier
-`CI passed` stays on the commit, so the PR can merge on it. When there is no
-passing `CI passed` for the head, the run tests it in full. That is how a PR whose
-earlier runs failed, were cancelled or still wait for approval, such as the
-scheduled CI upgrade PRs, gets a fresh run when a maintainer marks it ready.
+ready for review starts another run, which finishes at once when the latest
+`CI passed` check of the PR's head passed: its first job, `Check if the run
+is needed`, finds that check, and every other job is skipped. The final job
+still reports `CI passed`, because GitHub's merge box counts the required check
+only from the newest run of the workflow on the commit. When the latest
+`CI passed` of the head failed, or there is none, the run tests it in full. That
+is how a PR whose earlier runs failed, were cancelled or still wait for approval,
+such as the scheduled CI upgrade PRs, gets a fresh run when a maintainer marks it
+ready.
 
 Regular PR builds run in a "stable" environment:
 
@@ -115,12 +117,15 @@ them, for the contributors the repository's approval setting covers. The
 `breeze ci approve-workflow-runs`, which approves the waiting runs of a commit when all of these hold:
 
 - the PR targets `main`; PRs to release branches (`v3-4-test`, `airflow-ctl/v0-1-test`, ...) run those
-  branches' own workflows and always wait for a maintainer
-- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/`, `dev/breeze/src/`,
-  `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
-  `scripts/ci/prek/`), which decide which jobs run and on which runners. Changes to the other files
-  CI uses (the rest of `dev/breeze/` and `scripts/ci/`, `scripts/docker/`, `scripts/in_container/`,
-  `Dockerfile*`, `.pre-commit-config.yaml`) are not held, but get a one-time
+  branches' own workflows and wait for a maintainer, unless a maintainer approved their head commit
+  (see below)
+- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/` except its
+  exempt files, `dev/breeze/src/`, `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`,
+  `scripts/ci/install_breeze.sh` and `scripts/ci/prek/`), which decide which jobs run and on which
+  runners. Changes to the exempt files of `.github/` (see
+  [Trusting a green fork run](08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run)) and
+  to the other files CI uses (the rest of `dev/breeze/` and `scripts/ci/`, `scripts/docker/`,
+  `scripts/in_container/`, `Dockerfile*`, `.pre-commit-config.yaml`) are not held, but get a one-time
   `<!-- workflow-approval: ci-modification -->` note comment on the PR for the reviewer
 - the PR changes no dependency manifest or lock file (`pyproject.toml`, `uv.lock`, `package.json`,
   `pnpm-lock.yaml`, `go.mod`, Gradle build files, ...) and adds no new provider (selective checks
@@ -147,6 +152,20 @@ numeric id, so a repository that later takes over one of these names is not trus
 rules above apply to them, and of the rules below only the 24-hour window does: their runs are
 approved even when several open PRs share the head commit, or when the runs started before the PR
 was opened, retargeted or relabelled.
+
+The runs of a PR whose head commit a maintainer approved are approved whatever the PR changes, as
+for a trusted stakeholder. The reviewer's latest verdict on the PR must be an `APPROVED` review of
+that exact commit (a later `CHANGES_REQUESTED` or a dismissal by the same reviewer withdraws it, a
+comment does not), no other reviewer with `write` or `admin` permission may have a request for
+changes as their latest verdict, as for the `use self-hosted runners` label, and
+the reviewer must have `write` or `admin` permission on the repository, as read from
+`GET /repos/apache/airflow/collaborators/<login>/permission`; collaborators granted triage in
+`.asf.yaml` have `read` and do not count. A maintainer who approved the exact commit has reviewed
+every change in it, CI changes included, which is what approving its runs by hand asks of them. The
+rule replaces all the checks in the list above, so it applies to PRs to release branches as well.
+Without such an approval, or while another maintainer's request for changes stands, those checks
+decide as usual. A commit that is the head of several open PRs is still left for a maintainer, and
+only runs started after the PR was opened and after its base branch last changed are approved.
 
 Only runs created in the last 24 hours (`--max-run-age-hours`) are considered, so the workflow never
 approves a backlog of older waiting runs at once; those stay with maintainers. A commit that is the
@@ -590,6 +609,36 @@ unprivileged, which constrains what can go on it:
 When adding a job, reach for `ubuntu-slim` if it only shuffles metadata around, and
 `ubuntu-22.04` otherwise.
 
+In `apache/airflow`, though, the jobs that a pull request waits on take RunsOn runners
+instead: the ASF-wide `ubuntu-slim` and `ubuntu-22.04` pools can queue for tens of minutes
+at busy times. Jobs whose runner selective checks do not choose write the RunsOn label in
+the workflow, in one of two forms, both with public runners as the fallback:
+
+- **Bookkeeping jobs that run no code of the pull request** take the smallest RunsOn runner
+  (2-4 cores, 8-16 GB) for every event and every pull request, forks' included. These are
+  the jobs of `ci-amd.yml` and `ci-arm.yml` that decide what the run does
+  (`check-run-needed`, `gate`, `build-info`), which every other job waits for, and those
+  that report its result (`check-timed-out-jobs`, `ci-passed`, `notify-slack`), as well as
+  CodeQL's `detect-languages`, `dependency-review.yml` and `asf-allowlist-check.yml`. A change to a
+  workflow from an external contributor is never approved automatically, so these jobs
+  cannot be repurposed without review. The hardened base image mirror
+  (`mirror-hardened-base-images.yml`) and the upgrade check that dispatches it and waits
+  for it (`upgrade-check.yml`) run their bookkeeping jobs on the same small runner.
+- **Jobs that run the pull request's code** (CodeQL's `analyze`, `registry-tests.yml`,
+  `java-sdk-release-verify.yml`) follow the routing of selective checks'
+  `runner-type` (see [04_selective_checks.md](04_selective_checks.md)): RunsOn for pushes,
+  schedules, dispatches and pull requests from `apache/airflow` branches, public runners for
+  pull requests from forks and for those labelled `non committer build`.
+
+Both stay public in forks, which have no RunsOn, while the repository variable
+`USE_PUBLIC_RUNNERS` is `true`, and for a pull request labelled `use public runners`. Each
+keeps the Ubuntu release of its public runner (`ubuntu24-full-x64` for `ubuntu-slim` and
+`ubuntu-latest`, whose Python 3.12 the fork CI gate's `tomllib` import needs), and each
+has a timeout, so a stuck job never holds an EC2 instance for hours. The Windows job,
+`test-git-clone-on-windows` in `basic-tests.yml`, follows selective checks' `runner-type`:
+RunsOn's `windows25-full-x64` image where it is a RunsOn label, `windows-2025` where it
+is a public one.
+
 ### Dependency upgrade diagnostics
 
 Scheduled and manually dispatched AMD canaries on `main` keep the dependency freshness
@@ -639,8 +688,10 @@ and skip the pinned resolution when that baseline already selects the target ver
 
 ### Spot interruptions of self-hosted runners
 
-Runs of `apache/airflow` committers and the canary run on self-hosted
-[RunsOn](https://runs-on.com) runners, which are EC2 Spot instances. When AWS reclaims
+Runs of PRs from `apache/airflow` branches (committers', backports, the scheduled CI upgrade PRs and
+Dependabot's) and the canary run on self-hosted
+[RunsOn](https://runs-on.com) runners, which are EC2 Spot instances (see
+[Self-hosted (RunsOn) vs. public runners](04_selective_checks.md#self-hosted-runson-vs-public-runners)). When AWS reclaims
 one, RunsOn fails the job with an error annotation titled "EC2 Spot interruption", and
 once the run finishes it re-runs the failed jobs, after attempts 1 and 2; attempt 3 is
 its last. An interrupted job ends with exit code 137 and no test failure in its log.
@@ -771,13 +822,17 @@ violations. It is run for JavaScript and Python code.
 
 ## Publishing documentation
 
-Documentation from the `main` branch is automatically published on Amazon S3.
+Documentation from the `main` branch is automatically published on Amazon S3
+by the scheduled canary run, in the `upload-docs-to-s3` job of
+`ci-image-checks.yml`.
 
-To make this possible, GitHub Action has secrets set up with credentials
-for an Amazon Web Service account - `DOCS_AWS_ACCESS_KEY_ID` and
-`DOCS_AWS_SECRET_ACCESS_KEY`.
+The job holds no stored AWS keys. It gets short-lived credentials through
+GitHub OIDC by assuming the `airflow-docs-canary-upload` IAM role, which
+trusts only the `docs-canary` environment of `apache/airflow`. That
+environment, configured in `.asf.yaml`, deploys only from `main`, so a run
+of any other branch cannot get the credentials.
 
-This account has permission to write/list/put objects to bucket
+The role can only list, put and delete objects in bucket
 `apache-airflow-docs`. This bucket has public access configured, which
 means it is accessible through the website endpoint. For more
 information, see: [Hosting a static website on Amazon
@@ -785,6 +840,30 @@ S3](https://docs.aws.amazon.com/AmazonS3/latest/dev/WebsiteHosting.html)
 
 Website endpoint:
 <http://apache-airflow-docs.s3-website.eu-central-1.amazonaws.com/>
+
+### Publishing released documentation and the provider registry
+
+Released documentation and the provider registry are published to the
+`live-docs-airflow-apache-org` and `staging-docs-airflow-apache-org`
+buckets in two steps:
+
+1. `publish-docs-to-s3.yml`, `registry-build.yml` and
+   `registry-backfill.yml` build what is published. They are dispatched
+   on the ref being published, usually a release tag, and run that ref's
+   code, so they hold no AWS credentials. Each hands its output over as
+   artifacts together with a `publish-manifest-*` artifact that says
+   where it goes.
+2. `publish-artifacts-to-s3.yml` runs on `workflow_run` when one of
+   them completes successfully, so always with the code of `main`. It
+   validates the manifests and the artifacts with
+   `scripts/ci/docs/validate_publish_manifest.py`, derives the bucket
+   from the destination, and uploads. It assumes the
+   `airflow-docs-publish` IAM role through GitHub OIDC; the role trusts
+   only the `docs-publish` environment, which deploys only from `main`.
+
+`breeze workflow-run publish-docs` waits for both runs before it
+refreshes the site. A run of a release tag cut before this split
+uploads its docs itself and leaves the second run nothing to do.
 
 -----
 

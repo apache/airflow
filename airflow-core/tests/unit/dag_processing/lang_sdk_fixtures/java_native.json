@@ -24,10 +24,11 @@
               "__type": "operator",
               "__var": {
                 "task_id": "extract",
-                "task_type": "DumpExtract",
-                "_task_module": "org.apache.airflow.sdk.execution",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
                 "language": "java",
                 "is_stub": true,
+                "_needs_expansion": false,
                 "template_fields": [],
                 "retries": 2,
                 "queue": "java",
@@ -42,10 +43,11 @@
               "__type": "operator",
               "__var": {
                 "task_id": "load",
-                "task_type": "DumpLoad",
-                "_task_module": "org.apache.airflow.sdk.execution",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
                 "language": "java",
                 "is_stub": true,
+                "_needs_expansion": false,
                 "template_fields": [],
                 "queue": "java",
                 "trigger_rule": "all_done"
@@ -111,10 +113,11 @@
               "__type": "operator",
               "__var": {
                 "task_id": "solo",
-                "task_type": "DumpExtract",
-                "_task_module": "org.apache.airflow.sdk.execution",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
                 "language": "java",
                 "is_stub": true,
+                "_needs_expansion": false,
                 "template_fields": []
               }
             }
@@ -147,6 +150,147 @@
           "max_consecutive_failed_dag_runs": 0,
           "catchup": false,
           "disable_bundle_versioning": false
+        }
+      }
+    },
+    {
+      "data": {
+        "__version": 3,
+        "dag": {
+          "dag_id": "java_loop",
+          "fileloc": "/bundles/app/dags.jar",
+          "relative_fileloc": "dags.jar",
+          "timezone": "UTC",
+          "timetable": {
+            "__type": "airflow.timetables.simple.NullTimetable",
+            "__var": {}
+          },
+          "tasks": [
+            {
+              "__type": "operator",
+              "__var": {
+                "task_id": "refine.improve",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
+                "language": "java",
+                "template_fields": [],
+                "is_stub": true,
+                "_needs_expansion": false,
+                "downstream_task_ids": [
+                  "refine.evaluate"
+                ]
+              }
+            },
+            {
+              "__type": "operator",
+              "__var": {
+                "task_id": "refine.evaluate",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
+                "language": "java",
+                "template_fields": [],
+                "_arg_bindings": [
+                  {
+                    "name": "arg0",
+                    "kind": "xcom",
+                    "task_id": "refine.improve"
+                  }
+                ],
+                "is_stub": true,
+                "_needs_expansion": false,
+                "downstream_task_ids": [
+                  "refine.accurate_enough"
+                ]
+              }
+            },
+            {
+              "__type": "operator",
+              "__var": {
+                "task_id": "finished",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
+                "language": "java",
+                "template_fields": [],
+                "is_stub": true,
+                "_needs_expansion": false
+              }
+            },
+            {
+              "__type": "operator",
+              "__var": {
+                "task_id": "refine.accurate_enough",
+                "task_type": "LoopGateOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
+                "language": "java",
+                "template_fields": [],
+                "is_stub": true,
+                "_needs_expansion": false,
+                "downstream_task_ids": [
+                  "finished"
+                ]
+              }
+            }
+          ],
+          "dag_dependencies": [],
+          "task_group": {
+            "_group_id": null,
+            "group_display_name": "",
+            "prefix_group_id": true,
+            "tooltip": "",
+            "ui_color": "CornflowerBlue",
+            "ui_fgcolor": "#000",
+            "children": {
+              "finished": [
+                "operator",
+                "finished"
+              ],
+              "refine": [
+                "taskgroup",
+                {
+                  "_group_id": "refine",
+                  "group_display_name": "",
+                  "prefix_group_id": true,
+                  "tooltip": "",
+                  "ui_color": "CornflowerBlue",
+                  "ui_fgcolor": "#000",
+                  "children": {
+                    "refine.improve": [
+                      "operator",
+                      "refine.improve"
+                    ],
+                    "refine.evaluate": [
+                      "operator",
+                      "refine.evaluate"
+                    ],
+                    "refine.accurate_enough": [
+                      "operator",
+                      "refine.accurate_enough"
+                    ]
+                  },
+                  "upstream_group_ids": [],
+                  "downstream_group_ids": [],
+                  "upstream_task_ids": [],
+                  "downstream_task_ids": [
+                    "finished"
+                  ],
+                  "loop": {
+                    "max_iterations": 10,
+                    "has_until": true,
+                    "terminal_task_id": "refine.evaluate",
+                    "gate_task_id": "refine.accurate_enough"
+                  }
+                }
+              ]
+            },
+            "upstream_group_ids": [],
+            "downstream_group_ids": [],
+            "upstream_task_ids": [],
+            "downstream_task_ids": []
+          },
+          "edge_info": {},
+          "params": [],
+          "deadline": null,
+          "allowed_run_types": null
         }
       }
     }

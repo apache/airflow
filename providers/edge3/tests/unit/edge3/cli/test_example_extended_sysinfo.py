@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -47,10 +48,14 @@ class FakeAsyncPath:
 
 def _patch_system(cpu_usage: float, disk_free_gb: float, loadavg: float = 1.55):
     return (
-        mock.patch(f"{MODULE}.shutil.disk_usage", return_value=mock.Mock(free=disk_free_gb * GIB)),
-        mock.patch(f"{MODULE}.psutil.cpu_percent", return_value=cpu_usage),
-        mock.patch(f"{MODULE}.os.getloadavg", return_value=(loadavg, 1.0, 0.5)),
-        mock.patch(f"{MODULE}.Path", side_effect=lambda path: FakeAsyncPath(exists=False)),
+        mock.patch(
+            f"{MODULE}.shutil.disk_usage",
+            return_value=SimpleNamespace(free=disk_free_gb * GIB),
+            autospec=True,
+        ),
+        mock.patch(f"{MODULE}.psutil.cpu_percent", return_value=cpu_usage, autospec=True),
+        mock.patch(f"{MODULE}.os.getloadavg", return_value=(loadavg, 1.0, 0.5), autospec=True),
+        mock.patch(f"{MODULE}.Path", side_effect=lambda path: FakeAsyncPath(exists=False), autospec=True),
     )
 
 
@@ -96,7 +101,7 @@ async def test_status_file_overrides_measured_status():
         patches[0],
         patches[1],
         patches[2],
-        mock.patch(f"{MODULE}.Path", side_effect=fake_paths.__getitem__),
+        mock.patch(f"{MODULE}.Path", side_effect=fake_paths.__getitem__, autospec=True),
     ):
         sysinfo = await get_example_extended_sysinfo()
 
@@ -114,7 +119,7 @@ async def test_status_file_without_text_file_drops_status_text():
         patches[0],
         patches[1],
         patches[2],
-        mock.patch(f"{MODULE}.Path", side_effect=fake_paths.__getitem__),
+        mock.patch(f"{MODULE}.Path", side_effect=fake_paths.__getitem__, autospec=True),
     ):
         sysinfo = await get_example_extended_sysinfo()
 

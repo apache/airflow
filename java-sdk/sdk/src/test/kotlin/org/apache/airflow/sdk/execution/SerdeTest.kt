@@ -79,6 +79,26 @@ private fun queuesByTaskId(serialized: Map<String, Any?>): Map<String, Any?> =
 
 internal class SerdeTest {
   @Test
+  @DisplayName("Should give every Java task the same operator pair, whatever its class")
+  fun shouldPinOperatorPairForEveryTaskClass() {
+    val dag =
+      DagDef("d")
+        .addTask(TaskDef("plain", SerdeNoopTask::class.java))
+        .addTask(TaskDef("condition", SerdeCondition::class.java))
+        .addTask(TaskDef("switch", SerdeSwitch::class.java))
+
+    val serialized = serializeDag(dag, "", ".")
+
+    for (index in 0..2) {
+      val task = taskData(serialized, index)
+      assertEquals("JavaOperator", task["task_type"])
+      assertEquals("airflow.sdk.coordinators.java", task["_task_module"])
+      assertEquals("java", task["language"])
+      assertNull(task["_operator_name"])
+    }
+  }
+
+  @Test
   @DisplayName("Should emit required dag fields and leave unset config-backed fields out")
   fun shouldEmitRequiredDagFields() {
     val serialized = serializeDag(DagDef("d"), "/bundles/app/dags.jar", "app/dags.jar")
@@ -185,8 +205,8 @@ internal class SerdeTest {
 
     val extract = taskData(serialized, 0)
     assertEquals("extract", extract["task_id"])
-    assertEquals("SerdeNoopTask", extract["task_type"])
-    assertEquals("org.apache.airflow.sdk.execution", extract["_task_module"])
+    assertEquals("JavaOperator", extract["task_type"])
+    assertEquals("airflow.sdk.coordinators.java", extract["_task_module"])
     assertEquals("java", extract["language"])
     assertEquals(emptyList<Any?>(), extract["template_fields"])
     assertEquals(2, extract["retries"])

@@ -25,13 +25,8 @@ type Props = {
 export const TruncatedText = ({ text, ...rest }: Props) => (
   <Text
     data-testid="truncated-text"
-    display="-webkit-box"
+    lineClamp={2}
     minWidth={200}
-    overflow="hidden"
-    style={{
-      WebkitBoxOrient: "vertical",
-      WebkitLineClamp: 2,
-    }}
     title={text}
     wordBreak="break-word"
     {...rest}

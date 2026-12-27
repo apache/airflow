@@ -17,12 +17,14 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest import mock
 
 import pytest
 
 pytest.importorskip("yandexcloud")
 
+from airflow.providers.common.compat.sdk import Connection
 from airflow.providers.yandex.hooks.yandex import YandexCloudBaseHook
 
 from tests_common.test_utils.config import conf_vars
@@ -31,19 +33,17 @@ BASEHOOK_PATCH_PATH = "airflow.providers.common.compat.sdk.BaseHook"
 
 
 class TestYandexHook:
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("airflow.providers.yandex.utils.credentials.get_credentials")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
     def test_client_created_without_exceptions(self, mock_get_credentials, mock_get_connection):
         """tests `init` method to validate client creation when all parameters are passed"""
 
         default_folder_id = "test_id"
         default_public_ssh_key = "test_key"
 
-        extra_dejson = '{"extras": "extra"}'
-        mock_get_connection["extra_dejson"] = "sds"
-        mock_get_connection.extra_dejson = '{"extras": "extra"}'
-        mock_get_connection.return_value = mock.Mock(
-            yandex_conn_id="yandexcloud_default", extra_dejson=extra_dejson
+        extra = {"extras": "extra"}
+        mock_get_connection.return_value = Connection(
+            conn_id="yandexcloud_default", conn_type="yandexcloud", extra=json.dumps(extra)
         )
         mock_get_credentials.return_value = {"token": 122323}
 
@@ -54,10 +54,12 @@ class TestYandexHook:
         )
         assert hook.client is not None
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("airflow.providers.yandex.utils.credentials.get_credentials")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
     def test_sdk_user_agent(self, mock_get_credentials, mock_get_connection):
-        mock_get_connection.return_value = mock.Mock(yandex_conn_id="yandexcloud_default", extra_dejson="{}")
+        mock_get_connection.return_value = Connection(
+            conn_id="yandexcloud_default", conn_type="yandexcloud", extra="{}"
+        )
         mock_get_credentials.return_value = {"token": 122323}
         sdk_prefix = "MyAirflow"
 
@@ -65,15 +67,15 @@ class TestYandexHook:
             hook = YandexCloudBaseHook()
             assert sdk_prefix in str(hook.sdk._channels.channel_options)
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("airflow.providers.yandex.utils.credentials.get_credentials")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
     def test_get_endpoint_specified(self, mock_get_credentials, mock_get_connection):
         default_folder_id = "test_id"
         default_public_ssh_key = "test_key"
 
-        extra_dejson = {"endpoint": "my_endpoint", "something_else": "some_value"}
-        mock_get_connection.return_value = mock.Mock(
-            yandex_conn_id="yandexcloud_default", extra_dejson=extra_dejson
+        extra = {"endpoint": "my_endpoint", "something_else": "some_value"}
+        mock_get_connection.return_value = Connection(
+            conn_id="yandexcloud_default", conn_type="yandexcloud", extra=json.dumps(extra)
         )
         mock_get_credentials.return_value = {"token": 122323}
 
@@ -85,15 +87,15 @@ class TestYandexHook:
 
         assert hook._get_endpoint() == {"endpoint": "my_endpoint"}
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("airflow.providers.yandex.utils.credentials.get_credentials")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("airflow.providers.yandex.utils.credentials.get_credentials", autospec=True)
     def test_get_endpoint_unspecified(self, mock_get_credentials, mock_get_connection):
         default_folder_id = "test_id"
         default_public_ssh_key = "test_key"
 
-        extra_dejson = {"something_else": "some_value"}
-        mock_get_connection.return_value = mock.Mock(
-            yandex_conn_id="yandexcloud_default", extra_dejson=extra_dejson
+        extra = {"something_else": "some_value"}
+        mock_get_connection.return_value = Connection(
+            conn_id="yandexcloud_default", conn_type="yandexcloud", extra=json.dumps(extra)
         )
         mock_get_credentials.return_value = {"token": 122323}
 
@@ -105,18 +107,16 @@ class TestYandexHook:
 
         assert hook._get_endpoint() == {}
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test__get_field(self, mock_get_connection):
         field_name = "one"
         field_value = "value_one"
         default_folder_id = "test_id"
         default_public_ssh_key = "test_key"
-        extra_dejson = {field_name: field_value}
+        extra = {field_name: field_value}
 
-        mock_get_connection["extra_dejson"] = "sds"
-        mock_get_connection.extra_dejson = '{"extras": "extra"}'
-        mock_get_connection.return_value = mock.Mock(
-            yandex_conn_id="yandexcloud_default", extra_dejson=extra_dejson
+        mock_get_connection.return_value = Connection(
+            conn_id="yandexcloud_default", conn_type="yandexcloud", extra=json.dumps(extra)
         )
 
         hook = YandexCloudBaseHook(
@@ -130,16 +130,14 @@ class TestYandexHook:
 
         assert res == field_value
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test__get_field_extras_not_found(self, get_connection_mock):
         field_name = "some_field"
         default = "some_default"
-        extra_dejson = '{"extras": "extra"}'
+        extra = {"extras": "extra"}
 
-        get_connection_mock["extra_dejson"] = "sds"
-        get_connection_mock.extra_dejson = '{"extras": "extra"}'
-        get_connection_mock.return_value = mock.Mock(
-            yandex_conn_id="yandexcloud_default", extra_dejson=extra_dejson
+        get_connection_mock.return_value = Connection(
+            conn_id="yandexcloud_default", conn_type="yandexcloud", extra=json.dumps(extra)
         )
 
         hook = YandexCloudBaseHook()

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 from sqlalchemy import select
-from sqlalchemy.orm import contains_eager, defer
+from sqlalchemy.orm import contains_eager, defer, selectinload
 
 from airflow.models.asset import AssetModel, AssetWatcherModel
 from airflow.models.dag import DagModel
@@ -251,7 +251,11 @@ def add_asset_watcher_nodes(
             Trigger.used_by_ref["ti_id"].as_string().is_(None),
             Trigger.used_by_ref["callback_id"].as_string().is_(None),
         )
-        .options(defer(Trigger.encrypted_kwargs), contains_eager(Trigger.triggerer_job))
+        .options(
+            defer(Trigger.encrypted_kwargs),
+            contains_eager(Trigger.triggerer_job),
+            selectinload(Trigger.asset_watchers),
+        )
         .order_by(AssetWatcherModel.asset_id, AssetWatcherModel.name, Trigger.id)
     )
     nodes = list(graph["nodes"])

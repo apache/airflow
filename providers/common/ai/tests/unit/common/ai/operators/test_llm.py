@@ -20,11 +20,12 @@ import contextlib
 import logging
 from datetime import date, timedelta
 from decimal import Decimal
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, call, patch, sentinel
 from uuid import uuid4
 
 import pytest
-from pydantic import BaseModel, HttpUrl
+from jinja2 import TemplateError
+from pydantic import BaseModel, HttpUrl, TypeAdapter
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import BinaryContent, ModelMessage, ModelResponse, TextPart
@@ -39,13 +40,18 @@ from airflow.providers.common.ai.operators import llm as llm_module
 from airflow.providers.common.ai.operators.llm import DecisionPolicy, LLMOperator
 from airflow.providers.common.ai.operators.llm_branch import LLMBranchOperator
 from airflow.providers.common.ai.operators.llm_file_analysis import LLMFileAnalysisOperator
-from airflow.providers.common.ai.operators.llm_schema_compare import LLMSchemaCompareOperator
+from airflow.providers.common.ai.operators.llm_schema_compare import (
+    LLMSchemaCompareOperator,
+    SchemaCompareResult,
+)
 from airflow.providers.common.ai.operators.llm_sql import LLMSQLQueryOperator
+from airflow.providers.common.ai.utils.file_analysis import FileAnalysisRequest
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
 
 from tests_common.test_utils.compat import OperatorSerialization
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
+from unit.common.ai.notifiers import RecordingNotifier
 
 try:
     from airflow.sdk.serde import (
@@ -61,6 +67,7 @@ from airflow.providers.common.compat.sdk import (
     DAG,
     AirflowException,
     AirflowOptionalProviderFeatureException,
+    BaseOperator,
     TaskDeferred,
     task,
 )
@@ -169,7 +176,7 @@ class TestLLMOperator:
         op = LLMOperator(task_id="test", prompt="p", llm_conn_id="my_llm", output_type=int, output_retries=2)
 
         with pytest.raises(UnexpectedModelBehavior):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
         assert len(calls) == 3
 
     @pytest.mark.parametrize(
@@ -189,7 +196,7 @@ class TestLLMOperator:
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", usage_limits=bad)
         with pytest.raises(TypeError, match="usage_limits must be a UsageLimits, a dict, or None"):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
         mock_agent.run_sync.assert_not_called()
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
@@ -406,7 +413,7 @@ class TestLLMOperator:
         )
 
         with pytest.raises(ValueError, match=r"usage_limits\['cost_limit'\]"):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
         mock_agent.run_sync.assert_not_called()
 
     @requires_typed_xcom
@@ -427,7 +434,7 @@ class TestLLMOperator:
             model_settings={"temperature": 0.9},
             output_retries=3,
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert isinstance(result, Entities)
         assert result.names == ["Alice", "Bob"]
@@ -454,7 +461,7 @@ class TestLLMOperator:
             llm_conn_id="my_llm",
             fallback_conn_ids=["conn_a", "conn_b"],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": None, "fallback_conn_ids": ["conn_a", "conn_b"]}
@@ -473,7 +480,7 @@ class TestLLMOperator:
             llm_conn_id="my_llm",
             fallback_conn_ids=[],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": None, "fallback_conn_ids": []}
@@ -501,7 +508,7 @@ class TestLLMOperator:
             output_type=Entities,
             serialize_output=True,
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == {"names": ["A", "B"]}
         assert not isinstance(result, Entities)
@@ -513,7 +520,7 @@ class TestLLMOperator:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", output_type=Dated, serialize_output=True)
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert type(result) is dict
         assert type(result["d"]) is date
@@ -529,7 +536,7 @@ class TestLLMOperator:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", output_type=[Entities, int])
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == {"names": ["A", "B"]}
 
@@ -544,7 +551,7 @@ class TestLLMOperator:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", output_type=[list[Entities], str])
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == [{"names": ["A"]}]
         assert deserialize(serialize(result)) == [{"names": ["A"]}]
@@ -559,7 +566,7 @@ class TestLLMOperator:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", output_type=[Link, str])
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert deserialize(serialize(result)) == {"url": "https://example.com/a"}
 
@@ -572,9 +579,153 @@ def _result(make_mock_run_result, output, details, *, cost=None):
 
 def _make_context(ti_id=None):
     ti_id = ti_id or uuid4()
-    ti = MagicMock()
-    ti.id = ti_id
-    return MagicMock(**{"__getitem__": lambda self, key: {"task_instance": ti}[key]})
+    ti = MagicMock(
+        spec=["id", "dag_id", "task_id", "run_id", "map_index", "try_number", "xcom_push"],
+        id=ti_id,
+        dag_id="dag",
+        task_id="task",
+        run_id="run",
+        map_index=-1,
+        try_number=1,
+    )
+    return {"task_instance": ti}
+
+
+class TestLLMOperatorBuildAgent:
+    """``build_agent()`` returns the agent ``execute`` runs, so an eval can run a task's own agent."""
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_execute_runs_the_agent_build_agent_returns(self, mock_hook_cls, make_mock_run_result):
+        create_agent = mock_hook_cls.get_hook.return_value.create_agent
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = make_mock_run_result("ok")
+        create_agent.return_value = mock_agent
+        op = LLMOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="my_llm",
+            system_prompt="Be brief.",
+            model_settings={"temperature": 0},
+            output_retries=2,
+        )
+        expected = call(
+            output_type=str, instructions="Be brief.", model_settings={"temperature": 0}, retries=2
+        )
+
+        assert op.build_agent() is mock_agent
+        op.execute(context=_make_context(ti_id="ti-1"))
+
+        assert create_agent.call_args_list == [expected, expected]
+        mock_agent.run_sync.assert_called_once()
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_build_agent_on_a_task_from_a_dag_passes_a_templated_system_prompt_as_written(
+        self, mock_hook_cls
+    ):
+        with DAG("d", schedule=None) as dag:
+            LLMOperator(
+                task_id="summarize", prompt="p", llm_conn_id="my_llm", system_prompt="Summarize {{ ds }}."
+            )
+
+        dag.get_task("summarize").build_agent()
+
+        create_agent = mock_hook_cls.get_hook.return_value.create_agent
+        assert create_agent.call_args.kwargs["instructions"] == "Summarize {{ ds }}."
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_build_agent_on_a_decorated_task(self, mock_hook_cls):
+        with DAG("d", schedule=None) as dag:
+
+            @task.llm(llm_conn_id="my_llm", system_prompt="Be brief.", output_type=Summary)
+            def summarize() -> str:
+                return "p"
+
+            summarize()
+
+        dag.get_task("summarize").build_agent()
+
+        kwargs = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs
+        assert kwargs["output_type"] is Summary
+        assert kwargs["instructions"] == "Be brief."
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_branch_operator_builds_an_agent_that_picks_a_downstream_task(self, mock_hook_cls):
+        op = LLMBranchOperator(task_id="route", prompt="p", llm_conn_id="my_llm", system_prompt="Route it.")
+        op.downstream_task_ids = {"billing", "support"}
+
+        op.build_agent()
+
+        kwargs = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs
+        assert set(TypeAdapter(kwargs["output_type"]).json_schema()["enum"]) == {"billing", "support"}
+        assert kwargs["instructions"] == "Route it."
+
+    def test_branch_operator_without_downstream_tasks_cannot_build_an_agent(self):
+        op = LLMBranchOperator(task_id="route", prompt="p", llm_conn_id="my_llm")
+
+        with pytest.raises(ValueError, match="has no downstream tasks"):
+            op.build_agent()
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    @patch(
+        "airflow.providers.common.ai.operators.llm_file_analysis.build_file_analysis_request", autospec=True
+    )
+    def test_file_analysis_operator_runs_the_agent_build_agent_returns(
+        self, mock_build_request, mock_hook_cls, make_mock_run_result
+    ):
+        mock_build_request.return_value = FileAnalysisRequest(
+            user_content="prepared prompt", resolved_paths=["/tmp/app.log"], total_size_bytes=10
+        )
+        create_agent = mock_hook_cls.get_hook.return_value.create_agent
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = make_mock_run_result("ok")
+        create_agent.return_value = mock_agent
+        op = LLMFileAnalysisOperator(
+            task_id="t", prompt="p", llm_conn_id="my_llm", file_path="/tmp/app.log", system_prompt="Be brief."
+        )
+
+        assert op.build_agent() is mock_agent
+        op.execute(context=_make_context(ti_id="ti-1"))
+
+        built, executed = create_agent.call_args_list
+        assert built == executed
+        assert built.kwargs["instructions"] == op._build_system_prompt()
+        assert "Be brief." in built.kwargs["instructions"]
+        mock_agent.run_sync.assert_called_once()
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_sql_operator_builds_an_agent_with_the_schema_in_its_system_prompt(self, mock_hook_cls):
+        op = LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="my_llm")
+        schema = "Table: orders\nColumns: id INTEGER"
+
+        with patch.object(LLMSQLQueryOperator, "_get_schema_context", autospec=True, return_value=schema):
+            op.build_agent()
+
+        kwargs = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs
+        assert kwargs["output_type"] is str
+        assert kwargs["instructions"] == op._build_system_prompt(schema)
+        assert schema in kwargs["instructions"]
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_schema_compare_operator_builds_an_agent_with_the_schemas_in_its_system_prompt(
+        self, mock_hook_cls
+    ):
+        op = LLMSchemaCompareOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="my_llm",
+            db_conn_ids=["db_a", "db_b"],
+            table_names=["orders"],
+        )
+        schema_context = "db_a.orders: id INTEGER\ndb_b.orders: id BIGINT"
+
+        with patch.object(
+            LLMSchemaCompareOperator, "_build_schema_context", autospec=True, return_value=schema_context
+        ):
+            op.build_agent()
+
+        kwargs = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs
+        assert kwargs["output_type"] is SchemaCompareResult
+        assert kwargs["instructions"] == op._build_system_prompt(schema_context)
 
 
 class TestLLMOperatorUsageBudget:
@@ -616,9 +767,7 @@ class TestLLMOperatorUsageBudget:
     def test_below_airflow_3_3_does_not_touch_the_task_state_store(self, mock_hook_cls, make_mock_run_result):
         mock_agent = self._stub_agent(mock_hook_cls, make_mock_run_result)
 
-        self._make_operator(usage_limits=UsageLimits(request_limit=5)).execute(
-            context={"task_instance": MagicMock()}
-        )
+        self._make_operator(usage_limits=UsageLimits(request_limit=5)).execute(context=_make_context())
 
         _, kwargs = mock_agent.run_sync.call_args
         # A fresh count for this attempt, not one loaded from the task state store.
@@ -987,6 +1136,41 @@ class TestLLMOperatorConfidenceGate:
             "branches": None,
         }
         assert exc_info.value.kwargs["decision"] == pushes["decision"]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
+    @pytest.mark.parametrize(
+        ("message", "upsert_error", "expected_error"),
+        [
+            pytest.param("{{ 1 // 0 }}", None, ZeroDivisionError, id="notifier-cannot-render"),
+            pytest.param("Approve?", RuntimeError("api down"), RuntimeError, id="review-cannot-be-written"),
+        ],
+    )
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_a_review_that_cannot_open_finalises_the_record_before_raising(
+        self, mock_hook_cls, mock_upsert, make_mock_run_result, message, upsert_error, expected_error
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = _result(make_mock_run_result, "answer", None)
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        mock_upsert.side_effect = upsert_error
+        op = LLMOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="c",
+            require_approval=True,
+            approval_notifiers=RecordingNotifier(message=message),
+        )
+        ti = _make_context()["task_instance"]
+
+        with pytest.raises(expected_error):
+            op.execute({"task_instance": ti, "dag": DAG("d")})
+
+        first, last = [
+            c.kwargs["value"] for c in ti.xcom_push.call_args_list if c.kwargs["key"] == "decision"
+        ]
+        assert first["decided_by"] is None
+        assert last == {**first, "decided_by": "error"}
 
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
@@ -1357,8 +1541,48 @@ class TestLLMOperatorApproval:
         with pytest.raises(TypeError, match=match):
             LLMOperator(task_id="t", prompt="p", llm_conn_id="c", approval_assigned_users=assigned_users)
 
+    @pytest.mark.parametrize(
+        "review_kwargs",
+        [{"require_approval": True}, {"decision_policy": DecisionPolicy(min_confidence=0.7)}],
+        ids=["require_approval", "reviewing_decision_policy"],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_notifier_template_that_cannot_compile_fails_before_the_model_call(
+        self, mock_hook_cls, review_kwargs
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = LLMOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="c",
+            approval_notifiers=RecordingNotifier(message="{{ task.subject | no_such_filter }}"),
+            **review_kwargs,
+        )
+
+        with pytest.raises(TemplateError):
+            op.execute(_make_context())
+
+        mock_agent.run_sync.assert_not_called()
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_notifier_templates_are_not_compiled_when_no_review_can_open(
+        self, mock_hook_cls, make_mock_run_result
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = make_mock_run_result("answer")
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = LLMOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="c",
+            approval_notifiers=RecordingNotifier(message="{{ task.subject | no_such_filter }}"),
+        )
+
+        assert op.execute(_make_context()) == "answer"
+
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_defers(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1385,7 +1609,7 @@ class TestLLMOperatorApproval:
 
     @patch(AWAIT_INPUT_FLAG_PATH, False)
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_defers_on_legacy_core(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1411,7 +1635,7 @@ class TestLLMOperatorApproval:
         mock_upsert.assert_called_once()
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_and_modifications(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1437,7 +1661,7 @@ class TestLLMOperatorApproval:
         assert "output" in upsert_kwargs["params"]
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_and_timeout(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1466,7 +1690,7 @@ class TestLLMOperatorApproval:
             assert mock_trigger_cls.call_args[1]["timeout_datetime"] is not None
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_structured_output(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1544,7 +1768,7 @@ class TestLLMOperatorApproval:
             TestLLMOperatorApproval._make_budget_operator().execute(context=context)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_approval_clears_the_usage_budget_kept_through_the_pause(
         self,
@@ -1566,7 +1790,7 @@ class TestLLMOperatorApproval:
         assert task_state_store_accessor.get(USAGE_BUDGET_KEY) is None
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_rejection_keeps_the_usage_budget_for_the_retry(
         self,
@@ -1587,9 +1811,8 @@ class TestLLMOperatorApproval:
         assert task_state_store_accessor.get(USAGE_BUDGET_KEY)["usage"]["requests"] == 1
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
-    def test_approval_resume_survives_unparsable_usage_limits(self, mock_upsert):
-        accessor = MagicMock()
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    def test_approval_resume_survives_unparsable_usage_limits(self, mock_upsert, task_state_store_accessor):
         op = LLMOperator(
             task_id="t",
             prompt="p",
@@ -1599,10 +1822,12 @@ class TestLLMOperatorApproval:
         )
         event = {"chosen_options": ["Approve"], "responded_by_user": {"id": "u1", "name": "admin"}}
 
-        resumed = op.execute_complete({"task_state_store": accessor}, generated_output="draft", event=event)
+        resumed = op.execute_complete(
+            {"task_state_store": task_state_store_accessor}, generated_output="draft", event=event
+        )
 
         assert resumed == "draft"
-        accessor.delete.assert_called_once_with(USAGE_BUDGET_KEY)
+        task_state_store_accessor.delete.assert_called_once_with(USAGE_BUDGET_KEY)
 
     @pytest.mark.parametrize(
         ("operator_cls", "operator_kwargs"),
@@ -1617,7 +1842,7 @@ class TestLLMOperatorApproval:
             pytest.param(LLMSQLQueryOperator, {}, id="llm_sql"),
         ],
     )
-    @patch.object(LLMOperator, "skip")
+    @patch.object(LLMOperator, "skip", autospec=True)
     def test_execute_complete_reject_skips_downstream_without_fail_on_reject(
         self, mock_skip, operator_cls, operator_kwargs
     ):
@@ -1629,11 +1854,10 @@ class TestLLMOperatorApproval:
             fail_on_reject=False,
             **operator_kwargs,
         )
-        downstream = MagicMock(is_teardown=False)
-        task = MagicMock()
-        task.get_direct_relatives.return_value = [downstream, MagicMock(is_teardown=True)]
-        ti = MagicMock()
-        ctx = MagicMock(**{"__getitem__": lambda self, key: {"task": task, "ti": ti}[key]})
+        downstream = MagicMock(spec=BaseOperator, is_teardown=False)
+        task = MagicMock(spec=BaseOperator)
+        task.get_direct_relatives.return_value = [downstream, MagicMock(spec=BaseOperator, is_teardown=True)]
+        ctx = {"task": task, "ti": sentinel.ti}
 
         result = op.execute_complete(
             ctx,
@@ -1642,7 +1866,7 @@ class TestLLMOperatorApproval:
         )
 
         assert result is None
-        assert mock_skip.call_args.kwargs["ti"] is ti
+        assert mock_skip.call_args.kwargs["ti"] is sentinel.ti
         assert list(mock_skip.call_args.kwargs["tasks"]) == [downstream]
 
     @pytest.mark.parametrize(
@@ -1823,7 +2047,7 @@ class TestLLMOperatorMultimodalPromptApproval:
         ],
     )
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_reviews_a_sequence_prompt(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result, review_kwargs

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 import click
@@ -29,15 +30,26 @@ from rich.console import Console
 
 from airflow_breeze.branch_defaults import AIRFLOW_BRANCH
 from airflow_breeze.commands.common_options import option_project_name
-from airflow_breeze.global_constants import MOUNT_SELECTED, PYCACHE_PREFIX_IN_CONTAINER, GroupOfTests
+from airflow_breeze.global_constants import (
+    FAB_AUTH_MANAGER,
+    KEYCLOAK_AUTH_MANAGER,
+    MOUNT_SELECTED,
+    PYCACHE_PREFIX_IN_CONTAINER,
+    GroupOfTests,
+)
 from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils.path_utils import (
+    SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_DOCKER_SOCKET_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_HOST_ACCESS_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_SPHINX_AIRFLOW_THEME_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_RESTRICTED_DOCKER_PATH,
 )
 
 console = Console(width=400, color_system="standard")
@@ -310,6 +322,27 @@ def test_worktree_labels_are_derived_from_checkout(tmp_path, monkeypatch, linked
             {"FAIL_ON_PENDING_PROVIDER_CANDIDATES": "true"},
             id="FAIL_ON_PENDING_PROVIDER_CANDIDATES reaches the constraints generation",
         ),
+        pytest.param(
+            {},
+            {"auth_manager": KEYCLOAK_AUTH_MANAGER, "backend": "postgres"},
+            {
+                "AIRFLOW__CORE__AUTH_MANAGER": (
+                    "airflow.providers.keycloak.auth_manager.keycloak_auth_manager.KeycloakAuthManager"
+                )
+            },
+            id="KeycloakAuthManager sets the Keycloak auth manager class",
+        ),
+        pytest.param(
+            {},
+            {},
+            {
+                "KEYCLOAK_AIRFLOW_REALM": "airflow",
+                "KEYCLOAK_AIRFLOW_CLIENT_ID": "airflow",
+                "KEYCLOAK_AIRFLOW_CLIENT_SECRET": "airflow-client-secret",
+                "KEYCLOAK_HOST_PORT": "48080",
+            },
+            id="Keycloak realm, client and port reach the compose files",
+        ),
     ],
 )
 def test_shell_params_to_env_var_conversion(
@@ -444,3 +477,90 @@ def test_clone_with_test_runs_only_its_own_test_type():
     assert clone.test_type == "Providers[amazon:hooks]"
     assert clone.parallel_test_types_list == []
     assert shell_params.parallel_test_types_list == ["Providers[amazon:hooks]", "Providers[amazon:other]"]
+
+
+@pytest.mark.parametrize(
+    ("auth_manager", "integration", "expected_integration_count", "expected_auth_manager_count"),
+    [
+        pytest.param(KEYCLOAK_AUTH_MANAGER, (), 1, 1, id="auth manager adds the integration"),
+        pytest.param(KEYCLOAK_AUTH_MANAGER, ("keycloak",), 1, 1, id="integration is not added twice"),
+        pytest.param(FAB_AUTH_MANAGER, ("keycloak",), 1, 0, id="integration alone keeps the auth manager"),
+    ],
+)
+def test_keycloak_auth_manager_compose_files(
+    auth_manager: str,
+    integration: tuple[str, ...],
+    expected_integration_count: int,
+    expected_auth_manager_count: int,
+):
+    compose_files = ShellParams(
+        auth_manager=auth_manager, integration=integration, backend="postgres"
+    ).compose_file.split(os.pathsep)
+    assert (
+        compose_files.count(str(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH))
+        == expected_integration_count
+    )
+    assert (
+        compose_files.count(str(SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH))
+        == expected_auth_manager_count
+    )
+
+
+@pytest.mark.parametrize(
+    "shell_params_kwargs",
+    [
+        pytest.param({"auth_manager": KEYCLOAK_AUTH_MANAGER}, id="auth manager"),
+        pytest.param({"integration": ("all",), "test_group": GroupOfTests.CORE}, id="all core integrations"),
+    ],
+)
+def test_keycloak_requires_postgres(shell_params_kwargs: dict):
+    with pytest.raises(SystemExit):
+        ShellParams(backend="sqlite", **shell_params_kwargs)
+
+
+def test_keycloak_auth_manager_adds_keycloak_extra_for_released_airflow():
+    shell_params = ShellParams(
+        auth_manager=KEYCLOAK_AUTH_MANAGER, backend="postgres", use_airflow_version="3.2.0", airflow_extras=""
+    )
+    _ = shell_params.compose_file
+    assert shell_params.airflow_extras == "keycloak"
+
+
+@patch(
+    "airflow_breeze.params.shell_params.get_main_git_dir_for_worktree",
+    return_value=Path("/main/.git"),
+    autospec=True,
+)
+@pytest.mark.parametrize("restricted", [True, False])
+def test_restricted_docker_leaves_out_what_the_daemon_refuses(_mock_main_git_dir, monkeypatch, restricted):
+    monkeypatch.setenv("BREEZE_RESTRICTED_DOCKER", str(restricted).lower())
+    shell_params = ShellParams(
+        docker_host=None, mount_sources=MOUNT_SELECTED, include_mypy_volume=True, include_pycache_volume=True
+    )
+    shell_params.rootless_docker = False
+    compose_files = shell_params.compose_file.split(os.pathsep)
+    refused = [
+        SCRIPTS_CI_DOCKER_COMPOSE_HOST_ACCESS_PATH,
+        SCRIPTS_CI_DOCKER_COMPOSE_DOCKER_SOCKET_PATH,
+        SCRIPTS_CI_DOCKER_COMPOSE_PATH / "_generated_git_worktree_mount.yml",
+        SCRIPTS_CI_DOCKER_COMPOSE_PATH / "mypy.yml",
+        SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH,
+    ]
+    assert [str(path) in compose_files for path in refused] == [not restricted] * len(refused)
+    assert (str(SCRIPTS_CI_DOCKER_COMPOSE_RESTRICTED_DOCKER_PATH) in compose_files) is restricted
+    assert shell_params.env_variables_for_docker_commands["PYTHONPYCACHEPREFIX"] == (
+        "" if restricted else PYCACHE_PREFIX_IN_CONTAINER
+    )
+
+
+def test_restricted_docker_compose_file_overrides_a_mount_of_local_yml():
+    local_volumes = yaml.safe_load(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH.read_text())["services"][
+        "airflow"
+    ]["volumes"]
+    restricted_volumes = yaml.safe_load(SCRIPTS_CI_DOCKER_COMPOSE_RESTRICTED_DOCKER_PATH.read_text())[
+        "services"
+    ]["airflow"]["volumes"]
+    for volume in restricted_volumes:
+        assert volume["read_only"] is True
+        writable = {key: value for key, value in volume.items() if key != "read_only"}
+        assert writable in local_volumes

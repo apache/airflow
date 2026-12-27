@@ -17,7 +17,11 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
+
 from keycloak import KeycloakConnectionError, KeycloakError
+
+from airflow.providers.common.compat.sdk import AirflowException
 
 try:
     from airflow.api_fastapi.auth.managers.exceptions import AuthManagerRefreshTokenExpiredException
@@ -27,9 +31,30 @@ except ImportError:
         """In case it is using a version of Airflow without ``AuthManagerRefreshTokenExpiredException``."""
 
 
+class KeycloakAuthorizationError(AirflowException):
+    """Keycloak could not answer an authorization request."""
+
+
+class KeycloakAuthorizationRequestError(KeycloakAuthorizationError):
+    """Keycloak rejected an authorization request as invalid."""
+
+
+class KeycloakUnexpectedResponseError(KeycloakAuthorizationError):
+    """Keycloak answered an authorization request with an unexpected HTTP status."""
+
+
 def is_keycloak_outage(error: KeycloakError) -> bool:
-    """Return whether ``error`` means Keycloak could not be reached or failed on its side."""
-    return isinstance(error, KeycloakConnectionError) or (error.response_code or 0) >= 500
+    """Return whether ``error`` means Keycloak could not handle the request now, so a retry may work."""
+    if isinstance(error, KeycloakConnectionError):
+        return True
+    code = error.response_code or 0
+    return code >= 500 or code in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
 
 
-__all__ = ["AuthManagerRefreshTokenExpiredException", "is_keycloak_outage"]
+__all__ = [
+    "AuthManagerRefreshTokenExpiredException",
+    "KeycloakAuthorizationError",
+    "KeycloakAuthorizationRequestError",
+    "KeycloakUnexpectedResponseError",
+    "is_keycloak_outage",
+]

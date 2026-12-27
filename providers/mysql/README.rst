@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-mysql``
 
-Release: ``6.8.0``
+Release: ``6.8.1``
 
 
 `MySQL <https://www.mysql.com/>`__
@@ -36,7 +36,7 @@ This is a provider package for ``mysql`` provider. All classes for this provider
 are in ``airflow.providers.mysql`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-mysql/6.8.0/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-mysql/6.8.1/>`_.
 
 Installation
 ------------
@@ -61,7 +61,7 @@ PIP package                                 Version required
 ``mysql-connector-python``                  ``>=9.1.0,!=9.7.0; python_version >= "3.12"``
 ``asyncmy``                                 ``>=0.2.16``
 ``aiomysql``                                ``>=0.2.0``
-``pymysql``                                 ``>=1.0.3,<1.2``
+``pymysql``                                 ``>=1.2.2``
 ==========================================  =============================================
 
 Optional cross provider package dependencies
@@ -103,4 +103,4 @@ Extra                       Dependencies
 ==========================  ========================================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-mysql/6.8.0/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-mysql/6.8.1/changelog.html>`_.
