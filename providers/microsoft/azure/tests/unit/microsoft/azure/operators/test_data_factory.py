@@ -111,7 +111,10 @@ class TestAzureDataFactoryRunPipelineOperator:
         return run
 
     @patch.object(
-        AzureDataFactoryHook, "run_pipeline", return_value=MagicMock(**PIPELINE_RUN_RESPONSE), autospec=True
+        AzureDataFactoryHook,
+        "run_pipeline",
+        return_value=MagicMock(spec=CreateRunResponse, **PIPELINE_RUN_RESPONSE),
+        autospec=True,
     )
     @pytest.mark.parametrize(
         ("pipeline_run_status", "expected_output"),
@@ -213,7 +216,10 @@ class TestAzureDataFactoryRunPipelineOperator:
                 )
 
     @patch.object(
-        AzureDataFactoryHook, "run_pipeline", return_value=MagicMock(**PIPELINE_RUN_RESPONSE), autospec=True
+        AzureDataFactoryHook,
+        "run_pipeline",
+        return_value=MagicMock(spec=CreateRunResponse, **PIPELINE_RUN_RESPONSE),
+        autospec=True,
     )
     def test_execute_no_wait_for_termination(self, mock_run_pipeline):
         operator = AzureDataFactoryRunPipelineOperator(wait_for_termination=False, **self.config)
