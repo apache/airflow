@@ -125,7 +125,7 @@ vi.mock("src/queries/useClearTaskInstancesDryRun", () => ({
   useClearTaskInstancesDryRuns: (args: unknown) => {
     dryRunsMock(args);
 
-    return { data: affectedTasks, error: null, isFetching: false };
+    return { data: affectedTasks, error: null, isSuccess: true };
   },
 }));
 
