@@ -337,7 +337,7 @@
     "clearAll": {
       "resource": "tutto lo store di stato dei Task",
       "title": "Cancella tutto lo store di stato dei Task",
-      "warning": "Lo store di stato dei Task verrà azzerato. I Task che lo usano per seguire lavoro esterno non potranno riprenderlo senza rieseguire dall'inizio."
+      "warning": "Lo store di stato dei Task verrà azzerato, inclusa la cronologia di esecuzione durevole mostrata nella pagina dei log del Task. I Task che lo usano per seguire lavoro esterno non potranno riprenderlo senza rieseguire dall'inizio."
     },
     "delete": "Elimina lo store di stato del Task",
     "deleteWarning": "Il Task perderà questa memoria persistente. Se usa questa chiave per seguire lavoro esterno (per esempio un ID di lavoro esterno), non potrà riprenderlo.",

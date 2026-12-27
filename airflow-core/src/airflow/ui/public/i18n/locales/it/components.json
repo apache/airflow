@@ -53,7 +53,7 @@
     "backfillInProgress": "Backfill in corso",
     "cancel": "Annulla backfill",
     "pause": "Sospendi backfill",
-    "unpause": "Sospendi backfill"
+    "unpause": "Riprendi backfill"
   },
   "clipboard": {
     "copy": "Copia"
