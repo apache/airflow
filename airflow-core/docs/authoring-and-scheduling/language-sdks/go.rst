@@ -194,6 +194,56 @@ Every task of the Dag runs in the Go bundle, so it needs a queue that
 :ref:`queue_to_coordinator <go-sdk/coordinator-config>` sends to the Go coordinator. Set ``Queue`` once on the
 ``DagSpec`` and each task inherits it. A task's own ``Queue`` wins over the Dag's.
 
+.. _go-sdk/dag-params:
+
+Dag params
+~~~~~~~~~~
+
+``DagSpec.Params`` and ``TaskSpec.Params`` take a slice of ``airflow.Param``, the Go form of Python's
+:doc:`Param </core-concepts/params>`. Airflow builds the trigger form from the Dag's params and
+validates the ``conf`` of every run against them, so a run that breaks a param is rejected with a ``400``:
+
+.. code-block:: go
+
+    dag := airflow.Dag("report", airflow.DagSpec{
+        Params: []airflow.Param{
+            {Name: "region", Value: "us", Schema: map[string]any{"enum": []string{"us", "eu"}}},
+            {
+                Name:        "days",
+                Value:       7,
+                Description: "Days to report",
+                Schema:      map[string]any{"type": "integer", "minimum": 1},
+            },
+            {Name: "owner", Required: true, Schema: map[string]any{"type": "string"}},
+        },
+    })
+    dag.Task(report, airflow.TaskSpec{
+        Params: []airflow.Param{{Name: "dry_run", Value: false}},
+    })
+
+* ``Name`` is the key of the param. It is required, and a slice cannot repeat it. The slice keeps the order that the
+  trigger form shows.
+* ``Value`` is the default. A nil ``Value`` is a null default, which a ``Schema`` that forbids null rejects.
+* ``Required`` marks a param with no default, so the ``conf`` of the run must supply it. Airflow checks the
+  ``conf`` against the Dag's params only, so a run that leaves out a required param of a task is still created.
+  The worker then fails that task before it starts, with ``Invalid params``.
+  ``Required`` cannot be set together with a ``Value``, and a Dag with a ``Schedule`` cannot have a required
+  param, because the scheduler creates runs without a ``conf``.
+* ``Description`` is the help text of the trigger form.
+* ``Schema`` holds JSON Schema keys, such as ``type``, ``enum`` and ``minimum``, as the keyword arguments of
+  Python's ``Param``. It cannot have the top-level keys ``default``, ``description`` or ``source``, which Airflow
+  reads as those of the param. Set the default and the description on the ``Param``; the SDK sets the source
+  itself. It cannot have a top-level ``self`` key either, which Airflow cannot load.
+
+A task's params are the Dag's params with its own added on top, and a task param with the name of a Dag param
+replaces it for that task. ``Value`` and ``Schema`` must be JSON that Go can encode. Python checks every default
+against its ``Schema`` when it defines a Dag with a ``Schedule``, and rejects the Dag if one fails. Go does not
+check a default against its ``Schema`` when it defines the Dag, so such a Dag is accepted. Airflow validates the
+Dag's params when it creates a run: for a default that does not match its ``Schema``, the scheduler logs
+``Failed creating DagRun`` and creates no run, and a manual trigger without a valid value is refused with a 400.
+For a task's param, the run is created, and unless its ``conf`` gives a valid value, the worker fails the task
+before it starts, with ``Invalid params``.
+
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -234,6 +284,36 @@ A group takes ``Before`` and ``After`` too, which orders the whole group against
 Tasks and groups share one id namespace, so a Dag cannot hold both a task and a group called ``staging``. Set
 ``PrefixGroupID`` in an ``airflow.TaskGroupSpec`` to a pointer to ``false`` to keep the ids declared in a group
 as written. A group id is made of letters, digits, dashes and underscores, and is at most 200 characters.
+
+Setup and teardown
+~~~~~~~~~~~~~~~~~~
+
+``dag.Setup`` and ``dag.Teardown`` take what ``dag.Task`` takes, and a task group has both too. They are Python's
+``@setup`` and ``@teardown``, and the tasks run like any other. A teardown runs once its upstream tasks are done and
+at least one of its setups succeeded, and it is paired with the setups upstream of it. An edge that already exists
+draws the pairing, such as ``Inputs`` or ``After``, so there is no call for it:
+
+.. code-block:: go
+
+    created := dag.Setup(createCluster)
+    queried := dag.Task(runQuery, airflow.Inputs(created))
+    dag.Teardown(deleteCluster, airflow.Inputs(created), airflow.TaskSpec{OnFailureFailDagrun: true}).
+        After(queried)
+
+``OnFailureFailDagrun`` fails the Dag run when the teardown fails. Only a teardown may set it, as Python's setter has
+it, and a teardown may not set ``TriggerRule``, as Python's ``@teardown`` decorator has it. Both panic when the Dag is
+defined. So does a task directly downstream of a setup that is not a teardown and sets a ``TriggerRule`` other than
+``all_success``, which Python's ``validate_setup_teardown`` rejects too; the Go SDK checks it when the bundle
+registers the Dag. A group holds setups and teardowns, and is never one. An edge out of a group leaves from its last
+tasks that are not teardowns, so the group's teardown runs beside the tasks that follow the group. A group has none
+when each of its last tasks is a teardown that follows only setups, as when each setup leads only to its teardown. The
+edge then leaves from the tasks before the group; for a group inside another, it tries the last tasks of the group
+that holds it next, then the tasks before that group, and so on up. If it still finds none, registration panics,
+whatever the edge leads to. Python leaves from the last tasks of the whole Dag instead, which fails with a cycle error
+when the edge leads to one of them and otherwise draws edges from unrelated tasks, so the tasks after the group do not
+wait for the group either way. A loop body cannot hold a setup or a teardown, and ``Loop`` panics on one. A task from
+``airflow.TriggerDagRun`` can be a setup or a teardown; a condition from ``dag.If`` or a switch from ``dag.Switch``
+cannot.
 
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
@@ -289,6 +369,75 @@ Exactly one case runs, and the others are skipped. There is no default: a decide
 than a case fails, naming what it returned and the cases it could have returned. The deciding task's value is
 the id of the task it chose.
 
+Task loops
+~~~~~~~~~~
+
+``group.Loop`` runs a task group again and again, up to ``maxIterations``, until the function given to
+``airflow.Until`` says stop. That function runs after every iteration as the loop's gate task, and
+``actx.Loop()`` gives a task its iteration and the previous iteration's result:
+
+.. code-block:: go
+
+    type Metrics struct {
+        Estimate float64 `json:"estimate"`
+        Error    float64 `json:"error"`
+    }
+
+    func improve(actx airflow.Context) (float64, error) {
+        loop, err := actx.Loop()
+        if err != nil {
+            return 0, err
+        }
+        // UnmarshalPrevious leaves previous as it is in the first iteration.
+        previous := Metrics{Estimate: 1.0}
+        if err := loop.UnmarshalPrevious(&previous); err != nil {
+            return 0, err
+        }
+        return (previous.Estimate + 2.0/previous.Estimate) / 2.0, nil
+    }
+
+    func evaluate(_ airflow.Context, estimate float64) (Metrics, error) {
+        return Metrics{Estimate: estimate, Error: math.Abs(estimate*estimate - 2)}, nil
+    }
+
+    func accurateEnough(_ airflow.Context, result Metrics) (airflow.LoopDecision, error) {
+        return airflow.LoopDecision{
+            Stop:   result.Error < 1e-6,
+            Reason: fmt.Sprintf("error %.2g", result.Error),
+        }, nil
+    }
+
+    func report(actx airflow.Context, history airflow.XComSequence) error {
+        n, err := history.Len()
+        if err != nil {
+            return err
+        }
+        actx.Logger().Info("settled", "iterations", n)
+        return nil
+    }
+
+    refine := dag.TaskGroup("refine")
+    improved := refine.Task(improve)
+    evaluated := refine.Task(evaluate, airflow.Inputs(improved))
+    refinement := refine.Loop(10, airflow.Until(accurateEnough, airflow.Inputs(evaluated)))
+
+    dag.Task(report, airflow.Inputs(evaluated)) // every iteration's Metrics, as an XComSequence
+    refinement.Before(dag.Task(cleanup))        // after the whole loop
+
+The body of a loop ends in exactly one task, its terminal task, whose result is what an iteration answers, and the
+gate runs after it. ``Loop`` closes the group, so add every task of the body, and every edge between them, before
+it. An until function returns ``(airflow.LoopDecision, error)``, or ``(bool, error)`` for a decision with no reason.
+A decision to continue at the last iteration fails the gate without a retry, and an error the function returns
+fails it like any other task.
+
+Without ``airflow.Until``, ``poll.Loop(3)`` runs the group a fixed number of times, with a gate called
+``__loop_gate``. A task outside the loop runs after its last iteration. One that takes a body task's result through
+``airflow.Inputs`` reads every iteration of it, so it declares the parameter as ``airflow.XComSequence`` and reads
+an element with ``At`` or ``UnmarshalAt``. Registration rejects any other parameter type there. To order a task
+after the loop without passing data, call ``Before`` on the ``*airflow.LoopRef`` that ``Loop`` returns: an edge
+that only orders cannot leave a task of the body. Loops do not nest. See :ref:`loops-and-mapped-tasks` for when to
+use a loop.
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -334,7 +483,7 @@ A complete example
 ~~~~~~~~~~~~~~~~~~
 
 ``go-sdk/example/native`` uses all of the above: a task group, a fan-in, a condition, a multi-way branch,
-order-only dependencies and a triggered Dag run.
+order-only dependencies, a triggered Dag run, and setup and teardown tasks.
 
 .. _go-sdk/stub-tasks:
 
@@ -856,11 +1005,13 @@ read from.
 Limitations
 -----------
 
-* **A Dag declared in Go cannot express everything yet.** Assets, Dag params, custom timetables, dynamic task
-  mapping, setup and teardown tasks, and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
+* **A Dag declared in Go cannot express everything yet.** Assets, custom timetables, dynamic task
+  mapping and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
   and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in Go.** ``dag_policy`` and ``task_policy`` do not run when the
   Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Go.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
+* **A task cannot read its params.** The worker sends the resolved params to the runtime, but the SDK does not
+  pass them to the task.
 * **One process per task instance.** Tasks cannot share in-process state; use XComs or an external store.

@@ -205,7 +205,7 @@ class TestSensorHelper:
         for dttm in self.DTTM_FILTER:
             self.create_dag_run(dag=dag, execution_date=dttm, session=session)
 
-        with mock.patch.object(DagBag, "get_dag") as mock_get_dag:
+        with mock.patch.object(DagBag, "get_dag", autospec=True) as mock_get_dag:
             mock_get_dag.return_value = dag
 
             dttm_filter = [pendulum.instance(dttm) for dttm in self.DTTM_FILTER]
@@ -394,7 +394,7 @@ class TestSensorHelper:
                 dag=dag, task_states=dttm_to_subtask_state[dttm], execution_date=dttm, session=session
             )
 
-        with mock.patch.object(DagBag, "get_dag") as mock_get_dag:
+        with mock.patch.object(DagBag, "get_dag", autospec=True) as mock_get_dag:
             mock_get_dag.return_value = dag
 
             dttm_filter = [pendulum.instance(dttm) for dttm in self.DTTM_FILTER]

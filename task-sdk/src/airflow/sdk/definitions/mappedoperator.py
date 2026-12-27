@@ -21,14 +21,25 @@ import contextlib
 import copy
 import warnings
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, cast
 
 import attrs
 import methodtools
 from lazy_object_proxy import Proxy
 
+from airflow.sdk._shared.dagnode.mapping.nodes import (
+    Concat,
+    ExpandValue,
+    Map,
+    NestedRefs,
+    Node,
+    Ref,
+    Value,
+    XComRef,
+    Zip,
+)
+from airflow.sdk._shared.dagnode.mapping.rules import check_return_value_keys, prevent_duplicates
 from airflow.sdk.api.datamodels._generated import DagAttributeTypes
-from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions._internal.abstractoperator import (
     DEFAULT_EXECUTOR,
     DEFAULT_IGNORE_FIRST_DEPENDS_ON_PAST,
@@ -129,21 +140,52 @@ def _is_container(obj: Any) -> bool:
     return hasattr(obj, "__iter__") and not isinstance(obj, str)
 
 
-def ensure_xcomarg_return_value(arg: Any) -> None:
+def _build_mapping_node(value: Any) -> Node:
+    """Describe *value*, an argument of a mapped task, for the shared mapped task rules."""
+    from airflow.sdk.definitions.xcom_arg import ConcatXComArg, MapXComArg, PlainXComArg, XComArg
+
+    def find_refs(value: Any) -> Node | None:
+        if isinstance(value, XComArg):
+            if isinstance(value, PlainXComArg):
+                return XComRef(value.operator.task_id, value.key, producer=str(value.operator))
+            if isinstance(value, MapXComArg):
+                return Map(cast("Ref", find_refs(value.arg)))
+            args = tuple(cast("Ref", find_refs(arg)) for arg in value.args)  # type: ignore[attr-defined]
+            return Concat(args) if isinstance(value, ConcatXComArg) else Zip(args)
+        if isinstance(value, Mapping):
+            items: Iterable[Any] = value.values()
+        # A class such as a Pydantic model defines __iter__ for its instances but is not iterable itself.
+        elif _is_container(value) and isinstance(value, Iterable):
+            items = value
+        else:
+            return None
+        refs = []
+        for item in items:
+            if (ref := find_refs(item)) is not None:
+                refs.append(ref)
+        return NestedRefs(tuple(refs)) if refs else None
+
+    return find_refs(value) or Value(value)
+
+
+def build_expand_node(value: Any) -> ExpandValue:
+    """Describe an ``expand()`` mapping or an ``expand_kwargs()`` input for the shared mapped task rules."""
     from airflow.sdk.definitions.xcom_arg import XComArg
 
-    if isinstance(arg, XComArg):
-        for operator, key in arg.iter_references():
-            if key != BaseXCom.XCOM_RETURN_KEY:
-                raise ValueError(f"cannot map over XCom with custom key {key!r} from {operator}")
-    elif not _is_container(arg):
-        return
-    elif isinstance(arg, Mapping):
-        for v in arg.values():
-            ensure_xcomarg_return_value(v)
-    elif isinstance(arg, Iterable):
-        for v in arg:
-            ensure_xcomarg_return_value(v)
+    if isinstance(value, Mapping):
+        return {name: _build_mapping_node(item) for name, item in value.items()}
+    if isinstance(value, XComArg):
+        return cast("Ref", _build_mapping_node(value))
+    return [
+        cast("Ref", _build_mapping_node(item))
+        if isinstance(item, XComArg)
+        else {name: _build_mapping_node(entry) for name, entry in item.items()}
+        for item in value
+    ]
+
+
+def ensure_xcomarg_return_value(arg: Any) -> None:
+    check_return_value_keys(_build_mapping_node(arg))
 
 
 def is_mappable_value(value: Any) -> TypeGuard[Collection]:
@@ -160,21 +202,6 @@ def is_mappable_value(value: Any) -> TypeGuard[Collection]:
     if isinstance(value, (bytearray, bytes, str)):
         return False
     return True
-
-
-def prevent_duplicates(kwargs1: dict[str, Any], kwargs2: Mapping[str, Any], *, fail_reason: str) -> None:
-    """
-    Ensure *kwargs1* and *kwargs2* do not contain common keys.
-
-    :raises TypeError: If common keys are found.
-    """
-    duplicated_keys = set(kwargs1).intersection(kwargs2)
-    if not duplicated_keys:
-        return
-    if len(duplicated_keys) == 1:
-        raise TypeError(f"{fail_reason} argument: {duplicated_keys.pop()}")
-    duplicated_keys_display = ", ".join(sorted(duplicated_keys))
-    raise TypeError(f"{fail_reason} arguments: {duplicated_keys_display}")
 
 
 @attrs.define(kw_only=True, repr=False)
@@ -836,12 +863,15 @@ class MappedOperator(AbstractOperator):
         """Implement DAGNode."""
         return DagAttributeTypes.OP, self.task_id
 
-    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         """
         Get the kwargs to create the unmapped operator.
 
         This exists because taskflow operators expand against op_kwargs, not the
         entire operator kwargs dict.
+
+        :return: The mapped kwargs, and the items among them whose values are
+            already resolved and must not render.
         """
         return self._get_specified_expand_input().resolve(context)
 
@@ -896,6 +926,11 @@ class MappedOperator(AbstractOperator):
         op.is_teardown = is_teardown
         op.on_failure_fail_dagrun = on_failure_fail_dagrun
         op.returns_dag_result = self.returns_dag_result
+        # Only when changed on the mapped operator: __init__ may set its own.
+        if self.template_ext != self.operator_class.template_ext:
+            op.template_ext = self.template_ext
+        if self.template_fields != self.operator_class.template_fields:
+            op.template_fields = self.template_fields
         op.downstream_task_ids = self.downstream_task_ids
         op.upstream_task_ids = self.upstream_task_ids
         return op
@@ -951,17 +986,43 @@ class MappedOperator(AbstractOperator):
         if not jinja_env:
             jinja_env = self.get_template_env()
 
-        mapped_kwargs, seen_oids = self._expand_mapped_kwargs(context)
+        mapped_kwargs, resolved_kwargs = self._expand_mapped_kwargs(context)
         unmapped_task = self.unmap(mapped_kwargs)
         context_update_for_unmapped(context, unmapped_task)
 
-        # Since the operators that extend `BaseOperator` are not subclasses of
-        # `MappedOperator`, we need to call `_do_render_template_fields` from
-        # the unmapped task in order to call the operator method when we override
-        # it to customize the parsing of nested fields.
+        self._render_unmapped_template_fields(
+            unmapped_task,
+            resolved_kwargs=resolved_kwargs,
+            context=context,
+            jinja_env=jinja_env,
+        )
+
+    def _render_unmapped_template_fields(
+        self,
+        unmapped_task: BaseOperator,
+        *,
+        resolved_kwargs: Mapping[str, Any],
+        context: Context,
+        jinja_env: jinja2.Environment,
+    ) -> None:
+        """
+        Render the template fields of the task returned by ``unmap()``.
+
+        :param resolved_kwargs: Items returned by ``_expand_mapped_kwargs``
+            whose values must not render.
+        """
+        # A field still holding its resolved value is skipped, even if a partial
+        # value holds the same object: equal constants in a Dag file are one object.
+        resolved_fields = {f for f, v in resolved_kwargs.items() if getattr(unmapped_task, f, None) is v}
+        # Others are skipped by identity, for an argument stored under another
+        # name, unless a partial value holds the same object.
+        partial_oids = {id(v) for v in self.partial_kwargs.values()}
+        seen_oids = {id(v) for v in resolved_kwargs.values()} - partial_oids
+        # Rendered through the unmapped task in one call for all fields, since
+        # operators override _do_render_template_fields expecting that.
         unmapped_task._do_render_template_fields(
             parent=unmapped_task,
-            template_fields=self.template_fields,
+            template_fields=[f for f in self.template_fields if f not in resolved_fields],
             context=context,
             jinja_env=jinja_env,
             seen_oids=seen_oids,

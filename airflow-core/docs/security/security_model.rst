@@ -774,6 +774,9 @@ model — Airflow does not enforce these natively.
       * - ``AIRFLOW__CORE__FERNET_KEY``
         - Fernet encryption key for connections, variables and trigger kwargs at rest
         - API Server, Scheduler, Workers, Dag File Processor, Triggerer
+      * - ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST``
+        - Dag bundle definitions (may contain credentials)
+        - API Server, Scheduler, Workers, Dag File Processor, Triggerer
       * - ``AIRFLOW__DATABASE__SQL_ALCHEMY_CONN``
         - Metadata database connection string
         - API Server, Scheduler, Dag File Processor, Triggerer
@@ -843,6 +846,21 @@ model — Airflow does not enforce these natively.
       * - ``AIRFLOW__CELERY__RESULT_BACKEND``
         - celery
         - Result backend
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__API_KEY``
+        - elasticsearch
+        - Api key
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__BASIC_AUTH``
+        - elasticsearch
+        - Basic auth
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__BEARER_AUTH``
+        - elasticsearch
+        - Bearer auth
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__HTTP_AUTH``
+        - elasticsearch
+        - Http auth
+      * - ``AIRFLOW__ELASTICSEARCH__HOST``
+        - elasticsearch
+        - Host
       * - ``AIRFLOW__KEYCLOAK_AUTH_MANAGER__CLIENT_SECRET``
         - keycloak
         - Client secret

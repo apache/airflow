@@ -71,7 +71,7 @@ def _container_names(compose_instance, service_name: str) -> tuple[str, str]:
 def _same_instant(raw: str | None, expected: str) -> bool:
     if not raw:
         return False
-    return datetime.fromisoformat(raw.replace("Z", "+00:00")) == datetime.fromisoformat(expected)
+    return datetime.fromisoformat(raw) == datetime.fromisoformat(expected)
 
 
 def _command(entry_point: str, use_executor: bool, logical_date: str) -> list[str]:

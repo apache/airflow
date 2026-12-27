@@ -907,8 +907,10 @@ class TestShouldHideValueForKey:
     @pytest.mark.parametrize(
         ("key", "expected_result"),
         [
+            ("account_key", True),
             ("app_key", True),
             ("certificate", True),
+            ("certificate_data", True),
             ("credential", True),
             ("extra_credential", True),
             ("extra__trino__extra_credential", True),
@@ -917,9 +919,12 @@ class TestShouldHideValueForKey:
             ("KUBE_CONFIG", True),
             ("oauth", True),
             ("routing_key", True),
+            ("session_key", True),
             ("thumbprint", True),
+            ("webhook_endpoint", True),
             ("write_key", True),
             ("extra__kubernetes__kube_config", True),
+            ("extra__wasb__account_key", True),
             ("kubeConfig", True),
             ("routingKey", True),
             ("kube_config_path", False),
