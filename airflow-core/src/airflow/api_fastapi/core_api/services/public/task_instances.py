@@ -896,6 +896,7 @@ class BulkTaskInstanceService(BulkService[BulkTaskInstanceBody]):
         self.dag_run_id = dag_run_id
         self.dag_bag = dag_bag
         self.user = user
+        self.changed_ids: set[UUID] = set()
 
     def _extract_task_identifiers(
         self, entity: str | BulkTaskInstanceBody
@@ -1029,39 +1030,49 @@ class BulkTaskInstanceService(BulkService[BulkTaskInstanceBody]):
         dag_id: str,
         dag_run_id: str,
         task_id: str,
-        map_index: int,
+        map_index: int | None,
         results: BulkActionResponse,
         update_mask: list[str] | None = None,
     ) -> None:
-        dag, tis, data = _patch_ti_validate_request(
-            dag_id=dag_id,
-            dag_run_id=dag_run_id,
-            task_id=task_id,
-            dag_bag=self.dag_bag,
-            body=entity,
-            session=self.session,
-            map_index=map_index,
-            update_mask=update_mask,
-        )
-
-        # Apply "note" before "state" so listeners fired inside _patch_task_instance_state() see the updated note.
-        if "note" in data:
-            _patch_task_instance_note(
-                task_instance_body=entity,
-                tis=tis,
-                user=self.user,
-            )
-        if "new_state" in data:
-            _patch_task_instance_state(
-                task_id=task_id,
+        tis: list[TI] = []
+        try:
+            dag, tis, data = _patch_ti_validate_request(
+                dag_id=dag_id,
                 dag_run_id=dag_run_id,
-                dag=dag,
-                task_instance_body=entity,
+                task_id=task_id,
+                dag_bag=self.dag_bag,
+                body=entity,
                 session=self.session,
-                data=data,
+                map_index=map_index,
+                update_mask=update_mask,
             )
 
-        results.success.append(f"{dag_id}.{dag_run_id}.{task_id}[{map_index}]")
+            # Apply "note" before "state" so listeners fired inside _patch_task_instance_state() see the updated note.
+            if "note" in data:
+                _patch_task_instance_note(
+                    task_instance_body=entity,
+                    tis=tis,
+                    user=self.user,
+                )
+            if "new_state" in data:
+                changed = _patch_task_instance_state(
+                    task_id=task_id,
+                    dag_run_id=dag_run_id,
+                    dag=dag,
+                    task_instance_body=entity,
+                    session=self.session,
+                    data=data,
+                )
+                self.changed_ids.update(ti.id for ti in changed)
+        except HTTPException as e:
+            # A 409 is not a failure when another entity's include_* options already made this change.
+            covered = not self.changed_ids.isdisjoint(ti.id for ti in tis)
+            if e.status_code != status.HTTP_409_CONFLICT or not covered:
+                results.errors.append({"error": f"{e.detail}", "status_code": e.status_code})
+                return
+
+        indexes = [ti.region_index for ti in tis] if map_index is None else [map_index]
+        results.success.extend(f"{dag_id}.{dag_run_id}.{task_id}[{index}]" for index in indexes)
 
     def handle_bulk_create(
         self, action: BulkCreateAction[BulkTaskInstanceBody], results: BulkActionResponse
@@ -1190,10 +1201,9 @@ class BulkTaskInstanceService(BulkService[BulkTaskInstanceBody]):
                         detail=f"The task instances with these identifiers: {not_found_task_ids} were not found",
                     )
 
-                for dag_id, dag_run_id, task_id, map_index in matched_task_keys:
-                    entity = specific_entity_map.get((dag_id, dag_run_id, task_id, map_index))
-
-                    if entity is not None:
+                for key, entity in specific_entity_map.items():
+                    if key in matched_task_keys:
+                        dag_id, dag_run_id, task_id, map_index = key
                         self._perform_update(
                             dag_id=dag_id,
                             dag_run_id=dag_run_id,
@@ -1218,38 +1228,37 @@ class BulkTaskInstanceService(BulkService[BulkTaskInstanceBody]):
                     )
                 ).all()
 
-                # Group task instances by (dag_id, run_id, task_id)
                 self._reject_unscoped_loop_tasks(batch_task_instances)
-                task_instances_by_key: dict[tuple[str, str, str], list[TI]] = {}
-                for ti in batch_task_instances:
-                    key = (ti.dag_id, ti.run_id, ti.task_id)
-                    task_instances_by_key.setdefault(key, []).append(ti)
+                existing_keys = {(ti.dag_id, ti.run_id, ti.task_id) for ti in batch_task_instances}
+                requested = {
+                    key: entity
+                    for key, entity in all_map_entity_map.items()
+                    if key in update_all_map_index_task_keys
+                }
 
-                for dag_id, run_id, task_id in update_all_map_index_task_keys:
-                    all_task_instances = task_instances_by_key.get((dag_id, run_id, task_id), [])
+                missing = [key for key in requested if key not in existing_keys]
+                if action.action_on_non_existence == BulkActionNotOnExistence.FAIL and missing:
+                    results.errors.extend(
+                        {
+                            "error": f"No task instances found for dag_id: {dag_id}, run_id: {run_id}, task_id: {task_id}",
+                            "status_code": status.HTTP_404_NOT_FOUND,
+                        }
+                        for dag_id, run_id, task_id in missing
+                    )
+                    return
 
-                    if (
-                        not all_task_instances
-                        and action.action_on_non_existence == BulkActionNotOnExistence.FAIL
-                    ):
-                        raise HTTPException(
-                            status_code=status.HTTP_404_NOT_FOUND,
-                            detail=f"No task instances found for dag_id: {dag_id}, run_id: {run_id}, task_id: {task_id}",
+                for task_key, entity in requested.items():
+                    if task_key in existing_keys:
+                        dag_id, run_id, task_id = task_key
+                        self._perform_update(
+                            dag_id=dag_id,
+                            dag_run_id=run_id,
+                            task_id=task_id,
+                            map_index=None,
+                            entity=entity,
+                            results=results,
+                            update_mask=action.update_mask,
                         )
-
-                    entity = all_map_entity_map.get((dag_id, run_id, task_id))
-
-                    if entity is not None:
-                        for ti in all_task_instances:
-                            self._perform_update(
-                                dag_id=dag_id,
-                                dag_run_id=run_id,
-                                task_id=task_id,
-                                map_index=ti.region_index,
-                                entity=entity,
-                                results=results,
-                                update_mask=action.update_mask,
-                            )
 
         except ValidationError as e:
             results.errors.append({"error": f"{e.errors()}"})
