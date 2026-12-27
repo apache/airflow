@@ -20,7 +20,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
 from airflow.providers.amazon.aws.operators.glue_catalog import (
@@ -28,9 +28,9 @@ from airflow.providers.amazon.aws.operators.glue_catalog import (
     GlueCatalogCreateDatabaseOperator,
     GlueCatalogCreatePartitionOperator,
     GlueCatalogCreateTableOperator,
+    GlueCatalogCreateTableOptimizerOperator,
     GlueCatalogDeleteDatabaseOperator,
     GlueCatalogDeleteTableOperator,
-    GlueCreateTableOptimizerOperator,
 )
 
 from unit.amazon.aws.utils.boto_specs import get_client_class
@@ -306,9 +306,9 @@ class TestGlueCatalogBatchDeletePartitionOperator:
         validate_template_fields(self.operator)
 
 
-class TestGlueCreateTableOptimizerOperator:
+class TestGlueCatalogCreateTableOptimizerOperator:
     def create_operator(self, optimizer_type="compaction", **kwargs):
-        op = GlueCreateTableOptimizerOperator(
+        op = GlueCatalogCreateTableOptimizerOperator(
             task_id="create_optimizer",
             catalog_id="123456789012",
             database_name=DB_NAME,
@@ -323,7 +323,6 @@ class TestGlueCreateTableOptimizerOperator:
     @pytest.mark.parametrize("optimizer_type", ["compaction", "retention", "orphan_file_deletion"])
     def test_execute(self, optimizer_type):
         operator = self.create_operator(optimizer_type)
-        validate_template_fields(operator)
         role = "arn:aws:iam::123456789012:role/optimizer"
         operator.render_template_fields({"params": {"role": role}})
         assert operator.execute({}) is None
@@ -335,13 +334,6 @@ class TestGlueCreateTableOptimizerOperator:
             TableOptimizerConfiguration={"roleArn": role, "enabled": True},
         )
 
-    def test_existing_optimizer(self):
-        operator = self.create_operator()
-        operator.hook.conn.create_table_optimizer.side_effect = ClientError(
-            {"Error": {"Code": "AlreadyExistsException"}}, "CreateTableOptimizer"
-        )
-        assert operator.execute({}) is None
-
     @pytest.mark.parametrize(
         ("if_exists", "code"), [("fail", "AlreadyExistsException"), ("skip", "AccessDeniedException")]
     )
@@ -352,3 +344,29 @@ class TestGlueCreateTableOptimizerOperator:
         )
         with pytest.raises(ClientError, match=code):
             operator.execute({})
+
+    def test_template_fields(self):
+        operator = self.create_operator()
+        validate_template_fields(operator)
+        assert set(operator.template_fields) == {
+            "aws_conn_id",
+            "region_name",
+            "verify",
+            "catalog_id",
+            "database_name",
+            "table_name",
+            "optimizer_type",
+            "table_optimizer_configuration",
+        }
+
+    def test_retry_after_lost_response(self):
+        operator = self.create_operator()
+        create = operator.hook.conn.create_table_optimizer
+        create.side_effect = [
+            ReadTimeoutError(endpoint_url="https://glue.us-east-1.amazonaws.com"),
+            ClientError({"Error": {"Code": "AlreadyExistsException"}}, "CreateTableOptimizer"),
+        ]
+        with pytest.raises(ReadTimeoutError):
+            operator.execute({})
+        assert operator.execute({}) is None
+        assert create.call_count == 2

@@ -111,12 +111,12 @@ To delete one or more partitions from an AWS Glue Data Catalog table, use
     :start-after: [START howto_operator_glue_catalog_batch_delete_partition]
     :end-before: [END howto_operator_glue_catalog_batch_delete_partition]
 
-.. _howto/operator:GlueCreateTableOptimizerOperator:
+.. _howto/operator:GlueCatalogCreateTableOptimizerOperator:
 
 Create an Iceberg table optimizer
 ---------------------------------
 
-Use :class:`~airflow.providers.amazon.aws.operators.glue_catalog.GlueCreateTableOptimizerOperator`
+Use :class:`~airflow.providers.amazon.aws.operators.glue_catalog.GlueCatalogCreateTableOptimizerOperator`
 to configure one optimizer on an existing Apache Iceberg table. Choose ``compaction``,
 ``retention``, or ``orphan_file_deletion`` and pass the corresponding Glue
 ``TableOptimizerConfiguration`` dictionary. The task returns ``None`` after configuration.
@@ -126,9 +126,13 @@ The Airflow AWS identity needs ``glue:CreateTableOptimizer`` and ``iam:PassRole`
 optimizer role. Grant the role access to the table and its data as described in the
 `AWS Glue optimization prerequisites <https://docs.aws.amazon.com/glue/latest/dg/optimization-prerequisites.html>`__.
 
-This example enables compaction and fails if the table already has a compaction optimizer.
-With the default ``if_exists="skip"``, the task succeeds on ``AlreadyExistsException``
-without checking or updating the existing configuration.
+This example enables compaction. If Glue accepted a request but the response was lost, a retry
+can return ``AlreadyExistsException``. With the default ``if_exists="skip"``, the task succeeds
+without comparing or updating the existing settings. Use ``if_exists="fail"`` to propagate the
+conflict, even if an earlier attempt created the optimizer. Other errors propagate to Airflow.
+
+A successful task does not guarantee that a later optimization run will succeed. Use Glue
+``GetTableOptimizer`` to inspect the latest run or ``ListTableOptimizerRuns`` for the run history.
 
 .. exampleinclude:: /../../amazon/tests/system/amazon/aws/example_glue_table_optimizer.py
     :language: python

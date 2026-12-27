@@ -407,14 +407,14 @@ class GlueCatalogBatchDeletePartitionOperator(AwsBaseOperator[AwsBaseHook]):
         return errors
 
 
-class GlueCreateTableOptimizerOperator(AwsBaseOperator[GlueCatalogHook]):
+class GlueCatalogCreateTableOptimizerOperator(AwsBaseOperator[GlueCatalogHook]):
     """
     Create an optimizer for an Apache Iceberg table in the AWS Glue Data Catalog.
 
     The task completes when Glue accepts the configuration, without waiting for an optimizer run.
 
     .. seealso::
-        :ref:`howto/operator:GlueCreateTableOptimizerOperator`
+        :ref:`howto/operator:GlueCatalogCreateTableOptimizerOperator`
 
     :param catalog_id: ID of the catalog containing the table. (templated)
     :param database_name: Name of the database containing the table. (templated)
@@ -473,4 +473,8 @@ class GlueCreateTableOptimizerOperator(AwsBaseOperator[GlueCatalogHook]):
                 self.optimizer_type,
                 self.database_name,
                 self.table_name,
+            )
+        else:
+            self.log.info(
+                "Created %s optimizer for %s.%s.", self.optimizer_type, self.database_name, self.table_name
             )
