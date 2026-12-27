@@ -61,6 +61,32 @@ or you can define the same operator in the deferrable mode:
 
 Note that this operator waits for the job complete its execution, and the Job's dictionary representation is pushed to XCom.
 
+Durable execution
+'''''''''''''''''
+
+By default, in synchronous mode ``CloudBatchSubmitJobOperator`` is *durable*: the submitted job name is
+persisted to :doc:`task state store <apache-airflow:core-concepts/task-state-store>` before polling begins.
+If the task is retried, the operator checks the prior job's state:
+
+* if it is ``QUEUED``, ``SCHEDULED`` or ``RUNNING``, the operator reconnects to it
+* if it is ``SUCCEEDED``, the operator returns immediately without submitting again
+* in any other state (failed, cancelled or cancelling, being deleted, unspecified or unknown) or if it is
+  no longer found, the operator submits the job again
+
+Cloud Batch keeps a finished job under its name until the job is deleted, so submitting again with the
+same ``job_name`` fails with ``AlreadyExists`` while the prior job still exists, as it did before durable
+execution.
+
+Set ``durable=False`` to always submit on retry. Durable execution requires Airflow 3.3 or newer and does
+not apply to ``deferrable=True``.
+
+Clearing a task can keep the stored job name. On Airflow 3.3 every clear keeps it. On 3.4 only clearing
+task instances through the UI or REST API discards it. From Airflow 3.5 every clear discards it by
+default: tick **Keep task state and resume** in the Clear dialog, send ``"keep_task_state": true``, or
+run ``airflow tasks clear --keep-task-state`` to keep it. When the name is kept and the job has already
+``SUCCEEDED``, the cleared task returns without submitting again. See
+:doc:`apache-airflow:core-concepts/resumable-tasks` for every way of clearing.
+
 List a job's tasks
 ------------------
 

@@ -22,6 +22,7 @@ from datetime import datetime
 from unittest import mock
 
 import pytest
+from google.api_core.exceptions import NotFound
 from google.cloud import batch_v1
 
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
@@ -33,6 +34,8 @@ from airflow.providers.google.cloud.operators.cloud_batch import (
 )
 
 from tests_common.test_utils.compat import DagSerialization
+from tests_common.test_utils.task_state import get_non_reserved_task_state_writes
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 
 CLOUD_BATCH_HOOK_PATH = "airflow.providers.google.cloud.operators.cloud_batch.CloudBatchHook"
 TASK_ID = "test"
@@ -41,24 +44,104 @@ REGION = "us-central1"
 JOB_NAME = "test"
 JOB = batch_v1.Job()
 JOB.name = JOB_NAME
+FULL_JOB_NAME = f"projects/{PROJECT_ID}/locations/{REGION}/jobs/{JOB_NAME}"
+
+
+def _job_with_state(state: batch_v1.JobStatus.State | int) -> batch_v1.Job:
+    return batch_v1.Job(name=FULL_JOB_NAME, status=batch_v1.JobStatus(state=state))
+
+
+def _build_context(task_store):
+    return {
+        "ti": mock.MagicMock(spec_set=["stats_tags"], stats_tags={}),
+        "task_state_store": task_store,
+    }
 
 
 class TestCloudBatchSubmitJobOperator:
-    @mock.patch(CLOUD_BATCH_HOOK_PATH)
-    def test_execute(self, mock):
-        mock.return_value.wait_for_job.return_value = JOB
+    @mock.patch(CLOUD_BATCH_HOOK_PATH, autospec=True)
+    def test_execute(self, mock_hook):
+        mock_hook.return_value.submit_batch_job.return_value = _job_with_state(
+            batch_v1.JobStatus.State.QUEUED
+        )
+        mock_hook.return_value.wait_for_job.return_value = _job_with_state(batch_v1.JobStatus.State.SUCCEEDED)
+        task_store = mock.MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = None
         operator = CloudBatchSubmitJobOperator(
             task_id=TASK_ID, project_id=PROJECT_ID, region=REGION, job_name=JOB_NAME, job=JOB
         )
 
-        completed_job = operator.execute(context=mock.MagicMock())
+        completed_job = operator.execute(context=_build_context(task_store))
 
-        assert completed_job["name"] == JOB_NAME
-
-        mock.return_value.submit_batch_job.assert_called_with(
+        assert completed_job["name"] == FULL_JOB_NAME
+        mock_hook.return_value.submit_batch_job.assert_called_once_with(
             job_name=JOB_NAME, job=JOB, region=REGION, project_id=PROJECT_ID
         )
-        mock.return_value.wait_for_job.assert_called()
+        mock_hook.return_value.wait_for_job.assert_called_once_with(
+            job_name=FULL_JOB_NAME, polling_period_seconds=10, timeout=None
+        )
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @pytest.mark.parametrize(
+        ("stored_state", "submits", "waits"),
+        [
+            pytest.param(batch_v1.JobStatus.State.QUEUED, 0, 1, id="reconnect_queued"),
+            pytest.param(batch_v1.JobStatus.State.SCHEDULED, 0, 1, id="reconnect_scheduled"),
+            pytest.param(batch_v1.JobStatus.State.RUNNING, 0, 1, id="reconnect_running"),
+            pytest.param(batch_v1.JobStatus.State.SUCCEEDED, 0, 0, id="already_succeeded"),
+            pytest.param(batch_v1.JobStatus.State.FAILED, 1, 1, id="submit_again_failed"),
+            pytest.param(batch_v1.JobStatus.State.CANCELLED, 1, 1, id="submit_again_cancelled"),
+            pytest.param(99, 1, 1, id="submit_again_unknown_state"),
+            pytest.param(None, 1, 1, id="submit_again_not_found"),
+        ],
+    )
+    @mock.patch(CLOUD_BATCH_HOOK_PATH, autospec=True)
+    def test_durable_retry(self, mock_hook, stored_state, submits, waits):
+        hook = mock_hook.return_value
+        completed_job = _job_with_state(batch_v1.JobStatus.State.SUCCEEDED)
+        stored_job = NotFound("Job not found") if stored_state is None else _job_with_state(stored_state)
+        # The first read is the retry's status check; after wait_for_job the stored job is finished.
+        hook.get_job.side_effect = [stored_job, completed_job]
+        hook.submit_batch_job.return_value = _job_with_state(batch_v1.JobStatus.State.QUEUED)
+        hook.wait_for_job.return_value = completed_job
+        task_store = mock.MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = FULL_JOB_NAME
+        operator = CloudBatchSubmitJobOperator(
+            task_id=TASK_ID, project_id=PROJECT_ID, region=REGION, job_name=JOB_NAME, job=JOB
+        )
+
+        result = operator.execute(context=_build_context(task_store))
+
+        assert result["name"] == FULL_JOB_NAME
+        assert result["status"]["state"] == batch_v1.JobStatus.State.SUCCEEDED
+        assert hook.get_job.call_args_list[0] == mock.call(job_name=FULL_JOB_NAME)
+        assert hook.submit_batch_job.call_count == submits
+        assert hook.wait_for_job.call_count == waits
+        expected_writes = [mock.call("cloud_batch_job_name", FULL_JOB_NAME)] if submits else []
+        assert get_non_reserved_task_state_writes(task_store) == expected_writes
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @mock.patch(CLOUD_BATCH_HOOK_PATH, autospec=True)
+    def test_not_durable_submits_despite_stored_job_name(self, mock_hook):
+        hook = mock_hook.return_value
+        hook.submit_batch_job.return_value = _job_with_state(batch_v1.JobStatus.State.QUEUED)
+        hook.wait_for_job.return_value = _job_with_state(batch_v1.JobStatus.State.SUCCEEDED)
+        task_store = mock.MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = FULL_JOB_NAME
+        operator = CloudBatchSubmitJobOperator(
+            task_id=TASK_ID, project_id=PROJECT_ID, region=REGION, job_name=JOB_NAME, job=JOB, durable=False
+        )
+
+        result = operator.execute(context=_build_context(task_store))
+
+        assert result["name"] == FULL_JOB_NAME
+        hook.submit_batch_job.assert_called_once()
+        hook.get_job.assert_not_called()
+        task_store.get.assert_not_called()
 
     @mock.patch(CLOUD_BATCH_HOOK_PATH)
     def test_execute_deferrable(self, mock):
