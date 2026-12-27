@@ -65,6 +65,16 @@ def _parse_boolean(val: str) -> str | bool:
     raise ValueError(f"{val!r} is not a boolean-like string value")
 
 
+def _get_tolerance_bounds(expected, tolerance):
+    """
+    Return the lower and upper bounds of the range that ``tolerance`` allows around ``expected``.
+
+    The margin is based on ``abs(expected)`` so that it widens the range for negative values too.
+    """
+    margin = abs(expected) * tolerance
+    return expected - margin, expected + margin
+
+
 def _get_failed_checks(checks, col=None):
     """
     Get failed checks.
@@ -770,10 +780,10 @@ class SQLColumnCheckOperator(BaseSQLOperator):
         # Without a tolerance the bound is compared as-is: a min/max check may be declared on a
         # date or text column, where arithmetic on the bound raises TypeError.
         def _lower(expected):
-            return expected - abs(expected) * tolerance if tolerance is not None else expected
+            return _get_tolerance_bounds(expected, tolerance)[0] if tolerance is not None else expected
 
         def _upper(expected):
-            return expected + abs(expected) * tolerance if tolerance is not None else expected
+            return _get_tolerance_bounds(expected, tolerance)[1] if tolerance is not None else expected
 
         if "geq_to" in check_values:
             match_boolean = record >= _lower(check_values["geq_to"])
@@ -935,26 +945,20 @@ class SQLColumnCheckOperator(BaseSQLOperator):
                 }.items()
                 if key in check_values
             )
-        tol = float(tol)  # The operator already treats is as numeric in `_get_match`.
-
-        def _lower(expected):
-            return expected - abs(expected) * tol
-
-        def _upper(expected):
-            return expected + abs(expected) * tol
-
+        tol = float(tol)  # The operator already treats it as numeric in `_get_match`.
         parts = []
         if "equal_to" in check_values:
-            parts.append(f">= {_lower(check_values['equal_to'])}")
-            parts.append(f"<= {_upper(check_values['equal_to'])}")
+            lower, upper = _get_tolerance_bounds(check_values["equal_to"], tol)
+            parts.append(f">= {lower}")
+            parts.append(f"<= {upper}")
         if "greater_than" in check_values:
-            parts.append(f"> {_lower(check_values['greater_than'])}")
+            parts.append(f"> {_get_tolerance_bounds(check_values['greater_than'], tol)[0]}")
         if "geq_to" in check_values:
-            parts.append(f">= {_lower(check_values['geq_to'])}")
+            parts.append(f">= {_get_tolerance_bounds(check_values['geq_to'], tol)[0]}")
         if "less_than" in check_values:
-            parts.append(f"< {_upper(check_values['less_than'])}")
+            parts.append(f"< {_get_tolerance_bounds(check_values['less_than'], tol)[1]}")
         if "leq_to" in check_values:
-            parts.append(f"<= {_upper(check_values['leq_to'])}")
+            parts.append(f"<= {_get_tolerance_bounds(check_values['leq_to'], tol)[1]}")
         return ", ".join(parts)
 
 
@@ -1304,8 +1308,7 @@ class SQLValueCheckOperator(BaseSQLOperator):
         return [str(record) == pass_value_conv for record in records]
 
     def _get_tolerance_bounds(self, numeric_pass_value_conv):
-        margin = abs(numeric_pass_value_conv) * self.tol
-        return numeric_pass_value_conv - margin, numeric_pass_value_conv + margin
+        return _get_tolerance_bounds(numeric_pass_value_conv, self.tol)
 
     def _get_numeric_matches(self, numeric_records, numeric_pass_value_conv):
         if self.has_tolerance:
