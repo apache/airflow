@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from botocore.exceptions import ClientError
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
+from airflow.providers.amazon.aws.hooks.glue_catalog import GlueCatalogHook
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
 from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
 from airflow.utils.helpers import prune_dict
@@ -404,3 +405,72 @@ class GlueCatalogBatchDeletePartitionOperator(AwsBaseOperator[AwsBaseHook]):
             self.log.info("Some partitions not found (already deleted), continuing.")
         self.log.info("Batch delete partitions complete.")
         return errors
+
+
+class GlueCreateTableOptimizerOperator(AwsBaseOperator[GlueCatalogHook]):
+    """
+    Create an optimizer for an Apache Iceberg table in the AWS Glue Data Catalog.
+
+    The task completes when Glue accepts the configuration, without waiting for an optimizer run.
+
+    .. seealso::
+        :ref:`howto/operator:GlueCreateTableOptimizerOperator`
+
+    :param catalog_id: ID of the catalog containing the table. (templated)
+    :param database_name: Name of the database containing the table. (templated)
+    :param table_name: Name of the Iceberg table. (templated)
+    :param optimizer_type: One of ``compaction``, ``retention``, or ``orphan_file_deletion``. (templated)
+    :param table_optimizer_configuration: Glue ``TableOptimizerConfiguration`` dictionary. (templated)
+    :param if_exists: If the optimizer already exists, ``"skip"`` (default) succeeds without
+        changing it or checking its configuration. Use ``"fail"`` to propagate the error.
+    :param aws_conn_id: AWS connection ID (default ``aws_default``). If empty or None, use boto3 credentials.
+    :param region_name: AWS region. Defaults to None to use the connection region or boto3 defaults.
+    :param verify: TLS verification setting or CA bundle path. Defaults to None to use the connection
+        setting or boto3 defaults.
+    :param botocore_config: Botocore configuration dictionary. Defaults to None to use the connection
+        configuration or boto3 defaults.
+    """
+
+    aws_hook_class = GlueCatalogHook
+    template_fields = aws_template_fields(
+        "catalog_id", "database_name", "table_name", "optimizer_type", "table_optimizer_configuration"
+    )
+    template_fields_renderers = {"table_optimizer_configuration": "json"}
+
+    def __init__(
+        self,
+        *,
+        catalog_id: str,
+        database_name: str,
+        table_name: str,
+        optimizer_type: Literal["compaction", "retention", "orphan_file_deletion"],
+        table_optimizer_configuration: dict[str, Any],
+        if_exists: Literal["fail", "skip"] = "skip",
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.catalog_id = catalog_id
+        self.database_name = database_name
+        self.table_name = table_name
+        self.optimizer_type = optimizer_type
+        self.table_optimizer_configuration = table_optimizer_configuration
+        self.if_exists = if_exists
+
+    def execute(self, context: Context) -> None:
+        try:
+            self.hook.conn.create_table_optimizer(
+                CatalogId=self.catalog_id,
+                DatabaseName=self.database_name,
+                TableName=self.table_name,
+                Type=self.optimizer_type,
+                TableOptimizerConfiguration=self.table_optimizer_configuration,
+            )
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "AlreadyExistsException" or self.if_exists != "skip":
+                raise
+            self.log.info(
+                "Leaving existing %s optimizer for %s.%s unchanged.",
+                self.optimizer_type,
+                self.database_name,
+                self.table_name,
+            )
