@@ -17,10 +17,12 @@
 # under the License.
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest import mock
 
 import botocore.session
 import pytest
+from botocore.client import ClientMeta
 
 from airflow.providers.amazon.aws.exceptions import SensorTriggerFailedError
 from airflow.providers.amazon.aws.hooks.bedrock import BedrockAgentHook, BedrockHook
@@ -32,6 +34,8 @@ from airflow.providers.amazon.aws.sensors.bedrock import (
     BedrockProvisionModelThroughputCompletedSensor,
 )
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 
 class TestBedrockCustomizeModelCompletedSensor:
@@ -67,19 +71,19 @@ class TestBedrockCustomizeModelCompletedSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_success_states(self, mock_conn, state):
         mock_conn.get_model_customization_job.return_value = {"status": state}
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_intermediate_states(self, mock_conn, state):
         mock_conn.get_model_customization_job.return_value = {"status": state}
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.get_model_customization_job.return_value = {"status": state}
         sensor = self.SENSOR(**self.default_op_kwargs, aws_conn_id=None)
@@ -120,19 +124,19 @@ class TestBedrockProvisionModelThroughputCompletedSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_success_states(self, mock_conn, state):
         mock_conn.get_provisioned_model_throughput.return_value = {"status": state}
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_intermediate_states(self, mock_conn, state):
         mock_conn.get_provisioned_model_throughput.return_value = {"status": state}
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.get_provisioned_model_throughput.return_value = {"status": state}
         sensor = self.SENSOR(**self.default_op_kwargs, aws_conn_id=None)
@@ -174,19 +178,19 @@ class TestBedrockKnowledgeBaseActiveSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(BedrockAgentHook, "conn")
+    @mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent"))
     def test_poke_success_states(self, mock_conn, state):
         mock_conn.get_knowledge_base.return_value = {"knowledgeBase": {"status": state}}
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(BedrockAgentHook, "conn")
+    @mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent"))
     def test_poke_intermediate_states(self, mock_conn, state):
         mock_conn.get_knowledge_base.return_value = {"knowledgeBase": {"status": state}}
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(BedrockAgentHook, "conn")
+    @mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.get_knowledge_base.return_value = {"knowledgeBase": {"status": state}}
         sensor = self.SENSOR(**self.default_op_kwargs, aws_conn_id=None)
@@ -236,13 +240,13 @@ class TestBedrockIngestionJobSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(BedrockAgentHook, "conn")
+    @mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent"))
     def test_poke_success_states(self, mock_conn, state):
         mock_conn.get_ingestion_job.return_value = {"ingestionJob": {"status": state}}
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(BedrockAgentHook, "conn")
+    @mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent"))
     def test_poke_intermediate_states(self, mock_conn, state):
         mock_conn.get_ingestion_job.return_value = {"ingestionJob": {"status": state}}
         assert self.sensor.poke({}) is False
@@ -259,7 +263,7 @@ class TestBedrockIngestionJobSensor:
             ),
         ],
     )
-    @mock.patch.object(BedrockAgentHook, "conn")
+    @mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent"))
     def test_poke_failure_states(self, mock_conn, state, job_detail, expected_suffix):
         mock_conn.get_ingestion_job.return_value = {"ingestionJob": {"status": state, **job_detail}}
         sensor = self.SENSOR(**self.default_op_kwargs, aws_conn_id=None)
@@ -326,7 +330,7 @@ class TestBedrockBatchInferenceSensor:
         assert op.hook._config is not None
         assert op.hook._config.read_timeout == 42
 
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_success_states(self, mock_conn, success_state, is_deferrable):
         op = self.SENSOR(**self.default_op_kwargs, success_state=success_state)
 
@@ -339,7 +343,7 @@ class TestBedrockBatchInferenceSensor:
             else:
                 assert op.poke({}) is True
 
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_intermediate_states(self, mock_conn, success_state, is_deferrable):
         op = self.SENSOR(**self.default_op_kwargs, success_state=success_state)
 
@@ -352,7 +356,7 @@ class TestBedrockBatchInferenceSensor:
             else:
                 assert op.poke({}) is False
 
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_in_progress_when_waiting_for_scheduled(self, mock_conn):
         op = self.SENSOR(
             **self.default_op_kwargs, success_state=BedrockBatchInferenceSensor.SuccessState.SCHEDULED
@@ -361,7 +365,7 @@ class TestBedrockBatchInferenceSensor:
 
         assert op.poke({}) is True
 
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_poke_failure_states(self, mock_conn, success_state, is_deferrable):
         op = self.SENSOR(**self.default_op_kwargs, success_state=success_state)
 
@@ -375,7 +379,7 @@ class TestBedrockBatchInferenceSensor:
                 with pytest.raises(TaskDeferred):
                     op.execute({})
 
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_success_state_not_shared_between_instances(self, mock_conn):
         op = self.SENSOR(
             **self.default_op_kwargs, success_state=BedrockBatchInferenceSensor.SuccessState.COMPLETED
@@ -440,17 +444,22 @@ class TestBedrockSensorDeferral:
         ],
     )
     @mock.patch.object(BedrockHook, "get_async_conn", autospec=True)
-    @mock.patch.object(BedrockHook, "conn")
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     async def test_resume_fails_when_trigger_exhausts_attempts(
         self, mock_conn, mock_get_async_conn, success_state
     ):
         pytest.importorskip("aiobotocore")
         job = {"status": "Submitted"}
         mock_conn.get_model_invocation_job.return_value = job
-        client = mock.MagicMock()
+        client = mock.MagicMock(spec=get_client_class("bedrock"))
         # aiobotocore derives the waiter class name from the service model, so it cannot be a mock.
-        client.meta.service_model = botocore.session.get_session().get_service_model("bedrock")
-        client.get_model_invocation_job = mock.AsyncMock(return_value=job)
+        client.meta = mock.MagicMock(
+            spec=ClientMeta,
+            events=mock.sentinel.events,
+            service_model=botocore.session.get_session().get_service_model("bedrock"),
+        )
+        client._endpoint = SimpleNamespace(http_session=None)
+        client.get_model_invocation_job = mock.AsyncMock(spec=["__call__"], return_value=job)
         mock_get_async_conn.return_value.__aenter__.return_value = client
         sensor = BedrockBatchInferenceSensor(
             task_id="test_bedrock_sensor",

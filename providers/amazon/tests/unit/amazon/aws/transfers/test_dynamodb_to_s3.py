@@ -34,6 +34,7 @@ from tests_common.test_utils.compat import timezone
 from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.taskinstance import create_task_instance, render_template_fields
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class, get_resource_class
 
 
 class TestJSONEncoder:
@@ -69,13 +70,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
             task_id="dynamodb_to_s3",
@@ -98,13 +99,13 @@ class TestDynamodbToS3:
                 "Items": [{"a": a}, {"b": b}],
             }
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
             task_id="dynamodb_to_s3",
@@ -129,13 +130,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
             task_id="dynamodb_to_s3",
@@ -162,13 +163,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         aws_conn_id = "test-conn-id"
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
@@ -198,13 +199,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         s3_aws_conn_id = "test-conn-id"
         dynamodb_conn_id = "test-dynamodb-conn-id"
@@ -236,13 +237,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         s3_aws_conn_id = "test-conn-id"
         dynamodb_to_s3_operator = DynamoDBToS3Operator(

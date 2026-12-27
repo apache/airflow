@@ -30,7 +30,7 @@ class TestLLMBranchDecoratedOperator:
     def test_custom_operator_name(self):
         assert _LLMBranchDecoratedOperator.custom_operator_name == "@task.llm_branch"
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_calls_callable_and_branches(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
         """The callable's return value becomes the LLM prompt, LLM output goes through do_branch."""
@@ -75,7 +75,7 @@ class TestLLMBranchDecoratedOperator:
         with pytest.raises(TypeError, match="must be"):
             op.execute(context={})
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_accepts_sequence_prompt(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
         """A non-empty Sequence[UserContent] return value is forwarded to run_sync as-is."""
@@ -105,10 +105,10 @@ class TestLLMBranchDecoratedOperator:
             prompt, usage=ANY, usage_limits=None, cancellation_token=ANY
         )
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_merges_op_kwargs_into_callable(
-        self, mock_hook_cls, mock_do_branch, make_mock_run_result
+        self, mock_hook_cls, mock_do_branch, make_mock_run_result, reporting_task_instance
     ):
         """op_kwargs are resolved by the callable to build the prompt."""
         downstream_enum = Enum("DownstreamTasks", {"task_a": "task_a"})
@@ -128,7 +128,7 @@ class TestLLMBranchDecoratedOperator:
         )
         op.downstream_task_ids = {"task_a"}
 
-        op.execute(context={"task_instance": MagicMock()})
+        op.execute(context={"task_instance": reporting_task_instance})
 
         assert op.prompt == "Route this billing ticket"
 

@@ -65,6 +65,18 @@ class AddDagProcessorJobEndpoints(VersionChange):
     )
 
 
+class AddBundleManifestEndpoints(VersionChange):
+    """Add the endpoints that serve and publish the manifests and release references of Dag bundles."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/bundles/{bundle_name:path}/manifests/{version}", ["GET"]).didnt_exist,
+        endpoint("/jobs/{job_id}/bundles/{bundle_name:path}/manifests/{version}", ["GET", "PUT"]).didnt_exist,
+        endpoint("/jobs/{job_id}/bundles/{bundle_name:path}/ref", ["GET", "PUT"]).didnt_exist,
+    )
+
+
 class AddExecutionTimeoutToTIRunContext(VersionChange):
     """Add ``execution_timeout`` so the supervisor can enforce it."""
 
@@ -185,6 +197,20 @@ class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
     """
 
     description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+
+class EmitTaskLifecycleMetricsFromServer(VersionChangeWithSideEffects):
+    """
+    Emit the task lifecycle metrics from the API server.
+
+    Older clients emit ``ti.start``, ``ti.finish``, ``ti_successes``, ``ti_failures``,
+    ``operator_successes``, ``operator_failures`` and ``task.duration`` from the task runner,
+    so the server does not emit them for those clients.
+    """
+
+    description = __doc__
+
     instructions_to_migrate_to_previous_version = ()
 
 

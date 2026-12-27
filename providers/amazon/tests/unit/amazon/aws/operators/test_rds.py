@@ -54,6 +54,7 @@ from airflow.providers.amazon.aws.triggers.rds import (
 from airflow.providers.common.compat.sdk import AirflowException, AirflowFailException, TaskDeferred
 
 from tests_common.test_utils.compat import timezone
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -955,7 +956,7 @@ class TestRdsCreateDbInstanceOperator:
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
     @mock.patch.object(RdsCreateDbInstanceOperator, "defer", autospec=True)
-    @mock.patch.object(RdsHook, "conn")
+    @mock.patch.object(RdsHook, "conn", spec=get_client_class("rds"))
     def test_deferred(self, conn_mock, defer_mock, wait_for_completion):
         op = RdsCreateDbInstanceOperator(
             task_id="test_create_db_instance",
@@ -1047,7 +1048,7 @@ class TestRdsDeleteDbInstanceOperator:
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
     @mock.patch.object(RdsDeleteDbInstanceOperator, "defer", autospec=True)
-    @mock.patch.object(RdsHook, "conn")
+    @mock.patch.object(RdsHook, "conn", spec=get_client_class("rds"))
     def test_deferred(self, conn_mock, defer_mock, wait_for_completion):
         op = RdsDeleteDbInstanceOperator(
             task_id="test_delete_db_instance",
@@ -1118,7 +1119,7 @@ class TestRdsStopDbOperator:
         mock_get_waiter.assert_not_called()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RdsHook, "conn")
+    @mock.patch.object(RdsHook, "conn", spec=get_client_class("rds"))
     def test_deferred(self, conn_mock, wait_for_completion):
         op = RdsStopDbOperator(
             task_id="test_stop_db_instance_no_wait",
@@ -1249,7 +1250,7 @@ class TestRdsStartDbOperator:
         assert status_after == "available"
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RdsHook, "conn")
+    @mock.patch.object(RdsHook, "conn", spec=get_client_class("rds"))
     def test_deferred(self, conn_mock, wait_for_completion):
         op = RdsStartDbOperator(
             task_id="test_stop_db_instance_no_wait",

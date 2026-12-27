@@ -70,6 +70,7 @@ from airflow.sdk.api.datamodels._generated import (
     TaskParamSource,
     TIRunContext,
 )
+from airflow.sdk.definitions.retry_policy import RetryAction
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
@@ -77,14 +78,18 @@ from airflow.sdk.execution_time.comms import (
     AssetResult,
     DeferTask,
     ErrorResponse,
+    EvaluateRetryPolicy,
     GetXCom,
     GetXComCount,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    LangSdkError,
     PreviousTIResult,
     PutVariable,
+    PythonRetryPolicyRef,
     ResolveArgBindings,
     ResolvedLiteralArgBinding,
+    RetryDecisionResult,
     StartupDetails,
     TaskState,
     VariableResult,
@@ -93,7 +98,12 @@ from airflow.sdk.execution_time.comms import (
 from airflow.sdk.execution_time.schema import (
     SchemaVersionMigrator,
     get_schema_version_migrator,
+    registered_models_by_name,
     resolve_body_class,
+)
+from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+    AddMappedStubArgBindingsToSupervisorTIRunContext,
+    is_mapped_arg_binding,
 )
 
 
@@ -490,6 +500,55 @@ class TestGetSchemaVersionMigrator:
         assert get_schema_version_migrator()._supervisor_version == bundle.versions[0].value
 
 
+class TestMappedStubArgBindingsChange:
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "totals", "kind": "sequence", "task_id": "transform"}, id="sequence"),
+            pytest.param({"name": "row", "kind": "param"}, id="param"),
+            pytest.param({"kind": "kwargs"}, id="kwargs"),
+        ],
+    )
+    def test_is_mapped_arg_binding(self, binding):
+        assert is_mapped_arg_binding(binding)
+
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "row", "kind": "xcom", "task_id": "extract"}, id="xcom"),
+            pytest.param({"name": "row", "kind": "literal", "value": 1}, id="literal"),
+            pytest.param({"name": "row", "kind": "later"}, id="a-later-kind"),
+        ],
+    )
+    def test_the_kinds_this_version_did_not_add_are_not_mapped_arg_bindings(self, binding):
+        assert not is_mapped_arg_binding(binding)
+
+    @pytest.mark.parametrize(
+        ("version", "expected"), [("2026-10-30", False), ("2027-02-28", True)], ids=["before", "from"]
+    )
+    def test_handles(self, version, expected):
+        migrator = get_schema_version_migrator()
+        assert migrator.handles(version, AddMappedStubArgBindingsToSupervisorTIRunContext) is expected
+
+    def test_handles_rejects_a_version_the_bundle_lacks(self):
+        with pytest.raises(ValueError, match="not found in supervisor schema bundle"):
+            get_schema_version_migrator().handles(
+                "2999-01-01", AddMappedStubArgBindingsToSupervisorTIRunContext
+            )
+
+    def test_get_change_version(self):
+        migrator = get_schema_version_migrator()
+        assert migrator.get_change_version(AddMappedStubArgBindingsToSupervisorTIRunContext) == "2027-02-28"
+
+    def test_get_change_version_rejects_a_change_the_bundle_lacks(self):
+        class NotInBundle(VersionChange):
+            description = "Not in the bundle."
+            instructions_to_migrate_to_previous_version = ()
+
+        with pytest.raises(ValueError, match="NotInBundle is not in the supervisor schema bundle"):
+            get_schema_version_migrator().get_change_version(NotInBundle)
+
+
 class TestArgBindingsMessages:
     @pytest.fixture
     def result(self):
@@ -516,6 +575,44 @@ class TestArgBindingsMessages:
         assert get_schema_version_migrator().upgrade(
             request.model_dump(), ResolveArgBindings, "2027-02-28"
         ) == {"type": "ResolveArgBindings", "dag": {"dag_id": "d", "tasks": []}}
+
+
+class TestRetryPolicyMessages:
+    """Both bodies are new in 2027-02-28, so a version change has nothing to convert."""
+
+    @pytest.mark.parametrize("body_class", [EvaluateRetryPolicy, RetryDecisionResult])
+    def test_the_body_is_in_the_registry_under_its_type(self, body_class):
+        assert registered_models_by_name()[body_class.__name__] is body_class
+
+    def test_an_evaluate_request_is_upgraded_as_it_is(self):
+        request = EvaluateRetryPolicy(
+            error=LangSdkError(
+                language="typescript", error_types=["RateLimitError", "Error"], message="slow"
+            ),
+            ref=PythonRetryPolicyRef(path="my_policies.llm", kwargs={"llm_conn_id": "llm"}),
+        )
+
+        assert get_schema_version_migrator().upgrade(
+            request.model_dump(), EvaluateRetryPolicy, "2027-02-28"
+        ) == {
+            "type": "EvaluateRetryPolicy",
+            "error": {
+                "language": "typescript",
+                "error_types": ["RateLimitError", "Error"],
+                "message": "slow",
+                "stack": None,
+            },
+            "ref": {"path": "my_policies.llm", "kwargs": {"llm_conn_id": "llm"}},
+        }
+
+    def test_a_decision_is_downgraded_as_it_is(self):
+        result = RetryDecisionResult(
+            action=RetryAction.RESCHEDULE, retry_delay_seconds=30.0, max_reschedules=2, reason="no capacity"
+        )
+
+        assert (
+            get_schema_version_migrator().downgrade(result, "2027-02-28").model_dump() == result.model_dump()
+        )
 
 
 class TestResolveBodyClass:

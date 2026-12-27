@@ -25,6 +25,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic_ai.messages import ModelResponse
+from pydantic_ai.run import AgentRunResult
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_on_thread_loop
@@ -94,7 +95,7 @@ def make_mock_run_result():
     """
 
     def _make(output, *, cost=None):
-        mock_result = MagicMock()
+        mock_result = MagicMock(spec=AgentRunResult)
         mock_result.output = output
         mock_result.usage = MagicMock(
             spec=RunUsage,
@@ -107,7 +108,7 @@ def make_mock_run_result():
             cache_write_tokens=0,
             cost=cost,
         )
-        mock_result.response = MagicMock(model_name="test-model")
+        mock_result.response = ModelResponse(parts=[], model_name="test-model")
         mock_result.all_messages.return_value = []
         return mock_result
 

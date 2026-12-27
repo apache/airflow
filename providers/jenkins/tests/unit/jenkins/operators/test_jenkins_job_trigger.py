@@ -59,6 +59,7 @@ class TestJenkinsOperator:
                 "hook",
                 new_callable=mocker.PropertyMock,
                 spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
                 "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
@@ -114,6 +115,7 @@ class TestJenkinsOperator:
                 "hook",
                 new_callable=mocker.PropertyMock,
                 spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
                 "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
@@ -167,6 +169,7 @@ class TestJenkinsOperator:
                 "hook",
                 new_callable=mocker.PropertyMock,
                 spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
                 "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
@@ -234,6 +237,7 @@ class TestJenkinsOperator:
                 "hook",
                 new_callable=mocker.PropertyMock,
                 spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
                 "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
@@ -307,6 +311,7 @@ class TestJenkinsOperator:
                 "hook",
                 new_callable=mocker.PropertyMock,
                 spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
                 "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
