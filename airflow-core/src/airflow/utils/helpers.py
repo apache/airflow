@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 KEY_REGEX = re.compile(r"^[\w.-]+$")
 GROUP_KEY_REGEX = re.compile(r"^[\w-]+$")
 # Do not split a trailing plural "s" off an acronym (usePublicIPs -> use_public_ips).
-CAMELCASE_TO_SNAKE_CASE_REGEX = re.compile(r"([A-Z]+)([A-Z](?!s(?![a-z]))[a-z])")
+CAMELCASE_TO_SNAKE_CASE_REGEX = re.compile(r"([A-Z]+)([A-Z][a-z])")
 CAMELCASE_TO_SNAKE_CASE_BOUNDARY_REGEX = re.compile(r"([a-z\d])([A-Z])")
 
 T = TypeVar("T")
@@ -142,7 +142,15 @@ def parse_template_string(template_string: str) -> tuple[str, None] | tuple[None
 
 def convert_camel_to_snake(camel_str: str) -> str:
     """Convert CamelCase to snake_case."""
-    result = CAMELCASE_TO_SNAKE_CASE_REGEX.sub(r"\1_\2", camel_str)
+
+    def split_acronym(match: re.Match[str]) -> str:
+        acronym, word = match.group(1), match.group(2)
+        # Keep a trailing plural "s" attached to the acronym (usePublicIPs -> use_public_ips).
+        if word[1] == "s" and not match.string[match.end() : match.end() + 1].islower():
+            return match.group(0)
+        return f"{acronym}_{word}"
+
+    result = CAMELCASE_TO_SNAKE_CASE_REGEX.sub(split_acronym, camel_str)
     return CAMELCASE_TO_SNAKE_CASE_BOUNDARY_REGEX.sub(r"\1_\2", result).lower()
 
 
