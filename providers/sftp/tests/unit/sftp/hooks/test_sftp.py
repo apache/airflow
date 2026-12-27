@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import stat
+import time
 from contextlib import nullcontext
 from io import BytesIO, StringIO
 from types import SimpleNamespace
@@ -1412,11 +1413,51 @@ class TestSFTPHookAsync:
         hook, sftp_client_mock = sftp_hook_mocked
 
         mtime = 1667302566  # This is a valid Unix timestamp
-        expected = datetime.datetime.fromtimestamp(mtime).strftime("%Y%m%d%H%M%S")
+        expected = datetime.datetime.fromtimestamp(mtime, tz=datetime.UTC).strftime("%Y%m%d%H%M%S")
         sftp_client_mock.__aenter__.return_value.stat.return_value = Mock(spec=SFTPAttrs, mtime=mtime)
 
         mod_time = await hook.get_mod_time("/path/exists/file")
         assert mod_time == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="tzset is not available on this platform")
+    async def test_get_mod_time_returns_utc_regardless_of_process_timezone(
+        self, sftp_hook_mocked, monkeypatch
+    ):
+        """The %Y%m%d%H%M%S string is UTC even when the process timezone is not."""
+        hook, sftp_client_mock = sftp_hook_mocked
+        # 2024-01-01 12:00 UTC, which is 07:00 in America/New_York.
+        sftp_client_mock.__aenter__.return_value.stat.return_value = Mock(spec=SFTPAttrs, mtime=1704110400)
+
+        original_tz = os.environ.get("TZ")
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+        try:
+            mod_time = await hook.get_mod_time("/path/exists/file")
+        finally:
+            if original_tz is None:
+                monkeypatch.delenv("TZ", raising=False)
+            else:
+                monkeypatch.setenv("TZ", original_tz)
+            time.tzset()
+
+        assert mod_time == "20240101120000"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("newer_than", "expected"),
+        [
+            (datetime.datetime(2024, 1, 1, 10, tzinfo=datetime.UTC), True),
+            (datetime.datetime(2024, 1, 1, 12, tzinfo=datetime.UTC), True),
+            (datetime.datetime(2024, 1, 1, 14, tzinfo=datetime.UTC), False),
+        ],
+    )
+    async def test_sense_path_compares_mod_time_string_as_utc(self, newer_than, expected):
+        """sense_path treats the get_mod_time string as UTC, not Airflow's default timezone."""
+        hook = SFTPHookAsync()
+        with patch.object(SFTPHookAsync, "get_mod_time", autospec=True) as mock_get_mod_time:
+            mock_get_mod_time.return_value = "20240101120000"
+            assert await hook.sense_path("/path/exists/file", newer_than=newer_than) is expected
 
     @pytest.mark.asyncio
     async def test_get_mod_time_exception(self, sftp_hook_mocked):

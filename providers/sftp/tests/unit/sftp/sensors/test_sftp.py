@@ -114,6 +114,28 @@ class TestSFTPSensor:
         sftp_sensor.poke({})
         assert sftp_hook_mock.return_value.get_managed_conn.called is True
 
+    @pytest.mark.parametrize(
+        ("newer_than", "expected"),
+        [
+            (datetime(2024, 1, 1, 10, tzinfo=UTC), True),
+            (datetime(2024, 1, 1, 12, tzinfo=UTC), True),
+            (datetime(2024, 1, 1, 14, tzinfo=UTC), False),
+            # 07:00 in New York is 12:00 UTC, so the comparison is inclusive.
+            (timezone("America/New_York").convert(datetime(2024, 1, 1, 7)), True),
+        ],
+    )
+    @patch("airflow.providers.sftp.sensors.sftp.SFTPHook", autospec=True)
+    def test_mod_time_string_is_compared_as_utc(self, sftp_hook_mock, newer_than, expected):
+        """get_mod_time returns UTC; the sensor must not reinterpret it in the default timezone."""
+        sftp_hook_mock.return_value.isfile.return_value = True
+        sftp_hook_mock.return_value.get_mod_time.return_value = "20240101120000"
+        sftp_sensor = SFTPSensor(
+            task_id="unit_test",
+            path="/path/to/file/2024-01-01.txt",
+            newer_than=newer_than,
+        )
+        assert sftp_sensor.poke({}) is expected
+
     @patch("airflow.providers.sftp.sensors.sftp.SFTPHook")
     def test_file_not_new_enough(self, sftp_hook_mock):
         sftp_hook_mock.return_value.isfile.return_value = True
