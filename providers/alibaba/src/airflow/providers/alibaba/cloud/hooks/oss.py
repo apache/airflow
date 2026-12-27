@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from functools import wraps
 from inspect import signature
@@ -116,7 +117,10 @@ class OSSHook(BaseHook):
             raise AirflowException(f'Please provide a bucket_name instead of "{ossurl}"')
 
         bucket_name = parsed_url.netloc
-        key = parsed_url.path.lstrip("/")
+        # Split by hand: urlsplit would treat "#" and "?" in a key as a fragment or query string.
+        # Like urlsplit, drop tabs and newlines (e.g. a trailing newline from a templated value).
+        path = re.sub(r"[\t\r\n]", "", ossurl).partition("//")[2].partition("/")[2]
+        key = path.lstrip("/")
 
         return bucket_name, key
 
