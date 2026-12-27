@@ -327,7 +327,7 @@
     "clearAll": {
       "resource": "todo el almacenamiento de estado de tarea",
       "title": "Limpiar Todo el Almacenamiento de Estado de Tarea",
-      "warning": "Se borrará todo el almacenamiento de estado de tarea. Las tareas que usan este almacenamiento para hacer seguimiento de trabajo externo no podrán reanudarlo sin volver a ejecutarse desde cero."
+      "warning": "Se borrará todo el almacenamiento de estado de tarea, incluido el historial de ejecución durable que se muestra en la página de logs de la tarea. Las tareas que usan este almacenamiento para hacer seguimiento de trabajo externo no podrán reanudarlo sin volver a ejecutarse desde cero."
     },
     "delete": "Eliminar Almacenamiento de Estado de Tarea",
     "deleteWarning": "La tarea perderá esta memoria persistente. Si la tarea usa esta clave para hacer seguimiento de trabajo externo (p. ej., un ID de trabajo externo), no podrá reanudarlo.",

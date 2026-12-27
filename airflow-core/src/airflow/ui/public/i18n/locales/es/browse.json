@@ -100,11 +100,13 @@
     "status": {
       "failing": "Fallando",
       "finished": "Finalizado",
-      "orphaned": "Huérfano"
+      "orphaned": "Huérfano",
+      "paused": "Pausado"
     },
     "statusHint": {
       "finished": "Falló y ya nada lo usa. Se conserva durante un tiempo y luego se elimina.",
-      "orphaned": "Su triggerer se detuvo. Está esperando a que otro triggerer se haga cargo de él."
+      "orphaned": "Su triggerer se detuvo. Está esperando a que otro triggerer se haga cargo de él.",
+      "paused": "Todos los watchers de este trigger están pausados. El trigger no se ejecutará hasta que se reanude al menos un watcher."
     }
   },
   "xcom": {
