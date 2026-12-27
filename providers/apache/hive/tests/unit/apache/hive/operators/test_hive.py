@@ -23,21 +23,20 @@ from unittest import mock
 import pytest
 
 from airflow.models import TaskInstance
+from airflow.providers.apache.hive.hooks.hive import HiveCliHook
 from airflow.providers.apache.hive.operators.hive import HiveOperator
-from airflow.providers.common.compat.sdk import conf, timezone
+from airflow.providers.common.compat.sdk import Connection, conf, timezone
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 from unit.apache.hive import DEFAULT_DATE, MockSubProcess, TestHiveEnvironment
 
 
 def get_hive_cli_connection():
-    connection = mock.MagicMock()
-    connection.extra_dejson = {"use_beeline": True}
-    return connection
+    return Connection(conn_id="hive_cli_default", conn_type="hive_cli", extra='{"use_beeline": true}')
 
 
 class TestHiveOperatorConfig(TestHiveEnvironment):
-    @mock.patch("airflow.providers.apache.hive.hooks.hive.HiveCliHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_hive_airflow_default_config_queue(self, mock_get_connection):
         mock_get_connection.return_value = get_hive_cli_connection()
         op = HiveOperator(
@@ -52,7 +51,7 @@ class TestHiveOperatorConfig(TestHiveEnvironment):
         test_config_hive_mapred_queue = conf.get("hive", "default_hive_mapred_queue")
         assert op.hook.mapred_queue == test_config_hive_mapred_queue
 
-    @mock.patch("airflow.providers.apache.hive.hooks.hive.HiveCliHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_hive_airflow_default_config_queue_override(self, mock_get_connection):
         mock_get_connection.return_value = get_hive_cli_connection()
         specific_mapred_queue = "default"
@@ -69,7 +68,7 @@ class TestHiveOperatorConfig(TestHiveEnvironment):
 
 
 class TestHiveOperatorJdbcParams(TestHiveEnvironment):
-    @mock.patch("airflow.providers.apache.hive.hooks.hive.HiveCliHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_hive_operator_passes_jdbc_params_to_hook(self, mock_get_connection):
         mock_get_connection.return_value = get_hive_cli_connection()
         jdbc_params = {"transportMode": "http", "sslTrustStore": "/opt/hive/truststore.jks"}
@@ -102,7 +101,9 @@ class TestHiveOperator(TestHiveEnvironment):
         op.prepare_template()
         assert op.hql == "SELECT * FROM ${hiveconf:table} PARTITION (${hiveconf:day});"
 
-    @mock.patch("airflow.providers.apache.hive.operators.hive.HiveOperator.hook", mock.MagicMock())
+    @mock.patch(
+        "airflow.providers.apache.hive.operators.hive.HiveOperator.hook", mock.MagicMock(spec=HiveCliHook)
+    )
     def test_mapred_job_name(self):
         op = HiveOperator(task_id="test_mapred_job_name", hql=self.hql, dag=self.dag)
 
@@ -125,8 +126,8 @@ class TestHiveOperator(TestHiveEnvironment):
 )
 class TestHivePresto(TestHiveEnvironment):
     @mock.patch("tempfile.tempdir", "/tmp/")
-    @mock.patch("tempfile._RandomNameSequence.__next__")
-    @mock.patch("subprocess.Popen")
+    @mock.patch("tempfile._RandomNameSequence.__next__", autospec=True)
+    @mock.patch("subprocess.Popen", autospec=True)
     def test_hive(self, mock_popen, mock_temp_dir):
         mock_subprocess = MockSubProcess()
         mock_popen.return_value = mock_subprocess
@@ -172,8 +173,8 @@ class TestHivePresto(TestHiveEnvironment):
         )
 
     @mock.patch("tempfile.tempdir", "/tmp/")
-    @mock.patch("tempfile._RandomNameSequence.__next__")
-    @mock.patch("subprocess.Popen")
+    @mock.patch("tempfile._RandomNameSequence.__next__", autospec=True)
+    @mock.patch("subprocess.Popen", autospec=True)
     def test_hive_queues(self, mock_popen, mock_temp_dir):
         mock_subprocess = MockSubProcess()
         mock_popen.return_value = mock_subprocess
@@ -228,8 +229,8 @@ class TestHivePresto(TestHiveEnvironment):
         )
 
     @mock.patch("tempfile.tempdir", "/tmp/")
-    @mock.patch("tempfile._RandomNameSequence.__next__")
-    @mock.patch("subprocess.Popen")
+    @mock.patch("tempfile._RandomNameSequence.__next__", autospec=True)
+    @mock.patch("subprocess.Popen", autospec=True)
     def test_hive_dryrun(self, mock_popen, mock_temp_dir):
         mock_subprocess = MockSubProcess()
         mock_popen.return_value = mock_subprocess
@@ -273,8 +274,8 @@ class TestHivePresto(TestHiveEnvironment):
         )
 
     @mock.patch("tempfile.tempdir", "/tmp/")
-    @mock.patch("tempfile._RandomNameSequence.__next__")
-    @mock.patch("subprocess.Popen")
+    @mock.patch("tempfile._RandomNameSequence.__next__", autospec=True)
+    @mock.patch("subprocess.Popen", autospec=True)
     def test_beeline(self, mock_popen, mock_temp_dir):
         mock_subprocess = MockSubProcess()
         mock_popen.return_value = mock_subprocess

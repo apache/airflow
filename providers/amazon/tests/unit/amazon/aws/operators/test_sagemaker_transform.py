@@ -311,7 +311,7 @@ class TestSageMakerTransformOperator:
         self.sagemaker.check_if_model_exists = False
         model_config = {"ModelName": "model_name"}
         self.sagemaker.config["Model"] = model_config
-        self.sagemaker._get_unique_model_name = mock.Mock()
+        self.sagemaker._get_unique_model_name = mock.create_autospec(self.sagemaker._get_unique_model_name)
 
         self.sagemaker.execute(None)
 

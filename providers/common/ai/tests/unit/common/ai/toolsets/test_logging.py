@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from pydantic_ai import Agent, RunContext
@@ -42,9 +42,9 @@ from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability, 
 
 @pytest.fixture
 def wrapped_toolset():
-    ts = AsyncMock()
+    ts = create_autospec(AbstractToolset, instance=True)
     ts.id = "test-toolset"
-    ts.get_tools = AsyncMock(return_value={"tool_a": MagicMock()})
+    ts.get_tools.return_value = {"tool_a": MagicMock(spec=ToolsetTool)}
     return ts
 
 
@@ -61,9 +61,9 @@ def logging_toolset(wrapped_toolset, logger):
 class TestLoggingToolset:
     @pytest.mark.asyncio
     async def test_logs_tool_call_name(self, logging_toolset, wrapped_toolset, logger, caplog):
-        wrapped_toolset.call_tool = AsyncMock(return_value="result")
-        ctx = MagicMock()
-        tool = MagicMock()
+        wrapped_toolset.call_tool.return_value = "result"
+        ctx = MagicMock(spec=RunContext)
+        tool = MagicMock(spec=ToolsetTool)
 
         with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
             await logging_toolset.call_tool("list_tables", {"schema": "public"}, ctx, tool)
@@ -72,9 +72,9 @@ class TestLoggingToolset:
 
     @pytest.mark.asyncio
     async def test_logs_args_at_debug_level(self, logging_toolset, wrapped_toolset, logger, caplog):
-        wrapped_toolset.call_tool = AsyncMock(return_value="result")
-        ctx = MagicMock()
-        tool = MagicMock()
+        wrapped_toolset.call_tool.return_value = "result"
+        ctx = MagicMock(spec=RunContext)
+        tool = MagicMock(spec=ToolsetTool)
 
         with caplog.at_level(logging.DEBUG, logger="test.logging_toolset"):
             await logging_toolset.call_tool("list_tables", {"schema": "public"}, ctx, tool)
@@ -84,9 +84,9 @@ class TestLoggingToolset:
 
     @pytest.mark.asyncio
     async def test_logs_timing(self, logging_toolset, wrapped_toolset, logger, caplog):
-        wrapped_toolset.call_tool = AsyncMock(return_value="ok")
-        ctx = MagicMock()
-        tool = MagicMock()
+        wrapped_toolset.call_tool.return_value = "ok"
+        ctx = MagicMock(spec=RunContext)
+        tool = MagicMock(spec=ToolsetTool)
 
         with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
             await logging_toolset.call_tool("query", {}, ctx, tool)
@@ -96,9 +96,9 @@ class TestLoggingToolset:
 
     @pytest.mark.asyncio
     async def test_logs_error_on_exception(self, logging_toolset, wrapped_toolset, logger, caplog):
-        wrapped_toolset.call_tool = AsyncMock(side_effect=RuntimeError("boom"))
-        ctx = MagicMock()
-        tool = MagicMock()
+        wrapped_toolset.call_tool.side_effect = RuntimeError("boom")
+        ctx = MagicMock(spec=RunContext)
+        tool = MagicMock(spec=ToolsetTool)
 
         with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
             with pytest.raises(RuntimeError, match="boom"):
@@ -117,11 +117,13 @@ class TestLoggingToolset:
     async def test_closes_group_when_call_is_cancelled(
         self, logging_toolset, wrapped_toolset, logger, caplog
     ):
-        wrapped_toolset.call_tool = AsyncMock(side_effect=asyncio.CancelledError())
+        wrapped_toolset.call_tool.side_effect = asyncio.CancelledError()
 
         with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
             with pytest.raises(asyncio.CancelledError):
-                await logging_toolset.call_tool("slow_tool", {}, MagicMock(), MagicMock())
+                await logging_toolset.call_tool(
+                    "slow_tool", {}, MagicMock(spec=RunContext), MagicMock(spec=ToolsetTool)
+                )
 
         assert caplog.records[-1].message == "::endgroup::"
 
@@ -137,11 +139,13 @@ class TestLoggingToolset:
         ids=lambda signal: type(signal).__name__,
     )
     async def test_logs_control_flow_at_info(self, logging_toolset, wrapped_toolset, logger, caplog, signal):
-        wrapped_toolset.call_tool = AsyncMock(side_effect=signal)
+        wrapped_toolset.call_tool.side_effect = signal
 
         with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
             with pytest.raises(type(signal)):
-                await logging_toolset.call_tool("retrying_tool", {}, MagicMock(), MagicMock())
+                await logging_toolset.call_tool(
+                    "retrying_tool", {}, MagicMock(spec=RunContext), MagicMock(spec=ToolsetTool)
+                )
 
         assert any(
             record.message.startswith(f"Tool retrying_tool requested {type(signal).__name__} after")
@@ -153,11 +157,13 @@ class TestLoggingToolset:
 
     @pytest.mark.asyncio
     async def test_logs_control_flow_reason(self, logging_toolset, wrapped_toolset, logger, caplog):
-        wrapped_toolset.call_tool = AsyncMock(side_effect=ModelRetry("column X not found"))
+        wrapped_toolset.call_tool.side_effect = ModelRetry("column X not found")
 
         with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
             with pytest.raises(ModelRetry, match="column X not found"):
-                await logging_toolset.call_tool("retrying_tool", {}, MagicMock(), MagicMock())
+                await logging_toolset.call_tool(
+                    "retrying_tool", {}, MagicMock(spec=RunContext), MagicMock(spec=ToolsetTool)
+                )
 
         assert any("column X not found" in record.message for record in caplog.records)
 
@@ -166,11 +172,13 @@ class TestLoggingToolset:
         self, logging_toolset, wrapped_toolset, logger, caplog
     ):
         signal = SkipToolValidation({"value": 1})
-        wrapped_toolset.call_tool = AsyncMock(side_effect=signal)
+        wrapped_toolset.call_tool.side_effect = signal
 
         with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
             with pytest.raises(SkipToolValidation):
-                await logging_toolset.call_tool("invalid_tool", {"value": 1}, MagicMock(), MagicMock())
+                await logging_toolset.call_tool(
+                    "invalid_tool", {"value": 1}, MagicMock(spec=RunContext), MagicMock(spec=ToolsetTool)
+                )
 
         assert any(
             record.message.startswith("Tool invalid_tool failed after") and record.levelno == logging.ERROR
@@ -181,7 +189,7 @@ class TestLoggingToolset:
     async def test_a_call_waiting_for_approval_is_not_logged_as_a_failure(
         self, logging_toolset, wrapped_toolset, caplog
     ):
-        wrapped_toolset.call_tool = AsyncMock(spec=AbstractToolset.call_tool, side_effect=ApprovalRequired())
+        wrapped_toolset.call_tool.side_effect = ApprovalRequired()
 
         with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
             with pytest.raises(ApprovalRequired):
@@ -194,7 +202,7 @@ class TestLoggingToolset:
 
     @pytest.mark.asyncio
     async def test_delegates_get_tools(self, logging_toolset, wrapped_toolset):
-        ctx = MagicMock()
+        ctx = MagicMock(spec=RunContext)
         tools = await logging_toolset.get_tools(ctx)
 
         assert tools == {"tool_a": wrapped_toolset.get_tools.return_value["tool_a"]}
@@ -202,9 +210,9 @@ class TestLoggingToolset:
 
     @pytest.mark.asyncio
     async def test_empty_args_not_logged(self, logging_toolset, wrapped_toolset, caplog):
-        wrapped_toolset.call_tool = AsyncMock(return_value="ok")
-        ctx = MagicMock()
-        tool = MagicMock()
+        wrapped_toolset.call_tool.return_value = "ok"
+        ctx = MagicMock(spec=RunContext)
+        tool = MagicMock(spec=ToolsetTool)
 
         with caplog.at_level(logging.DEBUG, logger="test.logging_toolset"):
             await logging_toolset.call_tool("list_tables", {}, ctx, tool)

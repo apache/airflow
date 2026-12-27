@@ -19,15 +19,18 @@ from __future__ import annotations
 
 from datetime import datetime
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from botocore.client import ClientMeta
 from dateutil.tz import tzlocal
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.sensors.emr import EmrStepSensor
 from airflow.providers.amazon.aws.triggers.emr import EmrStepSensorTrigger
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 DESCRIBE_JOB_STEP_RUNNING_RETURN = {
     "ResponseMetadata": {"HTTPStatusCode": 200, "RequestId": "8dee8db2-3719-11e6-9e20-35b2f861a2a6"},
@@ -146,7 +149,8 @@ DESCRIBE_JOB_STEP_COMPLETED_RETURN = {
 
 @pytest.fixture
 def mocked_hook_client():
-    with mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn") as m:
+    with mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr")) as m:
+        m.meta = mock.MagicMock(spec=ClientMeta, region_name="us-east-1", partition="aws")
         yield m
 
 
@@ -166,8 +170,8 @@ class TestEmrStepSensor:
             DESCRIBE_JOB_STEP_COMPLETED_RETURN,
         ]
 
-        with patch.object(S3Hook, "parse_s3_url", return_value="valid_uri"):
-            self.sensor.execute(MagicMock())
+        with patch.object(S3Hook, "parse_s3_url", return_value="valid_uri", autospec=True):
+            self.sensor.execute({"ti": mock.MagicMock(spec=["xcom_push"])})
 
         assert mocked_hook_client.describe_step.call_count == 2
         calls = [mock.call(ClusterId="j-8989898989", StepId="s-VK57YR1Z9Z5N")] * 2
@@ -180,7 +184,7 @@ class TestEmrStepSensor:
         ]
 
         with pytest.raises(AirflowException, match="EMR job failed"):
-            self.sensor.execute(MagicMock())
+            self.sensor.execute({"ti": mock.MagicMock(spec=["xcom_push"])})
 
     def test_step_failed(self, mocked_hook_client):
         mocked_hook_client.describe_step.side_effect = [
@@ -189,7 +193,7 @@ class TestEmrStepSensor:
         ]
 
         with pytest.raises(AirflowException, match="EMR job failed"):
-            self.sensor.execute(MagicMock())
+            self.sensor.execute({"ti": mock.MagicMock(spec=["xcom_push"])})
 
     def test_step_interrupted(self, mocked_hook_client):
         mocked_hook_client.describe_step.side_effect = [
@@ -198,7 +202,7 @@ class TestEmrStepSensor:
         ]
 
         with pytest.raises(AirflowException):
-            self.sensor.execute(MagicMock())
+            self.sensor.execute({"ti": mock.MagicMock(spec=["xcom_push"])})
 
     def test_sensor_defer(self):
         """Test the execute method raise TaskDeferred if running sensor in deferrable mode"""

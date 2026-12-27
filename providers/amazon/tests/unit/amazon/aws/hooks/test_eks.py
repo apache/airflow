@@ -62,6 +62,7 @@ from moto.eks.models import (
 from airflow.models.connection import Connection
 from airflow.providers.amazon.aws.hooks.eks import COMMAND, EksHook
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.eks_test_constants import (
     DEFAULT_CONN_ID,
     DEFAULT_NAMESPACE,
@@ -1296,7 +1297,7 @@ class TestEksHook:
 
         generate_config.assert_not_called()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn", spec=get_client_class("eks"))
     @pytest.mark.parametrize(
         ("aws_conn_id", "region_name", "expected_region_args"),
         [
@@ -1359,11 +1360,11 @@ class TestEksHook:
             if expected_region_args:
                 assert expected_region_args in command_arg
 
-    @mock.patch.object(EksHook, "conn", new_callable=PropertyMock)
+    @mock.patch.object(EksHook, "conn", spec=get_client_class("eks"))
     def test_generate_config_file_uses_regional_sts_and_keeps_environment(self, mock_conn, monkeypatch):
         """The kubeconfig gets the regional STS endpoint even with "legacy", and the environment is unchanged."""
         monkeypatch.setenv("AWS_STS_REGIONAL_ENDPOINTS", "legacy")
-        mock_conn.return_value.describe_cluster.return_value = {
+        mock_conn.describe_cluster.return_value = {
             "cluster": {"certificateAuthority": {"data": "test-cert"}, "endpoint": "test-endpoint"}
         }
         hook = EksHook(aws_conn_id=None, region_name="us-west-2")
@@ -1396,12 +1397,12 @@ class TestEksHook:
         ],
     )
     @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
-    @mock.patch.object(EksHook, "conn", new_callable=PropertyMock)
+    @mock.patch.object(EksHook, "conn", spec=get_client_class("eks"))
     def test_generate_config_file_uses_sts_endpoint_of_hook_connection(
         self, mock_conn, mock_get_connection, extra, expected_sts_endpoint
     ):
         mock_get_connection.return_value = Connection(conn_id="eks_conn", conn_type="aws", extra=extra)
-        mock_conn.return_value.describe_cluster.return_value = {
+        mock_conn.describe_cluster.return_value = {
             "cluster": {"certificateAuthority": {"data": "test-cert"}, "endpoint": "test-endpoint"}
         }
         hook = EksHook(aws_conn_id="eks_conn", region_name="us-west-2")

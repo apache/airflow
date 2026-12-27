@@ -106,6 +106,7 @@ export const EXCLUDED_TASK_FIELDS = {
   is_teardown: "written by the serializer for a task declared with teardown()",
   on_failure_fail_dagrun:
     "only valid on a teardown, so it is an option of teardown() alone (TeardownOptions)",
+  has_retry_policy: "marks a task that has a retry policy, so an author cannot set the flag",
 };
 
 /**

@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
+from kubernetes.client import CoreV1Api
 from kubernetes.client.rest import ApiException
 
 from airflow import DAG
@@ -78,11 +79,11 @@ HOOK_CLASS = "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook"
 
 
 @pytest.mark.db_test
-@patch("airflow.utils.context.Context")
+@patch("airflow.utils.context.Context", autospec=True)
 class TestKubernetesXResourceOperator:
     @pytest.fixture(autouse=True)
     def setup_tests(self, dag_maker):
-        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client")
+        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client", autospec=True)
         self._default_client_mock = self._default_client_patch.start()
 
         yield
@@ -100,8 +101,8 @@ class TestKubernetesXResourceOperator:
             with pytest.raises(AirflowException, match="One of `yaml_conf` or `yaml_conf_file`"):
                 op.execute(context={})
 
-    @patch("kubernetes.config.load_kube_config")
-    @patch("kubernetes.client.api.CoreV1Api.create_namespaced_persistent_volume_claim")
+    @patch("kubernetes.config.load_kube_config", autospec=True)
+    @patch("kubernetes.client.api.CoreV1Api.create_namespaced_persistent_volume_claim", autospec=True)
     def test_create_application_from_yaml(
         self, mock_create_namespaced_persistent_volume_claim, mock_load_kube_config, context
     ):
@@ -115,11 +116,14 @@ class TestKubernetesXResourceOperator:
 
         op.execute(context)
 
-        mock_create_namespaced_persistent_volume_claim.assert_called_once_with(
-            body=yaml.safe_load(TEST_VALID_RESOURCE_YAML), namespace="default"
-        )
+        mock_create_namespaced_persistent_volume_claim.assert_called_once()
+        assert isinstance(mock_create_namespaced_persistent_volume_claim.call_args.args[0], CoreV1Api)
+        assert mock_create_namespaced_persistent_volume_claim.call_args.kwargs == {
+            "body": yaml.safe_load(TEST_VALID_RESOURCE_YAML),
+            "namespace": "default",
+        }
 
-    @patch("kubernetes.client.api.CoreV1Api.create_namespaced_persistent_volume_claim")
+    @patch("kubernetes.client.api.CoreV1Api.create_namespaced_persistent_volume_claim", autospec=True)
     def test_create_application_from_yaml_list(self, mock_create_namespaced_persistent_volume_claim, context):
         op = KubernetesCreateResourceOperator(
             yaml_conf=TEST_VALID_LIST_RESOURCE_YAML,
@@ -132,8 +136,8 @@ class TestKubernetesXResourceOperator:
 
         assert mock_create_namespaced_persistent_volume_claim.call_count == 2
 
-    @patch("kubernetes.config.load_kube_config")
-    @patch("kubernetes.client.api.CoreV1Api.delete_namespaced_persistent_volume_claim")
+    @patch("kubernetes.config.load_kube_config", autospec=True)
+    @patch("kubernetes.client.api.CoreV1Api.delete_namespaced_persistent_volume_claim", autospec=True)
     def test_single_delete_application_from_yaml(
         self, mock_delete_namespaced_persistent_volume_claim, mock_load_kube_config, context
     ):
@@ -149,8 +153,8 @@ class TestKubernetesXResourceOperator:
 
         mock_delete_namespaced_persistent_volume_claim.assert_called()
 
-    @patch("kubernetes.config.load_kube_config")
-    @patch("kubernetes.client.api.CoreV1Api.delete_namespaced_persistent_volume_claim")
+    @patch("kubernetes.config.load_kube_config", autospec=True)
+    @patch("kubernetes.client.api.CoreV1Api.delete_namespaced_persistent_volume_claim", autospec=True)
     def test_multi_delete_application_from_yaml(
         self, mock_delete_namespaced_persistent_volume_claim, mock_load_kube_config, context
     ):
@@ -166,7 +170,7 @@ class TestKubernetesXResourceOperator:
 
         mock_delete_namespaced_persistent_volume_claim.assert_called()
 
-    @patch("kubernetes.client.api.CustomObjectsApi.create_namespaced_custom_object")
+    @patch("kubernetes.client.api.CustomObjectsApi.create_namespaced_custom_object", autospec=True)
     def test_create_custom_application_from_yaml(self, mock_create_namespaced_custom_object, context):
         op = KubernetesCreateResourceOperator(
             yaml_conf=TEST_VALID_CRD_YAML,
@@ -178,7 +182,9 @@ class TestKubernetesXResourceOperator:
 
         op.execute(context)
 
-        mock_create_namespaced_custom_object.assert_called_once_with(
+        mock_create_namespaced_custom_object.assert_called_once()
+        assert mock_create_namespaced_custom_object.call_args.args[0] is op.custom_object_client
+        assert mock_create_namespaced_custom_object.call_args.args[1:] == (
             "ray.io",
             "v1",
             "default",
@@ -186,7 +192,7 @@ class TestKubernetesXResourceOperator:
             yaml.safe_load(TEST_VALID_CRD_YAML),
         )
 
-    @patch("kubernetes.client.api.CustomObjectsApi.delete_namespaced_custom_object")
+    @patch("kubernetes.client.api.CustomObjectsApi.delete_namespaced_custom_object", autospec=True)
     def test_delete_custom_application_from_yaml(self, mock_delete_namespaced_custom_object, context):
         op = KubernetesDeleteResourceOperator(
             yaml_conf=TEST_VALID_CRD_YAML,
@@ -198,7 +204,9 @@ class TestKubernetesXResourceOperator:
 
         op.execute(context)
 
-        mock_delete_namespaced_custom_object.assert_called_once_with(
+        mock_delete_namespaced_custom_object.assert_called_once()
+        assert mock_delete_namespaced_custom_object.call_args.args[0] is op.custom_object_client
+        assert mock_delete_namespaced_custom_object.call_args.args[1:] == (
             "ray.io",
             "v1",
             "default",
@@ -206,7 +214,7 @@ class TestKubernetesXResourceOperator:
             "rayjob-sample",
         )
 
-    @patch("kubernetes.client.api.CustomObjectsApi.create_cluster_custom_object")
+    @patch("kubernetes.client.api.CustomObjectsApi.create_cluster_custom_object", autospec=True)
     def test_create_not_namespaced_custom_app_from_yaml(self, mock_create_cluster_custom_object, context):
         op = KubernetesCreateResourceOperator(
             yaml_conf=TEST_NOT_NAMESPACED_CRD_YAML,
@@ -219,14 +227,16 @@ class TestKubernetesXResourceOperator:
 
         op.execute(context)
 
-        mock_create_cluster_custom_object.assert_called_once_with(
+        mock_create_cluster_custom_object.assert_called_once()
+        assert mock_create_cluster_custom_object.call_args.args[0] is op.custom_object_client
+        assert mock_create_cluster_custom_object.call_args.args[1:] == (
             "kueue.x-k8s.io",
             "v1beta1",
             "resourceflavors",
             yaml.safe_load(TEST_NOT_NAMESPACED_CRD_YAML),
         )
 
-    @patch("kubernetes.client.api.CustomObjectsApi.delete_cluster_custom_object")
+    @patch("kubernetes.client.api.CustomObjectsApi.delete_cluster_custom_object", autospec=True)
     def test_delete_not_namespaced_custom_app_from_yaml(self, mock_delete_cluster_custom_object, context):
         op = KubernetesDeleteResourceOperator(
             yaml_conf=TEST_NOT_NAMESPACED_CRD_YAML,
@@ -239,19 +249,21 @@ class TestKubernetesXResourceOperator:
 
         op.execute(context)
 
-        mock_delete_cluster_custom_object.assert_called_once_with(
+        mock_delete_cluster_custom_object.assert_called_once()
+        assert mock_delete_cluster_custom_object.call_args.args[0] is op.custom_object_client
+        assert mock_delete_cluster_custom_object.call_args.args[1:] == (
             "kueue.x-k8s.io",
             "v1beta1",
             "resourceflavors",
             "default-flavor-test",
         )
 
-    @patch("kubernetes.config.load_kube_config")
-    @patch("airflow.providers.cncf.kubernetes.operators.resource.create_from_yaml")
+    @patch("kubernetes.config.load_kube_config", autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.resource.create_from_yaml", autospec=True)
     def test_create_objects_retries_on_500_error(self, mock_create_from_yaml, mock_load_kube_config, context):
         mock_create_from_yaml.side_effect = [
             ApiException(status=500),
-            MagicMock(),
+            MagicMock(spec=["name"]),
         ]
 
         op = KubernetesCreateResourceOperator(
@@ -265,8 +277,8 @@ class TestKubernetesXResourceOperator:
 
         assert mock_create_from_yaml.call_count == 2
 
-    @patch("kubernetes.config.load_kube_config")
-    @patch("airflow.providers.cncf.kubernetes.operators.resource.create_from_yaml")
+    @patch("kubernetes.config.load_kube_config", autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.resource.create_from_yaml", autospec=True)
     def test_create_objects_fails_on_other_exception(
         self, mock_create_from_yaml, mock_load_kube_config, context
     ):
@@ -282,8 +294,8 @@ class TestKubernetesXResourceOperator:
         with pytest.raises(ApiException):
             op.execute(context)
 
-    @patch("kubernetes.config.load_kube_config")
-    @patch("airflow.providers.cncf.kubernetes.operators.resource.create_from_yaml")
+    @patch("kubernetes.config.load_kube_config", autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.resource.create_from_yaml", autospec=True)
     def test_create_objects_retries_five_times(self, mock_create_from_yaml, mock_load_kube_config, context):
         mock_create_from_yaml.side_effect = [
             ApiException(status=500),
