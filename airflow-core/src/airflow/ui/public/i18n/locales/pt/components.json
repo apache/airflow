@@ -185,7 +185,7 @@
     "unpause": "Despausar",
     "unpauseDescription": "O Dag fica ativo: as execuções inacabadas continuam e o agendamento é retomado. Backfills pausados permanecem pausados."
   },
-  "reparseDag": "Reparse Dag",
+  "reparseDag": "Reanalisar Dag",
   "slowestTaskInstances": {
     "empty": "Nenhuma instância de tarefa concluída neste intervalo",
     "title": "Instâncias de tarefa mais lentas"
