@@ -93,14 +93,17 @@ github:
       bypass_users:
         - aaron-y-chen
         - Andrushika
+        - combax
         - Dev-iL
         - justinpakzad
         - meel-ayush
         - Prab-27
         - raphaelauv
         - SameerMesiah97
+        - sjyangkevin
         - sreecharan-desu
         - stephen-bracken
+        - Yanislava
         - yuseok89
 
   # Branch protection lives in the "Branch protection" ruleset below. Keep this key set to `~`:
@@ -175,25 +178,37 @@ github:
               # contributor's fork for a gated pull request or in apache/airflow otherwise; until
               # then GitHub lists it on the pull request as expected and waiting.
               - context: "CI run started"
-    # Release tags of the language SDKs. The TypeScript npm release workflow and the
-    # `ts-sdk-npm-release` environment trust `ts-sdk/*` tags, and the Go module proxy caches a
-    # `go-sdk/*` tag's commit forever, so a release tag must not be moved or deleted. RC tags are
-    # covered too: they are kept for traceability after a failed vote. Committers can bypass it to
-    # repair a bad tag, the same as the CI rulesets above.
-    - name: "Protect language SDK release tags"
+    # Release tags, RC tags included: once pushed, nobody can move or delete them, committers
+    # included, so a release always points at the commit that was voted on. The TypeScript npm
+    # release workflow and the `ts-sdk-npm-release` environment trust `ts-sdk/*` tags, and the Go
+    # module proxy caches a `go-sdk/*` tag's commit forever. RC tags are kept for traceability after
+    # a failed vote; a new RC gets a new tag. Creating tags is not restricted, so the release process
+    # does not change. A tag pushed by mistake is removed through an INFRA ticket.
+    # constraints-* tags are left out on purpose: constraints are updated after a release by moving
+    # those tags (constraints-latest among them).
+    - name: "Protect release tags"
       target: tag
       enforcement: active
       conditions:
         ref_name:
           include:
+            # Airflow core: 3.1.0, 3.1.0rc1, and the old v1.8.2.
+            - "refs/tags/[0-9]*"
+            - "refs/tags/v[0-9]*"
+            # Providers: providers-amazon/9.0.0 and the release-wave tags providers/2025-11-14.
+            - "refs/tags/providers-*/**"
+            - "refs/tags/providers/**"
+            - "refs/tags/helm-chart/*"
+            - "refs/tags/airflow-ctl/*"
+            - "refs/tags/task-sdk/*"
+            - "refs/tags/python-client/*"
+            - "refs/tags/upgrade-check/*"
             - "refs/tags/java-sdk/*"
             - "refs/tags/go-sdk/*"
             - "refs/tags/ts-sdk/*"
-          exclude: []
-      bypass_actors:
-        - actor_id: 4
-          actor_type: RepositoryRole
-          bypass_mode: always
+          exclude:
+            - "refs/tags/constraints-*"
+      bypass_actors: []
       rules:
         - type: deletion
         - type: update
@@ -211,6 +226,168 @@ github:
       required_linear_history: true
       required_conversation_resolution: true
       required_signatures: false
+    # Nobody can delete the default branch or a release branch, the Write role included: a branch
+    # deleted by mistake takes its open pull requests with it. Only deletion is blocked here, so
+    # release managers can still force-push the v*-test branches. The "Branch protection" ruleset
+    # above already blocks deleting main and the stable branches; this one also covers the test
+    # and provider branches, and the constraints branches that installs read their pinned
+    # dependencies from (constraints-main and one per release line, such as constraints-3-4). The
+    # temporary constraints-*-fix branches stay deletable. Raw payload with no bypass actors, so no
+    # team is named. An old branch that should go away needs an INFRA ticket.
+    - name: "Prevent deleting release branches"
+      target: branch
+      enforcement: active
+      conditions:
+        ref_name:
+          include:
+            - "~DEFAULT_BRANCH"
+            - "refs/heads/v*-test"
+            - "refs/heads/v*-stable"
+            - "refs/heads/providers-*/v*"
+            - "refs/heads/chart/v*-test"
+            - "refs/heads/chart/v*-stable"
+            - "refs/heads/airflow-ctl/v*-test"
+            - "refs/heads/airflow-ctl/v*-stable"
+            - "refs/heads/constraints-main"
+            - "refs/heads/constraints-[0-9]-[0-9]"
+            - "refs/heads/constraints-[0-9]-[0-9][0-9]"
+          exclude: []
+      bypass_actors: []
+      rules:
+        - type: deletion
+
+  environments:
+    # Gates the upload of the scheduled canary's docs build to the apache-airflow-docs bucket
+    # (.github/workflows/ci-image-checks.yml): the AWS role it assumes trusts only this environment.
+    # No reviewers, as a scheduled run has nobody to approve it; the gate is the main-only branch
+    # policy together with the required review of every change to main.
+    docs-canary:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+    # Gates the upload of released docs and of the provider registry to the live and staging docs
+    # buckets (.github/workflows/publish-artifacts-to-s3.yml): the AWS role it assumes trusts only this
+    # environment. That workflow runs on `workflow_run`, so always from main; no reviewers, as the
+    # publish is started by a release manager's dispatch of the build it follows.
+    docs-publish:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+    # Holds the Docker Hub credentials the publish-images job of
+    # .github/workflows/release_dockerhub_image.yml copies the staged release images to Docker Hub with;
+    # the images are built without them. Release images are built from main or the vX-Y-stable branches.
+    # vX-Y-test is left out on purpose: a committer can merge their own PR there, while main and
+    # vX-Y-stable need a second committer. A release manager other than the one who started the run
+    # approves the publish (at most 6 reviewers can be listed).
+    dockerhub-release:
+      wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: vatsrahul1001
+          type: User
+        - id: potiuk
+          type: User
+        - id: ephraimbuddy
+          type: User
+        - id: kaxil
+          type: User
+        - id: eladkal
+          type: User
+        - id: jedcunningham
+          type: User
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+          - name: "v*-stable"
+            type: branch
+    # Holds the Docker Hub credentials the scheduled mirror of the hardened base images logs in to
+    # dhi.io with (.github/workflows/mirror-hardened-base-images.yml). That job runs only on main; no
+    # reviewers, as a scheduled run has nobody to approve it.
+    dockerhub-mirror:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+    # Holds the Slack token the CI notifications post with. Scheduled runs and the constraints updates
+    # of main and the release branches post unattended, so there are no reviewers; the branch policy
+    # keeps the token away from any other branch.
+    slack-notify:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+          - name: "v*-test"
+            type: branch
+          - name: "v*-stable"
+            type: branch
+    # Gates the npm publish of the TypeScript SDK (.github/workflows/ts-sdk-release.yml): npm's
+    # trusted-publisher configuration for @apache-airflow/ts-sdk accepts only this environment, and
+    # it is the one thing that separates staging a release from publishing it (ts-sdk/DEVELOPMENT.md).
+    # Runs are dispatched on a `ts-sdk/*` release tag, and a release manager other than the one who
+    # dispatched it approves the publish (at most 6 reviewers can be listed).
+    ts-sdk-npm-release:
+      wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: jason810496
+          type: User
+        - id: uranusjr
+          type: User
+        - id: vatsrahul1001
+          type: User
+        - id: potiuk
+          type: User
+        - id: shahar1
+          type: User
+        - id: hussein-awala
+          type: User
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: "ts-sdk/*"
+            type: tag
+    # Gates the PyPI upload of provider distributions (.github/workflows/publish-providers-to-pypi.yml):
+    # the trusted-publisher entry of every apache-airflow-providers-* project on PyPI accepts only this
+    # environment. The workflow runs on a `providers/<release date>` wave tag, which the "Protect release
+    # tags" ruleset above keeps from moving. Any committer can create such a tag, so the reviewers, the
+    # provider release managers, are the gate: one other than the release manager who started the
+    # publish approves it, after checking that a passed start-providers-pypi-publish.yml run on main
+    # names the tag and commit that GitHub shows for the run, and after reading the build job's list of
+    # files. prevent_self_review does not enforce "other": github-actions[bot] triggers every publish
+    # run, so the publish job refuses an approval by the release manager who started the publish.
+    providers-pypi:
+      wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: potiuk
+          type: User
+        - id: shahar1
+          type: User
+        - id: vincbeck
+          type: User
+        - id: o-nikolas
+          type: User
+        - id: hussein-awala
+          type: User
+        - id: jscheffl
+          type: User
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: "providers/*"
+            type: tag
 
   collaborators:
     # Max 10 collaborators allowed

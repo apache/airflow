@@ -54,13 +54,10 @@ straight back in on the next run. When pulling it via a template, pass
 ``default='[]'`` (as above) so the first run -- which has no XCom yet -- starts a
 fresh session instead of trying to parse the string ``"None"``.
 
-.. note::
-
-    ``message_history`` and ``emit_message_history`` cannot be combined with
-    ``enable_hitl_review`` -- the
-    operator raises at construction. The post-review (human-approved) transcript
-    is not recoverable today, so emitting the pre-review transcript would
-    silently drop the reviewed turns.
+With ``enable_hitl_review``, the operator pushes the transcript once the reviewer
+approves. It includes the approved output as its last answer, and each feedback turn
+and the answer to it, so the next run resumes from what the reviewer saw. A review that ends
+without an approval pushes nothing.
 
 Message format, and limiting session size
 -----------------------------------------

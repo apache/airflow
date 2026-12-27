@@ -28,6 +28,35 @@
 Changelog
 ---------
 
+6.4.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Detect Spark driver completion from the driver container state when tracking the driver on Kubernetes, and add 'kubernetes_driver_container_name' to 'SparkSubmitOperator' and 'SparkSubmitHook' (#68048)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Spark Standalone driver status polling retry counter (#75923)``
+
+Misc
+~~~~
+
+* ``Add type casts to Kubernetes pod status handling in 'SparkSubmitHook' and the Spark submit operator (#77168)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix the connection parameter name in the 'SparkSubmitHook' docstring to 'conn_id' (#77181)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document that clearing a task from the UI or REST API deletes the stored driver ID by default and how to keep it (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Inject the raw OpenLineage API key into Spark properties (#77627)``
+
 6.3.5
 .....
 

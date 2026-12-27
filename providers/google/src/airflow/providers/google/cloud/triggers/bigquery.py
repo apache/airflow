@@ -269,7 +269,9 @@ class BigQueryCheckTrigger(BigQueryInsertJobTrigger):
         try:
             while True:
                 # Poll for job execution status
-                job_status = await hook.get_job_status(job_id=self.job_id, project_id=self.project_id)
+                job_status = await hook.get_job_status(
+                    job_id=self.job_id, project_id=self.project_id, location=self.location
+                )
                 if job_status["status"] == "success":
                     query_results = await hook.get_job_output(job_id=self.job_id, project_id=self.project_id)
                     records = await hook.aget_records(query_results)
@@ -685,7 +687,9 @@ class BigQueryValueCheckTrigger(BigQueryInsertJobTrigger):
         try:
             while True:
                 # Poll for job execution status
-                response_from_hook = await hook.get_job_status(job_id=self.job_id, project_id=self.project_id)
+                response_from_hook = await hook.get_job_status(
+                    job_id=self.job_id, project_id=self.project_id, location=self.location
+                )
                 if response_from_hook["status"] == "success":
                     query_results = await hook.get_job_output(job_id=self.job_id, project_id=self.project_id)
                     records = await hook.aget_records(query_results)

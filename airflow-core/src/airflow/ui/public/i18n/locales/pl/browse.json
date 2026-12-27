@@ -66,6 +66,48 @@
     },
     "title": "Terminy"
   },
+  "triggers": {
+    "columns": {
+      "dagsAffected": "Dagi, których dotyczy",
+      "failures": "Błędy",
+      "kind": "Rodzaj",
+      "lastError": "Ostatni błąd",
+      "lastEvent": "Ostatnie zdarzenie",
+      "status": "Stan",
+      "triggerer": "Wyzwalacz",
+      "usedBy": "Używany przez"
+    },
+    "detail": {
+      "firstFailedAt": "Czas pierwszego błędu",
+      "lastFailedAt": "Czas ostatniego błędu",
+      "noReadableScheduledDags": "Brak Dagów (lub brak dostępu)",
+      "scheduledDags": "Zaplanowane Dagi"
+    },
+    "filters": {
+      "triggererHostname": "Nazwa hosta wyzwalacza"
+    },
+    "forbidden": {
+      "description": "Powody uruchomienia są widoczne dla każdego, kto może zobaczyć to, dla czego działają: instancje zadań lub wykonania Daga albo obserwowany przez nie zasób. Nie masz dostępu do żadnego z nich.",
+      "title": "Brak powodów uruchomienia do wyświetlenia"
+    },
+    "kind": {
+      "asset_watcher": "Watcher zasobu",
+      "callback": "Wywołanie zwrotne",
+      "task": "Zadanie"
+    },
+    "notFound": {
+      "backToList": "Wróć do powodów uruchomienia",
+      "description": "Powody uruchomienia są usuwane, gdy zadziałają lub gdy zakończy się to, dla czego działają, więc ten najprawdopodobniej już się zakończył.",
+      "title": "Ten powód uruchomienia już nie istnieje"
+    },
+    "status": {
+      "failing": "Z błędami",
+      "orphaned": "Osierocony"
+    },
+    "statusHint": {
+      "orphaned": "Jego wyzwalacz został zatrzymany. Czeka, aż przejmie go inny wyzwalacz."
+    }
+  },
   "xcom": {
     "add": {
       "error": "Nie udało się dodać XCom",

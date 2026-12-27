@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import pytest
 from aiohttp import ClientSession
 from azure.core import AsyncPipelineClient
-from azure.core.credentials_async import AsyncTokenCredential
+from azure.core.credentials_async import AsyncSupportsTokenInfo, AsyncTokenCredential
 from azure.core.pipeline.transport._aiohttp import AioHttpTransport
 from azure.identity.aio._internal import AadClient
 from httpx import Headers, Response
@@ -44,6 +44,7 @@ from airflow.providers.microsoft.azure.utils import (
     get_field,
     get_sync_default_azure_credential,
     parse_blob_account_url,
+    validate_blob_name,
 )
 
 MODULE = "airflow.providers.microsoft.azure.utils"
@@ -103,25 +104,27 @@ def test_add_managed_identity_connection_widgets():
     assert widgets["foo"] == "bar"
 
 
-@mock.patch(f"{MODULE}.DefaultAzureCredential")
+@mock.patch(f"{MODULE}.DefaultAzureCredential", autospec=True)
 def test_get_sync_default_azure_credential(mock_default_azure_credential):
     get_sync_default_azure_credential()
 
     assert mock_default_azure_credential.called
 
 
-@mock.patch(f"{MODULE}.AsyncDefaultAzureCredential")
+@mock.patch(f"{MODULE}.AsyncDefaultAzureCredential", autospec=True)
 def test_get_async_default_azure_credential(mock_default_azure_credential):
     get_async_default_azure_credential()
     assert mock_default_azure_credential.called
 
 
 class TestAzureIdentityCredentialAdapter:
-    @mock.patch(f"{MODULE}.PipelineRequest")
-    @mock.patch(f"{MODULE}.BearerTokenCredentialPolicy")
-    @mock.patch(f"{MODULE}.DefaultAzureCredential")
+    @mock.patch(f"{MODULE}.PipelineRequest", autospec=True)
+    @mock.patch(f"{MODULE}.BearerTokenCredentialPolicy", autospec=True)
+    @mock.patch(f"{MODULE}.DefaultAzureCredential", autospec=True)
     def test_signed_session(self, mock_default_azure_credential, mock_policy, mock_request):
-        mock_request.return_value.http_request.headers = {"Authorization": "Bearer token"}
+        mock_request.return_value.http_request = MagicMock(
+            spec=["headers"], headers={"Authorization": "Bearer token"}
+        )
 
         adapter = AzureIdentityCredentialAdapter()
         mock_default_azure_credential.assert_called_once()
@@ -130,11 +133,13 @@ class TestAzureIdentityCredentialAdapter:
         adapter.signed_session()
         assert adapter.token == {"access_token": "token"}
 
-    @mock.patch(f"{MODULE}.PipelineRequest")
-    @mock.patch(f"{MODULE}.BearerTokenCredentialPolicy")
-    @mock.patch(f"{MODULE}.DefaultAzureCredential")
+    @mock.patch(f"{MODULE}.PipelineRequest", autospec=True)
+    @mock.patch(f"{MODULE}.BearerTokenCredentialPolicy", autospec=True)
+    @mock.patch(f"{MODULE}.DefaultAzureCredential", autospec=True)
     def test_init_with_identity(self, mock_default_azure_credential, mock_policy, mock_request):
-        mock_request.return_value.http_request.headers = {"Authorization": "Bearer token"}
+        mock_request.return_value.http_request = MagicMock(
+            spec=["headers"], headers={"Authorization": "Bearer token"}
+        )
 
         adapter = AzureIdentityCredentialAdapter(
             managed_identity_client_id="managed_identity_client_id",
@@ -177,6 +182,50 @@ class TestAzureIdentityCredentialAdapter:
 )
 def test_parse_blob_account_url(host, login, expected_url):
     assert parse_blob_account_url(host, login) == expected_url
+
+
+@pytest.mark.parametrize(
+    ("blob_name", "blob_prefix"),
+    [
+        ("dest/prefix/data/a.txt", "dest/prefix"),
+        ("dest/prefix/data/a.txt", "dest/prefix/"),
+        ("dest/prefix//data/a.txt", "dest/prefix/"),
+        ("dest/prefix/data/..a/b..txt", "dest/prefix"),
+        ("data/a.txt", ""),
+        ("data/a.txt", None),
+        ("/dest/prefix/data/a.txt", "/dest/prefix"),
+        ("dest/prefix/data\\a.txt", "dest/prefix"),
+        ("dest/prefix/data\\..a\\b..txt", "dest/prefix"),
+    ],
+)
+def test_validate_blob_name(blob_name, blob_prefix):
+    validate_blob_name(blob_name, blob_prefix)
+
+
+@pytest.mark.parametrize(
+    ("blob_name", "blob_prefix"),
+    [
+        ("dest/prefix/data/../../../../other-container/a.txt", "dest/prefix"),
+        ("dest/prefix/../a.txt", "dest/prefix"),
+        ("dest/prefix/data/./a.txt", "dest/prefix"),
+        ("dest/prefix/..", "dest/prefix"),
+        ("dest/prefix-other/a.txt", "dest/prefix"),
+        ("/data/a.txt", "dest/prefix"),
+        ("../other-container/a.txt", ""),
+        ("../other-container/a.txt", None),
+        ("/data/a.txt", ""),
+        ("/data/a.txt", None),
+        ("dest/prefix/..\\..\\other\\a.txt", "dest/prefix"),
+        ("dest/prefix/data\\.\\a.txt", "dest/prefix"),
+        ("dest/prefix/data/..\\a.txt", "dest/prefix"),
+        ("..\\other-container\\a.txt", None),
+        ("\\data\\a.txt", ""),
+        ("\\data\\a.txt", None),
+    ],
+)
+def test_validate_blob_name_outside_blob_prefix(blob_name, blob_prefix):
+    with pytest.raises(ValueError, match="outside the configured blob_prefix"):
+        validate_blob_name(blob_name, blob_prefix)
 
 
 def get_airflow_connection(
@@ -260,8 +309,8 @@ def patch_hook(side_effect: Callable = get_airflow_connection):
 
     with ExitStack() as stack:
         patches = [
-            patch.object(BaseHook, "get_connection", side_effect=side_effect),
-            patch.object(BaseHook, "aget_connection", side_effect=sync_to_async(side_effect))
+            patch.object(BaseHook, "get_connection", side_effect=side_effect, autospec=True),
+            patch.object(BaseHook, "aget_connection", side_effect=sync_to_async(side_effect), autospec=True)
             if hasattr(BaseHook, "aget_connection")
             else None,
         ]
@@ -272,7 +321,9 @@ def patch_hook(side_effect: Callable = get_airflow_connection):
 @contextmanager
 def patch_hook_and_request_adapter(response, side_effect: Callable = get_airflow_connection):
     with patch_hook(side_effect=side_effect) as hook_mocks:
-        with patch.object(HttpxRequestAdapter, "get_http_response_message") as mock_get_http_response:
+        with patch.object(
+            HttpxRequestAdapter, "get_http_response_message", autospec=True
+        ) as mock_get_http_response:
             if isinstance(response, Exception):
                 mock_get_http_response.side_effect = response
             else:
@@ -291,7 +342,7 @@ def mock_token_credentials(closed: bool | None = None):
     client._pipeline = pipeline
     credentials = Mock(spec=AsyncTokenCredential)
     credentials._client = client
-    credentials.get_token_info = AsyncMock()
+    credentials.get_token_info = AsyncMock(spec=AsyncSupportsTokenInfo.get_token_info)
     return credentials
 
 

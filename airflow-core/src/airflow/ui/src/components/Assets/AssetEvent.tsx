@@ -56,7 +56,7 @@ export const AssetEvent = ({
       <Text fontWeight="bold">
         <Time datetime={event.timestamp} />
       </Text>
-      {Boolean(assetId) ? undefined : (
+      {assetId ? undefined : (
         <HStack>
           <Box>
             <FiDatabase />

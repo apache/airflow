@@ -50,5 +50,13 @@ class AirflowCtlKeyringException(AirflowCtlException):
     """Raise when a keyring error occurs while performing an operation."""
 
 
-class AirflowCtlBrowserLoginException(AirflowCtlException):
+class AirflowCtlLoginException(AirflowCtlException):
+    """Raise when a login through the identity provider of the API server cannot complete."""
+
+
+class AirflowCtlBrowserLoginException(AirflowCtlLoginException):
     """Raise when the browser login of ``auth login --sso`` cannot complete."""
+
+
+class AirflowCtlDeviceCodeLoginException(AirflowCtlLoginException):
+    """Raise when the device code login of ``auth login --device-code`` cannot complete."""

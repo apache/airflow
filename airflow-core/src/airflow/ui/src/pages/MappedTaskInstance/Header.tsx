@@ -51,7 +51,7 @@ export const Header = ({ taskInstance }: { readonly taskInstance: LightGridTaskI
             bg={`${state}.solid`}
             border="1px solid"
             borderColor="border.emphasized"
-            borderRadius="2px"
+            borderRadius="xs"
             height="10px"
             width="10px"
           />
@@ -65,7 +65,7 @@ export const Header = ({ taskInstance }: { readonly taskInstance: LightGridTaskI
     ...entries,
     { label: translate("startDate"), value: <Time datetime={taskInstance.min_start_date} /> },
     { label: translate("endDate"), value: <Time datetime={taskInstance.max_end_date} /> },
-    ...(Boolean(taskInstance.max_end_date)
+    ...(taskInstance.max_end_date
       ? [
           {
             label: translate("duration"),

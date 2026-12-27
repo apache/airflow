@@ -147,6 +147,16 @@ def test_regeneration_combines_stdout_and_stderr(mock_run, tmp_path):
 
 
 @mock.patch("check_go_sdk_generated_drift.subprocess.run", autospec=True)
+def test_regeneration_keeps_the_committing_repo_away_from_go(mock_run, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_DIR", "/repo/.git/worktrees/feature")
+    mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    checker.regenerate(tmp_path, MODELS.package)
+
+    assert "GIT_DIR" not in mock_run.call_args.kwargs["env"]
+
+
+@mock.patch("check_go_sdk_generated_drift.subprocess.run", autospec=True)
 def test_read_drift_asks_git_only_about_one_targets_files(mock_run, tmp_path):
     mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
 

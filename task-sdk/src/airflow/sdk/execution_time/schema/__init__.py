@@ -43,30 +43,16 @@ Triggerer channel is not handled by lang-SDK coordinators today).
 from __future__ import annotations
 
 import functools
-from types import UnionType
-from typing import TYPE_CHECKING, Annotated, Any, get_args, get_origin
-
-from pydantic import BaseModel
+from typing import TYPE_CHECKING, Any
 
 from airflow.sdk.execution_time.schema.migrator import (
     SchemaVersionMigrator,
+    _iter_model_types,
     get_schema_version_migrator,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-
-def _iter_model_types(t: object) -> Iterable[type[BaseModel]]:
-    """Generate BaseModel subclass included in type."""
-    origin = get_origin(t)
-    if origin is Annotated:
-        yield from _iter_model_types(get_args(t)[0])
-    elif origin is UnionType:
-        for member in get_args(t):
-            yield from _iter_model_types(member)
-    elif isinstance(t, type) and issubclass(t, BaseModel):
-        yield t
+    from pydantic import BaseModel
 
 
 @functools.cache
@@ -119,10 +105,10 @@ def resolve_body_class(body: Any) -> type[BaseModel] | None:
 
 
 def __getattr__(name: str) -> Any:
-    # Re-export ``bundle`` lazily so importing this package does not import ``cadwyn`` (-> FastAPI/
-    # Starlette) until something actually accesses ``schema.bundle``. The Task SDK supervisor imports
-    # this package on every worker, but only the foreign-language-SDK migration path touches the
-    # bundle, so a pure-Python worker never pays the cadwyn import.
+    # Re-export ``bundle`` lazily so importing this package does not import ``cadwyn_core`` until
+    # something actually accesses ``schema.bundle``. The Task SDK supervisor imports this package on
+    # every worker, but only the foreign-language-SDK migration path touches the bundle, so a
+    # pure-Python worker never pays the cadwyn_core import.
     if name == "bundle":
         from airflow.sdk.execution_time.schema.versions import get_bundle
 

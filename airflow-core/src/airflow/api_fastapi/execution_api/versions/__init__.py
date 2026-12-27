@@ -68,12 +68,22 @@ from airflow.api_fastapi.execution_api.versions.v2026_10_30 import (
     IdentifyArchivedTaskStateUpdates,
     ReturnNotFoundForMissingDagRun,
 )
+from airflow.api_fastapi.execution_api.versions.v2026_12_01 import RemoveStringTriggerKwargs
 from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
+    AddAssetDescriptionField,
+    AddBundleManifestEndpoints,
     AddCallbackStateEndpoint,
     AddDagProcessorJobEndpoints,
     AddExecutionTimeoutToTIRunContext,
     AddExternalClearTargetField,
+    AddMappedStubArgBindings,
+    AddParamsToTIRunContext,
+    AddRegionToXComFilterParams,
+    AddReturnsDagResultToTIRunContext,
+    EmitTaskLifecycleMetricsFromServer,
     MakeVariableValueNonNullable,
+    ResolveCallbackTokenTeam,
+    ResolveOmittedXComMapIndexByTaskDefinition,
 )
 
 bundle = VersionBundle(
@@ -85,7 +95,17 @@ bundle = VersionBundle(
         AddExternalClearTargetField,
         MakeVariableValueNonNullable,
         AddCallbackStateEndpoint,
+        ResolveOmittedXComMapIndexByTaskDefinition,
+        ResolveCallbackTokenTeam,
+        AddRegionToXComFilterParams,
+        AddAssetDescriptionField,
+        AddBundleManifestEndpoints,
+        AddMappedStubArgBindings,
+        AddParamsToTIRunContext,
+        AddReturnsDagResultToTIRunContext,
+        EmitTaskLifecycleMetricsFromServer,
     ),
+    Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(
         "2026-10-30",
         AddArgBindingsToTIRunContext,

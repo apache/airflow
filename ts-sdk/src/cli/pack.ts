@@ -25,8 +25,19 @@
 // bundle's own Dag registry and schema version, never from a hand-written sidecar.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { readFile as readFileAsync } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
@@ -45,11 +56,14 @@ const BUNDLE_FILENAME = "bundle.min.mjs";
 const STAGING_FILENAME = "bundle.pack-staging.mjs";
 const MANIFEST_TIMEOUT_MS = 60_000;
 const MANIFEST_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+const STDERR_TAIL_CHARS = 2000; // stderr opens with the whole minified line
+// The stderr file has no size cap, so read no more than its end.
+const STDERR_READ_LIMIT_BYTES = 1024 * 1024;
 const ESM_REQUIRE_BANNER =
   'import{createRequire as __airflowCreateRequire}from"node:module";' +
   "const require=__airflowCreateRequire(import.meta.url);";
 
-const USAGE = `Usage: airflow-ts-pack <entry> [--outdir <dir> | --outfile <path>]
+const USAGE = `Usage: airflow-ts-pack <entry> [--outdir <dir> | --outfile <path>] [--print-manifest]
 
 Bundles <entry> into a minified ${BUNDLE_FILENAME} with esbuild and embeds the
 airflow metadata generated from the bundle's served Dags, plus each Dag-defining
@@ -58,6 +72,7 @@ source file verbatim so Airflow has readable text to display per Dag.
 Options:
   --outdir <dir>    Output directory, holding ${BUNDLE_FILENAME} (default: dist)
   --outfile <path>  Exact output path; its name must end in .min.mjs
+  --print-manifest  Also print the Dag and task ids the bundle serves, as JSON on stdout
 `;
 
 /** A bundle written without this suffix is invisible to NodeCoordinator. */
@@ -66,6 +81,7 @@ const REQUIRED_OUTFILE_SUFFIX = ".min.mjs";
 export interface PackArgs {
   entry: string;
   outfile: string;
+  printManifest?: boolean;
 }
 
 function usageError(message: string): Error {
@@ -76,9 +92,12 @@ export function parsePackArgs(argv: readonly string[]): PackArgs {
   let entry: string | null = null;
   let outdir: string | null = null;
   let outfile: string | null = null;
+  let printManifest = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (arg === "--outdir" || arg === "--outfile") {
+    if (arg === "--print-manifest") {
+      printManifest = true;
+    } else if (arg === "--outdir" || arg === "--outfile") {
       const value = argv[i + 1];
       if (!value) throw usageError(`${arg} requires a value`);
       if (arg === "--outdir") outdir = value;
@@ -105,6 +124,7 @@ export function parsePackArgs(argv: readonly string[]): PackArgs {
   return {
     entry,
     outfile: outfile ?? path.join(outdir ?? "dist", BUNDLE_FILENAME),
+    ...(printManifest && { printManifest }),
   };
 }
 
@@ -115,24 +135,50 @@ function readSdkVersion(): string {
 }
 
 function readBundleManifest(bundlePath: string): BundleManifest {
+  // On macOS Node writes a piped stderr asynchronously, so output past the 64 KiB pipe buffer is
+  // lost when the bundle exits, and Node prints the whole minified line before the error.
+  // Writes to a file are synchronous.
+  const stderrDir = mkdtempSync(path.join(tmpdir(), "airflow-ts-pack-"));
+  const stderrPath = path.join(stderrDir, "stderr");
+  let stderrFd: number;
+  try {
+    stderrFd = openSync(stderrPath, "w");
+  } catch (error) {
+    rmSync(stderrDir, { recursive: true, force: true });
+    throw error;
+  }
   let stdout: string;
   try {
-    stdout = execFileSync(process.execPath, [bundlePath, AIRFLOW_METADATA_FLAG], {
-      encoding: "utf-8",
-      timeout: MANIFEST_TIMEOUT_MS,
-      maxBuffer: MANIFEST_MAX_BUFFER_BYTES,
-    });
-  } catch (error) {
-    const stderr = (error as { stderr?: string }).stderr ?? "";
-    const reported = stderr
-      .split("\n")
-      .reverse()
-      .find((line) => /^\w*Error: /.test(line.trim()))
-      ?.trim();
-    throw new Error(
-      reported ?? `Running the bundle with ${AIRFLOW_METADATA_FLAG} failed: ${String(error)}`,
-      { cause: error },
-    );
+    try {
+      stdout = execFileSync(process.execPath, [bundlePath, AIRFLOW_METADATA_FLAG], {
+        encoding: "utf-8",
+        stdio: ["pipe", "pipe", stderrFd],
+        timeout: MANIFEST_TIMEOUT_MS,
+        maxBuffer: MANIFEST_MAX_BUFFER_BYTES,
+      });
+    } catch (error) {
+      const stderr = readEnd(stderrPath, STDERR_READ_LIMIT_BYTES).text;
+      const reported = stderr
+        .split("\n")
+        .reverse()
+        .find((line) => /^\w*Error: /.test(line.trim()))
+        ?.trim();
+      throw new Error(
+        reported ??
+          `Running the bundle with ${AIRFLOW_METADATA_FLAG} failed: ${String(error)}\n` +
+            stderr.trimEnd().slice(-STDERR_TAIL_CHARS),
+        { cause: error },
+      );
+    }
+    // Still pass on what a working bundle logs, such as warnings from user code.
+    const { text, skippedBytes } = readEnd(stderrPath, STDERR_READ_LIMIT_BYTES);
+    if (skippedBytes > 0) {
+      process.stderr.write(`[first ${skippedBytes} bytes of the bundle's stderr omitted]\n`);
+    }
+    if (text) process.stderr.write(text);
+  } finally {
+    closeSync(stderrFd);
+    rmSync(stderrDir, { recursive: true, force: true });
   }
 
   // Import-time logging from user code lands on stdout too; pick the sentinel line.
@@ -166,6 +212,19 @@ function readBundleManifest(bundlePath: string): BundleManifest {
     }
   }
   return manifest;
+}
+
+function readEnd(filePath: string, limit: number): { text: string; skippedBytes: number } {
+  const size = statSync(filePath).size;
+  const skippedBytes = Math.max(0, size - limit);
+  const fd = openSync(filePath, "r");
+  try {
+    const buffer = Buffer.alloc(size - skippedBytes);
+    const read = readSync(fd, buffer, 0, buffer.length, skippedBytes);
+    return { text: buffer.subarray(0, read).toString("utf-8"), skippedBytes };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 // The document is checked before anything is read off it: JSON.parse also yields
@@ -223,7 +282,7 @@ const AUTHOR_SOURCE_FILTER = /\.[cm]?[jt]sx?$/;
 const DEPENDENCY_PATH = /[\\/]node_modules[\\/]/;
 
 /**
- * esbuild plugin: prepend a single line to each author-owned source file that
+ * esbuild plugin: prepend a statement to each author-owned source file that
  * writes the file's path into the SDK's module-source slot. `Dag`'s
  * constructor reads that slot, so a Dag declared in `src/dags/reports.ts`
  * carries that path even though esbuild will soon inline every module into
@@ -255,7 +314,9 @@ function moduleSourceTagPlugin(cwd: string): import("esbuild").Plugin {
         // file — not whichever was imported last.
         const slot = `globalThis[Symbol.for(${slotKey})]`;
         const localVar = `__airflow_prev_source_${randomLocalSuffix()}`;
-        const openTag = `const ${localVar}=${slot};${slot}=${JSON.stringify(relative)};\n`;
+        // On the file's first line rather than a line of its own, so the source map numbers the
+        // author's lines as written.
+        const openTag = `const ${localVar}=${slot};${slot}=${JSON.stringify(relative)};`;
         const closeTag = `\n;${slot}=${localVar};`;
         return {
           contents: withOpenAndCloseTags(source, openTag, closeTag),
@@ -305,6 +366,7 @@ export async function runPack(argv: readonly string[]): Promise<void> {
   const { build } = await loadEsbuild();
   const cwd = process.cwd();
 
+  let manifest: BundleManifest;
   try {
     await build({
       entryPoints: [args.entry],
@@ -318,6 +380,10 @@ export async function runPack(argv: readonly string[]): Promise<void> {
       // that two modules both declare, so the name the SDK reads is pinned to
       // the one the author wrote.
       keepNames: true,
+      // Lets a stack trace point at the author's files rather than the minified line. Rewriting a
+      // trace needs only the positions, so the sources stay out of the map.
+      sourcemap: "external",
+      sourcesContent: false,
       // esbuild's require shim in an ESM bundle throws `Dynamic require of "process" is not
       // supported` for a CommonJS dependency's Node built-in unless a `require` is in scope.
       banner: { js: ESM_REQUIRE_BANNER },
@@ -329,7 +395,7 @@ export async function runPack(argv: readonly string[]): Promise<void> {
       outfile: stagingPath,
     });
 
-    const manifest = readBundleManifest(stagingPath);
+    manifest = readBundleManifest(stagingPath);
     const dagEntries = Object.entries(manifest.task_handlers);
     if (dagEntries.length === 0) {
       throw new Error(
@@ -349,6 +415,21 @@ export async function runPack(argv: readonly string[]): Promise<void> {
     // the entry through its real path, so realpath here too or a symlinked entry (e.g. a macOS
     // tmpdir) would not coincide with its own Dag region and would duplicate it.
     const entrypointPath = path.relative(cwd, realpathSync(path.resolve(cwd, args.entry)));
+    // esbuild writes `sources` relative to the staged bundle, and Node resolves them against wherever
+    // the bundle runs, so a bundle copied to the Dags folder would name files that are not there.
+    // Project-relative under a non-file root, Node prints them as is; the opaque `ts-project:` keeps
+    // the `../` of a file outside the project, which `ts-project:///` would drop.
+    const sourceMap = JSON.parse(readFileSync(`${stagingPath}.map`, "utf-8")) as {
+      sources: string[];
+      sourceRoot?: string;
+    };
+    sourceMap.sources = sourceMap.sources.map((source) =>
+      path
+        .relative(cwd, path.resolve(path.dirname(stagingPath), source))
+        .split(path.sep)
+        .join("/"),
+    );
+    sourceMap.sourceRoot = "ts-project:";
     const bundle = encodeBundle({
       bundleManifest: manifest,
       sdkVersion: readSdkVersion(),
@@ -360,11 +441,20 @@ export async function runPack(argv: readonly string[]): Promise<void> {
         cwd,
       ),
       executable: readFileSync(stagingPath),
+      sourceMap: JSON.stringify(sourceMap),
     });
     writeFileSync(bundlePath, bundle);
   } finally {
     rmSync(stagingPath, { force: true });
+    rmSync(`${stagingPath}.map`, { force: true });
   }
 
-  console.log(`Wrote ${bundlePath} (airflow metadata, source, and integrity embedded)`);
+  const written = `Wrote ${bundlePath} (airflow metadata, source, and integrity embedded)`;
+  if (args.printManifest) {
+    // Only the manifest goes to stdout, so the output can be read as JSON.
+    process.stderr.write(`${written}\n`);
+    process.stdout.write(`${JSON.stringify(manifest, null, 2)}\n`);
+  } else {
+    console.log(written);
+  }
 }

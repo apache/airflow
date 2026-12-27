@@ -242,6 +242,14 @@ for examples of using those arguments.
 | ``INSTALL_POSTGRES_CLIENT``         | ``true``                                 | Whether Postgres client should be        |
 |                                     |                                          | installed                                |
 +-------------------------------------+------------------------------------------+------------------------------------------+
+| ``INSTALL_POSTGRES_CLIENT_SOURCE``  | ``hardened``                             | Where the Postgres client comes from.    |
+|                                     |                                          | ``hardened`` takes the newest client     |
+|                                     |                                          | the hardened base image's repository     |
+|                                     |                                          | publishes, falling back to the           |
+|                                     |                                          | PostgreSQL (PGDG) repository when it has |
+|                                     |                                          | none or it does not install. ``pgdg``    |
+|                                     |                                          | always installs PGDG's newest client.    |
++-------------------------------------+------------------------------------------+------------------------------------------+
 
 Installing Airflow using different methods
 ..........................................

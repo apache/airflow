@@ -181,6 +181,27 @@ def on_task_instance_skipped(
 # [END howto_listen_ti_skipped_task]
 
 
+# [START howto_listen_ti_awaiting_input_task]
+@hookimpl
+def on_task_instance_awaiting_input(
+    previous_state: TaskInstanceState | None, task_instance: RuntimeTaskInstance
+):
+    """
+    Called when a task instance stops to wait for a person.
+
+    This hook is called on the worker each time a task parks in the awaiting_input state,
+    for example a Human-in-the-loop operator or request_input() in a Python task.
+    """
+    print("Task instance is waiting for input")
+    print(f"Dag: {task_instance.dag_id}")
+    print(f"Task: {task_instance.task_id}")
+    print(f"Run: {task_instance.run_id}")
+    print(f"Map index: {task_instance.map_index}")
+
+
+# [END howto_listen_ti_awaiting_input_task]
+
+
 # [START howto_listen_dagrun_success_task]
 @hookimpl
 def on_dag_run_success(dag_run: DagRun, msg: str):

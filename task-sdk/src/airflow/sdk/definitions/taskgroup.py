@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 import attrs
 
-from airflow.sdk import TriggerRule
+from airflow.sdk._shared.dagnode.mapping.rules import check_trigger_rule
 from airflow.sdk._shared.dagnode.node import TaskGroupMixin
 from airflow.sdk.definitions._internal.node import DAGNode, validate_group_key
 from airflow.sdk.exceptions import (
@@ -270,11 +270,7 @@ class TaskGroup(TaskGroupMixin, DAGNode):
         if isinstance(task, TaskGroup):
             if self.dag:
                 if task.dag is not None and self.dag is not task.dag:
-                    raise ValueError(
-                        "Cannot mix TaskGroups from different Dags: %s and %s",
-                        self.dag,
-                        task.dag,
-                    )
+                    raise ValueError(f"Cannot mix TaskGroups from different Dags: {self.dag} and {task.dag}")
                 task.dag = self.dag
             if task.children:
                 raise ValueError("Cannot add a non-empty TaskGroup")
@@ -762,11 +758,7 @@ class MappedTaskGroup(TaskGroup):
 
     def __iter__(self):
         for child in self.children.values():
-            if getattr(child, "trigger_rule", None) == TriggerRule.ALWAYS:
-                raise ValueError(
-                    "Task-generated mapping within a mapped task group is not "
-                    "allowed with trigger rule 'always'"
-                )
+            check_trigger_rule(getattr(child, "trigger_rule", None), where="a mapped task group")
             yield from self._iter_child(child)
 
     def __exit__(self, exc_type, exc_val, exc_tb):

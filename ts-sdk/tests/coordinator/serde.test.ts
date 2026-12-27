@@ -33,6 +33,7 @@ import {
   type TaskRef,
   type TaskSpec,
 } from "../../src/sdk/dag.js";
+import { untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
 type WiredArgs = Record<string, TaskRef>;
@@ -50,12 +51,12 @@ function place(
   upstream: readonly TaskRef[] = [],
   spec?: TaskSpec,
 ) {
-  const factory = scope.task(taskId, async (_args: WiredArgs) => undefined, spec);
+  const factory = async (_args: WiredArgs) => undefined;
   const inputs: Record<string, TaskRef> = {};
   upstream.forEach((ref, index) => {
     inputs[`in_${index}`] = ref;
   });
-  return factory(inputs);
+  return scope.task(taskId, factory, inputs, spec);
 }
 
 /** A one-task Dag, serialized. */
@@ -156,6 +157,7 @@ describe("serializeDag", () => {
       language: "typescript",
       template_fields: [],
       is_stub: true,
+      _needs_expansion: false,
     });
   });
 
@@ -211,8 +213,8 @@ describe("serializeDag", () => {
     it("binds an upstream reference as the xcom the API server resolves", () => {
       const dag = new Dag("d");
       const extracted = place(dag, "extract");
-      const transform = dag.task("transform", async (_: { extracted: unknown }) => undefined);
-      transform({ extracted });
+      const transform = async (_: { extracted: unknown }) => undefined;
+      dag.task("transform", transform, { extracted });
 
       expect(taskMap(serializeDag(dag, "", ".") as Json).get("transform")).toMatchObject({
         is_stub: true,
@@ -222,17 +224,14 @@ describe("serializeDag", () => {
 
     it("binds a literal as plain JSON, as Python writes it", () => {
       const dag = new Dag("d");
-      const transform = dag.task(
-        "transform",
-        async (_: {
-          regionCode: string;
-          limits: number[];
-          options: { retry: { count: number } };
-          rows: { n: number }[];
-          cursor: string | null;
-        }) => undefined,
-      );
-      transform({
+      const transform = async (_: {
+        regionCode: string;
+        limits: number[];
+        options: { retry: { count: number } };
+        rows: { n: number }[];
+        cursor: string | null;
+      }) => undefined;
+      dag.task("transform", transform, {
         regionCode: "us",
         limits: [1, 2],
         options: { retry: { count: 2 } },
@@ -260,11 +259,12 @@ describe("serializeDag", () => {
       ["Infinity", Number.POSITIVE_INFINITY],
     ])("rejects a literal holding %s, which JSON cannot carry", (description, value) => {
       const dag = new Dag("d");
-      const transform = dag.task("transform", async (_: { options: unknown }) => undefined);
-      transform({ options: { items: [value] } } as never);
+      const transform = async (_: { options: unknown }) => undefined;
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", transform, { options: { items: [value] } });
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
-        `Input "options" of task "transform" of Dag "d" holds ${description}, which JSON cannot carry`,
+        `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
       );
     });
 
@@ -272,11 +272,8 @@ describe("serializeDag", () => {
       const dag = new Dag("d");
       const north = place(dag, "north");
       const south = place(dag, "south");
-      const summarize = dag.task(
-        "summarize",
-        async (_: { south: unknown; north: unknown; label: string }) => undefined,
-      );
-      summarize({ south, north, label: "both" });
+      const summarize = async (_: { south: unknown; north: unknown; label: string }) => undefined;
+      dag.task("summarize", summarize, { south, north, label: "both" });
 
       const bindings = taskMap(serializeDag(dag, "", ".") as Json).get("summarize")![
         "_arg_bindings"
@@ -331,10 +328,20 @@ describe("serializeDag", () => {
       expect((timetable["__var"] as Json)["expression"]).toBe(expression);
     });
 
+    it.each(["@midnight", "@annually", "@Daily", "@MIDNIGHT"])(
+      "keeps the croniter alias %s unexpanded, as Python stores it",
+      (schedule) => {
+        const timetable = serializeWith({ schedule })["timetable"] as Json;
+        expect(timetable["__type"]).toBe("airflow.timetables.trigger.CronTriggerTimetable");
+        expect((timetable["__var"] as Json)["expression"]).toBe(schedule);
+      },
+    );
+
     it.each([
       ["prose", "every tuesday"],
       ["too few fields", "0 0 * *"],
       ["too many fields", "0 0 * * * * *"],
+      ["an empty list item", "0 0 * * 1,"],
       ["an unknown preset", "@fortnightly"],
     ])("rejects %s rather than writing a schedule nothing can parse", (_label, schedule) => {
       expect(() => serializeWith({ schedule })).toThrowError(
@@ -345,7 +352,12 @@ describe("serializeDag", () => {
     it.each([
       ["a six-field expression", "0 0 0 * * *"],
       ["named weekdays", "0 0 * * MON-FRI"],
+      ["a list of named weekdays", "0 9 * * MON,WED,FRI"],
+      ["a list of named months", "0 0 1 JAN,JUL *"],
+      ["the nth named weekday", "0 0 * * MON#2"],
       ["a step", "*/15 * * * *"],
+      ["croniter's random value", "R 0 * * *"],
+      ["a random value in a range", "R(0-29) 0 * * *"],
     ])("accepts %s", (_label, schedule) => {
       expect(() => serializeWith({ schedule })).not.toThrow();
     });
@@ -421,7 +433,13 @@ describe("serializeDag", () => {
       const task = taskVar(
         serializeWith(
           {},
-          { retries: 2, queue: "typescript", retryDelay: 600, executionTimeout: 5 },
+          {
+            retries: 2,
+            queue: "typescript",
+            retryDelay: 600,
+            executionTimeout: 5,
+            taskDisplayName: "Load rows",
+          },
         ),
       );
       expect(task).toMatchObject({
@@ -429,6 +447,7 @@ describe("serializeDag", () => {
         queue: "typescript",
         retry_delay: 600,
         execution_timeout: 5,
+        _task_display_name: "Load rows",
       });
     });
 
@@ -466,8 +485,8 @@ describe("serializeDag", () => {
     it("ignores a literal argument that looks like a reference", () => {
       const dag = new Dag("d");
       place(dag, "up");
-      const factory = dag.task("down", async (_args: WiredArgs) => undefined);
-      factory({ config: { dagId: "d", taskId: "up" } as unknown as TaskRef });
+      const factory = async (_args: WiredArgs) => undefined;
+      dag.task("down", factory, { config: untyped<TaskRef>({ dagId: "d", taskId: "up" }) });
 
       expect(taskVar(serializeDag(dag, "", ".") as Json, 0)).not.toHaveProperty(
         "downstream_task_ids",
@@ -780,6 +799,39 @@ describe("serializeDag", () => {
       });
     });
 
+    it("writes the options of a group as Python's TaskGroup does", () => {
+      const dag = new Dag("d");
+      const transform = dag.taskGroup("transform", {
+        groupDisplayName: "Transform",
+        tooltip: "cleans the rows",
+        docMd: "# transform",
+        uiColor: "#f0f0f0",
+        uiFgColor: "#101010",
+      });
+      place(transform, "clean");
+      place(transform.taskGroup("checks"), "nulls");
+
+      const [, group] = (rootGroup(dag)["children"] as Json)["transform"] as [string, Json];
+      expect(group).toMatchObject({
+        _group_id: "transform",
+        group_display_name: "Transform",
+        prefix_group_id: true,
+        tooltip: "cleans the rows",
+        ui_color: "#f0f0f0",
+        ui_fgcolor: "#101010",
+        doc_md: "# transform",
+      });
+      // A group without options keeps Python's defaults, and no doc_md key at all.
+      const [, checks] = (group["children"] as Json)["transform.checks"] as [string, Json];
+      expect(checks).toMatchObject({
+        group_display_name: "",
+        tooltip: "",
+        ui_color: "CornflowerBlue",
+        ui_fgcolor: "#000",
+      });
+      expect(checks).not.toHaveProperty("doc_md");
+    });
+
     it("keeps a grouped task out of the root group's children", () => {
       const dag = new Dag("d");
       place(dag.taskGroup("staging"), "stage");
@@ -1033,7 +1085,8 @@ describe("serializeDag", () => {
     });
 
     it("names the task a bad task field belongs to", () => {
-      expect(() => serializeWith({}, { retries: "two" } as unknown as TaskSpec)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => serializeWith({}, { retries: "two" })).toThrowError(
         /retries for task "t" of Dag "d" must be a finite number/,
       );
     });

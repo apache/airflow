@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime, timedelta
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -29,6 +30,7 @@ import google.auth
 import google.auth.compute_engine
 import pytest
 import tenacity
+import time_machine
 from google.api_core.client_options import ClientOptions
 from google.auth.environment_vars import CREDENTIALS
 from google.auth.exceptions import GoogleAuthError, RefreshError
@@ -656,6 +658,58 @@ class TestGoogleBaseHook:
         self.instance.get_credentials_and_project_id()
         assert mock_get_creds_and_proj_id.call_args.kwargs["idp_extra_params_dict"] == expected
 
+    @mock.patch(MODULE_NAME + ".mask_secret", autospec=True)
+    @mock.patch(
+        MODULE_NAME + ".get_credentials_and_project_id",
+        return_value=("CREDENTIALS", "PROJECT_ID"),
+        autospec=True,
+    )
+    def test_get_credentials_and_project_id_masks_idp_extra_params(
+        self, mock_get_creds_and_proj_id, mock_mask_secret
+    ):
+        self.instance.extras = {
+            "idp_extra_parameters": json.dumps(
+                {"audience": "api://airflow", "assertion_token": "secret-value"}
+            )
+        }
+
+        self.instance.get_credentials_and_project_id()
+
+        # mask_secret walks the dict and masks only the values under sensitive key names
+        mock_mask_secret.assert_called_once_with(
+            {"audience": "api://airflow", "assertion_token": "secret-value"}
+        )
+
+    @mock.patch(
+        MODULE_NAME + ".get_credentials_and_project_id",
+        return_value=("CREDENTIALS", "PROJECT_ID"),
+        autospec=True,
+    )
+    def test_get_credentials_and_project_id_rejects_non_object_idp_extra_params(
+        self, mock_get_creds_and_proj_id
+    ):
+        self.instance.extras = {"idp_extra_parameters": json.dumps(["audience", "api://airflow"])}
+
+        with pytest.raises(ValueError, match="must be a JSON object"):
+            self.instance.get_credentials_and_project_id()
+
+        mock_get_creds_and_proj_id.assert_not_called()
+
+    @mock.patch(
+        MODULE_NAME + ".get_credentials_and_project_id",
+        return_value=("CREDENTIALS", "PROJECT_ID"),
+        autospec=True,
+    )
+    def test_get_credentials_and_project_id_rejects_invalid_idp_extra_params(
+        self, mock_get_creds_and_proj_id
+    ):
+        self.instance.extras = {"idp_extra_parameters": "{not json"}
+
+        with pytest.raises(AirflowException, match="Invalid JSON"):
+            self.instance.get_credentials_and_project_id()
+
+        mock_get_creds_and_proj_id.assert_not_called()
+
     @pytest.mark.skipif(
         not default_creds_available, reason="Default Google Cloud credentials not available to run tests"
     )
@@ -937,12 +991,79 @@ class TestGoogleBaseHook:
             client_options = self.instance.get_client_options(api_endpoint_override=api_endpoint_override)
 
             assert (
-                "Ignoring api_endpoint_override because the universe domain is not Google default universe."
-                in caplog.text
+                f"Ignoring api_endpoint_override {api_endpoint_override} because it is not on the configured "
+                f"universe domain {env_value}." in caplog.messages
             )
             assert isinstance(client_options, ClientOptions)
             assert client_options.universe_domain == env_value
             assert client_options.api_endpoint is None
+
+    def test_get_client_options_keeps_api_endpoint_on_universe_domain(self):
+        """A regional endpoint built on the configured universe domain must not be dropped."""
+        env_value = "apis-example.goog"
+        with patch.dict(os.environ, {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": env_value}):
+            client_options = self.instance.get_client_options(
+                api_endpoint_override=f"u-us-prp1-aiplatform.{env_value}:443"
+            )
+
+            assert client_options.api_endpoint == f"u-us-prp1-aiplatform.{env_value}:443"
+            assert client_options.universe_domain == env_value
+
+    @pytest.mark.parametrize(
+        "api_endpoint_override",
+        [
+            "https://u-us-prp1-aiplatform.apis-example.goog",
+            "https://u-us-prp1-aiplatform.apis-example.goog:443",
+        ],
+    )
+    def test_get_client_options_keeps_url_endpoint_on_universe_domain(self, api_endpoint_override):
+        with patch.dict(os.environ, {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": "apis-example.goog"}):
+            client_options = self.instance.get_client_options(api_endpoint_override=api_endpoint_override)
+
+            assert client_options.api_endpoint == api_endpoint_override
+            assert client_options.universe_domain == "apis-example.goog"
+
+    @pytest.mark.parametrize(
+        ("universe_domain", "region", "multi_regions", "expected"),
+        [
+            pytest.param(None, "us-central1", (), "us-central1-aiplatform.googleapis.com:443", id="default"),
+            pytest.param(
+                None, "us", {"us"}, "aiplatform.us.rep.googleapis.com:443", id="default-multi-region"
+            ),
+            pytest.param(
+                "apis-example.goog",
+                "u-us-prp1",
+                (),
+                "u-us-prp1-aiplatform.apis-example.goog:443",
+                id="universe",
+            ),
+            pytest.param(
+                "apis-example.goog",
+                "us",
+                {"us"},
+                "aiplatform.us.rep.apis-example.goog:443",
+                id="universe-multi-region",
+            ),
+            pytest.param(None, "global", (), None, id="global"),
+            pytest.param(None, None, (), None, id="no-region"),
+        ],
+    )
+    def test_get_regional_api_endpoint(self, universe_domain, region, multi_regions, expected):
+        env = {} if universe_domain is None else {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": universe_domain}
+        with patch.dict(os.environ, env, clear=True):
+            assert (
+                self.instance.get_regional_api_endpoint("aiplatform", region, multi_regions=multi_regions)
+                == expected
+            )
+
+    @pytest.mark.parametrize(
+        ("env_value", "expected"),
+        [(None, "googleapis.com"), ("", "googleapis.com"), ("apis-example.goog", "apis-example.goog")],
+    )
+    def test_get_universe_domain(self, env_value, expected):
+        env = {} if env_value is None else {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": env_value}
+        with patch.dict(os.environ, env, clear=True):
+            assert self.instance.get_universe_domain() == expected
 
 
 class TestProvideAuthorizedGcloud:
@@ -1105,6 +1226,7 @@ class TestCredentialsToken:
     async def test_get(self):
         mock_credentials = mock.MagicMock(spec=google.auth.compute_engine.Credentials)
         mock_credentials.token = "ACCESS_TOKEN"
+        mock_credentials.expiry = None
         token = hook._CredentialsToken(mock_credentials, project=PROJECT_ID, scopes=SCOPES)
         assert await token.get() == "ACCESS_TOKEN"
         mock_credentials.refresh.assert_called_once()
@@ -1112,6 +1234,40 @@ class TestCredentialsToken:
         mock_credentials.reset_mock()
         assert await token.get() == "ACCESS_TOKEN"
         mock_credentials.refresh.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("elapsed", [301, 601])
+    async def test_get_refreshes_short_lived_credentials(self, elapsed):
+        mock_credentials = mock.MagicMock(spec=google.auth.compute_engine.Credentials)
+        mock_credentials.token = "FIRST_TOKEN"
+        mock_credentials.expiry = datetime(2026, 1, 1, 0, 10)
+        token = hook._CredentialsToken(mock_credentials, project=PROJECT_ID, scopes=SCOPES)
+
+        with time_machine.travel("2026-01-01 00:00:00+00:00", tick=False) as clock:
+            assert await token.get() == "FIRST_TOKEN"
+            clock.shift(timedelta(seconds=299))
+            assert await token.get() == "FIRST_TOKEN"
+            mock_credentials.refresh.assert_called_once()
+
+            clock.shift(timedelta(seconds=elapsed - 299))
+            mock_credentials.token = "SECOND_TOKEN"
+            mock_credentials.expiry = datetime(2026, 1, 1, 0, 20)
+            assert await token.get() == "SECOND_TOKEN"
+            assert mock_credentials.refresh.call_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("remaining", "expected_lifetime"), [(600, 600), (0, 0), (-30, 0)])
+    async def test_refresh_reports_credentials_lifetime(self, remaining, expected_lifetime):
+        credentials = mock.MagicMock(spec=google.auth.compute_engine.Credentials)
+        credentials.token = "ACCESS_TOKEN"
+        credentials.expiry = datetime(2026, 1, 1) + timedelta(seconds=remaining)
+        token = hook._CredentialsToken(credentials)
+
+        with time_machine.travel("2026-01-01 00:00:00+00:00", tick=False):
+            response = await token.refresh(timeout=10)
+
+        assert response.value == "ACCESS_TOKEN"
+        assert response.expires_in == expected_lifetime
 
     @pytest.mark.asyncio
     @mock.patch(f"{MODULE_NAME}.get_credentials_and_project_id", return_value=("CREDENTIALS", "PROJECT_ID"))
@@ -1132,6 +1288,7 @@ class TestGoogleBaseAsyncHook:
     async def test_get_token(self, mock_auth_default, monkeypatch) -> None:
         mock_credentials = mock.MagicMock(spec=google.auth.compute_engine.Credentials)
         mock_credentials.token = "ACCESS_TOKEN"
+        mock_credentials.expiry = None
         mock_auth_default.return_value = (mock_credentials, "PROJECT_ID")
         monkeypatch.setenv(
             "AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT",
@@ -1151,6 +1308,8 @@ class TestGoogleBaseAsyncHook:
         mock_credentials = mock.MagicMock(spec=google.auth.compute_engine.Credentials)
         mock_credentials.token = "ACCESS_TOKEN"
         mock_credentials.universe_domain = "googleapis.com"
+        # google-auth reads the universe domain from the scoped copy it makes of the source credentials.
+        mock_credentials.with_scopes.return_value = mock_credentials
         mock_auth_default.return_value = (mock_credentials, "PROJECT_ID")
         monkeypatch.setenv(
             "AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT",
@@ -1175,6 +1334,7 @@ class TestGoogleBaseAsyncHook:
     async def test_get_token_impersonation_conn(self, mock_auth_default, monkeypatch, requests_mock) -> None:
         mock_credentials = mock.MagicMock(spec=google.auth.compute_engine.Credentials)
         mock_credentials.universe_domain = "googleapis.com"
+        mock_credentials.with_scopes.return_value = mock_credentials
         mock_auth_default.return_value = (mock_credentials, "PROJECT_ID")
         monkeypatch.setenv(
             "AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT",
