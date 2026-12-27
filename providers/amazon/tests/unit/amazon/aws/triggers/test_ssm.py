@@ -26,6 +26,7 @@ from airflow.providers.amazon.aws.triggers.ssm import SsmRunCommandTrigger
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.triggers.base import TriggerEvent
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_waiter import assert_expected_waiter_type
 
 BASE_TRIGGER_CLASSPATH = "airflow.providers.amazon.aws.triggers.ssm."
@@ -38,15 +39,16 @@ INSTANCE_ID_2 = "i-1234567890abcdef1"
 @pytest.fixture
 def mock_ssm_list_invocations():
     def _setup(mock_get_async_conn):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=get_client_class("ssm"))
         mock_get_async_conn.return_value.__aenter__.return_value = mock_client
         mock_client.list_command_invocations = mock.AsyncMock(
+            spec=["__call__"],
             return_value={
                 "CommandInvocations": [
                     {"CommandId": COMMAND_ID, "InstanceId": INSTANCE_ID_1},
                     {"CommandId": COMMAND_ID, "InstanceId": INSTANCE_ID_2},
                 ]
-            }
+            },
         )
         return mock_client
 
@@ -84,7 +86,7 @@ class TestSsmRunCommandTrigger:
     @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_run_success(self, mock_get_waiter, mock_get_async_conn, mock_ssm_list_invocations):
         mock_client = mock_ssm_list_invocations(mock_get_async_conn)
-        mock_get_waiter.return_value.wait = mock.AsyncMock(name="wait")
+        mock_get_waiter.return_value.wait = mock.AsyncMock(spec=["__call__"], name="wait")
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID)
         generator = trigger.run()
@@ -111,7 +113,7 @@ class TestSsmRunCommandTrigger:
         )
         # Mock get_command_invocation to return AWS-level failure
         mock_client.get_command_invocation = mock.AsyncMock(
-            return_value={"Status": "TimedOut", "ResponseCode": -1}
+            spec=["__call__"], return_value={"Status": "TimedOut", "ResponseCode": -1}
         )
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID)
@@ -132,7 +134,7 @@ class TestSsmRunCommandTrigger:
         mock_async_wait.side_effect = AirflowException("SSM run command failed.")
         # Mock get_command_invocation to return AWS-level failure
         mock_client.get_command_invocation = mock.AsyncMock(
-            return_value={"Status": "Cancelled", "ResponseCode": -1}
+            spec=["__call__"], return_value={"Status": "Cancelled", "ResponseCode": -1}
         )
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID, fail_on_nonzero_exit=True)
@@ -154,7 +156,7 @@ class TestSsmRunCommandTrigger:
         mock_async_wait.side_effect = AirflowException("SSM run command failed.")
         # Mock get_command_invocation to return Failed status
         mock_client.get_command_invocation = mock.AsyncMock(
-            return_value={"Status": "Failed", "ResponseCode": 1}
+            spec=["__call__"], return_value={"Status": "Failed", "ResponseCode": 1}
         )
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID, fail_on_nonzero_exit=False)
@@ -178,7 +180,7 @@ class TestSsmRunCommandTrigger:
         mock_async_wait.side_effect = AirflowException("SSM run command failed.")
         # Mock get_command_invocation to return TimedOut status (AWS-level failure)
         mock_client.get_command_invocation = mock.AsyncMock(
-            return_value={"Status": "TimedOut", "ResponseCode": -1}
+            spec=["__call__"], return_value={"Status": "TimedOut", "ResponseCode": -1}
         )
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID, fail_on_nonzero_exit=False)
@@ -189,7 +191,7 @@ class TestSsmRunCommandTrigger:
 
         # Test with Cancelled status as well
         mock_client.get_command_invocation = mock.AsyncMock(
-            return_value={"Status": "Cancelled", "ResponseCode": -1}
+            spec=["__call__"], return_value={"Status": "Cancelled", "ResponseCode": -1}
         )
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID, fail_on_nonzero_exit=False)
@@ -226,7 +228,7 @@ class TestSsmRunCommandTrigger:
         mock_async_wait.side_effect = AirflowException("SSM run command failed.")
         # Mock get_command_invocation to return Failed status with exit code 1
         mock_client.get_command_invocation = mock.AsyncMock(
-            return_value={"Status": "Failed", "ResponseCode": 1}
+            spec=["__call__"], return_value={"Status": "Failed", "ResponseCode": 1}
         )
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID, fail_on_nonzero_exit=True)
@@ -254,7 +256,7 @@ class TestSsmRunCommandTrigger:
 
         # Test with exit code 2
         mock_client.get_command_invocation = mock.AsyncMock(
-            return_value={"Status": "Failed", "ResponseCode": 2}
+            spec=["__call__"], return_value={"Status": "Failed", "ResponseCode": 2}
         )
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID, fail_on_nonzero_exit=True)
@@ -277,7 +279,7 @@ class TestSsmRunCommandTrigger:
         # First instance fails
         mock_async_wait.side_effect = AirflowException("SSM run command failed.")
         mock_client.get_command_invocation = mock.AsyncMock(
-            return_value={"Status": "Failed", "ResponseCode": 1}
+            spec=["__call__"], return_value={"Status": "Failed", "ResponseCode": 1}
         )
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID, fail_on_nonzero_exit=True)

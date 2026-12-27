@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from unittest import mock
 
 import pytest
@@ -39,6 +40,12 @@ class NonDbApiHook(BaseHook):
     pass
 
 
+class DbConnectionWithMessages(sqlite3.Connection):
+    """A DB-API connection that also exposes the messages sent by the database."""
+
+    def get_messages(self): ...
+
+
 class TestDbApiHook:
     def setup_method(self, **kwargs):
         self.cur = mock.MagicMock(
@@ -46,10 +53,8 @@ class TestDbApiHook:
             fast_executemany=False,
             spec=Cursor,
         )
-        self.conn = mock.MagicMock()
+        self.conn = mock.MagicMock(spec=DbConnectionWithMessages)
         self.conn.cursor.return_value = self.cur
-        self.conn.schema.return_value = "test_schema"
-        self.conn.extra_dejson = {}
         conn = self.conn
 
         class DbApiHookMock(DbApiHook):
@@ -57,7 +62,7 @@ class TestDbApiHook:
 
             @classmethod
             def get_connection(cls, conn_id: str) -> Connection:
-                return conn
+                return Connection(conn_id=conn_id, conn_type="conn-type", schema="test_schema")
 
             def get_conn(self):
                 return conn
@@ -288,7 +293,8 @@ class TestDbApiHook:
         self.cur.executemany.assert_any_call(sql, rows)
 
     def test_get_uri_schema_not_none(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -296,12 +302,13 @@ class TestDbApiHook:
                 password="password",
                 schema="schema",
                 port=1,
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login:password@host:1/schema"
 
     def test_get_uri_schema_override(self):
-        self.db_hook_schema_override.get_connection = mock.MagicMock(
+        self.db_hook_schema_override.get_connection = mock.create_autospec(
+            self.db_hook_schema_override.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -309,20 +316,22 @@ class TestDbApiHook:
                 password="password",
                 schema="schema",
                 port=1,
-            )
+            ),
         )
         assert self.db_hook_schema_override.get_uri() == "conn-type://login:password@host:1/schema-override"
 
     def test_get_uri_schema_none(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type", host="host", login="login", password="password", schema=None, port=1
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login:password@host:1"
 
     def test_get_uri_special_characters(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host/",
@@ -330,14 +339,15 @@ class TestDbApiHook:
                 password="pass*! word/",
                 schema="schema/",
                 port=1,
-            )
+            ),
         )
         assert (
             self.db_hook.get_uri() == "conn-type://lo%2Fgi%23%21%20n:pass%2A%21%20word%2F@host%2F:1/schema%2F"
         )
 
     def test_get_uri_login_none(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -345,12 +355,13 @@ class TestDbApiHook:
                 password="password",
                 schema="schema",
                 port=1,
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://:password@host:1/schema"
 
     def test_get_uri_password_none(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -358,12 +369,13 @@ class TestDbApiHook:
                 password=None,
                 schema="schema",
                 port=1,
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login@host:1/schema"
 
     def test_get_uri_authority_none(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -371,24 +383,26 @@ class TestDbApiHook:
                 password=None,
                 schema="schema",
                 port=1,
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://host:1/schema"
 
     def test_get_uri_extra(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
                 login="login",
                 password="password",
                 extra=json.dumps({"charset": "utf-8"}),
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login:password@host/?charset=utf-8"
 
     def test_get_uri_extra_with_schema(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -396,12 +410,13 @@ class TestDbApiHook:
                 password="password",
                 schema="schema",
                 extra=json.dumps({"charset": "utf-8"}),
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login:password@host/schema?charset=utf-8"
 
     def test_get_uri_extra_with_port(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -409,24 +424,26 @@ class TestDbApiHook:
                 password="password",
                 port=3306,
                 extra=json.dumps({"charset": "utf-8"}),
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login:password@host:3306/?charset=utf-8"
 
     def test_get_uri_extra_with_port_and_empty_host(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 login="login",
                 password="password",
                 port=3306,
                 extra=json.dumps({"charset": "utf-8"}),
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login:password@:3306/?charset=utf-8"
 
     def test_get_uri_extra_with_port_and_schema(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -435,12 +452,13 @@ class TestDbApiHook:
                 schema="schema",
                 port=3306,
                 extra=json.dumps({"charset": "utf-8"}),
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login:password@host:3306/schema?charset=utf-8"
 
     def test_get_uri_without_password(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -449,12 +467,13 @@ class TestDbApiHook:
                 schema="schema",
                 port=3306,
                 extra=json.dumps({"charset": "utf-8"}),
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://login@host:3306/schema?charset=utf-8"
 
     def test_get_uri_without_auth(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 host="host",
@@ -463,12 +482,13 @@ class TestDbApiHook:
                 schema="schema",
                 port=3306,
                 extra=json.dumps({"charset": "utf-8"}),
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://host:3306/schema?charset=utf-8"
 
     def test_get_uri_without_auth_and_empty_host(self):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 login=None,
@@ -476,25 +496,27 @@ class TestDbApiHook:
                 schema="schema",
                 port=3306,
                 extra=json.dumps({"charset": "utf-8"}),
-            )
+            ),
         )
         assert self.db_hook.get_uri() == "conn-type://@:3306/schema?charset=utf-8"
 
     def test_placeholder(self, caplog):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 login=None,
                 password=None,
                 schema="schema",
                 port=3306,
-            )
+            ),
         )
         assert self.db_hook.placeholder == "%s"
         assert not caplog.messages
 
     def test_placeholder_with_valid_placeholder_in_extra(self, caplog):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 login=None,
@@ -502,7 +524,7 @@ class TestDbApiHook:
                 schema="schema",
                 port=3306,
                 extra=json.dumps({"placeholder": "?"}),
-            )
+            ),
         )
         assert self.db_hook.placeholder == "?"
         filtered_messages = [
@@ -511,7 +533,8 @@ class TestDbApiHook:
         assert not filtered_messages
 
     def test_placeholder_with_invalid_placeholder_in_extra(self, caplog):
-        self.db_hook.get_connection = mock.MagicMock(
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection,
             return_value=Connection(
                 conn_type="conn-type",
                 login=None,
@@ -519,7 +542,7 @@ class TestDbApiHook:
                 schema="schema",
                 port=3306,
                 extra=json.dumps({"placeholder": "!"}),
-            )
+            ),
         )
 
         assert self.db_hook.placeholder == "%s"
@@ -638,7 +661,7 @@ class TestDbApiHook:
         assert any(f"Loaded 6 rows into {table} so far" in message for message in caplog.messages)
         assert any(f"Loaded 9 rows into {table} so far" in message for message in caplog.messages)
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_calls_send_sql_hook_lineage(self, mock_send_lineage):
         statement = "SQL"
         self.cur.fetchall.return_value = []
@@ -652,7 +675,7 @@ class TestDbApiHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_insert_rows_calls_send_sql_hook_lineage(self, mock_send_lineage):
         table = "table"
         rows = [("hello",), ("world",)]
@@ -665,8 +688,8 @@ class TestDbApiHook:
         assert call_kw["sql"] == "INSERT INTO table  VALUES (%s)"
         assert call_kw["row_count"] == 2
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_calls_send_sql_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         sql = "SELECT 1"
         params = ("x",)
@@ -679,8 +702,8 @@ class TestDbApiHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] == params
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_calls_send_sql_hook_lineage(self, mock_get_pandas_df_chunks, mock_send_lineage):
         sql = "SELECT 1"
         params = ("x",)

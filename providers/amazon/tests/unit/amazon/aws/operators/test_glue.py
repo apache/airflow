@@ -26,6 +26,7 @@ from unittest.mock import ANY
 import boto3
 import pytest
 from boto3 import client
+from botocore.client import ClientMeta
 from botocore.exceptions import ClientError
 from moto import mock_aws
 
@@ -44,6 +45,7 @@ from airflow.providers.amazon.aws.operators.glue import (
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -55,6 +57,17 @@ TASK_ID = "test_glue_operator"
 DAG_ID = "test_dag_id"
 JOB_NAME = "test_job_name/with_slash"
 JOB_RUN_ID = "11111"
+TI_ATTRIBUTES = [
+    "dag_id",
+    "task_id",
+    "run_id",
+    "map_index",
+    "try_number",
+    "stats_tags",
+    "xcom_pull",
+    "xcom_push",
+]
+CLIENT_META = mock.MagicMock(spec=ClientMeta, region_name="us-east-1", partition="aws")
 
 _DEPRECATION_MESSAGE_PREFIX = (
     "`resume_glue_job_on_retry` is deprecated and will be removed once this provider's "
@@ -128,7 +141,7 @@ class TestGlueJobOperator:
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
         mock_get_job_state.return_value = "SUCCEEDED"
 
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         mock_initialize_job.assert_called_once_with(ANY, {}, {})
         mock_print_job_logs.assert_not_called()
@@ -151,7 +164,7 @@ class TestGlueJobOperator:
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
 
         with pytest.raises(TaskDeferred) as defer:
-            glue.execute(mock.MagicMock())
+            glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         assert defer.value.trigger.job_name == JOB_NAME
         assert defer.value.trigger.run_id == JOB_RUN_ID
@@ -173,7 +186,7 @@ class TestGlueJobOperator:
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
 
         with pytest.raises(TaskDeferred) as defer:
-            glue.execute(mock.MagicMock())
+            glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         assert defer.value.trigger.job_name == JOB_NAME
         assert defer.value.trigger.run_id == JOB_RUN_ID
@@ -203,7 +216,7 @@ class TestGlueJobOperator:
             expect_deferral_warning(deferrable=True, wait_for_completion=wait_for_completion),
             pytest.raises(TaskDeferred),
         ):
-            glue.execute(mock.MagicMock())
+            glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
@@ -226,7 +239,7 @@ class TestGlueJobOperator:
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
 
         with pytest.raises(TaskDeferred) as defer:
-            glue.execute(mock.MagicMock())
+            glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         # assert on the serialized payload: that is what actually reaches the triggerer
         _, serialized = defer.value.trigger.serialize()
@@ -251,12 +264,12 @@ class TestGlueJobOperator:
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
 
         with pytest.raises(TaskDeferred) as defer:
-            glue.execute({"ti": mock.MagicMock(try_number=1)})
+            glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES, try_number=1)})
 
         _, serialized = defer.value.trigger.serialize()
         assert serialized["stop_job_run_on_kill"] is True
 
-    @mock.patch.object(GlueJobHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(GlueJobHook, "conn", spec=get_client_class("glue"), meta=CLIENT_META)
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
     def test_deferrable_first_attempt_injects_task_uuid_but_skips_scan(
@@ -273,7 +286,7 @@ class TestGlueJobOperator:
                 resume_glue_job_on_retry=True,
             )
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
         mock_ti.try_number = 1
 
         with pytest.raises(TaskDeferred):
@@ -281,7 +294,7 @@ class TestGlueJobOperator:
 
         call_args = mock_initialize_job.call_args[0][1]
         assert GlueJobOperator.TASK_UUID_ARG in call_args
-        mock_conn.return_value.get_job_runs.assert_not_called()
+        mock_conn.get_job_runs.assert_not_called()
 
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
@@ -296,7 +309,7 @@ class TestGlueJobOperator:
                 deferrable=True,
                 resume_glue_job_on_retry=True,
             )
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
         mock_ti.dag_id = "test_dag_id"
         mock_ti.task_id = TASK_ID
         mock_ti.run_id = "manual__2024-01-01T00:00:00+00:00"
@@ -305,7 +318,7 @@ class TestGlueJobOperator:
         mock_ti.xcom_pull.return_value = None
         task_uuid = f"{mock_ti.dag_id}:{mock_ti.task_id}:{mock_ti.run_id}:{mock_ti.map_index}"
 
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn.get_job_runs.return_value = {
             "JobRuns": [
                 {
@@ -324,7 +337,7 @@ class TestGlueJobOperator:
     def test_task_uuid_scan_paginates_until_match(self):
         glue = GlueJobOperator(task_id=TASK_ID, job_name=JOB_NAME)
         task_uuid = "test-task-uuid"
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn.get_job_runs.side_effect = [
             {"JobRuns": [], "NextToken": "next-page"},
             {
@@ -350,7 +363,7 @@ class TestGlueJobOperator:
 
     def test_task_uuid_scan_stops_after_page_limit(self):
         glue = GlueJobOperator(task_id=TASK_ID, job_name=JOB_NAME)
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn.get_job_runs.return_value = {"JobRuns": [], "NextToken": "next-page"}
 
         with mock.patch.object(glue.log, "warning", autospec=True) as mock_log_warning:
@@ -377,7 +390,7 @@ class TestGlueJobOperator:
                 deferrable=True,
                 resume_glue_job_on_retry=True,
             )
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
         mock_ti.dag_id = "test_dag_id"
         mock_ti.task_id = TASK_ID
         mock_ti.run_id = "manual__2024-01-01T00:00:00+00:00"
@@ -385,7 +398,7 @@ class TestGlueJobOperator:
         mock_ti.try_number = 2
         mock_ti.xcom_pull.return_value = None
         mock_initialize_job.return_value = {"JobRunId": JOB_RUN_ID}
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn.get_job_runs.side_effect = ClientError(
             {"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "GetJobRuns"
         )
@@ -413,14 +426,14 @@ class TestGlueJobOperator:
                 deferrable=True,
                 resume_glue_job_on_retry=True,
             )
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
         mock_ti.dag_id = "test_dag_id"
         mock_ti.task_id = TASK_ID
         mock_ti.run_id = "manual__2024-01-01T00:00:00+00:00"
         mock_ti.map_index = -1
         mock_ti.try_number = 2
         mock_ti.xcom_pull.return_value = None
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn.get_job_runs.side_effect = RuntimeError("scan bug")
 
         with pytest.raises(RuntimeError, match="scan bug"):
@@ -430,7 +443,7 @@ class TestGlueJobOperator:
 
     @staticmethod
     def _make_retry_with_running_previous_run(glue: GlueJobOperator) -> mock.MagicMock:
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
         mock_ti.dag_id = DAG_ID
         mock_ti.task_id = TASK_ID
         mock_ti.run_id = "manual__2024-01-01T00:00:00+00:00"
@@ -438,7 +451,7 @@ class TestGlueJobOperator:
         mock_ti.try_number = 2
         mock_ti.xcom_pull.return_value = None
         task_uuid = f"{mock_ti.dag_id}:{mock_ti.task_id}:{mock_ti.run_id}:{mock_ti.map_index}"
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn.get_job_runs.return_value = {
             "JobRuns": [
                 {
@@ -561,7 +574,7 @@ class TestGlueJobOperator:
             script_location="s3://folder/file",
             deferrable=True,
         )
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
         mock_ti.dag_id = "test_dag_id"
         mock_ti.task_id = TASK_ID
         mock_ti.run_id = "manual__2024-01-01T00:00:00+00:00"
@@ -570,7 +583,7 @@ class TestGlueJobOperator:
         mock_ti.xcom_pull.return_value = None
         task_uuid = f"{mock_ti.dag_id}:{mock_ti.task_id}:{mock_ti.run_id}:{mock_ti.map_index}"
 
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn.get_job_runs.return_value = {
             "JobRuns": [
                 {
@@ -580,7 +593,7 @@ class TestGlueJobOperator:
                 }
             ]
         }
-        erroring_store = mock.MagicMock()
+        erroring_store = mock.MagicMock(spec=["get", "set"])
         erroring_store.get.side_effect = RuntimeError("store unavailable")
 
         with pytest.raises(TaskDeferred) as defer:
@@ -610,7 +623,7 @@ class TestGlueJobOperator:
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
         mock_get_job_state.return_value = "SUCCEEDED"
 
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         mock_initialize_job.assert_called_once_with(ANY, {}, {})
         mock_print_job_logs.assert_called_once_with(
@@ -638,7 +651,7 @@ class TestGlueJobOperator:
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
         mock_get_job_state.return_value = "SUCCEEDED"
 
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         mock_initialize_job.assert_called_once_with(ANY, {}, {})
         mock_print_job_logs.assert_not_called()
@@ -665,7 +678,7 @@ class TestGlueJobOperator:
         )
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
 
-        job_run_id = glue.execute(mock.MagicMock())
+        job_run_id = glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         mock_initialize_job.assert_called_once_with(ANY, {}, {})
         mock_job_completion.assert_not_called()
@@ -702,12 +715,12 @@ class TestGlueJobOperator:
         )
 
         with mock.patch.object(glue.log, "info", autospec=True) as mock_log_info:
-            job_run_id = glue.execute(mock.MagicMock())
+            job_run_id = glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
             assert job_run_id == JOB_RUN_ID
 
         mock_log_info.assert_any_call("You can monitor this Glue Job run at: %s", glue_job_run_url)
 
-    @mock.patch.object(GlueJobHook, "conn")
+    @mock.patch.object(GlueJobHook, "conn", spec=get_client_class("glue"), meta=CLIENT_META)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
     def test_killed_without_stop_job_run_on_kill(
         self,
@@ -726,7 +739,7 @@ class TestGlueJobOperator:
         glue.on_kill()
         mock_glue_hook.batch_stop_job_run.assert_not_called()
 
-    @mock.patch.object(GlueJobHook, "conn")
+    @mock.patch.object(GlueJobHook, "conn", spec=get_client_class("glue"), meta=CLIENT_META)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
     def test_killed_with_stop_job_run_on_kill(
         self,
@@ -753,7 +766,7 @@ class TestGlueJobOperator:
     @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
-    @mock.patch.object(GlueJobHook, "conn")
+    @mock.patch.object(GlueJobHook, "conn", spec=get_client_class("glue"), meta=CLIENT_META)
     @mock.patch.object(S3Hook, "load_file", autospec=True)
     def test_replace_script_file(
         self, mock_load_file, mock_conn, mock_get_connection, mock_initialize_job, mock_get_job_state
@@ -769,7 +782,7 @@ class TestGlueJobOperator:
         )
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
         mock_get_job_state.return_value = "SUCCEEDED"
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
         mock_load_file.assert_called_once_with(
             ANY, "folder/file", "artifacts/glue-scripts/file", bucket_name="bucket_name", replace=True
         )
@@ -779,7 +792,7 @@ class TestGlueJobOperator:
     @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
-    @mock.patch.object(GlueJobHook, "conn")
+    @mock.patch.object(GlueJobHook, "conn", spec=get_client_class("glue"), meta=CLIENT_META)
     @mock.patch.object(S3Hook, "load_file", autospec=True)
     @mock.patch.object(GlueJobOperator, "upload_etl_script_to_s3", autospec=True)
     def test_upload_script_to_s3_no_upload(
@@ -802,7 +815,7 @@ class TestGlueJobOperator:
         )
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
         mock_get_job_state.return_value = "SUCCEEDED"
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         assert glue.s3_script_location == "s3://my_bucket/folder/file"
         mock_load_file.assert_not_called()
@@ -811,7 +824,7 @@ class TestGlueJobOperator:
     @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
-    @mock.patch.object(GlueJobHook, "conn")
+    @mock.patch.object(GlueJobHook, "conn", spec=get_client_class("glue"), meta=CLIENT_META)
     @mock.patch.object(S3Hook, "load_file", autospec=True)
     @mock.patch.object(GlueJobOperator, "upload_etl_script_to_s3", autospec=True)
     def test_no_script_file(
@@ -833,7 +846,7 @@ class TestGlueJobOperator:
 
         mock_initialize_job.return_value = {"JobRunState": "RUNNING", "JobRunId": JOB_RUN_ID}
         mock_get_job_state.return_value = "SUCCEEDED"
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         assert glue.s3_script_location is None
         mock_upload.assert_not_called()
@@ -888,13 +901,13 @@ class TestGlueJobOperator:
                     resume_glue_job_on_retry=True,
                 )
 
-            mock_ti = mock.MagicMock()
+            mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
             mock_ti.try_number = 2  # the lookup only runs on a retry
             previous_job_run_id = "previous_run_12345"
             mock_ti.xcom_pull.return_value = previous_job_run_id
             mock_context = {"ti": mock_ti}
 
-            mock_glue_client = mock.MagicMock()
+            mock_glue_client = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
             glue.hook.conn = mock_glue_client
             mock_glue_client.get_job_run.return_value = {"JobRun": {"JobRunState": state}}
 
@@ -923,12 +936,12 @@ class TestGlueJobOperator:
             wait_for_completion=False,
         )
 
-        mock_ti = mock.MagicMock()
+        mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
         mock_ti.try_number = 2
         mock_ti.xcom_pull.return_value = "previous_run_12345"
         mock_context = {"ti": mock_ti}
 
-        mock_glue_client = mock.MagicMock()
+        mock_glue_client = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn = mock_glue_client
         mock_glue_client.get_job_run.return_value = {"JobRun": {"JobRunState": "SUCCEEDED"}}
 
@@ -962,7 +975,7 @@ class TestGlueJobOperator:
                     resume_glue_job_on_retry=True,
                 )
 
-            mock_ti = mock.MagicMock()
+            mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
             mock_ti.dag_id = "test_dag_id"
             mock_ti.task_id = TASK_ID
             mock_ti.run_id = "manual__2024-01-01T00:00:00+00:00"
@@ -973,7 +986,7 @@ class TestGlueJobOperator:
 
             task_uuid = f"{mock_ti.dag_id}:{mock_ti.task_id}:{mock_ti.run_id}:{mock_ti.map_index}"
 
-            mock_glue_client = mock.MagicMock()
+            mock_glue_client = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
             glue.hook.conn = mock_glue_client
             mock_glue_client.get_job_runs.return_value = {
                 "JobRuns": [
@@ -1020,8 +1033,7 @@ class TestGlueJobOperatorOpenLineageInjection:
             wait_for_completion=False,
             openlineage_inject_parent_job_info=True,
         )
-        context = mock.MagicMock()
-        glue.execute(context)
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         mock_inject_parent.assert_called_once()
         call_args = mock_initialize_job.call_args[0][1]
@@ -1048,7 +1060,7 @@ class TestGlueJobOperatorOpenLineageInjection:
             wait_for_completion=False,
             openlineage_inject_parent_job_info=False,
         )
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         mock_inject_parent.assert_not_called()
 
@@ -1076,8 +1088,7 @@ class TestGlueJobOperatorOpenLineageInjection:
             wait_for_completion=False,
             openlineage_inject_transport_info=True,
         )
-        context = mock.MagicMock()
-        glue.execute(context)
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         mock_inject_transport.assert_called_once()
         call_args = mock_initialize_job.call_args[0][1]
@@ -1117,7 +1128,7 @@ class TestGlueJobOperatorOpenLineageInjection:
             openlineage_inject_parent_job_info=True,
             openlineage_inject_transport_info=True,
         )
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         mock_inject_parent.assert_called_once()
         mock_inject_transport.assert_called_once()
@@ -1150,7 +1161,7 @@ class TestGlueJobOperatorOpenLineageInjection:
             openlineage_inject_parent_job_info=True,
             script_args={"--my-arg": "my-value"},
         )
-        glue.execute(mock.MagicMock())
+        glue.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
 
         call_args = mock_initialize_job.call_args[0][1]
         assert call_args["--my-arg"] == "my-value"
@@ -1186,11 +1197,11 @@ class TestGlueJobOperatorOpenLineageInjection:
                     resume_glue_job_on_retry=True,
                 )
 
-            mock_ti = mock.MagicMock()
+            mock_ti = mock.MagicMock(spec=TI_ATTRIBUTES)
             mock_ti.try_number = 2
             mock_ti.xcom_pull.return_value = None
             context = {"ti": mock_ti}
-            mock_glue_client = mock.MagicMock()
+            mock_glue_client = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
             glue.hook.conn = mock_glue_client
             mock_glue_client.get_job_runs.return_value = {"JobRuns": []}
             glue.execute(context)
@@ -1267,11 +1278,11 @@ class TestGlueJobOperatorDurableExecution:
     def _stub_empty_scan(self, glue):
         # submit_job scans for a task UUID tagged run whenever durable is set, regardless of why it
         # was called. Stub it to return no matches so tests don't depend on that fallback mechanism.
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         glue.hook.conn.get_job_runs.return_value = {"JobRuns": []}
 
     def _context(self, store=None, try_number=2):
-        ti = mock.MagicMock()
+        ti = mock.MagicMock(spec=TI_ATTRIBUTES)
         ti.try_number = try_number
         ti.xcom_pull.return_value = None
         ctx = {"ti": ti}
@@ -1424,7 +1435,7 @@ class TestGlueJobOperatorDurableExecution:
         self, mock_get_conn, mock_initialize_job, mock_get_job_state, mock_job_completion
     ):
         glue = self._build(durable=True)
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         mock_get_job_state.return_value = "FAILED"
         mock_initialize_job.return_value = {"JobRunId": "jr_new"}
         mock_job_completion.return_value = {"JobRunState": "SUCCEEDED"}
@@ -1443,7 +1454,7 @@ class TestGlueJobOperatorDurableExecution:
         self, mock_get_conn, mock_initialize_job, mock_get_job_state
     ):
         glue = self._build(durable=True, stop_job_run_on_kill=True)
-        glue.hook.conn = mock.MagicMock()
+        glue.hook.conn = mock.MagicMock(spec=get_client_class("glue"), meta=CLIENT_META)
         mock_get_job_state.return_value = "FAILED"
         mock_initialize_job.side_effect = ClientError(
             {"Error": {"Code": "Throttling", "Message": "slow down"}}, "StartJobRun"
@@ -1493,7 +1504,7 @@ class TestGlueJobOperatorDurableExecution:
         assert store.get("glue_job_run_id") == "jr_old", "store must be left untouched"
         mock_initialize_job.assert_called_once()
 
-    @mock.patch.object(GlueJobHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(GlueJobHook, "conn", spec=get_client_class("glue"), meta=CLIENT_META)
     @mock.patch.object(GlueJobHook, "job_completion", autospec=True)
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
@@ -1511,10 +1522,10 @@ class TestGlueJobOperatorDurableExecution:
         mock_initialize_job.assert_called_once()
         # No tag needed on 3.3+ synchronous runs: task_state_store is the sole reconnect mechanism.
         assert GlueJobOperator.TASK_UUID_ARG not in mock_initialize_job.call_args[0][1]
-        mock_conn.return_value.get_job_run.assert_not_called()
-        mock_conn.return_value.get_job_runs.assert_not_called()
+        mock_conn.get_job_run.assert_not_called()
+        mock_conn.get_job_runs.assert_not_called()
 
-    @mock.patch.object(GlueJobHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(GlueJobHook, "conn", spec=get_client_class("glue"), meta=CLIENT_META)
     @mock.patch.object(GlueJobHook, "job_completion", autospec=True)
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
     @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
@@ -1530,8 +1541,8 @@ class TestGlueJobOperatorDurableExecution:
 
         assert job_run_id == "jr_new"
         assert GlueJobOperator.TASK_UUID_ARG not in mock_initialize_job.call_args[0][1]
-        mock_conn.return_value.get_job_run.assert_not_called()
-        mock_conn.return_value.get_job_runs.assert_not_called()
+        mock_conn.get_job_run.assert_not_called()
+        mock_conn.get_job_runs.assert_not_called()
 
     @mock.patch.object(GlueJobHook, "job_completion", autospec=True)
     @mock.patch.object(GlueJobHook, "initialize_job", autospec=True)
@@ -1600,12 +1611,12 @@ class TestGlueDataQualityOperator:
         self.operator = GlueDataQualityOperator(
             task_id="create_data_quality_ruleset", name=self.RULE_SET_NAME, ruleset=self.RULE_SET
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
         assert self.operator.name == self.RULE_SET_NAME
         assert self.operator.ruleset == self.RULE_SET
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_execute_create_rule(self, glue_data_quality_mock_conn):
         self.operator = GlueDataQualityOperator(
             task_id="create_data_quality_ruleset",
@@ -1613,7 +1624,7 @@ class TestGlueDataQualityOperator:
             ruleset=self.RULE_SET,
             description="create ruleset",
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
         self.operator.execute({})
         glue_data_quality_mock_conn.create_data_quality_ruleset.assert_called_once_with(
@@ -1622,7 +1633,7 @@ class TestGlueDataQualityOperator:
             Ruleset=self.RULE_SET,
         )
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_execute_strips_rendered_ruleset(self, glue_data_quality_mock_conn):
         # ruleset is a template field; execute strips the rendered value (rendering can add whitespace).
         with DAG("glue_dq_strip", schedule=None, start_date=datetime(2020, 1, 1)) as dag:
@@ -1632,7 +1643,7 @@ class TestGlueDataQualityOperator:
                 ruleset="{{ params.rules }}",
                 dag=dag,
             )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
         self.operator.render_template_fields({"params": {"rules": f"  {self.RULE_SET}  "}})
         assert self.operator.ruleset == f"  {self.RULE_SET}  "
 
@@ -1644,7 +1655,7 @@ class TestGlueDataQualityOperator:
             Ruleset=self.RULE_SET,
         )
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_execute_create_rule_should_fail_if_rule_already_exists(self, glue_data_quality_mock_conn):
         self.operator = GlueDataQualityOperator(
             task_id="create_data_quality_ruleset",
@@ -1652,7 +1663,7 @@ class TestGlueDataQualityOperator:
             ruleset=self.RULE_SET,
             description="create ruleset",
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
         error_message = f"Another ruleset with the same name already exists: {self.RULE_SET_NAME}"
 
         err_response = {"Error": {"Code": "AlreadyExistsException", "Message": error_message}}
@@ -1672,7 +1683,7 @@ class TestGlueDataQualityOperator:
             Ruleset=self.RULE_SET,
         )
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_execute_update_rule(self, glue_data_quality_mock_conn):
         self.operator = GlueDataQualityOperator(
             task_id="update_data_quality_ruleset",
@@ -1681,14 +1692,14 @@ class TestGlueDataQualityOperator:
             description="update ruleset",
             update_rule_set=True,
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
         self.operator.execute({})
         glue_data_quality_mock_conn.update_data_quality_ruleset.assert_called_once_with(
             Description="update ruleset", Name=self.RULE_SET_NAME, Ruleset=self.RULE_SET
         )
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_execute_update_rule_should_fail_if_rule_not_exists(self, glue_data_quality_mock_conn):
         self.operator = GlueDataQualityOperator(
             task_id="update_data_quality_ruleset",
@@ -1697,7 +1708,7 @@ class TestGlueDataQualityOperator:
             description="update ruleset",
             update_rule_set=True,
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
         error_message = f"Cannot find Data Quality Ruleset in account 1234567 with name {self.RULE_SET_NAME}"
 
         err_response = {"Error": {"Code": "EntityNotFoundException", "Message": error_message}}
@@ -1766,7 +1777,7 @@ class TestGlueDataQualityRuleSetEvaluationRunOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(GlueDataQualityHook, "conn") as _conn:
+        with mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue")) as _conn:
             _conn.start_data_quality_ruleset_evaluation_run.return_value = {"RunId": self.RUN_ID}
             yield _conn
 
@@ -1784,14 +1795,14 @@ class TestGlueDataQualityRuleSetEvaluationRunOperator:
             rule_set_names=self.RULE_SET_NAMES,
             show_results=False,
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     def test_init(self):
         assert self.operator.datasource == self.DATA_SOURCE
         assert self.operator.role == self.ROLE
         assert self.operator.rule_set_names == self.RULE_SET_NAMES
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_start_data_quality_ruleset_evaluation_run(self, glue_data_quality_mock_conn):
         glue_data_quality_mock_conn.get_data_quality_ruleset.return_value = {"Name": "TestRuleSet"}
 
@@ -1896,7 +1907,7 @@ class TestGlueDataQualityRuleRecommendationRunOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(GlueDataQualityHook, "conn") as _conn:
+        with mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue")) as _conn:
             _conn.start_data_quality_rule_recommendation_run.return_value = {"RunId": self.RUN_ID}
             yield _conn
 
@@ -1914,7 +1925,7 @@ class TestGlueDataQualityRuleRecommendationRunOperator:
             show_results=False,
             recommendation_run_kwargs={"CreatedRulesetName": "test-ruleset"},
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     def test_init(self):
         assert self.operator.datasource == self.DATA_SOURCE
@@ -1922,7 +1933,7 @@ class TestGlueDataQualityRuleRecommendationRunOperator:
         assert self.operator.show_results is False
         assert self.operator.recommendation_run_kwargs == {"CreatedRulesetName": "test-ruleset"}
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_start_data_quality_rule_recommendation_run(self, glue_data_quality_mock_conn):
         self.op = GlueDataQualityRuleRecommendationRunOperator(
             task_id="start_recommendation_run",
@@ -1944,7 +1955,7 @@ class TestGlueDataQualityRuleRecommendationRunOperator:
             CreatedRulesetName="test-ruleset",
         )
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_start_data_quality_rule_recommendation_run_failed(self, glue_data_quality_mock_conn):
         created_ruleset_name = "test-ruleset"
         error_message = f"Ruleset {created_ruleset_name} already exists"

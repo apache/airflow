@@ -27,7 +27,7 @@ import types
 import zipfile
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 
@@ -39,6 +39,7 @@ from airflow.providers.common.compat.sdk import (
     DAG,
     AirflowFailException,
     AirflowOptionalProviderFeatureException,
+    ObjectStoragePath,
 )
 
 
@@ -115,7 +116,7 @@ class TestTextParser:
         f.write_text("Hello world", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert result[0]["text"] == "Hello world"
@@ -126,7 +127,7 @@ class TestTextParser:
         f.write_text("# Title\n\nSome content", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert "# Title" in result[0]["text"]
@@ -138,7 +139,7 @@ class TestCsvParser:
         f.write_text("name,age\nAlice,30\nBob,25\n", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 2
         assert "Alice" in result[0]["text"]
@@ -152,7 +153,7 @@ class TestCsvParser:
         f.write_text("name,age\nAlice,30\nBob,\n", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert "age: " not in result[1]["text"]
         assert "Bob" in result[1]["text"]
@@ -160,7 +161,7 @@ class TestCsvParser:
     def test_csv_from_bytes(self):
         raw = b"col1,col2\nval1,val2\n"
         op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".csv")
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert "val1" in result[0]["text"]
@@ -173,7 +174,7 @@ class TestJsonParser:
         f.write_text(json.dumps(data), encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 2
         # Embedding should see "title: First, tag: alpha" rather than the raw
@@ -188,7 +189,7 @@ class TestJsonParser:
         f.write_text('{"key": "value", "other": "thing"}', encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert "key: value" in result[0]["text"]
@@ -199,7 +200,7 @@ class TestJsonParser:
         f.write_text('["alpha", "beta", "gamma"]', encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 3
         assert result[0]["text"] == "alpha"
@@ -215,7 +216,7 @@ class TestJsonParser:
         f.write_text(json.dumps(data), encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f), json_text_field="body")
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 2
         assert result[0]["text"] == "First article body."
@@ -226,7 +227,7 @@ class TestJsonParser:
     def test_json_from_bytes(self):
         raw = b'[{"a": 1}, {"b": 2}]'
         op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".json")
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 2
 
@@ -237,7 +238,7 @@ class TestJsonLinesParser:
         f.write_text('{"title": "First"}\n\n[1, 2]\n', encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 2
         assert result[0]["text"] == "title: First"
@@ -252,7 +253,7 @@ class TestJsonLinesParser:
             file_type=".jsonl",
             json_text_field="body",
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert [doc["text"] for doc in result] == ["First", "Second"]
         assert [doc["metadata"]["source"] for doc in result] == ["a", "b"]
@@ -264,7 +265,7 @@ class TestJsonLinesParser:
         with pytest.raises(
             ValueError, match=r"^Failed to parse <bytes:\.jsonl>: invalid JSON on line 3, column 13"
         ):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
     def test_invalid_json_line_in_file_names_source(self, tmp_path):
         f = tmp_path / "invalid.jsonl"
@@ -272,7 +273,7 @@ class TestJsonLinesParser:
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
 
         with pytest.raises(ValueError, match=r"invalid JSON on line 2, column 13") as exc_info:
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
         assert str(exc_info.value).count(str(f)) == 1
 
@@ -282,7 +283,7 @@ class TestJsonLinesParser:
         raw = '{"a": "x\u2028y"}\n{"b": 1}\n'.encode()
         op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".jsonl")
 
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 2
         assert result[0]["text"] == "a: x\u2028y"
@@ -292,7 +293,7 @@ class TestJsonLinesParser:
         (tmp_path / "items.jsonl").write_text('{"name": "kept"}\n', encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert result[0]["text"] == "name: kept"
@@ -363,13 +364,17 @@ class _PypdfReadError(Exception):
     """Stands in for ``pypdf.errors.PdfReadError``."""
 
 
+def _pdf_reader(stream, strict=False, password=None):
+    """Has the signature of ``pypdf.PdfReader``, which the ``pdf`` extra installs."""
+
+
 def _make_mock_pypdf_module(mock_reader):
     """Create fake pypdf modules, for ``sys.modules``, with a PdfReader that returns mock_reader."""
-    mock_module = MagicMock()
-    mock_module.PdfReader = MagicMock(return_value=mock_reader)
+    module = types.ModuleType("pypdf")
+    module.PdfReader = create_autospec(_pdf_reader, return_value=mock_reader)  # type: ignore[attr-defined]
     errors = types.ModuleType("pypdf.errors")
     errors.DependencyError = _PypdfDependencyError  # type: ignore[attr-defined]
-    return {"pypdf": mock_module, "pypdf.errors": errors}
+    return {"pypdf": module, "pypdf.errors": errors}
 
 
 def _create_docx():
@@ -413,7 +418,7 @@ def _build_docx_bytes_from_xml(body_xml: str) -> bytes:
 
 def _load_docx(raw: bytes) -> dict:
     op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".docx")
-    (document,) = op.execute(context=MagicMock())
+    (document,) = op.execute(context={})
     return document
 
 
@@ -423,12 +428,12 @@ def _load_docx_text(raw: bytes) -> str:
 
 class TestPdfParser:
     def test_pdf_parsing(self, tmp_path):
-        mock_page_1 = MagicMock()
+        mock_page_1 = MagicMock(spec=["extract_text"])
         mock_page_1.extract_text.return_value = "Page one content"
-        mock_page_2 = MagicMock()
+        mock_page_2 = MagicMock(spec=["extract_text"])
         mock_page_2.extract_text.return_value = "Page two content"
 
-        mock_reader = MagicMock()
+        mock_reader = MagicMock(spec=["pages"])
         mock_reader.pages = [mock_page_1, mock_page_2]
 
         f = tmp_path / "report.pdf"
@@ -436,7 +441,7 @@ class TestPdfParser:
 
         with patch.dict("sys.modules", _make_mock_pypdf_module(mock_reader)):
             op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-            result = op.execute(context=MagicMock())
+            result = op.execute(context={})
 
         assert len(result) == 2
         assert result[0]["text"] == "Page one content"
@@ -445,15 +450,15 @@ class TestPdfParser:
 
     def test_pdf_from_bytes_uses_stream_no_tempfile(self, tmp_path):
         """Bytes-mode parsing should go through BytesIO, never a temp file."""
-        mock_page = MagicMock()
+        mock_page = MagicMock(spec=["extract_text"])
         mock_page.extract_text.return_value = "Streamed content"
-        mock_reader = MagicMock()
+        mock_reader = MagicMock(spec=["pages"])
         mock_reader.pages = [mock_page]
         modules = _make_mock_pypdf_module(mock_reader)
 
         with patch.dict("sys.modules", modules):
             op = DocumentLoaderOperator(task_id="test", source_bytes=b"%PDF-1.4 ...", file_type=".pdf")
-            result = op.execute(context=MagicMock())
+            result = op.execute(context={})
 
         assert len(result) == 1
         assert result[0]["text"] == "Streamed content"
@@ -557,7 +562,7 @@ class TestPdfParser:
         with patch.dict("sys.modules", {"pypdf": None}):
             op = DocumentLoaderOperator(task_id="test", source_path=str(f))
             with pytest.raises(AirflowOptionalProviderFeatureException):
-                op.execute(context=MagicMock())
+                op.execute(context={})
 
 
 _ELEMENTS_REASON = "it has more than 15 elements, such as paragraphs, runs, tables, rows and cells"
@@ -585,7 +590,7 @@ class TestDocxParser:
         f.write_bytes(_build_docx_bytes("First paragraph", "    ", "Second paragraph"))
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert "First paragraph" in result[0]["text"]
@@ -597,7 +602,7 @@ class TestDocxParser:
 
         with patch("docx.Document", autospec=True, side_effect=docx.Document) as mock_document:
             op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".docx")
-            result = op.execute(context=MagicMock())
+            result = op.execute(context={})
 
         assert "Stream paragraph" in result[0]["text"]
         mock_document.assert_called_once()
@@ -611,7 +616,7 @@ class TestDocxParser:
         with patch.dict("sys.modules", {"docx": None}):
             op = DocumentLoaderOperator(task_id="test", source_path=str(f))
             with pytest.raises(AirflowOptionalProviderFeatureException):
-                op.execute(context=MagicMock())
+                op.execute(context={})
 
     @pytest.mark.parametrize(
         ("blocks", "expected"),
@@ -1143,7 +1148,7 @@ class TestFileDiscovery:
         (tmp_path / "c.md").write_text("file c", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path / "*.txt"))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 2
         texts = {doc["text"] for doc in result}
@@ -1156,7 +1161,7 @@ class TestFileDiscovery:
         (nested / "deep.txt").write_text("deep", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path / "**" / "*.txt"))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         texts = {doc["text"] for doc in result}
         assert texts == {"top", "deep"}
@@ -1166,7 +1171,7 @@ class TestFileDiscovery:
         (tmp_path / "y.md").write_text("world", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 2
 
@@ -1176,7 +1181,7 @@ class TestFileDiscovery:
         (tmp_path / ".hidden.txt").write_text("nope", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         # Only the non-dotfile is parsed; .DS_Store and .hidden.txt are ignored.
         assert len(result) == 1
@@ -1188,7 +1193,7 @@ class TestFileDiscovery:
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path))
         with caplog.at_level(logging.WARNING):
-            result = op.execute(context=MagicMock())
+            result = op.execute(context={})
 
         assert len(result) == 1
         assert result[0]["text"] == "keep"
@@ -1199,7 +1204,7 @@ class TestFileDiscovery:
         (tmp_path / "skip.md").write_text("skip me", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path), file_extensions=[".txt"])
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert result[0]["text"] == "keep me"
@@ -1207,7 +1212,7 @@ class TestFileDiscovery:
     def test_empty_directory_raises_file_not_found(self, tmp_path):
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path))
         with pytest.raises(FileNotFoundError, match="No files found"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
     def test_unknown_extension_on_single_file_raises(self, tmp_path):
         f = tmp_path / "data.xyz"
@@ -1215,24 +1220,24 @@ class TestFileDiscovery:
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
         with pytest.raises(AirflowFailException, match="No parser registered"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
     def test_unknown_parser_on_source_bytes_raises(self):
         op = DocumentLoaderOperator(task_id="test", source_bytes=b"a,b\n1,2", file_type=".csv", parser="cvs")
         with pytest.raises(AirflowFailException, match="No parser found"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
     def test_nonexistent_glob_raises_file_not_found(self, tmp_path):
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path / "*.nope"))
         with pytest.raises(FileNotFoundError, match="No files found"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
     def test_file_extensions_case_insensitive(self, tmp_path):
         (tmp_path / "keep.txt").write_text("keep me", encoding="utf-8")
         (tmp_path / "skip.md").write_text("skip me", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path), file_extensions=[".TXT"])
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert result[0]["text"] == "keep me"
@@ -1241,12 +1246,12 @@ class TestFileDiscovery:
 class TestCloudUriDispatch:
     """``source_path`` containing a URI scheme routes through ObjectStoragePath."""
 
-    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath")
+    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath", autospec=True)
     def test_single_object_uri_returns_one_document(self, mock_osp_cls):
         # `str(mock_obj)` returns whatever MagicMock renders; we only assert
         # the file_name field, not file_path, so leaving __str__ default is
         # fine and avoids mypy's method-assign complaint.
-        mock_obj = MagicMock()
+        mock_obj = MagicMock(spec=ObjectStoragePath)
         mock_obj.is_file.return_value = True
         mock_obj.suffix = ".txt"
         mock_obj.name = "report.txt"
@@ -1258,18 +1263,18 @@ class TestCloudUriDispatch:
             source_path="s3://bucket/dir/report.txt",
             source_conn_id="aws_default",
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         mock_osp_cls.assert_called_once_with("s3://bucket/dir/report.txt", conn_id="aws_default")
         assert len(result) == 1
         assert result[0]["text"] == "cloud content"
         assert result[0]["metadata"]["file_name"] == "report.txt"
 
-    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath")
+    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath", autospec=True)
     def test_directory_uri_iterates_children(self, mock_osp_cls):
         # Root is a directory; iterdir yields two text files.
         def _mock_child(name: str, content: bytes):
-            child = MagicMock()
+            child = MagicMock(spec=ObjectStoragePath)
             child.is_file.return_value = True
             child.name = name
             child.suffix = "." + name.rsplit(".", 1)[-1]
@@ -1279,39 +1284,39 @@ class TestCloudUriDispatch:
         a = _mock_child("a.txt", b"alpha")
         b = _mock_child("b.txt", b"beta")
 
-        root = MagicMock()
+        root = MagicMock(spec=ObjectStoragePath)
         root.is_file.return_value = False
         root.is_dir.return_value = True
         root.iterdir.return_value = [a, b]
         mock_osp_cls.return_value = root
 
         op = DocumentLoaderOperator(task_id="test", source_path="s3://bucket/dir/")
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert {doc["text"] for doc in result} == {"alpha", "beta"}
 
-    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath")
+    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath", autospec=True)
     def test_neither_file_nor_dir_uri_raises(self, mock_osp_cls):
-        bad = MagicMock()
+        bad = MagicMock(spec=ObjectStoragePath)
         bad.is_file.return_value = False
         bad.is_dir.return_value = False
         mock_osp_cls.return_value = bad
 
         op = DocumentLoaderOperator(task_id="test", source_path="s3://bucket/missing")
         with pytest.raises(FileNotFoundError, match="neither a file nor a directory"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
-    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath")
+    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath", autospec=True)
     def test_glob_uri_matches_across_directories(self, mock_osp_cls):
         def _mock_match(name: str, content: bytes):
-            match = MagicMock()
+            match = MagicMock(spec=ObjectStoragePath)
             match.is_file.return_value = True
             match.name = name
             match.suffix = "." + name.rsplit(".", 1)[-1]
             match.read_bytes.return_value = content
             return match
 
-        root = MagicMock()
+        root = MagicMock(spec=ObjectStoragePath)
         root.glob.return_value = [_mock_match("a.txt", b"alpha"), _mock_match("b.txt", b"beta")]
         mock_osp_cls.return_value = root
 
@@ -1320,17 +1325,17 @@ class TestCloudUriDispatch:
             source_path="s3://bucket/logs/**/*.txt",
             source_conn_id="aws_default",
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         mock_osp_cls.assert_called_once_with("s3://bucket/logs", conn_id="aws_default")
         root.glob.assert_called_once_with("**/*.txt")
         assert {doc["text"] for doc in result} == {"alpha", "beta"}
 
-    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath")
+    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath", autospec=True)
     def test_glob_in_bucket_segment_raises(self, mock_osp_cls):
         op = DocumentLoaderOperator(task_id="test", source_path="s3://bucket-*/dir/a.txt")
         with pytest.raises(ValueError, match="scheme or bucket segment"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
         mock_osp_cls.assert_not_called()
 
@@ -1343,7 +1348,7 @@ class TestEncoding:
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
         with pytest.raises(ValueError, match=str(f)) as exc_info:
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
         assert str(exc_info.value).count(str(f)) == 1
 
@@ -1356,7 +1361,7 @@ class TestEncoding:
             source_path=str(f),
             encoding_errors="replace",
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert "hello" in result[0]["text"]
         assert "world" in result[0]["text"]
@@ -1366,7 +1371,7 @@ class TestEncoding:
         f.write_bytes("café".encode("latin-1"))
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f), encoding="latin-1")
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert "café" in result[0]["text"]
 
@@ -1396,7 +1401,7 @@ class TestOutputShape:
         (tmp_path / "b.txt").write_text("doc b", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path / "*.txt"))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         for doc in result:
             assert "text" in doc
@@ -1413,7 +1418,7 @@ class TestOutputShape:
             source_path=str(f),
             metadata_fields={"source": "test_suite", "version": 2},
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert result[0]["metadata"]["source"] == "test_suite"
         assert result[0]["metadata"]["version"] == 2
@@ -1428,7 +1433,7 @@ class TestOutputShape:
             source_path=str(f),
             metadata_fields={"file_name": "spoofed", "extra": "kept"},
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert result[0]["metadata"]["file_name"] == "report.txt"
         assert result[0]["metadata"]["extra"] == "kept"
@@ -1438,14 +1443,14 @@ class TestOutputShape:
         f.write_text("content", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert result[0]["metadata"]["file_name"] == "report.txt"
         assert "file_path" in result[0]["metadata"]
 
     def test_source_bytes_no_file_metadata(self):
         op = DocumentLoaderOperator(task_id="test", source_bytes=b"hello", file_type=".txt")
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert result[0]["text"] == "hello"
@@ -1456,7 +1461,7 @@ class TestOutputShape:
         f.write_text("log line", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f), parser="text")
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert len(result) == 1
         assert result[0]["text"] == "log line"
