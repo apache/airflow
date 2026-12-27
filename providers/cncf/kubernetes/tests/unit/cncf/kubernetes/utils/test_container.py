@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from kubernetes.client import models as k8s
@@ -60,17 +59,23 @@ def test_container_without_state_does_not_match(check_state):
     [("waiting", False), ("running", False), ("terminated", True)],
 )
 def test_container_is_terminated_with_waiting_state(container_state, expected_is_terminated):
-    container_status = MagicMock()
-    container_status.configure_mock(
-        **{
-            "name": "base",
-            "state.waiting": True if container_state == "waiting" else None,
-            "state.running": True if container_state == "running" else None,
-            "state.terminated": True if container_state == "terminated" else None,
-        }
+    container_status = k8s.V1ContainerStatus(
+        name="base",
+        image="image",
+        image_id="image-id",
+        ready=False,
+        restart_count=0,
+        state=k8s.V1ContainerState(
+            waiting=k8s.V1ContainerStateWaiting(reason="waiting") if container_state == "waiting" else None,
+            running=k8s.V1ContainerStateRunning() if container_state == "running" else None,
+            terminated=k8s.V1ContainerStateTerminated(exit_code=0)
+            if container_state == "terminated"
+            else None,
+        ),
     )
-    pod_info = MagicMock()
-    pod_info.status.container_statuses = [container_status]
+    pod_info = k8s.V1Pod(
+        status=k8s.V1PodStatus(container_statuses=[container_status]),
+    )
     assert container_is_terminated(pod_info, "base") == expected_is_terminated
 
 

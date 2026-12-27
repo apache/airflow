@@ -30,7 +30,9 @@ IN_PROGRESS = "InProgress"
 
 @pytest.fixture
 def mocked_describe_job():
-    with mock.patch("airflow.providers.amazon.aws.sensors.glacier.GlacierHook.describe_job") as m:
+    with mock.patch(
+        "airflow.providers.amazon.aws.sensors.glacier.GlacierHook.describe_job", autospec=True
+    ) as m:
         yield m
 
 

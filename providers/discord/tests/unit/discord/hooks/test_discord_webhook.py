@@ -34,6 +34,15 @@ from airflow.providers.discord.hooks.discord_webhook import (
 from tests_common.test_utils.aiohttp import MockAiohttpClientResponse
 
 
+async def _fake_post(*args, **kwargs):
+    """Stand-in for ``aiohttp.ClientSession.post`` that returns an awaitable successful response."""
+    return MockAiohttpClientResponse(
+        status=200,
+        method="POST",
+        url="https://discordapp.com/api/webhooks/00000/some-discord-token_000",
+    )
+
+
 class TestDiscordCommonHandler:
     _config = {
         "message": "your message here",
@@ -233,7 +242,7 @@ class TestDiscordWebhookAsyncHook:
         """Mock the async connection retrieval."""
         with mock.patch(
             "airflow.providers.discord.hooks.discord_webhook.get_async_connection",
-            new_callable=mock.AsyncMock,
+            autospec=True,
         ) as mock_conn:
             mock_conn.return_value = Connection(
                 conn_id="default-discord-webhook",
@@ -275,7 +284,9 @@ class TestDiscordWebhookAsyncHook:
             "avatar_url": "https://static-cdn.avatars.com/my-avatar-path",
         }
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", autospec=True, side_effect=_fake_post
+        ) as mocked_function:
             await hook.execute()
             assert mocked_function.call_args.kwargs.get("data") == json.dumps(expected_payload_dict)
 
@@ -289,13 +300,9 @@ class TestDiscordWebhookAsyncHook:
             avatar_url="https://static-cdn.avatars.com/my-avatar-path",
             tts=False,
         )
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_post:
-            mocked_post.return_value = MockAiohttpClientResponse(
-                status=200,
-                method="POST",
-                url="https://discordapp.com/api/webhooks/00000/some-discord-token_000",
-            )
+        with mock.patch("aiohttp.ClientSession.post", autospec=True, side_effect=_fake_post) as mocked_post:
             await hook.execute()
+        mocked_post.assert_called_once()
 
 
 def test_webhook_endpoint_conn_field_is_password():

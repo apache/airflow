@@ -991,12 +991,79 @@ class TestGoogleBaseHook:
             client_options = self.instance.get_client_options(api_endpoint_override=api_endpoint_override)
 
             assert (
-                "Ignoring api_endpoint_override because the universe domain is not Google default universe."
-                in caplog.text
+                f"Ignoring api_endpoint_override {api_endpoint_override} because it is not on the configured "
+                f"universe domain {env_value}." in caplog.messages
             )
             assert isinstance(client_options, ClientOptions)
             assert client_options.universe_domain == env_value
             assert client_options.api_endpoint is None
+
+    def test_get_client_options_keeps_api_endpoint_on_universe_domain(self):
+        """A regional endpoint built on the configured universe domain must not be dropped."""
+        env_value = "apis-example.goog"
+        with patch.dict(os.environ, {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": env_value}):
+            client_options = self.instance.get_client_options(
+                api_endpoint_override=f"u-us-prp1-aiplatform.{env_value}:443"
+            )
+
+            assert client_options.api_endpoint == f"u-us-prp1-aiplatform.{env_value}:443"
+            assert client_options.universe_domain == env_value
+
+    @pytest.mark.parametrize(
+        "api_endpoint_override",
+        [
+            "https://u-us-prp1-aiplatform.apis-example.goog",
+            "https://u-us-prp1-aiplatform.apis-example.goog:443",
+        ],
+    )
+    def test_get_client_options_keeps_url_endpoint_on_universe_domain(self, api_endpoint_override):
+        with patch.dict(os.environ, {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": "apis-example.goog"}):
+            client_options = self.instance.get_client_options(api_endpoint_override=api_endpoint_override)
+
+            assert client_options.api_endpoint == api_endpoint_override
+            assert client_options.universe_domain == "apis-example.goog"
+
+    @pytest.mark.parametrize(
+        ("universe_domain", "region", "multi_regions", "expected"),
+        [
+            pytest.param(None, "us-central1", (), "us-central1-aiplatform.googleapis.com:443", id="default"),
+            pytest.param(
+                None, "us", {"us"}, "aiplatform.us.rep.googleapis.com:443", id="default-multi-region"
+            ),
+            pytest.param(
+                "apis-example.goog",
+                "u-us-prp1",
+                (),
+                "u-us-prp1-aiplatform.apis-example.goog:443",
+                id="universe",
+            ),
+            pytest.param(
+                "apis-example.goog",
+                "us",
+                {"us"},
+                "aiplatform.us.rep.apis-example.goog:443",
+                id="universe-multi-region",
+            ),
+            pytest.param(None, "global", (), None, id="global"),
+            pytest.param(None, None, (), None, id="no-region"),
+        ],
+    )
+    def test_get_regional_api_endpoint(self, universe_domain, region, multi_regions, expected):
+        env = {} if universe_domain is None else {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": universe_domain}
+        with patch.dict(os.environ, env, clear=True):
+            assert (
+                self.instance.get_regional_api_endpoint("aiplatform", region, multi_regions=multi_regions)
+                == expected
+            )
+
+    @pytest.mark.parametrize(
+        ("env_value", "expected"),
+        [(None, "googleapis.com"), ("", "googleapis.com"), ("apis-example.goog", "apis-example.goog")],
+    )
+    def test_get_universe_domain(self, env_value, expected):
+        env = {} if env_value is None else {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": env_value}
+        with patch.dict(os.environ, env, clear=True):
+            assert self.instance.get_universe_domain() == expected
 
 
 class TestProvideAuthorizedGcloud:

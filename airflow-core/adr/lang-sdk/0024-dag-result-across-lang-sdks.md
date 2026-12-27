@@ -22,7 +22,7 @@
 
 ## Status
 
-Proposed.
+Accepted
 
 ## Context
 
@@ -62,8 +62,9 @@ schema's `DagResult` message is the reply to `GetDag` and is unrelated.
    and a list for a mapped task.
 5. **The Dag processor validates result tasks.** Its `normalize_loops` already rejects a result task
    inside a loop. It also rejects a result task with `do_xcom_push` off (TypeScript `doXcomPush`, Go
-   `DoXComPush`, Java `config("do_xcom_push", false)`), which Python accepts and then reports no
-   result for. SDKs add no check of their own.
+   `DoXComPush`, Java `config("do_xcom_push", false)`). A Python Dag that does this now gets a
+   `RemovedInAirflow4Warning`, which Airflow 4 turns into an error. A Lang SDK Dag is rejected now
+   because it has no older Dags to keep working. SDKs add no check of their own.
 
 ```
 Dag definition / Python Dag --> serialized task: returns_dag_result

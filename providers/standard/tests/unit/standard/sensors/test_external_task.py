@@ -927,8 +927,12 @@ exit 0
             ),
         ),
     )
-    @mock.patch("airflow.providers.standard.sensors.external_task.ExternalTaskSensor.get_count")
-    @mock.patch("airflow.providers.standard.sensors.external_task.ExternalTaskSensor._get_dttm_filter")
+    @mock.patch(
+        "airflow.providers.standard.sensors.external_task.ExternalTaskSensor.get_count", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.standard.sensors.external_task.ExternalTaskSensor._get_dttm_filter", autospec=True
+    )
     def test_fail_poke(
         self, _get_dttm_filter, get_count, soft_fail, expected_exception, kwargs, expected_message
     ):
@@ -1003,10 +1007,12 @@ exit 0
             ),
         ),
     )
-    @mock.patch("airflow.providers.standard.sensors.external_task.ExternalTaskSensor._get_dttm_filter")
-    @mock.patch("airflow.models.dagbag.DagBag.get_dag")
-    @mock.patch("os.path.exists")
-    @mock.patch("airflow.models.dag.DagModel.get_current")
+    @mock.patch(
+        "airflow.providers.standard.sensors.external_task.ExternalTaskSensor._get_dttm_filter", autospec=True
+    )
+    @mock.patch("airflow.models.dagbag.DagBag.get_dag", autospec=True)
+    @mock.patch("os.path.exists", autospec=True)
+    @mock.patch("airflow.models.dag.DagModel.get_current", autospec=True)
     def test_fail__check_for_existence(
         self,
         get_current,
@@ -1023,7 +1029,7 @@ exit 0
         _get_dttm_filter.return_value = []
         get_current.return_value = response_get_current
         exists.return_value = response_exists
-        get_dag_response = mock.MagicMock()
+        get_dag_response = mock.MagicMock(spec=DAG)
         get_dag.return_value = get_dag_response
         get_dag_response.has_task.return_value = False
         get_dag_response.has_task_group.return_value = False
@@ -1207,7 +1213,7 @@ class TestExternalTaskSensorV3:
             "execution_date": DEFAULT_DATE,
             "logical_date": DEFAULT_DATE,
             "ti": mock_ti,
-            "task": mock.MagicMock(),
+            "task": mock.sentinel.task,
             "run_id": "test_run_id",
         }
 
@@ -1579,7 +1585,7 @@ class TestExternalTaskSensorV3:
                 allowed_states=["success"],
             )
 
-        self.context["ti"].get_dr_count = mock.MagicMock(return_value=1)
+        self.context["ti"].get_dr_count.return_value = 1
 
         op.execute(context=self.context)
 
@@ -1865,8 +1871,7 @@ class TestExternalTaskSensorV3:
             external_dag_id="test_dag_parent",
             external_task_id="test_task",
         )
-        mock_dag_run = mock.MagicMock()
-        mock_dag_run.run_after = DEFAULT_DATE
+        mock_dag_run = mock.MagicMock(spec=["run_after"], run_after=DEFAULT_DATE)
         context = {"dag_run": mock_dag_run}
         assert op._get_logical_date(context) == DEFAULT_DATE
 
@@ -1970,7 +1975,7 @@ class TestExternalTaskAsyncSensor:
             "logical_date": DEFAULT_DATE,
             "ti": mock.MagicMock(spec=["get_task_states", "xcom_push"]),
         }
-        with mock.patch.object(sensor.log, "info") as mock_log_info:
+        with mock.patch.object(sensor.log, "info", autospec=True) as mock_log_info:
             sensor.execute_complete(
                 context=context,
                 event={"status": "success"},

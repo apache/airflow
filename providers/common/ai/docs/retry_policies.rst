@@ -358,7 +358,7 @@ rules never run. Without ``min_confidence`` the classifier's answer is always
 acted on, and ``fallback_policy`` is consulted only when the classifier call itself
 fails. Both model calls run on the worker at failure time, so a task that
 escalates pays for two before its retry is scheduled; ``timeout`` on each policy
-bounds that.
+bounds that, the provider SDK's own retries included.
 
 When the connection also carries a fallback chain
 --------------------------------------------------
@@ -368,11 +368,10 @@ Either policy builds its hook from ``llm_conn_id`` without passing
 :doc:`provider_fallback`), the policy inherits it silently -- editing the connection changes
 retry behaviour with no change to the Dag. Two things follow:
 
-* ``timeout`` stops bounding the whole classification call. pydantic-ai applies a
-  ``ModelSettings`` timeout to each model in the chain, not to the chain as a whole, so a
-  30-second ``timeout`` across a three-connection chain can take up to 90 seconds before the
-  policy falls back to ``fallback_rules``, or 270 when the connections use the OpenAI or
-  Anthropic SDK, which retry a timed-out request twice.
+* ``timeout`` stops bounding the whole classification call. pydantic-ai applies it to each
+  model in the chain, not to the chain as a whole, so a 30-second ``timeout`` across a
+  three-connection chain can take up to 90 seconds before the policy falls back to
+  ``fallback_rules``.
 * If every connection in the chain fails, the classification call raises
   ``pydantic_ai.exceptions.FallbackExceptionGroup``. ``evaluate()`` still degrades to
   ``fallback_rules`` correctly -- it catches the broad ``Exception``, and an exception group is

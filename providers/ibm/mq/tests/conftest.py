@@ -19,7 +19,6 @@ from __future__ import annotations
 import importlib
 import sys
 from types import ModuleType, SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -101,13 +100,56 @@ def _ensure_fake_ibmmq_if_missing():
 
     fake.MQMIError = MQMIError
     fake.PYIFError = PYIFError
-    fake.OD = MagicMock()
-    fake.MD = MagicMock()
-    fake.GMO = MagicMock()
-    fake.CSP = MagicMock()
-    fake.Queue = MagicMock()
-    fake.connect = MagicMock()
-    fake.RFH2 = MagicMock()
+
+    # The stand-ins below mirror the parts of the ``ibmmq`` API that the hook uses, so that tests can
+    # patch them with ``autospec=True`` just like the real classes.
+    class OD:
+        """Object descriptor."""
+
+    class MD:
+        """Message descriptor."""
+
+    class GMO:
+        """Get message options."""
+
+    class CSP:
+        """Connection security parameters."""
+
+    class RFH2:
+        """MQRFH2 header."""
+
+        def unpack(self, buff: bytes) -> None:
+            """Unpack the header from the given buffer."""
+
+        def get_length(self) -> int:
+            """Return the length of the header."""
+            return 0
+
+    class Queue:
+        """Message queue."""
+
+        def __init__(self, qmgr, od=None, opts=None):
+            pass
+
+        def get(self, max_length=None, *opts):
+            """Get a message from the queue."""
+
+        def put(self, msg, *opts):
+            """Put a message on the queue."""
+
+        def close(self, options=None):
+            """Close the queue."""
+
+    def connect(queue_manager=None, channel=None, conn_info=None, user=None, password=None, *args, **kwargs):
+        """Connect to the queue manager."""
+
+    fake.OD = OD
+    fake.MD = MD
+    fake.GMO = GMO
+    fake.CSP = CSP
+    fake.Queue = Queue
+    fake.connect = connect
+    fake.RFH2 = RFH2
 
     sys.modules["ibmmq"] = fake
     original_mq = getattr(mq, "ibmmq", None)

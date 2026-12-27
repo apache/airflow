@@ -25,8 +25,7 @@ from github import BadCredentialsException, Github, NamedUser
 from airflow.models import Connection
 from airflow.providers.github.hooks.github import GithubHook
 
-github_client_mock = Mock(name="github_client_for_test")
-github_app_client_mock = Mock(name="github_app_client_for_test")
+github_client_mock = Mock(spec=Github, name="github_client_for_test")
 
 
 class TestGithubHook:
@@ -75,8 +74,7 @@ class TestGithubHook:
         github_hook = GithubHook()
 
         assert github_mock.called
-        assert isinstance(github_hook.client, Mock)
-        assert github_hook.client.name == github_mock.return_value.name
+        assert github_hook.client is github_mock.return_value
 
     @pytest.mark.parametrize("conn_id", ["github_default", "github_app_conn", "github_app_embedded_key"])
     @patch(
@@ -102,12 +100,11 @@ class TestGithubHook:
     )
     def test_connection_failure(self, mock_file, conn_id):
         hook = GithubHook(github_conn_id=conn_id)
-        hook.client.get_user = Mock(
-            side_effect=BadCredentialsException(
-                status=401,
-                data={"message": "Bad credentials"},
-                headers={},
-            )
+        hook.client = Mock(spec=Github)
+        hook.client.get_user.side_effect = BadCredentialsException(
+            status=401,
+            data={"message": "Bad credentials"},
+            headers={},
         )
         status, msg = hook.test_connection()
 
@@ -153,7 +150,7 @@ class TestGithubHook:
             ),
         ],
     )
-    @patch("airflow.providers.github.hooks.github.GithubHook.get_connection")
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @patch(
         "airflow.providers.github.hooks.github.open",
         new_callable=mock_open,

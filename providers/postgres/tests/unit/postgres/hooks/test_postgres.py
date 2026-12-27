@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from unittest import mock
+from unittest.mock import ANY
 
 import pandas as pd
 import polars as pl
@@ -54,8 +56,13 @@ except (ImportError, ModuleNotFoundError):
 
 if USE_PSYCOPG3:
     import psycopg.rows
+
+    CursorSpec, ConnectionSpec = psycopg.Cursor, psycopg.Connection
 else:
+    import psycopg2.extensions
     import psycopg2.extras
+
+    CursorSpec, ConnectionSpec = psycopg2.extensions.cursor, psycopg2.extensions.connection
 
 
 def test_hooks_postgres_raises_clear_error_without_psycopg2(monkeypatch):
@@ -83,8 +90,10 @@ def test_hooks_postgres_raises_clear_error_without_psycopg2(monkeypatch):
 def mock_connect(mocker):
     """Mock the connection object according to the correct psycopg version."""
     if USE_PSYCOPG3:
-        return mocker.patch("airflow.providers.postgres.hooks.postgres.psycopg.connection.Connection.connect")
-    return mocker.patch("airflow.providers.postgres.hooks.postgres.ppg2_connect")
+        return mocker.patch(
+            "airflow.providers.postgres.hooks.postgres.psycopg.connection.Connection.connect", autospec=True
+        )
+    return mocker.patch("airflow.providers.postgres.hooks.postgres.ppg2_connect", autospec=True)
 
 
 class TestPostgresHookConn:
@@ -97,8 +106,9 @@ class TestPostgresHookConn:
             conn_name_attr = "test_conn_id"
 
         self.db_hook = UnitTestPostgresHook()
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
 
     def test_dialect_is_cached_per_hook(self):
         assert self.db_hook.dialect is self.db_hook.dialect
@@ -109,7 +119,9 @@ class TestPostgresHookConn:
             ("value", "text", "YES", None, "NEVER", "NO"),
         ]
         self.db_hook._resolve_target_fields = True
-        with mock.patch.object(self.db_hook, "get_records", return_value=columns) as get_records:
+        with mock.patch.object(
+            self.db_hook, "get_records", return_value=columns, autospec=True
+        ) as get_records:
             first = self.db_hook._generate_insert_sql("public.table", [1, "a"])
             second = self.db_hook._generate_insert_sql("public.table", [2, "b"])
 
@@ -160,7 +172,9 @@ class TestPostgresHookConn:
         expected_host,
         raises_exception,
     ):
-        mock_aws_hook_class = mocker.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook")
+        mock_aws_hook_class = mocker.patch(
+            "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook", autospec=True
+        )
 
         mock_conn_extra = {
             "iam": True,
@@ -265,7 +279,9 @@ class TestPostgresHookConn:
     @pytest.mark.parametrize("aws_conn_id", [NOTSET, None, "mock_aws_conn"])
     @pytest.mark.parametrize("port", [65432, 5432, None])
     def test_get_conn_rds_iam_postgres(self, mocker, mock_connect, aws_conn_id, port):
-        mock_aws_hook_class = mocker.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook")
+        mock_aws_hook_class = mocker.patch(
+            "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook", autospec=True
+        )
 
         mock_conn_extra = {"iam": True}
         if aws_conn_id is not NOTSET:
@@ -276,7 +292,7 @@ class TestPostgresHookConn:
 
         # Mock AWS Connection
         mock_aws_hook_instance = mock_aws_hook_class.return_value
-        mock_client = mocker.MagicMock()
+        mock_client = mocker.MagicMock(spec=["generate_db_auth_token"])
         mock_client.generate_db_auth_token.return_value = mock_db_token
         type(mock_aws_hook_instance).conn = mocker.PropertyMock(return_value=mock_client)
 
@@ -339,7 +355,9 @@ class TestPostgresHookConn:
         expected_cluster_identifier,
         raises_exception,
     ):
-        mock_aws_hook_class = mocker.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook")
+        mock_aws_hook_class = mocker.patch(
+            "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook", autospec=True
+        )
 
         mock_conn_extra = {
             "iam": True,
@@ -358,7 +376,7 @@ class TestPostgresHookConn:
 
         # Mock AWS Connection
         mock_aws_hook_instance = mock_aws_hook_class.return_value
-        mock_client = mocker.MagicMock()
+        mock_client = mocker.MagicMock(spec=["get_cluster_credentials"])
         mock_client.get_cluster_credentials.return_value = {
             "DbPassword": mock_db_pass,
             "DbUser": mock_db_user,
@@ -423,7 +441,9 @@ class TestPostgresHookConn:
         expected_workgroup_name,
         raises_exception,
     ):
-        mock_aws_hook_class = mocker.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook")
+        mock_aws_hook_class = mocker.patch(
+            "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook", autospec=True
+        )
 
         mock_conn_extra = {
             "iam": True,
@@ -442,7 +462,7 @@ class TestPostgresHookConn:
 
         # Mock AWS Connection
         mock_aws_hook_instance = mock_aws_hook_class.return_value
-        mock_client = mocker.MagicMock()
+        mock_client = mocker.MagicMock(spec=["get_credentials"])
         mock_client.get_credentials.return_value = {
             "dbPassword": mock_db_pass,
             "dbUser": mock_db_user,
@@ -526,15 +546,13 @@ class TestPostgresHookConn:
 
     def test_get_uri_from_connection_without_database_override(self, mocker):
         expected: str = f"postgresql{'+psycopg' if USE_PSYCOPG3 else ''}://login:password@host:1/database"
-        self.db_hook.get_connection = mocker.MagicMock(
-            return_value=Connection(
-                conn_type="postgres",
-                host="host",
-                login="login",
-                password="password",
-                schema="database",
-                port=1,
-            )
+        self.db_hook.get_connection.return_value = Connection(
+            conn_type="postgres",
+            host="host",
+            login="login",
+            password="password",
+            schema="database",
+            port=1,
         )
         assert self.db_hook.get_uri() == expected
 
@@ -543,7 +561,8 @@ class TestPostgresHookConn:
             f"postgresql{'+psycopg' if USE_PSYCOPG3 else ''}://login:password@host:1/database-override"
         )
         hook = PostgresHook(database="database-override")
-        hook.get_connection = mocker.MagicMock(
+        hook.get_connection = mocker.create_autospec(
+            hook.get_connection,
             return_value=Connection(
                 conn_type="postgres",
                 host="host",
@@ -551,7 +570,7 @@ class TestPostgresHookConn:
                 password="password",
                 schema="database",
                 port=1,
-            )
+            ),
         )
         assert hook.get_uri() == expected
 
@@ -567,8 +586,9 @@ class TestPostgresHookConnPPG2:
             conn_name_attr = "test_conn_id"
 
         self.db_hook = UnitTestPostgresHook()
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
 
     def test_sqlalchemy_url(self):
         conn = Connection(login="login-conn", password="password-conn", host="host", schema="database")
@@ -613,8 +633,9 @@ class TestPostgresHookConnPPG3:
             conn_name_attr = "test_conn_id"
 
         self.db_hook = UnitTestPostgresHook()
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
 
     def test_sqlalchemy_url(self):
         conn = Connection(login="login-conn", password="password-conn", host="host", schema="database")
@@ -636,7 +657,7 @@ class TestPostgresHookConnPPG3:
         assert hook.sqlalchemy_url.render_as_string(hide_password=False) == expected
 
     def test_get_conn_cursor(self, mocker):
-        mock_connect = mocker.patch("psycopg.connection.Connection.connect")
+        mock_connect = mocker.patch("psycopg.connection.Connection.connect", autospec=True)
         self.connection.extra = '{"cursor": "dictcursor", "sqlalchemy_query": {"gssencmode": "disable"}}'
         self.db_hook.get_conn()
         mock_connect.assert_called_once_with(
@@ -743,8 +764,8 @@ class TestPostgresHook:
     table = "test_postgres_hook_table"
 
     def setup_method(self):
-        self.cur = mock.MagicMock(rowcount=0)
-        self.conn = conn = mock.MagicMock()
+        self.cur = mock.MagicMock(spec=CursorSpec, rowcount=0)
+        self.conn = conn = mock.MagicMock(spec=ConnectionSpec)
         self.conn.cursor.return_value = self.cur
 
         class UnitTestPostgresHook(PostgresHook):
@@ -801,10 +822,12 @@ class TestPostgresHook:
         ],
     )
     def test_get_df_with_df_type(self, mocker, df_type, expected_type):
-        mock_polars_df = mocker.patch("airflow.providers.postgres.hooks.postgres.PostgresHook._get_polars_df")
-        mock_read_sql = mocker.patch("pandas.io.sql.read_sql")
+        mock_polars_df = mocker.patch(
+            "airflow.providers.postgres.hooks.postgres.PostgresHook._get_polars_df", autospec=True
+        )
+        mock_read_sql = mocker.patch("pandas.io.sql.read_sql", autospec=True)
         mock_get_engine = mocker.patch(
-            "airflow.providers.postgres.hooks.postgres.PostgresHook.get_sqlalchemy_engine"
+            "airflow.providers.postgres.hooks.postgres.PostgresHook.get_sqlalchemy_engine", autospec=True
         )
 
         hook = mock_db_hook(PostgresHook)
@@ -812,8 +835,8 @@ class TestPostgresHook:
         mock_polars_df.return_value = pl.DataFrame()
         sql = "SELECT * FROM table"
         if df_type == "pandas":
-            mock_conn = mocker.MagicMock()
-            mock_engine = mocker.MagicMock()
+            mock_conn = mocker.MagicMock(spec=sqlalchemy.engine.Connection)
+            mock_engine = mocker.MagicMock(spec=sqlalchemy.engine.Engine)
             mock_engine.connect.return_value.__enter__.return_value = mock_conn
             mock_get_engine.return_value = mock_engine
             df = hook.get_df(sql, df_type="pandas")
@@ -821,7 +844,7 @@ class TestPostgresHook:
             assert isinstance(df, expected_type)
         elif df_type == "polars":
             df = hook.get_df(sql, df_type="polars")
-            mock_polars_df.assert_called_once_with(sql, None)
+            mock_polars_df.assert_called_once_with(ANY, sql, None)
             assert isinstance(df, expected_type)
 
     def test_rowcount(self):
@@ -915,8 +938,8 @@ class _BasePostgresHookRuntimeTests:
     table = "test_postgres_hook_table"
 
     def setup_method(self):
-        self.cur = mock.MagicMock(rowcount=0)
-        self.conn = conn = mock.MagicMock()
+        self.cur = mock.MagicMock(spec=CursorSpec, rowcount=0)
+        self.conn = conn = mock.MagicMock(spec=ConnectionSpec)
         self.conn.cursor.return_value = self.cur
 
         class UnitTestPostgresHook(PostgresHook):
@@ -1035,7 +1058,7 @@ class _BasePostgresHookRuntimeTests:
         )
         self.cur.executemany.assert_any_call(sql, rows)
 
-    @mock.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.insert_rows")
+    @mock.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.insert_rows", autospec=True)
     def test_upsert_rows(self, mock_insert_rows):
 
         rows = [(1, "hello")]
@@ -1053,6 +1076,7 @@ class _BasePostgresHookRuntimeTests:
         )
 
         mock_insert_rows.assert_called_once_with(
+            ANY,
             table=table,
             rows=rows,
             target_fields=["id", "value"],
@@ -1093,7 +1117,7 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         self.cur.copy_expert.assert_called_once_with(statement, open_mock.return_value)
         assert open_mock.call_args.args == (filename, "r+")
 
-    @mock.patch("airflow.providers.postgres.hooks.postgres.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.postgres.hooks.postgres.send_sql_hook_lineage", autospec=True)
     def test_copy_expert_hook_lineage(self, mock_send_lineage, mocker):
         open_mock = mocker.mock_open(read_data='{"some": "json"}')
         mocker.patch("airflow.providers.postgres.hooks.postgres.open", open_mock)
@@ -1109,7 +1133,7 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         assert call_kw["sql_parameters"] == (filename,)
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         statement = "SELECT 1"
         self.cur.fetchall.return_value = []
@@ -1123,9 +1147,9 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.postgres.hooks.postgres.send_sql_hook_lineage")
-    @mock.patch("pandas.io.sql.read_sql", return_value=pd.DataFrame({"a": [1]}))
-    @mock.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.get_sqlalchemy_engine")
+    @mock.patch("airflow.providers.postgres.hooks.postgres.send_sql_hook_lineage", autospec=True)
+    @mock.patch("pandas.io.sql.read_sql", return_value=pd.DataFrame({"a": [1]}), autospec=True)
+    @mock.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.get_sqlalchemy_engine", autospec=True)
     def test_get_df_hook_lineage(self, mock_engine, mock_read_sql, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)
@@ -1137,8 +1161,8 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] == parameters
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)
@@ -1150,7 +1174,7 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] == parameters
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_insert_rows_hook_lineage(self, mock_send_lineage):
         table = "table"
         rows = [("hello",), ("world",)]
@@ -1165,7 +1189,7 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         assert call_kw["sql"] == f"INSERT INTO {table}  VALUES (%s)"
         assert call_kw["row_count"] == 2
 
-    @mock.patch("airflow.providers.postgres.hooks.postgres.execute_values")
+    @mock.patch("airflow.providers.postgres.hooks.postgres.execute_values", autospec=True)
     def test_insert_rows_fast_executemany(self, mock_execute_values):
         table = "table"
         rows = [("hello",), ("world",)]
@@ -1188,8 +1212,8 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         # executemany should NOT be called in this mode
         self.cur.executemany.assert_not_called()
 
-    @mock.patch("airflow.providers.postgres.hooks.postgres.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.postgres.hooks.postgres.execute_values")
+    @mock.patch("airflow.providers.postgres.hooks.postgres.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.postgres.hooks.postgres.execute_values", autospec=True)
     def test_insert_rows_fast_executemany_hook_lineage(self, mock_execute_values, mock_send_lineage):
         table = "table"
         rows = [("hello",), ("world",)]
@@ -1203,7 +1227,7 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         assert call_kw["row_count"] == 2
 
     @mock.patch("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", True)
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows", autospec=True)
     def test_insert_rows_fast_executemany_psycopg3_fallback(self, mock_super_insert_rows):
         """Verify psycopg3 falls back to default implementation even with fast_executemany=True."""
         table = "table"
@@ -1212,6 +1236,7 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         self.db_hook.insert_rows(table, rows, fast_executemany=True)
 
         mock_super_insert_rows.assert_called_once_with(
+            ANY,
             table,
             rows,
             target_fields=None,
@@ -1229,7 +1254,9 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
             notices = messages
 
         # Mock the logger
-        mock_logger = mocker.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.log")
+        mock_logger = mocker.patch(
+            "airflow.providers.postgres.hooks.postgres.PostgresHook.log", spec=logging.Logger
+        )
 
         hook = PostgresHook(enable_log_db_messages=True)
         hook.get_db_log_messages(FakeLogger)
@@ -1251,7 +1278,9 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         """
 
         # Mock the logger
-        mock_logger = mocker.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.log")
+        mock_logger = mocker.patch(
+            "airflow.providers.postgres.hooks.postgres.PostgresHook.log", spec=logging.Logger
+        )
 
         hook = PostgresHook(enable_log_db_messages=True)
         try:
@@ -1276,26 +1305,26 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
 
         m_open = mocker.mock_open()
         mocker.patch("airflow.providers.postgres.hooks.postgres.open", m_open)
-        mocker.patch("os.path.isfile", return_value=True)  # Mock file exists
+        mocker.patch("os.path.isfile", return_value=True, autospec=True)  # Mock file exists
 
         # Configure the file handle for reading
         m_open.return_value.read.side_effect = [b'{"some": "json"}', b""]
 
         # Set up the context manager chain properly
         # self.conn needs to support context manager
-        self.conn.__enter__ = mocker.Mock(return_value=self.conn)
-        self.conn.__exit__ = mocker.Mock(return_value=None)
+        self.conn.__enter__.return_value = self.conn
+        self.conn.__exit__.return_value = None
 
         # cursor() returns something that also supports context manager
-        mock_cursor = mocker.MagicMock()
-        mock_cursor.__enter__ = mocker.Mock(return_value=mock_cursor)
-        mock_cursor.__exit__ = mocker.Mock(return_value=None)
+        mock_cursor = mocker.MagicMock(spec=CursorSpec)
+        mock_cursor.__enter__.return_value = mock_cursor
+        mock_cursor.__exit__.return_value = None
         self.conn.cursor.return_value = mock_cursor
 
         # cursor.copy() returns a context manager
-        mock_copy = mocker.MagicMock()
-        mock_copy.__enter__ = mocker.Mock(return_value=mock_copy)
-        mock_copy.__exit__ = mocker.Mock(return_value=None)
+        mock_copy = mocker.MagicMock(spec=psycopg.Copy)
+        mock_copy.__enter__.return_value = mock_copy
+        mock_copy.__exit__.return_value = None
         mock_cursor.copy.return_value = mock_copy
 
         # Call the method under test
@@ -1318,20 +1347,20 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
 
         # Set up the context manager chain properly
         # self.conn needs to support context manager
-        self.conn.__enter__ = mocker.Mock(return_value=self.conn)
-        self.conn.__exit__ = mocker.Mock(return_value=None)
+        self.conn.__enter__.return_value = self.conn
+        self.conn.__exit__.return_value = None
 
         # cursor() returns something that also supports context manager
-        mock_cursor = mocker.MagicMock()
-        mock_cursor.__enter__ = mocker.Mock(return_value=mock_cursor)
-        mock_cursor.__exit__ = mocker.Mock(return_value=None)
+        mock_cursor = mocker.MagicMock(spec=CursorSpec)
+        mock_cursor.__enter__.return_value = mock_cursor
+        mock_cursor.__exit__.return_value = None
         self.conn.cursor.return_value = mock_cursor
 
         # cursor.copy() returns a context manager that is iterable
-        mock_copy = mocker.MagicMock()
-        mock_copy.__enter__ = mocker.Mock(return_value=mock_copy)
-        mock_copy.__exit__ = mocker.Mock(return_value=None)
-        mock_copy.__iter__ = mocker.Mock(return_value=iter([b"db_data_1", b"db_data_2"]))
+        mock_copy = mocker.MagicMock(spec=psycopg.Copy)
+        mock_copy.__enter__.return_value = mock_copy
+        mock_copy.__exit__.return_value = None
+        mock_copy.__iter__.return_value = iter([b"db_data_1", b"db_data_2"])
         mock_cursor.copy.return_value = mock_copy
 
         # Call the method under test
@@ -1363,7 +1392,9 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
         """
 
         # Mock the logger
-        mock_logger = mocker.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.log")
+        mock_logger = mocker.patch(
+            "airflow.providers.postgres.hooks.postgres.PostgresHook.log", spec=logging.Logger
+        )
 
         hook = PostgresHook(enable_log_db_messages=True)
         try:
@@ -1377,7 +1408,9 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
 
     @pytest.mark.usefixtures("reset_logging_config")
     def test_insert_rows_fast_executemany_psycopg3_logs_warning(self, mocker):
-        mock_logger = mocker.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.log")
+        mock_logger = mocker.patch(
+            "airflow.providers.postgres.hooks.postgres.PostgresHook.log", spec=logging.Logger
+        )
 
         table = "table"
         rows = [("hello",), ("world",)]

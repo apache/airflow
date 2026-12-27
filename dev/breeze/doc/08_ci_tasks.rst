@@ -26,7 +26,7 @@ Detailed description of the CI design can be found in `CI design <ci/README.md>`
 Those are all the commands available in the ``ci`` group:
 
 .. image:: ./images/output_ci.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci.svg
   :width: 100%
   :alt: Breeze ci com
 
@@ -55,7 +55,7 @@ both steps. The design is recorded in
 These are all available flags of ``upgrade`` command:
 
 .. image:: ./images/output_ci_upgrade.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_upgrade.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_upgrade.svg
   :width: 100%
   :alt: Breeze ci upgrade
 
@@ -70,7 +70,7 @@ manually run resource check any time by ``breeze ci resource-check`` command.
 These are all available flags of ``resource-check`` command:
 
 .. image:: ./images/output_ci_resource-check.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_resource-check.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_resource-check.svg
   :width: 100%
   :alt: Breeze ci resource-check
 
@@ -84,7 +84,7 @@ that might be a bit invasive - such are removing swap file and complete pruning 
 These are all available flags of ``free-space`` command:
 
 .. image:: ./images/output_ci_free-space.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_free-space.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_free-space.svg
   :width: 100%
   :alt: Breeze ci free-space
 
@@ -104,7 +104,7 @@ by the root user, you can fix the ownership of those files by running :
 These are all available flags of ``fix-ownership`` command:
 
 .. image:: ./images/output_ci_fix-ownership.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_fix-ownership.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_fix-ownership.svg
   :width: 100%
   :alt: Breeze ci fix-ownership
 
@@ -125,7 +125,7 @@ found in `Selective Checks <ci/04_selective_checks.md>`_.
 These are all available flags of ``selective-check`` command:
 
 .. image:: ./images/output_ci_selective-check.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_selective-check.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_selective-check.svg
   :width: 100%
   :alt: Breeze ci selective-check
 
@@ -139,7 +139,7 @@ is stored in GITHUB_CONTEXT. Rather than using some jq/bash commands, we retriev
 These are all available flags of ``get-workflow-info`` command:
 
 .. image:: ./images/output_ci_get-workflow-info.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_get-workflow-info.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_get-workflow-info.svg
   :width: 100%
   :alt: Breeze ci get-workflow-info
 
@@ -157,9 +157,9 @@ There are two cases for the current rules:
 If it cannot determine which milestone should be added, it also adds a comment to remind the committer who merged the PR to add the corresponding milestone. This automation ensures that all PRs that should be included in the patch release are properly tagged, making the release manager's life easier.
 
 .. image:: ./images/output_ci_set-milestone.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_milestone-tag-assistant.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_set-milestone.svg
   :width: 100%
-  :alt: Milestone Tag Assistant
+  :alt: Breeze ci set-milestone
 
 Checking your fork CI setup
 ---------------------------
@@ -177,7 +177,7 @@ Each failing check prints the command that fixes it; ``--fix`` runs those comman
 These are all available flags of ``audit`` command:
 
 .. image:: ./images/output_ci_audit.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_audit.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_audit.svg
   :width: 100%
   :alt: Breeze ci audit
 
@@ -194,7 +194,7 @@ changes those pull requests: their labels, draft state, state comment and commit
 These are all available flags of ``fork-ci-reconcile`` command:
 
 .. image:: ./images/output_ci_fork-ci-reconcile.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_fork-ci-reconcile.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_fork-ci-reconcile.svg
   :width: 100%
   :alt: Breeze ci fork-ci-reconcile
 
@@ -213,7 +213,7 @@ the contributor's fork, are described in
 These are all available flags of ``approve-workflow-runs`` command:
 
 .. image:: ./images/output_ci_approve-workflow-runs.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_approve-workflow-runs.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_approve-workflow-runs.svg
   :width: 100%
   :alt: Breeze ci approve-workflow-runs
 

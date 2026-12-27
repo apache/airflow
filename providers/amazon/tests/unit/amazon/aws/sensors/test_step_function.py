@@ -22,6 +22,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.step_function import StepFunctionHook
 from airflow.providers.amazon.aws.sensors.step_function import StepFunctionExecutionSensor
 from airflow.providers.common.compat.sdk import AirflowException
 
@@ -36,7 +37,7 @@ REGION_NAME = "us-west-2"
 
 @pytest.fixture
 def mocked_context():
-    return mock.MagicMock(name="FakeContext")
+    return {"ti": mock.MagicMock(spec=["xcom_push"])}
 
 
 class TestStepFunctionExecutionSensor:
@@ -62,21 +63,21 @@ class TestStepFunctionExecutionSensor:
         assert sensor.hook._verify is None
         assert sensor.hook._config is None
 
-    @mock.patch.object(StepFunctionExecutionSensor, "hook")
+    @mock.patch.object(StepFunctionExecutionSensor, "hook", spec=StepFunctionHook)
     @pytest.mark.parametrize("status", StepFunctionExecutionSensor.INTERMEDIATE_STATES)
     def test_running(self, mocked_hook, status, mocked_context):
         mocked_hook.describe_execution.return_value = {"status": status}
         sensor = StepFunctionExecutionSensor(task_id=TASK_ID, execution_arn=EXECUTION_ARN, aws_conn_id=None)
         assert sensor.poke(mocked_context) is False
 
-    @mock.patch.object(StepFunctionExecutionSensor, "hook")
+    @mock.patch.object(StepFunctionExecutionSensor, "hook", spec=StepFunctionHook)
     @pytest.mark.parametrize("status", StepFunctionExecutionSensor.SUCCESS_STATES)
     def test_succeeded(self, mocked_hook, status, mocked_context):
         mocked_hook.describe_execution.return_value = {"status": status}
         sensor = StepFunctionExecutionSensor(task_id=TASK_ID, execution_arn=EXECUTION_ARN, aws_conn_id=None)
         assert sensor.poke(mocked_context) is True
 
-    @mock.patch.object(StepFunctionExecutionSensor, "hook")
+    @mock.patch.object(StepFunctionExecutionSensor, "hook", spec=StepFunctionHook)
     @pytest.mark.parametrize("status", StepFunctionExecutionSensor.FAILURE_STATES)
     def test_failure(self, mocked_hook, status, mocked_context):
         output = {"test": "test"}

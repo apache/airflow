@@ -21,8 +21,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.jenkins.hooks.jenkins import JenkinsHook
+from airflow.models import Connection
+from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 from airflow.providers.jenkins.sensors.jenkins import JenkinsBuildSensor
 
 
@@ -42,17 +42,16 @@ class TestJenkinsBuildSensor:
             ),
         ],
     )
-    @patch("jenkins.Jenkins")
+    @patch("jenkins.Jenkins", autospec=True)
     def test_poke_buliding(self, mock_jenkins, build_number, build_state, result):
         target_build_number = build_number or 10
 
-        jenkins_mock = MagicMock()
+        jenkins_mock = mock_jenkins.return_value
         jenkins_mock.get_job_info.return_value = {"lastBuild": {"number": target_build_number}}
         jenkins_mock.get_build_info.return_value = {"building": build_state}
-        mock_jenkins.return_value = jenkins_mock
 
-        with patch.object(JenkinsHook, "get_connection") as mock_get_connection:
-            mock_get_connection.return_value = MagicMock()
+        with patch.object(BaseHook, "get_connection", autospec=True) as mock_get_connection:
+            mock_get_connection.return_value = MagicMock(spec=Connection)
 
             sensor = JenkinsBuildSensor(
                 dag=None,
@@ -84,17 +83,16 @@ class TestJenkinsBuildSensor:
             ),
         ],
     )
-    @patch("jenkins.Jenkins")
+    @patch("jenkins.Jenkins", autospec=True)
     def test_poke_finish_building(self, mock_jenkins, build_number, build_state, result):
         target_build_number = build_number or 10
 
-        jenkins_mock = MagicMock()
+        jenkins_mock = mock_jenkins.return_value
         jenkins_mock.get_job_info.return_value = {"lastBuild": {"number": target_build_number}}
         jenkins_mock.get_build_info.return_value = {"building": build_state, "result": result}
-        mock_jenkins.return_value = jenkins_mock
 
-        with patch.object(JenkinsHook, "get_connection") as mock_get_connection:
-            mock_get_connection.return_value = MagicMock()
+        with patch.object(BaseHook, "get_connection", autospec=True) as mock_get_connection:
+            mock_get_connection.return_value = MagicMock(spec=Connection)
 
             sensor = JenkinsBuildSensor(
                 dag=None,

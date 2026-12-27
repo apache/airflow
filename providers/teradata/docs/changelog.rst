@@ -25,6 +25,9 @@
 Changelog
 ---------
 
+3.7.3
+.....
+
 .. note::
    ``TdLoadOperator`` now escapes single quotes in the values it writes to the ``tdload`` job variable
    file (for example ``select_stmt``, ``insert_stmt``, table and file names, or connection passwords).
@@ -39,6 +42,21 @@ Changelog
    ``%`` and ``!`` from such values, or run the job on a Unix host. Values in ``tdload_options`` and
    the job name are also no longer expanded by the remote shell (for example ``$HOME`` or ``~``);
    pass the expanded value instead.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Quote the remote tdload and tbuild commands in TptHook (#78261)``
+* ``Escape single quotes in tdload job variable file values (#78230)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
 
 3.7.2
 .....

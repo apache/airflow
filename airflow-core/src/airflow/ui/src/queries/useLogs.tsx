@@ -475,13 +475,20 @@ export const useTriggerLogs = ({ triggerId, ...displayOptions }: TriggerLogsProp
                 throw error;
               },
             );
-      const followed = tokenRead !== undefined && getToken(tokenRead) !== undefined;
+      // A token read that stopped at the most one request reads is far behind: read the newest lines the page keeps
+      // instead of every one since.
+      const behind = tokenRead?.has_more === true;
+      const followed = tokenRead !== undefined && getToken(tokenRead) !== undefined && !behind;
       // Without a token, or when the new lines can't be followed any more, as when the trigger moved to another
       // triggerer, read them all.
       const response =
         tokenRead !== undefined && followed
           ? tokenRead
-          : await TriggerService.getTriggerLogs({ accept: "application/json", triggerId });
+          : await TriggerService.getTriggerLogs({
+              accept: "application/json",
+              tailLines: behind ? MAX_LINES : undefined,
+              triggerId,
+            });
       const next = getToken(response);
 
       if (next === undefined) {
