@@ -17,6 +17,9 @@
  * under the License.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import {
   Dag,
@@ -26,40 +29,39 @@ import {
   getDagTaskInputs,
   getDagTaskRecords,
   Label,
-  type DagSpec,
+  TRIGGER_RULES,
+  WEIGHT_RULES,
   type TaskRef,
-  type TaskSpec,
+  type TriggerRule,
+  type WeightRule,
 } from "../../src/sdk/dag.js";
-import { Bundle, finalizeBundleDags } from "../../src/sdk/bundle.js";
+import { Bundle } from "../../src/sdk/bundle.js";
 import { brandOperator, type Operator } from "../../src/sdk/operator.js";
+import { untyped } from "../helpers/casts.js";
 
 describe("Dag", () => {
-  it("returns a factory whose call yields a frozen TaskRef with the Dag and task identity", () => {
+  it("returns a frozen TaskRef with the Dag and task identity", () => {
     const dag = new Dag("example_dag");
-    const myTask = dag.task("my_task", async () => "hello");
-    expect(typeof myTask).toBe("function");
-
-    const ref = myTask();
-    expect(ref).toMatchObject({ dagId: "example_dag", taskId: "my_task" });
+    const ref = dag.task("my_task", async () => "hello");
+    expect(ref).toEqual(expect.objectContaining({ dagId: "example_dag", taskId: "my_task" }));
     expect(Object.isFrozen(ref)).toBe(true);
   });
 
   it("chains upstream references into downstream task inputs", () => {
     const dag = new Dag("chained_dag");
-    const extract = dag.task("extract", async () => ({ rows: 1 }));
-    const transform = dag.task(
-      "transform",
-      async (_: { extracted: { rows: number } }) => undefined,
+    const extract = async () => ({ rows: 1 });
+    const transform = async (_: { extracted: { rows: number } }) => undefined;
+    const load = async (_: { transformed: undefined }) => undefined;
+
+    const extracted = dag.task("extract", extract);
+    const transformed = dag.task("transform", transform, { extracted });
+    const loaded = dag.task("load", load, { transformed }, {});
+
+    expect(extracted).toEqual(expect.objectContaining({ dagId: "chained_dag", taskId: "extract" }));
+    expect(transformed).toEqual(
+      expect.objectContaining({ dagId: "chained_dag", taskId: "transform" }),
     );
-    const load = dag.task("load", async (_: { transformed: undefined }) => undefined, {});
-
-    const extracted = extract();
-    const transformed = transform({ extracted });
-    const loaded = load({ transformed });
-
-    expect(extracted).toMatchObject({ dagId: "chained_dag", taskId: "extract" });
-    expect(transformed).toMatchObject({ dagId: "chained_dag", taskId: "transform" });
-    expect(loaded).toMatchObject({ dagId: "chained_dag", taskId: "load" });
+    expect(loaded).toEqual(expect.objectContaining({ dagId: "chained_dag", taskId: "load" }));
 
     const inputs = getDagTaskInputs(dag);
     expect(inputs.get("extract")).toEqual({});
@@ -69,14 +71,12 @@ describe("Dag", () => {
 
   it("records a literal argument as a value rather than an edge", () => {
     const dag = new Dag("literal_dag");
-    const extract = dag.task("extract", async () => 1);
-    const transform = dag.task(
-      "transform",
-      async (_: { extracted: number; regionCode: string; limits: number[] }) => undefined,
-    );
+    const extract = async () => 1;
+    const transform = async (_: { extracted: number; regionCode: string; limits: number[] }) =>
+      undefined;
 
-    const extracted = extract();
-    transform({ extracted, regionCode: "us", limits: [1, 2] });
+    const extracted = dag.task("extract", extract);
+    dag.task("transform", transform, { extracted, regionCode: "us", limits: [1, 2] });
 
     expect(getDagTaskInputs(dag).get("transform")).toEqual({
       extracted,
@@ -87,38 +87,35 @@ describe("Dag", () => {
 
   it("treats an unbranded look-alike reference as a literal, not an edge", () => {
     const dag = new Dag("lookalike_dag");
-    const transform = dag.task("transform", async (_: { upstream: unknown }) => undefined);
+    const transform = async (_: { upstream: { dagId: string; taskId: string } }) => undefined;
     const lookalike = { dagId: "lookalike_dag", taskId: "ghost" };
 
-    transform({ upstream: lookalike } as unknown as { upstream: TaskRef });
+    dag.task("transform", transform, { upstream: lookalike });
 
     expect(getDagTaskInputs(dag).get("transform")).toEqual({ upstream: lookalike });
   });
 
   it("accepts several named inputs for one task", () => {
     const dag = new Dag("fan_in_dag");
-    const extract = dag.task("extract", async () => undefined);
-    const other = dag.task("other_task", async () => undefined);
-    const transform = dag.task(
-      "transform",
-      async (_: { extracted: undefined; otherTaskResult: undefined }) => undefined,
-    );
+    const extract = async () => undefined;
+    const other = async () => undefined;
+    const transform = async (_: { extracted: undefined; otherTaskResult: undefined }) => undefined;
 
-    const extracted = extract();
-    const otherTaskResult = other();
-    transform({ extracted, otherTaskResult });
+    const extracted = dag.task("extract", extract);
+    const otherTaskResult = dag.task("other_task", other);
+    dag.task("transform", transform, { extracted, otherTaskResult });
 
     expect(getDagTaskInputs(dag).get("transform")).toEqual({ extracted, otherTaskResult });
   });
 
   it("records frozen inputs that later mutation of the caller's object cannot change", () => {
     const dag = new Dag("example_dag");
-    const extract = dag.task("extract", async () => undefined);
-    const transform = dag.task("transform", async (_: { extracted: undefined }) => undefined);
+    const extract = async () => undefined;
+    const transform = async (_: { extracted: undefined }) => undefined;
 
-    const extracted = extract();
+    const extracted = dag.task("extract", extract);
     const inputs: Record<string, TaskRef> = { extracted };
-    transform(inputs as { extracted: TaskRef });
+    dag.task("transform", transform, inputs as { extracted: TaskRef });
 
     inputs.sneaky = extracted;
     const recorded = getDagTaskInputs(dag).get("transform")!;
@@ -129,10 +126,10 @@ describe("Dag", () => {
   it("rejects an input taken from another Dag", () => {
     const first = new Dag("first_dag");
     const second = new Dag("second_dag");
-    const extracted = first.task("extract", async () => undefined)();
-    const transform = second.task("transform", async (_: { extracted: TaskRef }) => undefined);
+    const extracted = first.task("extract", async () => undefined);
+    const transform = async (_: { extracted: TaskRef }) => undefined;
 
-    expect(() => transform({ extracted })).toThrowError(
+    expect(() => second.task("transform", transform, { extracted })).toThrowError(
       /Input "extracted" of task "transform" comes from Dag "first_dag", not "second_dag"/,
     );
   });
@@ -141,10 +138,10 @@ describe("Dag", () => {
     const first = new Dag("same_id");
     const second = new Dag("same_id");
     first.task("extract", async () => undefined);
-    const extracted = second.task("extract", async () => undefined)();
-    const transform = first.task("transform", async (_: { extracted: TaskRef }) => undefined);
+    const extracted = second.task("extract", async () => undefined);
+    const transform = async (_: { extracted: TaskRef }) => undefined;
 
-    expect(() => transform({ extracted })).toThrowError(
+    expect(() => first.task("transform", transform, { extracted })).toThrowError(
       /Input "extracted" of task "transform" was not returned by this Dag's "extract"/,
     );
   });
@@ -152,10 +149,10 @@ describe("Dag", () => {
   it("rejects a reference to a task this Dag never registered", () => {
     const first = new Dag("same_id");
     const second = new Dag("same_id");
-    const ghost = second.task("ghost", async () => undefined)();
-    const transform = first.task("transform", async (_: { ghost: TaskRef }) => undefined);
+    const ghost = second.task("ghost", async () => undefined);
+    const transform = async (_: { ghost: TaskRef }) => undefined;
 
-    expect(() => transform({ ghost })).toThrowError(
+    expect(() => first.task("transform", transform, { ghost })).toThrowError(
       /Input "ghost" of task "transform" refers to unregistered task "ghost"/,
     );
   });
@@ -165,34 +162,38 @@ describe("Dag", () => {
     // given. TypeScript rejects it for a well-typed argument, which leaves the
     // `any`, the cast and the plain-JavaScript caller to this check.
     const dag = new Dag("nested_dag");
-    const extract = dag.task("extract", async () => 1);
-    const other = dag.task("other", async () => 2);
-    const fan = dag.task("fan", async (_: { sources: unknown }) => undefined);
-    const sources = [extract(), other()];
+    const extract = async () => 1;
+    const other = async () => 2;
+    const fan = async (_: { sources: unknown }) => undefined;
+    const sources = [dag.task("extract", extract), dag.task("other", other)];
 
-    expect(() => fan({ sources } as unknown as { sources: never })).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("fan", fan, { sources })).toThrowError(
       /Input "sources" of task "fan" holds a reference to "extract" inside a literal value/,
     );
   });
 
   it("finds a reference nested several levels down, and survives a self-reference", () => {
     const dag = new Dag("deep_dag");
-    const extract = dag.task("extract", async () => 1);
-    const fan = dag.task("fan", async (_: { config: unknown }) => undefined);
-    const config: Record<string, unknown> = { outer: { inner: [{ from: extract() }] } };
+    const extract = async () => 1;
+    const fan = async (_: { config: unknown }) => undefined;
+    const config: Record<string, unknown> = {
+      outer: { inner: [{ from: dag.task("extract", extract) }] },
+    };
     config["self"] = config;
 
-    expect(() => fan({ config } as unknown as { config: never })).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("fan", fan, { config })).toThrowError(
       /holds a reference to "extract" inside a literal value/,
     );
   });
 
   it("rejects an input keyed by a symbol", () => {
     const dag = new Dag("symbol_dag");
-    const transform = dag.task("transform", async (_: { real: string }) => undefined);
+    const transform = async (_: { real: string }) => undefined;
     const inputs = { real: "ok", [Symbol("sneaky")]: "value" };
 
-    expect(() => transform(inputs)).toThrowError(
+    expect(() => dag.task("transform", transform, inputs)).toThrowError(
       /Input "Symbol\(sneaky\)" of task "transform" is keyed by a symbol; an argument name is a string/,
     );
   });
@@ -202,113 +203,111 @@ describe("Dag", () => {
     ["an array of values", [1, "us"]],
   ])("rejects %s where a task's inputs belong", (_label, inputs) => {
     const dag = new Dag("example_dag");
-    const load = dag.task("load", async ({ total }: { total: number }) => total);
+    const load = async ({ total }: { total: number }) => total;
 
-    expect(() => load(inputs as never)).toThrowError(
-      /takes one object naming its inputs: myTask\({ rows, region }\)/,
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("load", load, inputs)).toThrowError(
+      /takes one object naming its inputs: dag.task\("load", load, { rows, region }\)/,
     );
   });
 
-  it("rejects inputs given as more than one argument", () => {
+  it("rejects more arguments than a handler's inputs and options", () => {
     const dag = new Dag("example_dag");
-    const transform = dag.task(
-      "transform",
-      async ({ rows, region }: { rows: number; region: string }) => `${region}${rows}`,
-    );
+    const transform = async ({ rows }: { rows: number }) => rows;
 
     // A positional call from plain JavaScript; TypeScript rejects it.
-    expect(() => (transform as (...inputs: unknown[]) => unknown)({ rows: 1 }, "us")).toThrowError(
-      /was given 2 arguments; it takes one object naming its inputs/,
+    expect(() =>
+      untyped<{ task(...args: unknown[]): unknown }>(dag).task(
+        "transform",
+        transform,
+        { rows: 1 },
+        {},
+        "us",
+      ),
+    ).toThrowError(
+      /was given 3 arguments after its handler; it takes its inputs, then its options/,
     );
+  });
+
+  it("explains a reference called as the factory dag.task used to return", () => {
+    const dag = new Dag("example_dag");
+    const extract = dag.task("extract", async () => 1);
+
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => extract({})).toThrowError(
+      /Task "extract" of Dag "example_dag" was called, but dag\.task\(\.\.\.\) already placed it/,
+    );
+  });
+
+  it("rejects options given where the inputs of a task that takes none go", () => {
+    const dag = new Dag("example_dag");
+
+    expect(() =>
+      // @ts-expect-error the form dag.task took before its inputs came first, which code packed
+      // without tsc can still have.
+      dag.task("extract", async () => 1, { retries: 2, retryDelay: 10 }),
+    ).toThrowError(
+      /takes no inputs but was given its options \(retries, retryDelay\) in their place/,
+    );
+    expect(dag.taskIds).toEqual([]);
   });
 
   it("rejects a bare reference where a task's inputs belong", () => {
     const dag = new Dag("example_dag");
-    const extract = dag.task("extract", async (): Promise<{ rows: number }> => ({ rows: 1 }));
-    const load = dag.task("load", async ({ totals }: { totals: { rows: number } }) => totals.rows);
+    const extract = async (): Promise<{ rows: number }> => ({ rows: 1 });
+    const load = async ({ totals }: { totals: { rows: number } }) => totals.rows;
 
-    expect(() => load(extract() as never)).toThrowError(/takes one object naming its inputs/);
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("load", load, dag.task("extract", extract))).toThrowError(
+      /takes one object naming its inputs/,
+    );
+  });
+
+  it("leaves no task behind when its inputs are rejected, so its id can be declared again", () => {
+    const first = new Dag("first_dag");
+    const dag = new Dag("second_dag");
+    const extracted = first.task("extract", async (): Promise<number> => 1);
+    const load = async ({ rows }: { rows: number }) => rows;
+
+    expect(() => dag.task("load", load, { rows: extracted })).toThrowError(
+      /Input "rows" of task "load" comes from Dag "first_dag", not "second_dag"/,
+    );
+    expect(dag.taskIds).toEqual([]);
+
+    dag.task("load", load, { rows: 1 });
+    expect(dag.taskIds).toEqual(["load"]);
   });
 
   it("rejects a handler that declares more than one parameter", () => {
     const dag = new Dag("example_dag");
 
     expect(() =>
-      dag.task("transform", ((rows: number, region: string) => `${region}${rows}`) as never),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", (rows: number, region: string) => `${region}${rows}`),
     ).toThrowError(/declares 2 parameters; a handler takes one object of named arguments/);
   });
 
   it("calls a task declaring one object of named arguments with that object", async () => {
     const dag = new Dag("example_dag");
     const seen: unknown[] = [];
-    const store = dag.task("store", async ({ rows }: { rows: number }) => {
+    const store = async ({ rows }: { rows: number }) => {
       seen.push(rows);
-    });
+    };
 
-    store({ rows: 1 });
-    await new Bundle(dag).getTaskHandler("example_dag", "store")!({ rows: 7 } as never);
+    dag.task("store", store, { rows: 1 });
+    const handler = new Bundle(dag).getTaskHandler("example_dag", "store")!;
+    await (handler as (args: unknown) => Promise<unknown>)({ rows: 7 });
 
     expect(seen).toEqual([7]);
   });
 
-  it("rejects calling the same task twice", () => {
-    const dag = new Dag("example_dag");
-    const extract = dag.task("extract", async () => undefined);
-    extract();
-
-    expect(() => extract()).toThrowError(
-      /Task "extract" of Dag "example_dag" was already called; a task holds one place in a Dag/,
-    );
-  });
-
-  it("fails when the Dag is read with a task that was never called", () => {
-    const dag = new Dag("unplaced_dag");
-    dag.task("extract", async () => undefined)();
-    dag.task("orphan", async () => undefined);
-
-    expect(() => finalizeDag(dag)).toThrowError(
-      /Task "orphan" of Dag "unplaced_dag" is never called, so it has no place in the Dag/,
-    );
-  });
-
-  it("reports the same failure on a second read rather than reporting itself as read", () => {
-    const dag = new Dag("unplaced_dag");
-    dag.task("orphan", async () => undefined);
-
-    expect(() => finalizeDag(dag)).toThrowError(/is never called/);
-    expect(() => finalizeDag(dag)).toThrowError(/is never called/);
-  });
-
-  it("surfaces an uncalled task when a bundle reports what it provides", () => {
-    const dag = new Dag("served_dag");
-    dag.task("orphan", async () => undefined);
-    const bundle = new Bundle(dag);
-
-    expect(() => finalizeBundleDags(bundle)).toThrowError(
-      /Task "orphan" of Dag "served_dag" is never called/,
-    );
-  });
-
   it("rejects a task added after the Dag was read", () => {
     const dag = new Dag("closed_dag");
-    dag.task("extract", async () => undefined)();
+    dag.task("extract", async () => undefined);
     finalizeDag(dag);
 
     expect(() => dag.task("late", async () => undefined)).toThrowError(
       /Task "late" cannot be added to Dag "closed_dag" after the Dag was read/,
-    );
-  });
-
-  it("rejects wiring through a factory after the Dag was read", () => {
-    // A factory outlives the module that built it, so a stray later call has to
-    // be rejected rather than silently rewiring a Dag Airflow already read.
-    const dag = new Dag("closed_dag");
-    const extract = dag.task("extract", async () => undefined);
-    extract();
-    finalizeDag(dag);
-
-    expect(() => extract()).toThrowError(
-      /Task "extract" of Dag "closed_dag" was called after the Dag was read/,
     );
   });
 
@@ -317,7 +316,7 @@ describe("Dag", () => {
     const taskSpec = {};
     const handler = async () => "hello";
     const dag = new Dag("example_dag", dagSpec);
-    dag.task("my_task", handler, taskSpec)();
+    dag.task("my_task", handler, undefined, taskSpec);
 
     expect(dag.dagId).toBe("example_dag");
     expect(dag.spec).toEqual(dagSpec);
@@ -343,10 +342,9 @@ describe("Dag", () => {
   it("copies a Date in a spec, so a setter afterwards cannot change what ships", () => {
     const startDate = new Date("2026-01-01T00:00:00Z");
     const dag = new Dag("dated_dag", { startDate });
-    const task = dag.task("extract", async () => undefined, { startDate });
+    dag.task("extract", async () => undefined, undefined, { startDate });
 
     startDate.setFullYear(2030);
-    task();
 
     expect(dag.spec.startDate?.toISOString()).toBe("2026-01-01T00:00:00.000Z");
     expect(getDagTaskRecords(dag).get("extract")?.spec.startDate?.toISOString()).toBe(
@@ -355,7 +353,8 @@ describe("Dag", () => {
   });
 
   it("rejects a spec value that is neither JSON nor a Date", () => {
-    expect(() => new Dag("map_dag", { tags: [new Map()] as unknown as string[] })).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Dag("map_dag", { tags: [new Map()] })).toThrowError(
       /holds a Map, which cannot be recorded/,
     );
   });
@@ -364,14 +363,14 @@ describe("Dag", () => {
     const spec: Record<string, unknown> = {};
     spec["tags"] = spec;
 
-    expect(() => new Dag("cyclic_dag", spec as never)).toThrowError(
+    expect(() => new Dag("cyclic_dag", spec)).toThrowError(
       /The spec for Dag "cyclic_dag" refers back to itself/,
     );
   });
 
   it("accepts the generated Dag and task fields", () => {
     const dag = new Dag("specced_dag", { schedule: "@daily", tags: ["etl"], catchup: false });
-    dag.task("extract", async () => undefined, { retries: 2, retryDelay: 30 })();
+    dag.task("extract", async () => undefined, undefined, { retries: 2, retryDelay: 30 });
 
     expect(dag.spec).toEqual({ schedule: "@daily", tags: ["etl"], catchup: false });
     expect(getDagTaskRecords(dag).get("extract")?.spec).toEqual({ retries: 2, retryDelay: 30 });
@@ -385,7 +384,7 @@ describe("Dag", () => {
     // Identity is positional, so it is not a spec field.
     ["the positional dag_id", "dagId"],
   ])("rejects %s in the Dag spec", (_label, key) => {
-    expect(() => new Dag("example_dag", { [key]: "x" } as unknown as DagSpec)).toThrowError(
+    expect(() => new Dag("example_dag", { [key]: "x" })).toThrowError(
       new RegExp(`Unknown option "${key}" in the spec for Dag "example_dag"`),
     );
   });
@@ -396,7 +395,7 @@ describe("Dag", () => {
   ])("rejects %s in the task spec", (_label, key) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, { [key]: 1 } as unknown as TaskSpec),
+      dag.task("transform", async () => undefined, undefined, { [key]: 1 }),
     ).toThrowError(
       new RegExp(`Unknown option "${key}" in the spec for Dag "example_dag" task "transform"`),
     );
@@ -411,10 +410,65 @@ describe("Dag", () => {
 
   it.each(["", " "])("rejects the blank queue %j in the task spec", (queue) => {
     const dag = new Dag("example_dag", { queue: "typescript" });
-    expect(() => dag.task("transform", async () => undefined, { queue })).toThrowError(
+    expect(() => dag.task("transform", async () => undefined, undefined, { queue })).toThrowError(
       'queue in the spec for Dag "example_dag" task "transform" must not be blank',
     );
     expect(dag.taskIds).toEqual([]);
+  });
+
+  it.each(["all_sucess", "ALL_SUCCESS", ""])(
+    "rejects the unknown trigger rule %j",
+    (triggerRule) => {
+      const dag = new Dag("example_dag");
+      expect(() =>
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        dag.task("transform", async () => undefined, undefined, { triggerRule }),
+      ).toThrowError(
+        `triggerRule in the spec for Dag "example_dag" task "transform" is ${JSON.stringify(triggerRule)}; ` +
+          "use one of all_success,",
+      );
+      expect(dag.taskIds).toEqual([]);
+    },
+  );
+
+  it.each(["upwards", "Upstream", "", "my_plugin.strategies.DecreasingPriorityStrategy"])(
+    "rejects the unknown weight rule %j",
+    (weightRule) => {
+      const dag = new Dag("example_dag");
+      expect(() =>
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        dag.task("transform", async () => undefined, undefined, { weightRule }),
+      ).toThrowError(
+        `weightRule in the spec for Dag "example_dag" task "transform" is ${JSON.stringify(weightRule)}; ` +
+          "use one of downstream, upstream, absolute",
+      );
+      expect(dag.taskIds).toEqual([]);
+    },
+  );
+
+  it("accepts every trigger rule and weight rule", () => {
+    const dag = new Dag("example_dag");
+    for (const triggerRule of TRIGGER_RULES)
+      dag.task(`t_${triggerRule}`, async () => undefined, undefined, {
+        triggerRule: triggerRule as TriggerRule,
+      });
+    for (const weightRule of WEIGHT_RULES)
+      dag.task(`w_${weightRule}`, async () => undefined, undefined, {
+        weightRule: weightRule as WeightRule,
+      });
+    expect(dag.taskIds).toHaveLength(TRIGGER_RULES.size + WEIGHT_RULES.size);
+  });
+
+  const coreDir = join(dirname(fileURLToPath(import.meta.url)), "../../../airflow-core");
+
+  // Skipped outside the monorepo, such as in an extracted source release.
+  it.skipIf(!existsSync(coreDir)).each([
+    ["trigger_rule.py", TRIGGER_RULES],
+    ["weight_rule.py", WEIGHT_RULES],
+  ])("matches the values of Airflow's %s", (file, rules) => {
+    const source = readFileSync(join(coreDir, "src/airflow/task", file), "utf8");
+    const values = [...source.matchAll(/^ {4}[A-Z_]+ = "([a-z_]+)"$/gm)].map((match) => match[1]);
+    expect(new Set(values)).toEqual(rules);
   });
 
   it.each([
@@ -422,7 +476,8 @@ describe("Dag", () => {
     ["an array", []],
     ["a non-plain object", new Date()],
   ])("rejects a Dag spec that is not an options object: %s", (_label, spec) => {
-    expect(() => new Dag("example_dag", spec as unknown as DagSpec)).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Dag("example_dag", spec)).toThrowError(
       /spec for Dag "example_dag" must be an object/,
     );
   });
@@ -434,7 +489,8 @@ describe("Dag", () => {
   ])("rejects a task spec that is not an options object: %s", (_label, spec) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, spec as unknown as TaskSpec),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", async () => undefined, undefined, spec),
     ).toThrowError(/spec for Dag "example_dag" task "transform" must be an object/);
     expect(dag.taskIds).toEqual([]);
   });
@@ -442,7 +498,7 @@ describe("Dag", () => {
   describe("an omitted task id", () => {
     it("takes the handler's function name", () => {
       const dag = new Dag("named_dag");
-      dag.task(async function extract() {})();
+      dag.task(async function extract() {});
 
       expect(dag.taskIds).toEqual(["extract"]);
     });
@@ -450,28 +506,28 @@ describe("Dag", () => {
     it("takes the name of a handler declared elsewhere", () => {
       async function transform() {}
       const dag = new Dag("named_dag");
-      dag.task(transform)();
+      dag.task(transform);
 
       expect(dag.taskIds).toEqual(["transform"]);
     });
 
-    it("still accepts a spec as the second argument", () => {
+    it("still accepts a spec after the inputs", () => {
       const dag = new Dag("named_dag");
-      dag.task(async function extract() {}, { retries: 2 })();
+      dag.task(async function extract() {}, undefined, { retries: 2 });
 
       expect(getDagTaskRecords(dag).get("extract")?.spec).toEqual({ retries: 2 });
     });
 
     it("is taken from the spec when one names the task", () => {
       const dag = new Dag("specced_id_dag");
-      dag.task(async function extract() {}, { taskId: "extract_rows" })();
+      dag.task(async function extract() {}, undefined, { taskId: "extract_rows" });
 
       expect(dag.taskIds).toEqual(["extract_rows"]);
     });
 
     it("prefers the positional id over the handler name", () => {
       const dag = new Dag("positional_dag");
-      dag.task("extract_rows", async function extract() {})();
+      dag.task("extract_rows", async function extract() {});
 
       expect(dag.taskIds).toEqual(["extract_rows"]);
     });
@@ -481,7 +537,7 @@ describe("Dag", () => {
       const dag = new Dag("two_ids_dag");
 
       expect(() =>
-        dag.task("extract_rows", async function extract() {}, { taskId: "from_spec" }),
+        dag.task("extract_rows", async function extract() {}, undefined, { taskId: "from_spec" }),
       ).toThrowError(
         /Task "extract_rows" of Dag "two_ids_dag" also carries taskId "from_spec" in its spec/,
       );
@@ -495,6 +551,21 @@ describe("Dag", () => {
         /A task of Dag "anonymous_dag" has no id: its handler has no name/,
       );
       expect(dag.taskIds).toEqual([]);
+    });
+
+    it.each([
+      ["dag.if", (dag: Dag) => dag.if(async () => true)],
+      ["dag.switch", (dag: Dag) => dag.switch(async () => dag.task("a", async () => 1))],
+      ['taskGroup("g").task', (dag: Dag) => dag.taskGroup("g").task(async () => 1)],
+      ['taskGroup("g").if', (dag: Dag) => dag.taskGroup("g").if(async () => true)],
+      ["dag.setup", (dag: Dag) => dag.setup(async () => 1)],
+      ["dag.teardown", (dag: Dag) => dag.teardown(async () => 1)],
+      ['taskGroup("g").setup', (dag: Dag) => dag.taskGroup("g").setup(async () => 1)],
+      ['taskGroup("g").teardown', (dag: Dag) => dag.taskGroup("g").teardown(async () => 1)],
+    ])("names %s in the hint for an anonymous handler", (method, declare) => {
+      const dag = new Dag("anonymous_dag");
+
+      expect(() => declare(dag)).toThrowError(`Pass an id — ${method}("my_task", handler)`);
     });
 
     it("points at the bundler when a handler's name was minified away", () => {
@@ -515,7 +586,7 @@ describe("Dag", () => {
       }
 
       // `bind` names the result "bound extract", which has a space in it.
-      expect(() => dag.task(extract.bind(null))).toThrowError(
+      expect(() => dag.task(extract.bind(null), { rows: 1 })).toThrowError(
         /would take the id "bound extract" from its handler's name, which Airflow does not accept/,
       );
     });
@@ -523,7 +594,8 @@ describe("Dag", () => {
     it("rejects a non-function where a handler belongs", () => {
       const dag = new Dag("bad_handler_dag");
 
-      expect(() => dag.task("x", 42 as unknown as () => Promise<void>)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => dag.task("x", 42)).toThrowError(
         /handler for Dag "bad_handler_dag" task "x" must be a function/,
       );
     });
@@ -534,10 +606,40 @@ describe("Dag", () => {
     function placedDag(dagId: string, ...taskIds: string[]) {
       const dag = new Dag(dagId);
       const refs = Object.fromEntries(
-        taskIds.map((taskId) => [taskId, dag.task(taskId, async () => undefined)()]),
+        taskIds.map((taskId) => [taskId, dag.task(taskId, async () => undefined)]),
       );
       return { dag, refs };
     }
+
+    it("reports a cycle through a task input and an order edge", () => {
+      const dag = new Dag("etl");
+      const extract = dag.task("extract", async () => 1);
+      const load = dag.task("load", async ({ rows }: { rows: number }) => rows, { rows: extract });
+      load.before(extract);
+
+      expect(() => finalizeDag(dag)).toThrowError(
+        'Dag "etl" contains a dependency cycle: "extract" -> "load" -> "extract"',
+      );
+    });
+
+    it("reports a cycle through a task group even after an unrelated task", () => {
+      const { dag, refs } = placedDag("etl", "start", "publish");
+      const group = dag.taskGroup("staging");
+      group.task("load", async () => undefined);
+      refs.start!.before(refs.publish!);
+      refs.publish!.before(group);
+      group.before(refs.publish!);
+
+      expect(() => finalizeDag(dag)).toThrowError('"publish" -> "staging.load" -> "publish"');
+    });
+
+    it("allows two paths to the same downstream task", () => {
+      const { dag, refs } = placedDag("etl", "start", "a", "b", "end");
+      refs.start!.before(refs.a!, refs.b!);
+      refs.end!.after(refs.a!, refs.b!);
+
+      expect(() => finalizeDag(dag)).not.toThrow();
+    });
 
     it("draws an edge with before, from the receiver to the argument", () => {
       const { dag, refs } = placedDag("d", "load", "cleanup");
@@ -596,7 +698,7 @@ describe("Dag", () => {
     it("puts one label on the edge to or from each node it is on", () => {
       const { dag, refs } = placedDag("d", "load", "report_empty", "notify", "audit");
       const staging = dag.taskGroup("staging");
-      staging.task("stage", async () => undefined)();
+      staging.task("stage", async () => undefined);
 
       refs.load!.before(Label.of("forks").on(refs.report_empty!, staging));
       refs.audit!.after(Label.of("done").on(refs.report_empty!, refs.notify!));
@@ -685,8 +787,10 @@ describe("Dag", () => {
       const { refs } = placedDag("d", "load");
       const expected = `Label.of("rows").on() takes a task or task group reference, not ${described}`;
 
-      expect(() => Label.of("rows").on(node as never)).toThrowError(expected);
-      expect(() => Label.of("rows").on(refs.load!, node as never)).toThrowError(expected);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => Label.of("rows").on(node)).toThrowError(expected);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => Label.of("rows").on(refs.load!, node)).toThrowError(expected);
     });
 
     it("rejects a label on no node", () => {
@@ -714,10 +818,13 @@ describe("Dag", () => {
 
     it("rejects a label given as a task input", () => {
       const dag = new Dag("d");
-      const extracted = dag.task("extract", async () => undefined)();
-      const load = dag.task("load", async (_: { rows: unknown }) => undefined);
+      const extracted = dag.task("extract", async () => undefined);
+      const load = async (_: { rows: unknown }) => undefined;
 
-      expect(() => load({ rows: Label.of("rows").on(extracted) as never })).toThrowError(
+      expect(() =>
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        dag.task("load", load, { rows: Label.of("rows").on(extracted) }),
+      ).toThrowError(
         'Input "rows" of task "load" was given Label.of(...).on(...), which only goes into ' +
           "before() or after(); pass the reference itself",
       );
@@ -728,33 +835,50 @@ describe("Dag", () => {
       ["a group and then the task", true],
     ])("rejects a label on %s nested in a literal task input", (_label, withGroup) => {
       const dag = new Dag("d");
-      const extracted = dag.task("extract", async () => undefined)();
+      const extracted = dag.task("extract", async () => undefined);
       const staging = dag.taskGroup("staging");
-      const load = dag.task("load", async (_: { rows: unknown }) => undefined);
+      const load = async (_: { rows: unknown }) => undefined;
       const labelled = withGroup
         ? Label.of("rows").on(staging, extracted)
         : Label.of("rows").on(extracted);
 
-      expect(() => load({ rows: [labelled] as never })).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => dag.task("load", load, { rows: [labelled] })).toThrowError(
         /Input "rows" of task "load" holds a reference to "extract" inside a literal value/,
       );
     });
 
     it("rejects a label given as a decider input", () => {
       const dag = new Dag("d");
-      const extracted = dag.task("extract", async () => undefined)();
+      const extracted = dag.task("extract", async () => undefined);
 
       expect(() =>
         dag.if(
           async (_: { rows: unknown }) => true,
-          { rows: Label.of("rows").on(extracted) as never },
+          // untyped() rather than @ts-expect-error, so the rest of the call stays type checked.
+          { rows: untyped<TaskRef>(Label.of("rows").on(extracted)) },
           { taskId: "has_rows" },
         ),
       ).toThrowError('Input "rows" of task "has_rows" was given Label.of(...).on(...)');
     });
 
+    it("rejects a label given as a decider input after a positional id", () => {
+      const dag = new Dag("d");
+      const extracted = dag.task("extract", async () => undefined);
+
+      expect(() =>
+        dag.if(
+          "has_rows",
+          async (_: { rows: unknown }) => true,
+          // untyped() rather than @ts-expect-error, so the rest of the call stays type checked.
+          { rows: untyped<TaskRef>(Label.of("rows").on(extracted)) },
+        ),
+      ).toThrowError('Input "rows" of task "has_rows" was given Label.of(...).on(...)');
+    });
+
     it("rejects a label that is not a string", () => {
-      expect(() => Label.of(42 as never)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => Label.of(42)).toThrowError(
         "Label.of() takes a string to name the edge with, not the number 42",
       );
     });
@@ -858,7 +982,8 @@ describe("Dag", () => {
     ])("rejects %s where a reference belongs", (_label, value) => {
       const { refs } = placedDag("d", "load");
 
-      expect(() => refs.load!.before(value as unknown as TaskRef)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => refs.load!.before(value)).toThrowError(
         /before\(\) on Dag "d" takes tasks and task groups this Dag handed out/,
       );
     });
@@ -866,7 +991,8 @@ describe("Dag", () => {
     it("records nothing when an edge is rejected", () => {
       const { dag, refs } = placedDag("d", "load");
 
-      expect(() => refs.load!.before("cleanup" as unknown as TaskRef)).toThrow();
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => refs.load!.before("cleanup")).toThrow();
       expect(getDagOrderEdges(dag)).toEqual([]);
     });
 
@@ -889,14 +1015,14 @@ describe("Dag", () => {
     it("prefixes the id of every task declared in it", () => {
       const dag = new Dag("grouped");
       const staging = dag.taskGroup("staging");
-      staging.task("stage_rows", async () => undefined)();
+      staging.task("stage_rows", async () => undefined);
 
       expect(dag.taskIds).toEqual(["staging.stage_rows"]);
     });
 
     it("prefixes a task id defaulted from the handler name", () => {
       const dag = new Dag("grouped");
-      dag.taskGroup("staging").task(async function stageRows() {})();
+      dag.taskGroup("staging").task(async function stageRows() {});
 
       expect(dag.taskIds).toEqual(["staging.stageRows"]);
     });
@@ -905,7 +1031,7 @@ describe("Dag", () => {
       const dag = new Dag("grouped");
       const outer = dag.taskGroup("outer");
       const inner = outer.taskGroup("inner");
-      inner.task("deep", async () => undefined)();
+      inner.task("deep", async () => undefined);
 
       expect(dag.taskIds).toEqual(["outer.inner.deep"]);
       expect(inner.groupId).toBe("outer.inner");
@@ -919,9 +1045,9 @@ describe("Dag", () => {
     it("records the tree, so nested groups serialize as one", () => {
       const dag = new Dag("grouped");
       const outer = dag.taskGroup("outer");
-      outer.task("first", async () => undefined)();
+      outer.task("first", async () => undefined);
       const inner = outer.taskGroup("inner");
-      inner.task("second", async () => undefined)();
+      inner.task("second", async () => undefined);
 
       expect([...getDagTaskGroups(dag).values()]).toEqual([
         {
@@ -942,21 +1068,18 @@ describe("Dag", () => {
 
     it("lets the same handler name be reused across groups", () => {
       const dag = new Dag("grouped");
-      dag.taskGroup("north").task(async function extract() {})();
-      dag.taskGroup("south").task(async function extract() {})();
+      dag.taskGroup("north").task(async function extract() {});
+      dag.taskGroup("south").task(async function extract() {});
 
       expect(dag.taskIds).toEqual(["north.extract", "south.extract"]);
     });
 
     it("lets a task in a group be wired to one outside it", () => {
       const dag = new Dag("grouped");
-      const extracted = dag.task("extract", async () => 1)();
+      const extracted = dag.task("extract", async () => 1);
       const staged = dag
         .taskGroup("staging")
-        .task(
-          "stage",
-          async (_: { extracted: number }) => undefined,
-        )({ extracted });
+        .task("stage", async (_: { extracted: number }) => undefined, { extracted });
 
       expect(staged.taskId).toBe("staging.stage");
       expect(getDagTaskInputs(dag).get("staging.stage")).toEqual({ extracted });
@@ -966,8 +1089,8 @@ describe("Dag", () => {
       it("orders a whole group before a task", () => {
         const dag = new Dag("grouped");
         const staging = dag.taskGroup("staging");
-        staging.task("stage", async () => undefined)();
-        const loaded = dag.task("load", async () => undefined)();
+        staging.task("stage", async () => undefined);
+        const loaded = dag.task("load", async () => undefined);
 
         staging.before(loaded);
 
@@ -976,9 +1099,9 @@ describe("Dag", () => {
 
       it("orders a task before a whole group", () => {
         const dag = new Dag("grouped");
-        const extracted = dag.task("extract", async () => undefined)();
+        const extracted = dag.task("extract", async () => undefined);
         const staging = dag.taskGroup("staging");
-        staging.task("stage", async () => undefined)();
+        staging.task("stage", async () => undefined);
 
         extracted.before(staging);
 
@@ -988,9 +1111,9 @@ describe("Dag", () => {
       it("orders one group against another", () => {
         const dag = new Dag("grouped");
         const first = dag.taskGroup("first");
-        first.task("a", async () => undefined)();
+        first.task("a", async () => undefined);
         const second = dag.taskGroup("second");
-        second.task("b", async () => undefined)();
+        second.task("b", async () => undefined);
 
         second.after(first);
 
@@ -1000,16 +1123,39 @@ describe("Dag", () => {
       it("returns its own receiver, as a task does", () => {
         const dag = new Dag("grouped");
         const staging = dag.taskGroup("staging");
-        staging.task("stage", async () => undefined)();
-        const loaded = dag.task("load", async () => undefined)();
+        staging.task("stage", async () => undefined);
+        const loaded = dag.task("load", async () => undefined);
 
         expect(staging.before(loaded)).toBe(staging);
+      });
+
+      it("rejects an edge between a group and a node inside it", () => {
+        const dag = new Dag("grouped");
+        const staging = dag.taskGroup("staging");
+        const staged = staging.task("stage", async () => undefined);
+        const checks = staging.taskGroup("checks");
+        const nulls = checks.task("nulls", async () => undefined);
+
+        expect(() => staging.before(staged)).toThrowError(
+          'before() cannot draw an edge between task group "staging" of Dag "grouped" and ' +
+            '"staging.stage" inside it',
+        );
+        expect(() => staged.before(staging)).toThrowError(
+          /before\(\) cannot draw an edge between task group "staging" .* "staging.stage"/,
+        );
+        expect(() => staging.after(checks)).toThrowError(
+          /after\(\) cannot draw an edge between task group "staging" .* "staging.checks"/,
+        );
+        expect(() => nulls.after(staging)).toThrowError(
+          /after\(\) cannot draw an edge between task group "staging" .* "staging.checks.nulls"/,
+        );
+        expect(getDagOrderEdges(dag)).toEqual([]);
       });
 
       it("rejects a group from another Dag object with the same ID", () => {
         const first = new Dag("same_id");
         const second = new Dag("same_id");
-        const loaded = first.task("load", async () => undefined)();
+        const loaded = first.task("load", async () => undefined);
         const foreign = second.taskGroup("staging");
 
         expect(() => loaded.before(foreign)).toThrowError(
@@ -1022,8 +1168,8 @@ describe("Dag", () => {
         // drawn at this Dag's own group of that name.
         const first = new Dag("same_id");
         const second = new Dag("same_id");
-        first.taskGroup("staging").task("stage", async () => undefined)();
-        const loaded = first.task("load", async () => undefined)();
+        first.taskGroup("staging").task("stage", async () => undefined);
+        const loaded = first.task("load", async () => undefined);
         const foreign = second.taskGroup("staging");
 
         expect(() => loaded.before(foreign)).toThrowError(
@@ -1092,11 +1238,11 @@ describe("Dag", () => {
       dag
         .taskGroup("north")
         .taskGroup("shared")
-        .task("t", async () => undefined)();
+        .task("t", async () => undefined);
       dag
         .taskGroup("south")
         .taskGroup("shared")
-        .task("t", async () => undefined)();
+        .task("t", async () => undefined);
 
       expect(dag.taskIds).toEqual(["north.shared.t", "south.shared.t"]);
     });
@@ -1105,7 +1251,7 @@ describe("Dag", () => {
       it("keeps the ids declared in it as written", () => {
         const dag = new Dag("grouped");
         const checks = dag.taskGroup("checks", { prefixGroupId: false });
-        checks.task("nulls", async () => undefined)();
+        checks.task("nulls", async () => undefined);
         const inner = checks.taskGroup("inner");
 
         expect(dag.taskIds).toEqual(["nulls"]);
@@ -1117,7 +1263,7 @@ describe("Dag", () => {
       it("lets a nested group prefix again, as Python does", () => {
         const dag = new Dag("grouped");
         const inner = dag.taskGroup("outer", { prefixGroupId: false }).taskGroup("inner");
-        inner.task("t", async () => undefined)();
+        inner.task("t", async () => undefined);
 
         expect(inner.groupId).toBe("inner");
         expect(dag.taskIds).toEqual(["inner.t"]);
@@ -1126,7 +1272,7 @@ describe("Dag", () => {
       it("still takes its own place under a prefixing parent", () => {
         const dag = new Dag("grouped");
         const inner = dag.taskGroup("outer").taskGroup("inner", { prefixGroupId: false });
-        inner.task("t", async () => undefined)();
+        inner.task("t", async () => undefined);
 
         expect(inner.groupId).toBe("outer.inner");
         expect(dag.taskIds).toEqual(["t"]);
@@ -1134,7 +1280,7 @@ describe("Dag", () => {
 
       it("rejects an id that clashes with one outside the group", () => {
         const dag = new Dag("grouped");
-        dag.task("nulls", async () => undefined)();
+        dag.task("nulls", async () => undefined);
         const checks = dag.taskGroup("checks", { prefixGroupId: false });
 
         expect(() => checks.task("nulls", async () => undefined)).toThrowError(
@@ -1155,6 +1301,16 @@ describe("Dag", () => {
         /prefixGroupId for Dag "grouped" task group "checks" must be a boolean/,
       ],
       [
+        "a groupDisplayName that is not a string",
+        { groupDisplayName: 7 },
+        /groupDisplayName for Dag "grouped" task group "checks" must be a string/,
+      ],
+      [
+        "a uiColor that is not a string",
+        { uiColor: null },
+        /uiColor for Dag "grouped" task group "checks" must be a string/,
+      ],
+      [
         "options that are not an object",
         7,
         /options for Dag "grouped" task group "checks" must be an object/,
@@ -1162,8 +1318,44 @@ describe("Dag", () => {
     ])("rejects %s", (_label, options, expected) => {
       const dag = new Dag("grouped");
 
-      expect(() => dag.taskGroup("checks", options as never)).toThrowError(expected);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => dag.taskGroup("checks", options)).toThrowError(expected);
       expect(getDagTaskGroups(dag).size).toBe(0);
+    });
+
+    it("records the options it was declared with, as given", () => {
+      const dag = new Dag("grouped");
+      dag.taskGroup("transform", {
+        groupDisplayName: "Transform",
+        tooltip: "cleans the rows",
+        docMd: "# transform",
+        uiColor: "#f0f0f0",
+        uiFgColor: "#101010",
+      });
+
+      expect(getDagTaskGroups(dag).get("transform")).toEqual({
+        groupId: "transform",
+        prefixGroupId: true,
+        groupDisplayName: "Transform",
+        tooltip: "cleans the rows",
+        docMd: "# transform",
+        uiColor: "#f0f0f0",
+        uiFgColor: "#101010",
+        taskIds: [],
+        childGroupIds: [],
+      });
+    });
+
+    it("treats an option set to undefined as unset", () => {
+      const dag = new Dag("grouped");
+      dag.taskGroup("checks", { prefixGroupId: undefined, tooltip: undefined });
+
+      expect(getDagTaskGroups(dag).get("checks")).toEqual({
+        groupId: "checks",
+        prefixGroupId: true,
+        taskIds: [],
+        childGroupIds: [],
+      });
     });
 
     describe("its ID, which follows Python's validate_group_key", () => {
@@ -1205,20 +1397,11 @@ describe("Dag", () => {
 
     it("rejects a group declared after the Dag was read", () => {
       const dag = new Dag("grouped");
-      dag.task("extract", async () => undefined)();
+      dag.task("extract", async () => undefined);
       finalizeDag(dag);
 
       expect(() => dag.taskGroup("late")).toThrowError(
         /Task group "late" cannot be added to Dag "grouped" after the Dag was read/,
-      );
-    });
-
-    it("holds its tasks to the same every-task-is-called rule", () => {
-      const dag = new Dag("grouped");
-      dag.taskGroup("staging").task("stage", async () => undefined);
-
-      expect(() => finalizeDag(dag)).toThrowError(
-        /Task "staging.stage" of Dag "grouped" is never called/,
       );
     });
 
@@ -1236,13 +1419,14 @@ describe("Dag", () => {
   });
 
   it.each([
-    ["inputs, which the factory call now carries", { inputs: {} }],
+    ["inputs, which have their own argument", { inputs: {} }],
     ["a nested spec, left over from the old options object", { spec: {} }],
     ["an upstream reference", { upstream: { dagId: "d", taskId: "t" } }],
   ])("rejects %s in the task spec", (_label, spec) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, spec as unknown as TaskSpec),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", async () => undefined, undefined, spec),
     ).toThrowError(/Unknown option ".+" in the spec for Dag "example_dag" task "transform"/);
     expect(dag.taskIds).toEqual([]);
   });
@@ -1258,8 +1442,8 @@ describe("Dag", () => {
     const second = async () => "second";
     const firstDag = new Dag("first_dag");
     const secondDag = new Dag("second_dag");
-    firstDag.task("extract", first)();
-    secondDag.task("extract", second)();
+    firstDag.task("extract", first);
+    secondDag.task("extract", second);
 
     const bundle = new Bundle();
     bundle.register(firstDag, secondDag);
@@ -1270,7 +1454,7 @@ describe("Dag", () => {
   it("accepts a Unicode dagId that Python's word-character rule allows", () => {
     const handler = async () => undefined;
     const dag = new Dag("café_dag");
-    dag.task("任務", handler)();
+    dag.task("任務", handler);
     const bundle = new Bundle();
     bundle.register(dag);
     expect(bundle.getTaskHandler("café_dag", "任務")).toBe(handler);
@@ -1278,9 +1462,8 @@ describe("Dag", () => {
 
   it("rejects non-function handlers", () => {
     const dag = new Dag("example_dag");
-    expect(() => dag.task("x", "not a function" as unknown as () => Promise<unknown>)).toThrowError(
-      /must be a function/,
-    );
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("x", "not a function")).toThrowError(/must be a function/);
   });
 
   it("rejects a dotted task id, which names a group that does not exist", () => {
@@ -1297,7 +1480,7 @@ describe("Dag", () => {
 
   it("names a task inside a group without the author writing the prefix", () => {
     const dag = new Dag("example_dag");
-    dag.taskGroup("transforms").task("normalize", async () => "ok")();
+    dag.taskGroup("transforms").task("normalize", async () => "ok");
     const bundle = new Bundle(dag);
 
     expect(bundle.getTaskHandler("example_dag", "transforms.normalize")).toBeDefined();
@@ -1321,7 +1504,9 @@ describe("an operator that does not enforce executionTimeout", () => {
   it("is rejected with an executionTimeout, naming the option that bounds it", () => {
     const dag = new Dag("d");
 
-    expect(() => dag.task("wait", waiter("pollTimeout"), { executionTimeout: 60 })).toThrowError(
+    expect(() =>
+      dag.task("wait", waiter("pollTimeout"), undefined, { executionTimeout: 60 }),
+    ).toThrowError(
       'Task "wait" of Dag "d" is a wait task, which does not enforce executionTimeout; use ' +
         "pollTimeout instead",
     );
@@ -1331,12 +1516,12 @@ describe("an operator that does not enforce executionTimeout", () => {
   it("takes the other options, and no executionTimeout", () => {
     const dag = new Dag("d");
 
-    expect(() => dag.task("wait", waiter("pollTimeout"), { retries: 1 })).not.toThrow();
+    expect(() => dag.task("wait", waiter("pollTimeout"), undefined, { retries: 1 })).not.toThrow();
   });
 
   it("leaves an operator that does not name one free to take an executionTimeout", () => {
     const dag = new Dag("d");
 
-    expect(() => dag.task("wait", waiter(), { executionTimeout: 60 })).not.toThrow();
+    expect(() => dag.task("wait", waiter(), undefined, { executionTimeout: 60 })).not.toThrow();
   });
 });

@@ -20,7 +20,7 @@ import json
 import logging
 import os.path
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import sleep
 from urllib.request import urlretrieve
 
@@ -284,10 +284,11 @@ def create_vector_index(index_name: str, collection_id: str, region: str, bedroc
     # own principal. AOSS data access policies propagate per principal, and the Bedrock
     # ingestion job runs as the Knowledge Base role, so probing with this task's (already
     # propagated) credentials would not prove the ingestion job can reach the index. Waiting
-    # until the search succeeds as the Knowledge Base role closes the propagation race that
-    # intermittently failed the ingestion job sensor with:
+    # until the search succeeds as the Knowledge Base role narrows the propagation race that
+    # intermittently failed the ingestion job with:
     #   [security_exception] authentication/authorization failure. Call to Amazon OpenSearch
     #   Serverless Vector Database did not succeed.
+    # The policy can still deny the role after the probe passes, so ingest_data also retries.
     assumed = StsHook().conn.assume_role(RoleArn=bedrock_role_arn, RoleSessionName="AossIndexReadinessProbe")
     kb_role_session = boto3.Session(
         aws_access_key_id=assumed["Credentials"]["AccessKeyId"],
@@ -571,7 +572,10 @@ with DAG(
         data_source_id=create_data_source.output,
     )
     # [END howto_operator_bedrock_ingest_data]
-    ingest_data.wait_for_completion = False
+    # The access policy can still deny the Knowledge Base role after the readiness probe passes;
+    # each retry starts a new ingestion job.
+    ingest_data.retries = 2
+    ingest_data.retry_delay = timedelta(seconds=30)
 
     # [START howto_sensor_bedrock_ingest_data]
     await_ingest = BedrockIngestionJobSensor(

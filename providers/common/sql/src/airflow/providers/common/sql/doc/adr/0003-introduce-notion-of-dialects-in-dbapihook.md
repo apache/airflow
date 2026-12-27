@@ -49,7 +49,7 @@ database.
 We decided the introduce the notion of dialects which allows us to implement database specific functionalities
 independently of the used connection type (e.g. hook).  That way when using for example the ``insert_rows`` method on
 the ``DbApiHook`` for as well ODBC as JDBC as native connection types, it will always be possible to use the replace
-into (e.g. merge into) functionality as that won't be tied to a specific implementation with a Hook an thus the
+into (e.g. merge into) functionality as that won't be tied to a specific implementation with a Hook and thus the
 connection type.
 
 

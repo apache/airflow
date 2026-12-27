@@ -48,6 +48,35 @@
       g.async=true; g.src=u+'matomo.js'; s.parentNode.insertBefore(g,s);
     })();
   </script>
+  {# The search boxes search on every keystroke. A search is reported once the
+     visitor stops typing or leaves the page, so Matomo gets the query they
+     settled on and not each prefix of it. #}
+  <script>
+    window.createRegistrySearchTracker = function(category) {
+      let timer;
+      let keyword = '';
+      let resultCount = 0;
+      let reported = '';
+
+      function report() {
+        if (keyword && keyword !== reported) {
+          reported = keyword;
+          _paq.push(['trackSiteSearch', keyword, category, resultCount]);
+        }
+      }
+
+      window.addEventListener('pagehide', report);
+
+      return function(newKeyword, newResultCount) {
+        clearTimeout(timer);
+        keyword = newKeyword;
+        resultCount = newResultCount;
+        if (keyword) {
+          timer = setTimeout(report, 1000);
+        }
+      };
+    };
+  </script>
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>

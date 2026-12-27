@@ -43,6 +43,12 @@ bind core interfaces and apply to every language SDK, not just the Java SDK.
 - [ADR-0015](0015-per-dag-source-in-bundle-artifact.md): per-Dag source in the bundle artifact — de-duplicated by path, with an entrypoint fallback.
 - [ADR-0016](0016-mapped-tasks-across-lang-sdks.md): mapped tasks across Lang SDKs — expansion stays in the scheduler, SDKs emit an expand input and consume one element.
 - [ADR-0017](0017-task-loops-across-lang-sdks.md): task loops across Lang SDKs — iteration creation stays in core, SDKs emit a loop group and run the gate's callable.
+- [ADR-0018](0018-task-execution-context-across-lang-sdks.md): task execution context across Lang SDKs — one read-only `ti` with a nested `dagRun`, every value stored once.
+- [ADR-0021](0021-retry-policies-across-lang-sdks.md): retry policies across Lang SDKs, evaluated by the runtime, with Python policies run in the Python sidecar.
+- [ADR-0022](0022-callback-routing-across-lang-sdks.md): callback routing across Lang SDKs: a Dag-level `executor`, `callback_queue` and `callback_executor`, and a queue and executor per Python reference and deadline callback.
+- [ADR-0023](0023-setup-and-teardown-across-lang-sdks.md): setup and teardown across Lang SDKs, Dag definitions write Python's setup and teardown fields and core runs them unchanged.
+- [ADR-0024](0024-dag-result-across-lang-sdks.md): Dag result across Lang SDKs: the server sends `returns_dag_result` to stub tasks, SDKs flag their XCom pushes.
+- [ADR-0029](0029-lang-sdk-tasks-cannot-defer-yet.md): Lang SDK tasks cannot defer yet; built-in operators such as `TriggerDagRun` keep deferring to a fixed Python trigger.
 
 Decisions specific to a single SDK stay next to that SDK — for example, the Go SDK's bundle-format
 decisions live in [`go-sdk/adr/`](../../../go-sdk/adr). Java-SDK-only interface-design decisions —

@@ -73,17 +73,17 @@ class TestAzureDataExplorerQueryOperator:
         assert self.operator.database == MOCK_DATA["database"]
         assert self.operator.azure_data_explorer_conn_id == "azure_data_explorer_default"
 
-    @mock.patch.object(AzureDataExplorerHook, "run_query", return_value=MockResponse())
-    @mock.patch.object(AzureDataExplorerHook, "get_conn")
+    @mock.patch.object(AzureDataExplorerHook, "run_query", return_value=MockResponse(), autospec=True)
+    @mock.patch.object(AzureDataExplorerHook, "get_conn", autospec=True)
     def test_run_query(self, mock_conn, mock_run_query):
         self.operator.execute(None)
         mock_run_query.assert_called_once_with(
-            MOCK_DATA["query"], MOCK_DATA["database"], MOCK_DATA["options"]
+            mock.ANY, MOCK_DATA["query"], MOCK_DATA["database"], MOCK_DATA["options"]
         )
 
 
-@mock.patch.object(AzureDataExplorerHook, "run_query", return_value=MockResponse())
-@mock.patch.object(AzureDataExplorerHook, "get_conn")
+@mock.patch.object(AzureDataExplorerHook, "run_query", return_value=MockResponse(), autospec=True)
+@mock.patch.object(AzureDataExplorerHook, "get_conn", autospec=True)
 def test_azure_data_explorer_query_operator_xcom_push_and_pull(
     mock_conn,
     mock_run_query,

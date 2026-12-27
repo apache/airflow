@@ -1,0 +1,1 @@
+Fix the ``[api] regexp_query_timeout`` safeguard: sub-second timeouts are no longer rounded down to "no limit", and a failed restore no longer hides the original error or leaves the timeout on pooled MySQL connections.

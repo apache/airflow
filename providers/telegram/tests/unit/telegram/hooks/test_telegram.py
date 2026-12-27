@@ -30,11 +30,6 @@ from airflow.providers.telegram.hooks.telegram import TelegramHook
 TELEGRAM_TOKEN = "dummy token"
 
 
-class AsyncMock(mock.MagicMock):
-    async def __call__(self, *args, **kwargs):
-        return super().__call__(*args, **kwargs)
-
-
 def telegram_error_side_effect(*args, **kwargs):
     raise telegram.error.TelegramError("cosmic rays caused bit flips")
 
@@ -83,23 +78,23 @@ class TestTelegramHook:
 
         assert str(ctx.value) == "Missing token(password) in Telegram connection"
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_raise_exception_if_chat_id_is_not_provided_anywhere(self, mock_get_conn):
         hook = TelegramHook(telegram_conn_id="telegram_default")
         error_message = "'chat_id' must be provided for telegram message"
         with pytest.raises(airflow.exceptions.AirflowException, match=error_message):
             hook.send_message({"text": "test telegram message"})
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_raise_exception_if_message_text_is_not_provided(self, mock_get_conn):
         hook = TelegramHook(telegram_conn_id="telegram_default")
         error_message = "'text' must be provided for telegram message"
         with pytest.raises(airflow.exceptions.AirflowException, match=error_message):
             hook.send_message({"chat_id": "-420913222"})
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_send_message_if_all_parameters_are_correctly_provided(self, mock_get_conn):
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         hook = TelegramHook(telegram_conn_id="telegram_default")
         hook.send_message({"chat_id": "-420913222", "text": "test telegram message"})
@@ -116,9 +111,9 @@ class TestTelegramHook:
             }
         )
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_send_message_if_chat_id_is_provided_through_constructor(self, mock_get_conn):
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         hook = TelegramHook(telegram_conn_id="telegram_default", chat_id="-420913222")
         hook.send_message({"text": "test telegram message"})
@@ -135,9 +130,9 @@ class TestTelegramHook:
             }
         )
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_send_message_if_chat_id_is_provided_in_connection(self, mock_get_conn):
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         hook = TelegramHook(telegram_conn_id="telegram-webhook-with-chat_id")
         hook.send_message({"text": "test telegram message"})
@@ -154,10 +149,10 @@ class TestTelegramHook:
             }
         )
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_retry_when_any_telegram_error_is_encountered(self, mock_get_conn):
         excepted_retry_count = 5
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         mock_get_conn.return_value.send_message.side_effect = telegram_error_side_effect
 
@@ -177,9 +172,9 @@ class TestTelegramHook:
         )
         assert excepted_retry_count == mock_get_conn.return_value.send_message.call_count
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_send_message_if_token_is_provided(self, mock_get_conn):
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         hook = TelegramHook(token=TELEGRAM_TOKEN, chat_id="-420913222")
         hook.send_message({"text": "test telegram message"})
@@ -196,7 +191,7 @@ class TestTelegramHook:
             }
         )
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_raise_exception_if_chat_id_is_not_provided_anywhere_when_sending_file(
         self, mock_get_conn
     ):
@@ -205,16 +200,16 @@ class TestTelegramHook:
         with pytest.raises(airflow.exceptions.AirflowException, match=error_message):
             hook.send_file({"file": "/file/to/path"})
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_raise_exception_if_file_path_is_not_provided_when_sending_file(self, mock_get_conn):
         hook = TelegramHook(telegram_conn_id="telegram_default")
         error_message = "'file' parameter must be provided for sending a Telegram document message"
         with pytest.raises(airflow.exceptions.AirflowException, match=error_message):
             hook.send_file({"chat_id": "-420913222"})
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_send_file_if_all_parameters_are_correctly_provided(self, mock_get_conn):
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         hook = TelegramHook(telegram_conn_id="telegram_default")
         hook.send_file({"chat_id": "-420913222", "file": "/file/to/path"})
@@ -229,9 +224,9 @@ class TestTelegramHook:
             }
         )
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_send_file_if_chat_id_is_provided_through_constructor(self, mock_get_conn):
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         hook = TelegramHook(telegram_conn_id="telegram_default", chat_id="-420913222")
         hook.send_file({"file": "/file/to/path"})
@@ -246,9 +241,9 @@ class TestTelegramHook:
             }
         )
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_send_file_if_chat_id_is_provided_in_connection(self, mock_get_conn):
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         hook = TelegramHook(telegram_conn_id="telegram-webhook-with-chat_id")
         hook.send_file({"file": "/file/to/path"})
@@ -263,10 +258,10 @@ class TestTelegramHook:
             }
         )
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_retry_on_telegram_error_when_sending_file(self, mock_get_conn):
         excepted_retry_count = 5
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         mock_get_conn.return_value.send_document.side_effect = telegram_error_side_effect
 
@@ -284,9 +279,9 @@ class TestTelegramHook:
         )
         assert excepted_retry_count == mock_get_conn.return_value.send_document.call_count
 
-    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn")
+    @mock.patch("airflow.providers.telegram.hooks.telegram.TelegramHook.get_conn", autospec=True)
     def test_should_send_file_if_token_is_provided(self, mock_get_conn):
-        mock_get_conn.return_value = AsyncMock(password="some_token")
+        mock_get_conn.return_value = mock.create_autospec(telegram.Bot, instance=True)
 
         hook = TelegramHook(token=TELEGRAM_TOKEN, chat_id="-420913222")
         hook.send_file({"file": "/file/to/path"})

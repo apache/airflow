@@ -91,11 +91,11 @@ export const GridButton = ({
         {isGroup ? (
           <Flex
             background={`${state}.solid`}
-            borderRadius={2}
+            borderRadius="xs"
             height="10px"
             minW="14px"
-            pb="2px"
-            px="2px"
+            pb={0.5}
+            px={0.5}
             {...rest}
           >
             {children}
@@ -110,10 +110,10 @@ export const GridButton = ({
           >
             <Flex
               background={`${state}.solid`}
-              borderRadius={2}
+              borderRadius="xs"
               height="10px"
-              pb="2px"
-              px="2px"
+              pb={0.5}
+              px={0.5}
               width="14px"
               {...rest}
             >

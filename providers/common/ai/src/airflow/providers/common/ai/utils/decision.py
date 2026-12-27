@@ -57,6 +57,7 @@ __all__ = [
     "decision_record",
     "describe_confidence",
     "described_choices",
+    "failed_record",
     "finalize_record",
     "initial_decided_by",
     "picked_key",
@@ -74,7 +75,7 @@ BARE_OUTPUT_FIELD = "response"
 """The field name a decision model reports a bare (non-object) output type's confidence under."""
 
 ReviewReason = Literal["require_approval", "below_threshold", "missing_confidence"]
-DecidedBy = Literal["model", "human", "timeout_default", "policy", "timeout"]
+DecidedBy = Literal["model", "human", "timeout_default", "policy", "timeout", "error"]
 
 _UNCERTAIN: tuple[ReviewReason, ...] = ("below_threshold", "missing_confidence")
 
@@ -287,6 +288,11 @@ def finalize_record(record: dict[str, Any], event: dict[str, Any], *, action: An
 def timed_out_record(record: dict[str, Any]) -> dict[str, Any]:
     """Copy a pending record for a review that timed out with no default answer: nothing ran, nobody decided."""
     return {**record, "action": None, "decided_by": "timeout"}
+
+
+def failed_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Copy a pending record for a task that failed before it could wait for the review."""
+    return {**record, "action": None, "decided_by": "error"}
 
 
 def describe_confidence(model_confidence: ModelConfidence, key: str, threshold: float | None) -> str:

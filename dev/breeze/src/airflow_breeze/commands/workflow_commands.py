@@ -48,6 +48,7 @@ from airflow_breeze.utils.shared_options import get_dry_run
 
 WORKFLOW_NAME_MAPS = {
     "publish-docs": "publish-docs-to-s3.yml",
+    "publish-artifacts": "publish-artifacts-to-s3.yml",
     "airflow-refresh-site": "build.yml",
     "sync-s3-to-github": "s3-to-github.yml",
     "release-constraints": "release-constraints.yml",
@@ -272,10 +273,12 @@ def workflow_run_publish(
     if airflow_base_version:
         workflow_fields["airflow-base-version"] = airflow_base_version
 
+    # The docs are built from the ref without credentials and uploaded by the run that follows.
     trigger_workflow_and_monitor(
         workflow_name=WORKFLOW_NAME_MAPS["publish-docs"],
         repo=APACHE_AIRFLOW_REPO,
         branch=workflow_branch,
+        follow_up_workflow=WORKFLOW_NAME_MAPS["publish-artifacts"],
         **workflow_fields,
     )
 
@@ -306,10 +309,12 @@ def workflow_run_publish(
     console_print(
         f"[blue]Syncing S3 docs to GitHub repository at {APACHE_AIRFLOW_SITE_ARCHIVE_REPO}[/blue]",
     )
+    # The archive's docs-staging environment accepts runs from main only: the workflow picks the
+    # branch it commits to from `source`, so a staging sync also runs from main.
     trigger_workflow_and_monitor(
         workflow_name=WORKFLOW_NAME_MAPS["sync-s3-to-github"],
         repo=APACHE_AIRFLOW_SITE_ARCHIVE_REPO,
-        branch=branch,
+        branch="main",
         **workflow_fields,
         monitor=False,
     )

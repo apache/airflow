@@ -25,6 +25,7 @@ from airflow.sdk import TriggerRule
 
 # Re exporting AirflowConfigException from shared configuration
 from airflow.sdk._shared.configuration.exceptions import AirflowConfigException as AirflowConfigException
+from airflow.sdk._shared.configuration.warning_filters import show_deprecation_warnings
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -78,6 +79,23 @@ class AirflowRuntimeError(Exception):
     def __init__(self, error: ErrorResponse):
         self.error = error
         super().__init__(f"{error.error.value}: {error.detail}")
+
+
+class LangSdkTaskError(Exception):
+    """
+    The error of a task that ran on a Lang SDK runtime, as a Python retry policy sees it.
+
+    It is not an ``AirflowException``, so rules for those do not match it. ``str(exc)`` is the first of
+    ``error_types``, a colon and the message. ``error_types`` lists the error's own type first, then what the
+    language's matching would also accept, such as its base classes.
+    """
+
+    def __init__(self, message: str, *, language: str, error_types: list[str]) -> None:
+        if not error_types:
+            raise ValueError("error_types needs at least one entry")
+        self.language = language
+        self.error_types = error_types
+        super().__init__(f"{error_types[0]}: {message}")
 
 
 class AirflowTimetableInvalid(AirflowException):
@@ -365,7 +383,16 @@ class XComNotFound(AirflowException):
 
 
 class ParamValidationError(AirflowException, ValueError):
-    """Raise when DAG params is invalid."""
+    """
+    Raise when DAG params is invalid.
+
+    :param validator: The JSON Schema keyword the value failed, such as ``"enum"``, or ``None`` when the
+        value is missing or not JSON.
+    """
+
+    def __init__(self, *args: object, validator: str | None = None) -> None:
+        super().__init__(*args)
+        self.validator = validator
 
 
 class DuplicateTaskIdFound(AirflowException):
@@ -428,6 +455,10 @@ class RemovedInAirflow4Warning(DeprecationWarning):
 
     deprecated_since: str | None = None
     "Indicates the airflow version that started raising this deprecation warning"
+
+
+# Done where the class is defined so that every process able to raise the warning also shows it.
+show_deprecation_warnings(RemovedInAirflow4Warning)
 
 
 class TaskGroupCycleDeprecationWarning(DeprecationWarning):

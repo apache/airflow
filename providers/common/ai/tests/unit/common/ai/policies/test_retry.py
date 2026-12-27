@@ -54,7 +54,7 @@ from airflow.providers.common.ai.policies.retry import (
     redact_registered_secrets,
 )
 from airflow.providers.common.ai.utils.decision import picked_key
-from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, BaseHook
 from airflow.sdk._shared.secrets_masker import reset_secrets_masker
 from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision, RetryPolicy, RetryRule
 from airflow.sdk.log import mask_secret
@@ -209,7 +209,7 @@ class TestClassifierRetryPolicyConstruction:
         )
         conn = Connection(conn_id="azure_conn", conn_type="pydanticai_azure")
 
-        with patch.object(PydanticAIHook, "get_connection", return_value=conn):
+        with patch.object(BaseHook, "get_connection", return_value=conn, autospec=True):
             hook = policy._hook()
 
         assert isinstance(hook, PydanticAIAzureHook)
@@ -549,7 +549,10 @@ class TestClassification:
 
         policy.evaluate(RuntimeError("x"), try_number=1, max_tries=3)
 
-        assert agent.run_sync.call_args.kwargs["model_settings"] == {"timeout": 7.5}
+        assert agent.run_sync.call_args.kwargs["model_settings"] == {
+            "timeout": 7.5,
+            "request_timeout": 7.5,
+        }
 
 
 class TestConfidenceGate:

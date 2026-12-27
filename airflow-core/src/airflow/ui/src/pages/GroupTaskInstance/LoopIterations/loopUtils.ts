@@ -20,7 +20,7 @@ import type { LoopSummaryResponse } from "openapi/requests/types.gen";
 
 /** One sentence saying how the loop ended, for the group header and the iterations table. */
 export const reasonSentence = (
-  translate: (key: string, options?: Record<string, unknown>) => string,
+  translate: (key: string, options: Record<string, unknown>) => string,
   summary: LoopSummaryResponse,
 ): string => {
   const options = {
@@ -30,14 +30,18 @@ export const reasonSentence = (
     taskId: summary.reason_task_id,
   };
 
+  const statusSentence = translate(`loop.reason.${summary.status}`, options);
+
+  if (summary.reason === null || summary.reason === undefined) {
+    return statusSentence;
+  }
+
   switch (summary.reason) {
     case "cap_reached":
       return translate("loop.reason.cap_reached", options);
     case "iteration_failed":
       return translate("loop.reason.iteration_failed", options);
-    case null:
-    case undefined:
     default:
-      return translate(`loop.reason.${summary.status}`, options);
+      return statusSentence;
   }
 };

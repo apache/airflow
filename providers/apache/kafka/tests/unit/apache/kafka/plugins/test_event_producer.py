@@ -16,15 +16,19 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
+import importlib
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
-from confluent_kafka import KafkaError
+from confluent_kafka import KafkaError, Message, Producer
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
+from airflow.providers.apache.kafka.hooks.produce import KafkaProducerHook
 from airflow.providers.apache.kafka.plugins import event_producer
 from airflow.providers.apache.kafka.plugins.event_producer import DagRunListener, TaskListener
 
@@ -40,6 +44,8 @@ _TASK_ID = "test_task1"
 _RUN_TYPE = "manual"
 
 _KAFKA_TOPIC = "airflow.events"
+_DAGRUN_TOPIC = "airflow.dagrun"
+_TASK_INSTANCE_TOPIC = "airflow.task_instance"
 _SOURCE = "af-dev-env"
 
 # The hook binds these names in its own namespace, so patch them there.
@@ -80,13 +86,56 @@ def _clear_cached_values():
 
     # Reset the module-level producer and topic state.
     event_producer._producer = None
-    event_producer._topic_exists = False
-    event_producer._topic_check_retry_after = 0.0
+    event_producer._topic_existence_map = {
+        event_producer.EventProducerKafkaTopic.DAG_RUN: False,
+        event_producer.EventProducerKafkaTopic.TASK_INSTANCE: False,
+    }
+    event_producer._topic_check_retry_after = {
+        event_producer.EventProducerKafkaTopic.DAG_RUN: 0.0,
+        event_producer.EventProducerKafkaTopic.TASK_INSTANCE: 0.0,
+    }
+
+
+def pytest_generate_tests(metafunc):
+    if "topic_type" in metafunc.fixturenames:
+        metafunc.parametrize(
+            "topic_type",
+            [
+                event_producer.EventProducerKafkaTopic.DAG_RUN,
+                event_producer.EventProducerKafkaTopic.TASK_INSTANCE,
+            ],
+            indirect=True,
+        )
+    if "separate_topics" in metafunc.fixturenames:
+        metafunc.parametrize(
+            "separate_topics",
+            [pytest.param(True, id="separate_topics"), pytest.param(False, id="same_topic")],
+            indirect=True,
+        )
+
+
+@pytest.fixture
+def separate_topics(request) -> bool:
+    return request.param
+
+
+@pytest.fixture
+def dagrun_topic(separate_topics):
+    if separate_topics:
+        return _DAGRUN_TOPIC
+    return _KAFKA_TOPIC
+
+
+@pytest.fixture
+def task_instance_topic(separate_topics):
+    if separate_topics:
+        return _TASK_INSTANCE_TOPIC
+    return _KAFKA_TOPIC
 
 
 @pytest.fixture
 def dr_mock():
-    dr_mock = MagicMock()
+    dr_mock = MagicMock(spec=["dag_id", "run_id", "run_type", "logical_date", "start_date", "end_date"])
     dr_mock.dag_id = _DAG_ID
     dr_mock.run_id = _DAG_RUN_ID
     dr_mock.run_type = _RUN_TYPE
@@ -98,7 +147,7 @@ def dr_mock():
 
 @pytest.fixture
 def ti_mock():
-    ti_mock = MagicMock()
+    ti_mock = MagicMock(spec=["dag_id", "run_id", "task_id", "try_number", "map_index"])
     ti_mock.dag_id = _DAG_ID
     ti_mock.run_id = _DAG_RUN_ID
     ti_mock.task_id = _TASK_ID
@@ -110,20 +159,20 @@ def ti_mock():
 @pytest.fixture
 def kafka_producer_mock():
     """Patches the Producer class used by KafkaProducerHook."""
-    mock = MagicMock()
+    mock = MagicMock(spec=Producer)
     # Make the topic check succeed for any configured topic name.
     mock.list_topics.return_value.topics.__contains__.return_value = True
-    with patch(_PRODUCER_CLS, return_value=mock):
+    with patch(_PRODUCER_CLS, return_value=mock, autospec=True):
         yield mock
 
 
-def _assert_common_message_fields(kafka_producer_mock, expected_event: str) -> dict:
+def _assert_common_message_fields(kafka_producer_mock, topic: str, expected_event: str) -> dict:
     kafka_producer_mock.list_topics.assert_called_once()
     kafka_producer_mock.produce.assert_called_once()
 
     args = kafka_producer_mock.produce.call_args.args
     kwargs = kafka_producer_mock.produce.call_args.kwargs
-    assert args == (_KAFKA_TOPIC,)
+    assert args == (topic,)
     assert kwargs["key"] == f"{_DAG_ID}/{_DAG_RUN_ID}".encode()
 
     body = json.loads(kwargs["value"].decode("utf-8"))
@@ -189,7 +238,7 @@ def test_get_enabled_listeners(configs, expected_listener_classes):
 @conf_vars(
     {
         ("kafka_event_producer", "dag_run_events_enabled"): "True",
-        ("kafka_event_producer", "topic"): _KAFKA_TOPIC,
+        ("kafka_event_producer", "dagrun_topic"): _DAGRUN_TOPIC,
         ("kafka_event_producer", "source"): _SOURCE,
     }
 )
@@ -201,7 +250,7 @@ def test_produce_dr_message(
 ):
     dr_event_function(DagRunListener(), dag_run=dr_mock, msg=None)
 
-    body = _assert_common_message_fields(kafka_producer_mock, expected_event)
+    body = _assert_common_message_fields(kafka_producer_mock, _DAGRUN_TOPIC, expected_event)
     assert body["run_type"] == _RUN_TYPE
     assert body["logical_date"] is None
     assert body["start_date"] is None
@@ -212,7 +261,7 @@ def test_produce_dr_message(
 @conf_vars(
     {
         ("kafka_event_producer", "dag_run_events_enabled"): "True",
-        ("kafka_event_producer", "topic"): _KAFKA_TOPIC,
+        ("kafka_event_producer", "dagrun_topic"): _DAGRUN_TOPIC,
         ("kafka_event_producer", "source"): _SOURCE,
     }
 )
@@ -222,7 +271,7 @@ def test_produce_dr_message_formats_dates_as_iso8601(dr_mock, kafka_producer_moc
 
     DagRunListener().on_dag_run_running(dag_run=dr_mock, msg="")
 
-    body = _assert_common_message_fields(kafka_producer_mock, "dag_run.running")
+    body = _assert_common_message_fields(kafka_producer_mock, _DAGRUN_TOPIC, "dag_run.running")
     assert body["logical_date"] is None
     assert body["start_date"] == "2026-10-30T14:40:05.123456+00:00"
     assert body["end_date"] is None
@@ -245,7 +294,7 @@ def test_produce_dr_message_formats_dates_as_iso8601(dr_mock, kafka_producer_moc
 @conf_vars(
     {
         ("kafka_event_producer", "task_instance_events_enabled"): "True",
-        ("kafka_event_producer", "topic"): _KAFKA_TOPIC,
+        ("kafka_event_producer", "task_instance_topic"): _TASK_INSTANCE_TOPIC,
         ("kafka_event_producer", "source"): _SOURCE,
     }
 )
@@ -264,7 +313,7 @@ def test_produce_ti_message(
         **_TI_SESSION_KWARG,
     )
 
-    body = _assert_common_message_fields(kafka_producer_mock, expected_event)
+    body = _assert_common_message_fields(kafka_producer_mock, _TASK_INSTANCE_TOPIC, expected_event)
     assert body["task_id"] == _TASK_ID
     assert body["try_number"] == 2
     assert body["map_index"] == -1
@@ -280,14 +329,19 @@ class TestGetProducer:
     """Tests for the lifecycle and caching behavior of `_get_producer`."""
 
     @pytest.fixture(autouse=True)
-    def _producer_conf(self):
-        with conf_vars({("kafka_event_producer", "topic"): _KAFKA_TOPIC}):
+    def _producer_conf(self, dagrun_topic, task_instance_topic):
+        with conf_vars(
+            {
+                ("kafka_event_producer", "dagrun_topic"): dagrun_topic,
+                ("kafka_event_producer", "task_instance_topic"): task_instance_topic,
+            }
+        ):
             yield
 
     def test_producer_cached_on_success(self):
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock) as producer_cls_mock:
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True) as producer_cls_mock:
             producer1 = event_producer._get_producer()
             producer2 = event_producer._get_producer()
 
@@ -296,10 +350,10 @@ class TestGetProducer:
         producer_cls_mock.assert_called_once()
 
     def test_init_failure_warns_and_returns_none(self, monkeypatch):
-        log_warning_mock = MagicMock()
+        log_warning_mock = create_autospec(event_producer.log.warning)
         monkeypatch.setattr(event_producer.log, "warning", log_warning_mock)
 
-        with patch(_PRODUCER_CLS, side_effect=ValueError("boom")):
+        with patch(_PRODUCER_CLS, side_effect=ValueError("boom"), autospec=True):
             assert event_producer._get_producer() is None
 
         log_warning_mock.assert_called_once()
@@ -310,22 +364,22 @@ class TestGetProducer:
     def test_atexit_register(self, monkeypatch):
         """On success, _get_producer registers a flush handler with atexit so any
         pending messages are delivered to the broker when the process exits."""
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
 
-        register_mock = MagicMock()
+        register_mock = create_autospec(event_producer.atexit.register)
         monkeypatch.setattr(event_producer.atexit, "register", register_mock)
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
             event_producer._get_producer()
 
         register_mock.assert_called_once_with(event_producer._flush_producer_at_exit, kafka_producer_mock)
 
     def test_hook_built_from_event_producer_config(self):
         """The plugin section's ``kafka_config_id`` is forwarded to the hook."""
-        hook_mock = MagicMock()
+        hook_mock = MagicMock(spec=KafkaProducerHook)
 
         with conf_vars({("kafka_event_producer", "kafka_config_id"): "kafka_events"}):
-            with patch(_PRODUCER_HOOK_CLS, return_value=hook_mock) as hook_cls_mock:
+            with patch(_PRODUCER_HOOK_CLS, return_value=hook_mock, autospec=True) as hook_cls_mock:
                 producer = event_producer._get_producer()
 
         hook_cls_mock.assert_called_once_with(kafka_config_id="kafka_events")
@@ -333,9 +387,9 @@ class TestGetProducer:
 
     def test_hook_defaults_when_options_unset(self):
         """Without plugin options the hook falls back to its own defaults."""
-        hook_mock = MagicMock()
+        hook_mock = MagicMock(spec=KafkaProducerHook)
 
-        with patch(_PRODUCER_HOOK_CLS, return_value=hook_mock) as hook_cls_mock:
+        with patch(_PRODUCER_HOOK_CLS, return_value=hook_mock, autospec=True) as hook_cls_mock:
             event_producer._get_producer()
 
         # Unset options must not be passed to the hook at all (e.g. as ""), so the
@@ -346,95 +400,152 @@ class TestGetProducer:
 class TestCheckTopicExists:
     """Tests for the topic check and its retry-after-failure cooldown."""
 
+    @pytest.fixture
+    def topic_type(self, request) -> event_producer.EventProducerKafkaTopic:
+        return request.param
+
     @pytest.fixture(autouse=True)
-    def _topic_conf(self):
-        with conf_vars({("kafka_event_producer", "topic"): _KAFKA_TOPIC}):
+    def _topic_conf(self, dagrun_topic, task_instance_topic):
+        with conf_vars(
+            {
+                ("kafka_event_producer", "dagrun_topic"): dagrun_topic,
+                ("kafka_event_producer", "task_instance_topic"): task_instance_topic,
+            }
+        ):
             yield
 
-    def test_topic_exists_kept_for_process_lifetime(self):
-        kafka_producer_mock = MagicMock()
+    def test_topic_exists_kept_for_process_lifetime(self, topic_type):
+        kafka_producer_mock = MagicMock(spec=Producer)
         kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = True
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
-            assert event_producer._check_topic_exists() is True
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
+            assert event_producer._check_topic_exists(topic_type) is True
             # Once confirmed, the broker is not queried again.
-            assert event_producer._check_topic_exists() is True
+            assert event_producer._check_topic_exists(topic_type) is True
 
         kafka_producer_mock.list_topics.assert_called_once()
 
-    def test_topic_doesnt_exist(self, monkeypatch):
-        kafka_producer_mock = MagicMock()
+    def test_topic_doesnt_exist(self, monkeypatch, topic_type, dagrun_topic, task_instance_topic):
+        kafka_producer_mock = MagicMock(spec=Producer)
         kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = False
 
-        log_warning_mock = MagicMock()
+        log_warning_mock = create_autospec(event_producer.log.warning)
         monkeypatch.setattr(event_producer.log, "warning", log_warning_mock)
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
-            assert event_producer._check_topic_exists() is False
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
+            assert event_producer._check_topic_exists(topic_type) is False
 
         log_warning_mock.assert_called_once()
         # Format string + the two formatting args are passed positionally to log.warning.
         warning_format, topic_arg, retry_interval_arg = log_warning_mock.call_args.args
         assert "topic %r not found on the broker" in warning_format
-        assert topic_arg == _KAFKA_TOPIC
+        if topic_type == event_producer.EventProducerKafkaTopic.DAG_RUN:
+            assert topic_arg == dagrun_topic
+        elif topic_type == event_producer.EventProducerKafkaTopic.TASK_INSTANCE:
+            assert topic_arg == task_instance_topic
         assert retry_interval_arg == event_producer._get_topic_check_retry_interval()
 
-    def test_list_topics_failure_warns_and_sets_cooldown(self, monkeypatch):
-        kafka_producer_mock = MagicMock()
-        kafka_producer_mock.list_topics.side_effect = ValueError("broker down")
+    @conf_vars(
+        {
+            ("kafka_event_producer", "dagrun_topic"): _DAGRUN_TOPIC,
+            ("kafka_event_producer", "task_instance_topic"): _TASK_INSTANCE_TOPIC,
+        }
+    )
+    def test_one_topic_doesnt_exist(self, monkeypatch):
+        def _mock_topic_exists(topic):
+            return topic == _TASK_INSTANCE_TOPIC
 
-        log_warning_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
+        kafka_producer_mock.list_topics.return_value.topics.__contains__.side_effect = _mock_topic_exists
+
+        log_warning_mock = create_autospec(event_producer.log.warning)
         monkeypatch.setattr(event_producer.log, "warning", log_warning_mock)
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
-            assert event_producer._check_topic_exists() is False
+        with (
+            patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True),
+            patch(
+                "airflow.providers.apache.kafka.plugins.event_producer.time.monotonic",
+                return_value=60.0,
+                autospec=True,
+            ),
+        ):
+            assert event_producer._check_topic_exists(event_producer.EventProducerKafkaTopic.DAG_RUN) is False
+            assert event_producer._check_topic_exists(event_producer.EventProducerKafkaTopic.TASK_INSTANCE)
+            assert event_producer._check_topic_exists(event_producer.EventProducerKafkaTopic.DAG_RUN) is False
+            assert event_producer._check_topic_exists(event_producer.EventProducerKafkaTopic.TASK_INSTANCE)
+            assert event_producer._topic_existence_map == {
+                event_producer.EventProducerKafkaTopic.DAG_RUN: False,
+                event_producer.EventProducerKafkaTopic.TASK_INSTANCE: True,
+            }
+            assert event_producer._topic_check_retry_after == {
+                event_producer.EventProducerKafkaTopic.DAG_RUN: 60.0
+                + event_producer._get_topic_check_retry_interval(),
+                event_producer.EventProducerKafkaTopic.TASK_INSTANCE: 0.0,
+            }
+
+        log_warning_mock.assert_called_once()
+        # Format string + the two formatting args are passed positionally to log.warning.
+        warning_format, topic_arg, retry_interval_arg = log_warning_mock.call_args.args
+        assert "topic %r not found on the broker" in warning_format
+        assert topic_arg == _DAGRUN_TOPIC
+        assert retry_interval_arg == event_producer._get_topic_check_retry_interval()
+
+    def test_list_topics_failure_warns_and_sets_cooldown(self, monkeypatch, topic_type):
+        kafka_producer_mock = MagicMock(spec=Producer)
+        kafka_producer_mock.list_topics.side_effect = ValueError("broker down")
+
+        log_warning_mock = create_autospec(event_producer.log.warning)
+        monkeypatch.setattr(event_producer.log, "warning", log_warning_mock)
+
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
+            assert event_producer._check_topic_exists(topic_type) is False
             # Within the cooldown window the check is not retried.
-            assert event_producer._check_topic_exists() is False
+            assert event_producer._check_topic_exists(topic_type) is False
 
         kafka_producer_mock.list_topics.assert_called_once()
         log_warning_mock.assert_called_once()
         assert "topic check failed" in log_warning_mock.call_args.args[0]
 
-    def test_retried_after_failure_cooldown(self, monkeypatch):
+    def test_retried_after_failure_cooldown(self, monkeypatch, topic_type):
         time_now = [1000.0]
         monkeypatch.setattr(event_producer.time, "monotonic", lambda: time_now[0])
 
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
         # The topic doesn't exist yet.
         kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = False
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
             # First check fails: the topic is missing.
-            assert event_producer._check_topic_exists() is False
+            assert event_producer._check_topic_exists(topic_type) is False
             assert kafka_producer_mock.list_topics.call_count == 1
 
             # The interval hasn't passed and the check isn't retried.
             time_now[0] += 1
-            assert event_producer._check_topic_exists() is False
+            assert event_producer._check_topic_exists(topic_type) is False
             assert kafka_producer_mock.list_topics.call_count == 1
 
             # Past the interval. The check is retried and succeeds this time.
             kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = True
             time_now[0] += event_producer._get_topic_check_retry_interval() + 1
-            assert event_producer._check_topic_exists() is True
+            assert event_producer._check_topic_exists(topic_type) is True
             assert kafka_producer_mock.list_topics.call_count == 2
 
-    def test_producer_init_failure_sets_cooldown(self, monkeypatch):
+    def test_producer_init_failure_sets_cooldown(self, monkeypatch, topic_type):
         time_now = [1000.0]
         monkeypatch.setattr(event_producer.time, "monotonic", lambda: time_now[0])
 
-        with patch(_PRODUCER_CLS, side_effect=ValueError("boom")) as producer_cls_mock:
-            assert event_producer._check_topic_exists() is False
+        with patch(_PRODUCER_CLS, side_effect=ValueError("boom"), autospec=True) as producer_cls_mock:
+            assert event_producer._check_topic_exists(topic_type) is False
             assert producer_cls_mock.call_count == 1
 
             # The interval hasn't passed and the producer initialization isn't retried.
             time_now[0] += 1
-            assert event_producer._check_topic_exists() is False
+            assert event_producer._check_topic_exists(topic_type) is False
             assert producer_cls_mock.call_count == 1
 
             # Past the interval. The producer initialization is retried.
             time_now[0] += event_producer._get_topic_check_retry_interval() + 1
-            assert event_producer._check_topic_exists() is False
+            assert event_producer._check_topic_exists(topic_type) is False
             assert producer_cls_mock.call_count == 2
 
     @pytest.mark.parametrize(
@@ -446,7 +557,7 @@ class TestCheckTopicExists:
         ],
     )
     def test_delivery_report_invalidates_topic_confirmation_only_on_missing_topic(
-        self, monkeypatch, kafka_error, topic_exists_expected
+        self, monkeypatch, kafka_error, topic_exists_expected, topic_type
     ):
         """
         If the delivery report failed and the topic is gone, ``_topic_exists`` must be reset so that the
@@ -456,37 +567,93 @@ class TestCheckTopicExists:
         time_now = [1000.0]
         monkeypatch.setattr(event_producer.time, "monotonic", lambda: time_now[0])
 
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
         kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = True
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
-            assert event_producer._check_topic_exists() is True
-            assert event_producer._topic_exists is True
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
+            assert event_producer._check_topic_exists(topic_type) is True
+            assert event_producer._topic_existence_map[topic_type] is True
 
-            err = MagicMock()
+            err = MagicMock(spec=KafkaError)
             err.code.return_value = kafka_error
-            event_producer._on_delivery(err, MagicMock())
+            event_producer._on_delivery(topic_type, err, MagicMock(spec=Message))
 
-            assert event_producer._topic_exists is topic_exists_expected
+            assert event_producer._topic_existence_map[topic_type] is topic_exists_expected
 
             if not topic_exists_expected:
                 # Cooldown holds off the immediate re-check.
-                assert event_producer._check_topic_exists() is False
+                assert event_producer._check_topic_exists(topic_type) is False
                 # After the cooldown, the check re-verifies; the topic is still on the broker,
                 # so confirmation is restored.
                 time_now[0] += event_producer._get_topic_check_retry_interval() + 1
-                assert event_producer._check_topic_exists() is True
+                assert event_producer._check_topic_exists(topic_type) is True
+
+
+@pytest.mark.parametrize(
+    (
+        "topic",
+        "dagrun_topic_setting",
+        "task_instance_topic_setting",
+        "dagrun_expected",
+        "task_instance_expected",
+    ),
+    [
+        pytest.param(
+            "airflow.events",
+            "airflow.dagrun",
+            "airflow.task",
+            "airflow.events",
+            "airflow.events",
+            id="default_to_topic",
+        ),
+        pytest.param(None, None, None, "airflow.events", "airflow.events", id="fallback_to_default"),
+        pytest.param(
+            None, "airflow.dagrun", "airflow.task", "airflow.dagrun", "airflow.task", id="new_settings"
+        ),
+        pytest.param("airflow.foo", None, None, "airflow.foo", "airflow.foo", id="old_setting"),
+    ],
+)
+def test_get_topic(
+    topic, dagrun_topic_setting, task_instance_topic_setting, dagrun_expected, task_instance_expected
+):
+    # Check that ``topic`` is properly deprecated
+    ctxt = (
+        pytest.warns(
+            AirflowProviderDeprecationWarning,
+            match=r"""The ``topic`` option in \[kafka_event_producer\] has been split into ``dagrun_topic`` and ``task_instance_topic`` -
+            please update your config\.""",
+        )
+        if topic is not None
+        else contextlib.nullcontext()
+    )
+    with (
+        conf_vars(
+            {
+                (event_producer.CONFIG_SECTION, "topic"): topic,
+                (event_producer.CONFIG_SECTION, "dagrun_topic"): dagrun_topic_setting,
+                (event_producer.CONFIG_SECTION, "task_instance_topic"): task_instance_topic_setting,
+            }
+        ),
+        ctxt,
+    ):
+        importlib.reload(event_producer)
+        assert event_producer._get_topic(event_producer.EventProducerKafkaTopic.DAG_RUN) == dagrun_expected
+        assert (
+            event_producer._get_topic(event_producer.EventProducerKafkaTopic.TASK_INSTANCE)
+            == task_instance_expected
+        )
 
 
 class TestFilters:
     """Tests for the allowlist/denylist behavior of both DagRun and TaskInstance events."""
 
     @pytest.fixture(autouse=True)
-    def _filters_conf(self):
+    def _filters_conf(self, dagrun_topic, task_instance_topic):
         with conf_vars(
             {
                 ("kafka_event_producer", "dag_run_events_enabled"): "True",
                 ("kafka_event_producer", "task_instance_events_enabled"): "True",
-                ("kafka_event_producer", "topic"): _KAFKA_TOPIC,
+                ("kafka_event_producer", "dagrun_topic"): dagrun_topic,
+                ("kafka_event_producer", "task_instance_topic"): task_instance_topic,
             }
         ):
             yield

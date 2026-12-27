@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import json
 from datetime import datetime
+from http.client import HTTPResponse, IncompleteRead
 from pathlib import Path
 from unittest import mock
 
@@ -212,6 +213,26 @@ def _run_process_packages(packages, explain_why=True):
         airflow_constraints_mode="constraints",
         github_repository="apache/airflow",
     )
+
+
+@pytest.mark.parametrize(("read_failures", "processed_count"), [(1, 2), (2, 1)])
+@mock.patch(f"{MODULE}.urllib.request.urlopen", autospec=True)
+def test_incomplete_pypi_response_is_retried(mock_urlopen, read_failures, processed_count):
+    response = mock.Mock(spec=HTTPResponse)
+    payload = _pypi_payload("2.0.0", "1.0.0", "2.0.0")
+    response.read.side_effect = [IncompleteRead(b"{")] * read_failures + [payload] * processed_count
+    mock_urlopen.return_value = contextlib.nullcontext(response)
+
+    outdated_count, _, _, _ = _run_process_packages(
+        [("pkg-a", "1.0.0"), ("pkg-b", "1.0.0")], explain_why=False
+    )
+
+    assert outdated_count == processed_count
+    assert mock_urlopen.call_args_list == [
+        mock.call("https://pypi.org/pypi/pkg-a/json"),
+        mock.call("https://pypi.org/pypi/pkg-a/json"),
+        mock.call("https://pypi.org/pypi/pkg-b/json"),
+    ]
 
 
 @mock.patch(f"{MODULE}.explain_package_upgrade", return_value="explanation")

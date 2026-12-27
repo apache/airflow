@@ -309,7 +309,7 @@ class ManagedAgentToolset(BaseManagedAgentToolset):
         super().__init__(
             tool_name=tool_name, description=description, timeout=timeout, max_retries=max_retries
         )
-        # Not isinstance(client, ManagedAgentClient): on Python 3.10 and 3.11 a runtime_checkable
+        # Not isinstance(client, ManagedAgentClient): on Python 3.11 a runtime_checkable
         # Protocol check reads every member, which would resolve the agent's identity here.
         if not callable(getattr(client, "invoke", None)) or not hasattr(type(client), "ref"):
             raise TypeError(

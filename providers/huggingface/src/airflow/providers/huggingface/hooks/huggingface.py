@@ -20,12 +20,36 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import quote
 
-from huggingface_hub import HfApi
-from huggingface_hub.utils import RepositoryNotFoundError, RevisionNotFoundError
+from huggingface_hub import HfApi, constants
+from huggingface_hub.hf_api import DatasetInfo, GitCommitInfo
+from huggingface_hub.utils import (
+    RepositoryNotFoundError,
+    RevisionNotFoundError,
+    build_hf_headers,
+    hf_raise_for_status,
+    parse_datetime,
+    validate_repo_id,
+)
 
-from airflow.exceptions import AirflowNotFoundException
+try:
+    from huggingface_hub.utils import get_async_session
+except ImportError:
+    get_async_session = None  # type: ignore[assignment]
+
+from airflow.exceptions import AirflowNotFoundException, AirflowOptionalProviderFeatureException
+from airflow.providers.common.compat.connection import get_async_connection
 from airflow.providers.common.compat.sdk import BaseHook
+
+
+def _create_async_session() -> Any:
+    if get_async_session is None:
+        raise AirflowOptionalProviderFeatureException(
+            "Async Hugging Face metadata calls require huggingface-hub 1.0.0 or newer. "
+            "Upgrade huggingface-hub or use the synchronous hook methods."
+        )
+    return get_async_session()
 
 
 class HuggingFaceHook(BaseHook):
@@ -45,6 +69,7 @@ class HuggingFaceHook(BaseHook):
     hook_name = "Hugging Face"
 
     def __init__(self, huggingface_conn_id: str | None = default_conn_name) -> None:
+        """Initialize the hook with the Airflow connection used for Hub access."""
         super().__init__()
         self.huggingface_conn_id = huggingface_conn_id
         self._allow_ambient_fallback = huggingface_conn_id in (None, self.default_conn_name)
@@ -64,6 +89,7 @@ class HuggingFaceHook(BaseHook):
         }
 
     def get_token(self) -> str | bool | None:
+        """Return the connection token, ``False`` to disable authentication, or ``None`` for SDK fallback."""
         if not self.huggingface_conn_id:
             return None
         try:
@@ -75,11 +101,13 @@ class HuggingFaceHook(BaseHook):
         return connection.password or False
 
     def get_conn(self) -> HfApi:
+        """Return the lazily initialized Hugging Face Hub API client."""
         if self._client is None:
             self._client = HfApi(token=self.get_token())
         return self._client
 
     def test_connection(self) -> tuple[bool, str]:
+        """Check the configured credentials by requesting the authenticated user."""
         try:
             self.get_conn().whoami()
             return True, "Connection successfully tested"
@@ -87,6 +115,7 @@ class HuggingFaceHook(BaseHook):
             return False, str(exc)
 
     def load_dataset(self, path: str, **kwargs: Any) -> Any:
+        """Load a dataset with the connection token unless ``token`` is explicitly provided."""
         from datasets import load_dataset
 
         token = self.get_token()
@@ -95,13 +124,127 @@ class HuggingFaceHook(BaseHook):
         return load_dataset(path, **kwargs)
 
     def get_dataset_info(self, repo_id: str, revision: str | None = None) -> Any:
+        """Return Hub metadata for a dataset repository at the requested revision."""
         return self.get_conn().dataset_info(repo_id, revision=revision)
+
+    async def _aget_token(self) -> str | bool | None:
+        """Async token resolution mirroring get_token without blocking the event loop."""
+        if not self.huggingface_conn_id:
+            return None
+        try:
+            connection = await get_async_connection(self.huggingface_conn_id, hook=self)
+        except AirflowNotFoundException:
+            if self._allow_ambient_fallback:
+                return None
+            raise
+        return connection.password or False
+
+    @staticmethod
+    async def _aget(client: Any, url: str, *, headers: dict[str, str], **kwargs: Any) -> Any:
+        """GET a Hub endpoint on an open client and raise on HTTP errors."""
+        response = await client.get(url, headers=headers, **kwargs)
+        hf_raise_for_status(response)
+        return response
+
+    async def aget_dataset_info(self, repo_id: str, revision: str | None = None) -> Any:
+        """
+        Async variant of :meth:`get_dataset_info`; reads the Hub over HTTP.
+
+        Requires ``huggingface-hub>=1.0.0`` and raises
+        :class:`~airflow.exceptions.AirflowOptionalProviderFeatureException` when it is not installed.
+        """
+        validate_repo_id(repo_id)
+        path = f"{constants.ENDPOINT}/api/datasets/{repo_id}"
+        if revision is not None:
+            path = f"{path}/revision/{quote(revision, safe='')}"
+        headers = build_hf_headers(token=await self._aget_token())
+        async with _create_async_session() as client:
+            response = await self._aget(client, path, headers=headers)
+        return DatasetInfo(**response.json())
+
+    async def afind_commit_by_marker(
+        self,
+        repo_id: str,
+        marker: str,
+        *,
+        revision: str | None = None,
+        include_pull_requests: bool = False,
+    ) -> Any | None:
+        """
+        Async variant of :meth:`find_commit_by_marker`; scans the latest commit per requested ref.
+
+        Requires ``huggingface-hub>=1.0.0`` and raises
+        :class:`~airflow.exceptions.AirflowOptionalProviderFeatureException` when it is not installed.
+        """
+        validate_repo_id(repo_id)
+        headers = build_hf_headers(token=await self._aget_token())
+        revisions = [revision] if revision else ["main"]
+        async with _create_async_session() as client:
+            if include_pull_requests:
+                try:
+                    refs_response = await self._aget(
+                        client,
+                        f"{constants.ENDPOINT}/api/datasets/{repo_id}/refs",
+                        headers=headers,
+                        params={"include_prs": "1"},
+                    )
+                except RepositoryNotFoundError:
+                    return None
+                refs = refs_response.json()
+                revisions.extend(item["ref"] for item in refs.get("pullRequests", []) or [])
+
+            seen: set[str] = set()
+            for ref in revisions:
+                if ref in seen:
+                    continue
+                seen.add(ref)
+                try:
+                    commits_response = await self._aget(
+                        client,
+                        f"{constants.ENDPOINT}/api/datasets/{repo_id}/commits/{quote(ref, safe='')}",
+                        headers=headers,
+                    )
+                except RepositoryNotFoundError:
+                    return None
+                except RevisionNotFoundError:
+                    continue
+                items = commits_response.json()
+                if not items:
+                    continue
+                item = items[0]  # Hub returns commits newest first.
+                commit = GitCommitInfo(
+                    commit_id=item["id"],
+                    authors=[author["user"] for author in item["authors"]],
+                    created_at=parse_datetime(item["date"]),
+                    title=item["title"],
+                    message=item["message"],
+                    formatted_title=None,
+                    formatted_message=None,
+                )
+                if self._marker_matches(commit, marker):
+                    return commit
+        return None
 
     @staticmethod
     def _commit_is_complete(commit: Any) -> bool:
         """Reject intermediate commits from a Hub upload split into parts."""
         title = getattr(commit, "title", "") or ""
         return re.search(r"\(part\b.*\)\s*$", title, re.IGNORECASE) is None
+
+    @classmethod
+    def _marker_matches(cls, commit: Any, marker: str) -> bool:
+        """Whether the commit carries the marker and has completed in full."""
+        # GitCommitInfo carries title/message/commit_id; CommitInfo carries
+        # commit_message/commit_description/oid.
+        fields = (
+            getattr(commit, "title", ""),
+            getattr(commit, "message", ""),
+            getattr(commit, "commit_message", ""),
+            getattr(commit, "commit_description", ""),
+        )
+        if not any(marker in (field or "") for field in fields):
+            return False
+        return cls._commit_is_complete(commit)
 
     def find_commit_by_marker(
         self,
@@ -135,21 +278,12 @@ class HuggingFaceHook(BaseHook):
             # Hub returns commits newest first. A historical match is stale if
             # a later publication has advanced this ref since the push attempt.
             commit = commits[0] if commits else None
-            if commit is None:
-                continue
-            # GitCommitInfo carries title/message/commit_id; CommitInfo carries
-            # commit_message/commit_description/oid.
-            fields = (
-                getattr(commit, "title", ""),
-                getattr(commit, "message", ""),
-                getattr(commit, "commit_message", ""),
-                getattr(commit, "commit_description", ""),
-            )
-            if any(marker in (field or "") for field in fields) and self._commit_is_complete(commit):
+            if commit is not None and self._marker_matches(commit, marker):
                 return commit
         return None
 
     def push_to_hub(self, dataset: Any, repo_id: str, **kwargs: Any) -> Any:
+        """Publish a dataset to the Hub, using the connection token by default."""
         token = self.get_token()
         if token is not None and "token" not in kwargs:
             kwargs["token"] = token

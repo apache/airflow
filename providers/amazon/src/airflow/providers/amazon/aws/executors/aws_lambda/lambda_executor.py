@@ -21,7 +21,7 @@ import time
 import warnings
 from collections import deque
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, TypeAlias, cast
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 from boto3.session import NoCredentialsError
@@ -54,7 +54,9 @@ from airflow.utils.helpers import prune_dict
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType
 
-    _SUPPORTED_WORKLOAD_TYPES = frozenset({WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK})
+    _SUPPORTED_WORKLOAD_TYPES = frozenset(
+        {WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK, WorkloadType.TEST_CONNECTION}
+    )
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
@@ -63,14 +65,8 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.executors import workloads
+    from airflow.executors.workloads.types import WorkloadKey
     from airflow.models.taskinstance import TaskInstance
-
-    if AIRFLOW_V_3_3_PLUS:
-        from airflow.executors.workloads.types import WorkloadKey as _WorkloadKey
-
-        WorkloadKey: TypeAlias = _WorkloadKey
-    else:
-        WorkloadKey: TypeAlias = TaskInstanceKey  # type: ignore[no-redef, misc]
 
 
 class AwsLambdaExecutor(BaseExecutor):
@@ -90,6 +86,7 @@ class AwsLambdaExecutor(BaseExecutor):
         supported_workload_types: frozenset[WorkloadType] = _SUPPORTED_WORKLOAD_TYPES
     elif AIRFLOW_V_3_3_PLUS:
         supports_callbacks: bool = True
+        supports_connection_test: bool = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -176,7 +173,7 @@ class AwsLambdaExecutor(BaseExecutor):
             # Check Lambda health.
             lambda_get_response = self.lambda_client.get_function(FunctionName=self.lambda_function_name)
             if self.lambda_function_name not in lambda_get_response["Configuration"]["FunctionName"]:
-                raise AirflowException("Lambda function %s not found.", self.lambda_function_name)
+                raise AirflowException(f"Lambda function {self.lambda_function_name} not found.")
             self.log.info(
                 "Lambda connection is healthy and function %s is present.", self.lambda_function_name
             )
@@ -299,7 +296,25 @@ class AwsLambdaExecutor(BaseExecutor):
                 self.running.add(key)
                 continue
 
+            if AIRFLOW_V_3_3_PLUS and isinstance(workload, workloads.TestConnection):
+                key = workload.key
+
+                if AIRFLOW_V_3_4_PLUS:
+                    del self.executor_queues[WorkloadType.TEST_CONNECTION][key]
+                else:
+                    del self.queued_connection_tests[key]  # type: ignore[attr-defined]
+
+                self.execute_async(key=key, command=[workload], queue=workload.queue)
+                self.running.add(key)
+                continue
+
             raise RuntimeError(f"{type(self)} cannot handle workloads of type {type(workload)}")
+
+    def fail_connection_test(self, key) -> None:
+        # ``running_workloads`` keeps the key: the result message of an already invoked function is
+        # only deleted from the queue when its key is still known.
+        self.pending_workloads = deque(pending for pending in self.pending_workloads if pending.key != key)
+        super().fail_connection_test(key)
 
     def execute_async(
         self,
@@ -322,7 +337,9 @@ class AwsLambdaExecutor(BaseExecutor):
             workload = command[0]
 
             if AIRFLOW_V_3_3_PLUS:
-                if not isinstance(workload, (workloads.ExecuteTask, workloads.ExecuteCallback)):
+                if not isinstance(
+                    workload, (workloads.ExecuteTask, workloads.ExecuteCallback, workloads.TestConnection)
+                ):
                     raise RuntimeError(f"{type(self)} cannot handle workloads of type {type(workload)}")
             else:
                 if not isinstance(workload, workloads.ExecuteTask):

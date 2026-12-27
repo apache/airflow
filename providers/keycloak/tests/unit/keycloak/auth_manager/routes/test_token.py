@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import fastapi
 import pytest
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
@@ -41,7 +42,7 @@ class TestTokenRouter:
             ("api_auth", "jwt_expiration_time"): "10",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.create_token_for")
+    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.create_token_for", autospec=True)
     def test_create_token_password_grant(self, mock_create_token_for, client, body):
         mock_create_token_for.return_value = self.token
         response = client.post(
@@ -58,7 +59,7 @@ class TestTokenRouter:
             ("api_auth", "jwt_expiration_time"): "10",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.create_token_for")
+    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.create_token_for", autospec=True)
     def test_create_token_cli(self, mock_create_token_for, client):
         mock_create_token_for.return_value = self.token
         response = client.post(
@@ -74,7 +75,10 @@ class TestTokenRouter:
             ("api_auth", "jwt_expiration_time"): "10",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.create_client_credentials_token")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.datamodels.token.create_client_credentials_token",
+        autospec=True,
+    )
     def test_create_token_client_credentials(self, mock_create_client_credentials_token, client):
         mock_create_client_credentials_token.return_value = self.token
         response = client.post(
@@ -97,7 +101,9 @@ class TestTokenRouter:
             ("api_auth", "jwt_expiration_time"): "10",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.create_jwt_federated_token")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.datamodels.token.create_jwt_federated_token", autospec=True
+    )
     def test_create_token_jwt_bearer_grant(self, mock_create_jwt_federated_token, client):
         mock_create_jwt_federated_token.return_value = self.token
         response = client.post(
@@ -137,7 +143,10 @@ class TestTokenRouter:
             ("api_auth", "jwt_expiration_time"): "10",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.create_client_credentials_token")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.datamodels.token.create_client_credentials_token",
+        autospec=True,
+    )
     def test_create_token_invalid_body(self, mock_create_client_credentials_token, client, body):
         mock_create_client_credentials_token.return_value = self.token
         response = client.post(
@@ -149,7 +158,7 @@ class TestTokenRouter:
         mock_create_client_credentials_token.assert_not_called()
 
     @conf_vars({("api_auth", "jwt_cli_expiration_time"): "10"})
-    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.refresh_cli_token")
+    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.refresh_cli_token", autospec=True)
     def test_create_token_cli_refresh_grant(self, mock_refresh_cli_token, client):
         mock_refresh_cli_token.return_value = self.token
         response = client.post(
@@ -162,7 +171,10 @@ class TestTokenRouter:
         mock_refresh_cli_token.assert_called_once_with("old", expiration_time_in_seconds=10)
 
     @conf_vars({("api_auth", "jwt_cli_expiration_time"): "10"})
-    @patch("airflow.providers.keycloak.auth_manager.datamodels.token.create_token_from_authorization_code")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.datamodels.token.create_token_from_authorization_code",
+        autospec=True,
+    )
     def test_create_token_cli_authorization_code_grant(self, mock_create_token, client):
         mock_create_token.return_value = self.token
         response = client.post(
@@ -219,3 +231,59 @@ class TestTokenRouter:
         response = client.post(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/token/cli", json=body)
 
         assert response.status_code == 422
+
+    @conf_vars({("api_auth", "jwt_cli_expiration_time"): "10"})
+    @patch(
+        "airflow.providers.keycloak.auth_manager.datamodels.token.create_token_from_device_code",
+        autospec=True,
+    )
+    def test_create_token_cli_device_code_grant(self, mock_create_token, client):
+        mock_create_token.return_value = self.token
+        response = client.post(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/token/cli",
+            json={"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "device"},
+        )
+
+        assert response.status_code == 201
+        assert response.json() == {"access_token": self.token}
+        mock_create_token.assert_called_once_with("device", expiration_time_in_seconds=10)
+
+    @patch(
+        "airflow.providers.keycloak.auth_manager.datamodels.token.create_token_from_device_code",
+        autospec=True,
+    )
+    def test_create_token_rejects_device_code_grant(self, mock_create_token, client):
+        response = client.post(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/token",
+            json={"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "device"},
+        )
+
+        assert response.status_code == 422
+        mock_create_token.assert_not_called()
+
+    @patch("airflow.providers.keycloak.auth_manager.routes.token.start_device_authorization", autospec=True)
+    def test_create_device_authorization_cli(self, mock_start_device_authorization, client):
+        mock_start_device_authorization.return_value = {
+            "device_code": "device",
+            "user_code": "WDJB-MJHT",
+            "verification_uri": "https://keycloak/realms/airflow/device",
+            "verification_uri_complete": "https://keycloak/realms/airflow/device?user_code=WDJB-MJHT",
+            "expires_in": 600,
+            "interval": 5,
+        }
+
+        response = client.post(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/token/cli/device")
+
+        assert response.status_code == 200
+        assert response.json() == mock_start_device_authorization.return_value
+
+    @patch("airflow.providers.keycloak.auth_manager.routes.token.start_device_authorization", autospec=True)
+    def test_create_device_authorization_cli_error(self, mock_start_device_authorization, client):
+        mock_start_device_authorization.side_effect = fastapi.HTTPException(
+            status_code=400, detail="disabled"
+        )
+
+        response = client.post(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/token/cli/device")
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "disabled"}

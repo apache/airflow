@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 from unittest import mock
 
 import pytest
@@ -53,6 +54,22 @@ class TestEndpointServiceWithDefaultProjectIdHook:
             BASE_STRING.format("GoogleBaseHook.__init__"), new=mock_base_gcp_hook_default_project_id
         ):
             self.hook = EndpointServiceHook(gcp_conn_id=TEST_GCP_CONN_ID)
+
+    @pytest.mark.parametrize(
+        ("universe_domain", "region", "expected"),
+        [
+            (None, TEST_REGION, f"{TEST_REGION}-aiplatform.googleapis.com:443"),
+            (None, "us", "aiplatform.us.rep.googleapis.com:443"),
+            (None, "eu", "aiplatform.eu.rep.googleapis.com:443"),
+            (None, "global", None),
+            ("apis-example.goog", TEST_REGION, f"{TEST_REGION}-aiplatform.apis-example.goog:443"),
+            ("apis-example.goog", "us", "aiplatform.us.rep.apis-example.goog:443"),
+        ],
+    )
+    def test_get_api_endpoint(self, universe_domain: str | None, region: str, expected: str | None):
+        env = {} if universe_domain is None else {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": universe_domain}
+        with mock.patch.dict(os.environ, env, clear=True):
+            assert self.hook._get_api_endpoint(region=region) == expected
 
     @mock.patch(ENDPOINT_SERVICE_STRING.format("EndpointServiceHook.get_endpoint_service_client"))
     def test_create_endpoint(self, mock_client) -> None:
