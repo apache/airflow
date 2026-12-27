@@ -361,7 +361,9 @@ class WinRMHook(BaseHook):
         output_encoding: str = "utf-8",
     ) -> None:
         if output:
-            for line in output.decode(output_encoding).splitlines():
+            # A chunk can end in the middle of a character, or not be in output_encoding at all. That must
+            # not fail the command, because the raw bytes are returned to the caller anyway.
+            for line in output.decode(output_encoding, errors="backslashreplace").splitlines():
                 self.log.log(level, line)
 
     def test_connection(self):
