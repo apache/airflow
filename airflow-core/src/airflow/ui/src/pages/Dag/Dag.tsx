@@ -93,7 +93,8 @@ export const Dag = () => {
           setHasPendingRuns(false);
         }
 
-        return false;
+        // A failed lookup has no data. Keep polling while the idle observer is paused.
+        return data === undefined && hasPendingRuns ? refetchInterval : false;
       }
 
       const { run_id: runId, state } = data;

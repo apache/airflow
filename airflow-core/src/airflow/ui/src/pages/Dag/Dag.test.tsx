@@ -20,10 +20,10 @@ import type { PropsWithChildren } from "react";
 
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getLatestRunInfoOptions } from "openapi/queries";
 import type * as OpenapiQueries from "openapi/queries";
@@ -42,30 +42,43 @@ vi.mock("openapi/queries", async (importOriginal) => {
   };
 });
 vi.mock("src/hooks/usePluginTabs", () => ({ usePluginTabs: vi.fn(() => []) }));
-vi.mock("src/queries/useRefreshOnNewDagRuns", () => ({ useRefreshOnNewDagRuns: vi.fn() }));
+vi.mock("src/queries/useConfig", () => ({ useConfig: () => 5 }));
+vi.mock("src/queries/useRefreshOnNewDagRuns", { spy: true });
 vi.mock("src/layouts/Details/DetailsPanel", () => ({
   DetailsPanel: ({ children }: PropsWithChildren) => children,
 }));
 vi.mock("./Header", () => ({
-  Header: ({ error }: { readonly error?: unknown }) =>
-    error === null || error === undefined ? undefined : <div data-testid="header-error" />,
+  Header: ({
+    error,
+    latestRunInfo,
+  }: {
+    readonly error?: unknown;
+    readonly latestRunInfo?: { run_id: string };
+  }) => (error === null || error === undefined ? latestRunInfo?.run_id : <div data-testid="header-error" />),
 }));
 vi.mock("src/utils", async () => {
   const actual = await vi.importActual("src/utils");
 
-  return { ...actual, useAutoRefresh: vi.fn(() => false), useDocumentTitle: vi.fn() };
+  return { ...actual, useAutoRefresh: () => 3000, useDocumentTitle: vi.fn() };
 });
 
-const renderDag = (client: QueryClient) =>
+const renderDag = (client: QueryClient) => {
+  const router = createMemoryRouter([{ element: <Dag />, path: "/dags/:dagId" }], {
+    initialEntries: ["/dags/my_dag"],
+  });
+
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/dags/my_dag"]}>
-        <Routes>
-          <Route element={<Dag />} path="/dags/:dagId" />
-        </Routes>
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+
+  return router;
+};
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("Dag", () => {
   // The latest-run lookup is about a run, not the Dag, so its failure belongs on the card and the
@@ -76,6 +89,32 @@ describe("Dag", () => {
     renderDag(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
 
     expect(await screen.findByTestId("header-error")).toBeInTheDocument();
+  });
+
+  it("recovers when the first latest-run lookup fails after leaving a running Dag", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+
+    server.use(
+      http.get("/ui/dags/my_dag/latest_run", () => HttpResponse.json({ run_id: "first", state: "running" })),
+      http.get("/ui/dags/next/latest_run", () => new HttpResponse(null, { status: 500 }), { once: true }),
+      http.get("/ui/dags/next/latest_run", () =>
+        HttpResponse.json({ run_id: "recovered", state: "running" }),
+      ),
+    );
+
+    const router = renderDag(client);
+
+    expect(await screen.findByText("first")).toBeInTheDocument();
+    await act(() => router.navigate("/dags/next"));
+    expect(await screen.findByTestId("header-error")).toBeInTheDocument();
+
+    // Advance one active poll, before the idle observer's five-second interval.
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(await screen.findByText("recovered")).toBeInTheDocument();
+    expect(screen.queryByTestId("header-error")).not.toBeInTheDocument();
   });
 
   it.each([

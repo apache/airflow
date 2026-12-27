@@ -43,7 +43,10 @@ describe("DeleteTaskInstanceButton", () => {
     const client = new QueryClient();
     const path = { dag_id: "dag", dag_run_id: "run", task_id: "work" };
     const taskKey = UseGetTaskInstanceKeyFn({ path, query: region });
-    const mappedKey = UseGetMappedTaskInstanceKeyFn({ path: { ...path, map_index: -1 }, query: region });
+    const mappedKey = UseGetMappedTaskInstanceKeyFn({
+      path: { ...path, map_index: -1 },
+      ...("region_id" in region ? { query: region } : {}),
+    });
 
     client.setQueryData(taskKey, taskInstance);
     client.setQueryData(mappedKey, taskInstance);
