@@ -52,6 +52,7 @@ from airflow_breeze.utils.packages import (
     get_short_package_name,
     get_suspended_provider_folders,
     get_suspended_provider_ids,
+    regenerate_pyproject_toml,
     render_template,
     validate_provider_info_with_runtime_schema,
 )
@@ -652,3 +653,44 @@ def test_process_line_with_next_version_comment(
 
     assert result == (expected_line, expected_modified)
     assert mock_run_command.call_args.args[0] == ["git", "tag", "--list", "providers-common-compat/1.20.0*"]
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "extends_path"),
+    [
+        pytest.param("oracle", True, id="other-providers-are-nested-in-it"),
+        pytest.param("oracle.oracledb", False, id="nested-in-another-provider"),
+        pytest.param("microsoft.mssql", False, id="namespace-is-not-a-provider"),
+        pytest.param("asana", False, id="no-namespace"),
+    ],
+)
+def test_provider_init_template_extends_path_for_nested_providers(provider_id: str, extends_path: bool):
+    context = get_provider_jinja_context(provider_id, current_release_version="1.0.0", version_suffix="")
+    rendered = render_template(
+        template_name="PROVIDER__INIT__PY", context=context, extension=".py", keep_trailing_newline=True
+    )
+    assert ("extend_path(__path__, __name__)" in rendered) is extends_path
+    assert '\n\n__version__ = "1.0.0"\n' in rendered
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "has_sources"),
+    [
+        pytest.param("oracle", True, id="other-providers-are-nested-in-it"),
+        pytest.param("oracle.oracledb", False, id="nested-in-another-provider"),
+        pytest.param("microsoft.mssql", True, id="namespace-is-not-a-provider"),
+    ],
+)
+def test_pyproject_template_has_no_uv_sources_when_nested_in_provider(
+    tmp_path: Path, provider_id: str, has_sources: bool
+):
+    details = get_provider_details(provider_id)
+    pyproject_path = tmp_path / "pyproject.toml"
+    pyproject_path.write_text((details.root_provider_path / "pyproject.toml").read_text())
+    context = get_provider_jinja_context(provider_id, current_release_version="1.0.0", version_suffix="")
+
+    regenerate_pyproject_toml(context, details._replace(root_provider_path=tmp_path), version_suffix=None)
+
+    assert (
+        "sources" in tomllib.loads(pyproject_path.read_text()).get("tool", {}).get("uv", {})
+    ) is has_sources

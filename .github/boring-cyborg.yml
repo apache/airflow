@@ -264,6 +264,9 @@ labelPRBasedOnFilePath:
   provider:oracle:
     - providers/oracle/**
 
+  provider:oracle-oracledb:
+    - providers/oracle/oracledb/**
+
   provider:pagerduty:
     - providers/pagerduty/**
 

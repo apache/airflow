@@ -27,6 +27,15 @@
 Changelog
 ---------
 
+4.8.0
+.....
+
+.. warning::
+  This provider is deprecated. All of its code moved to the new ``apache-airflow-providers-oracle-oracledb``
+  provider, which this version installs as a dependency. The old ``airflow.providers.oracle`` import paths keep
+  working, but emit a deprecation warning. See the
+  :doc:`changelog of the new provider <apache-airflow-providers-oracle-oracledb:changelog>` for how to migrate.
+
 4.7.1
 .....
 

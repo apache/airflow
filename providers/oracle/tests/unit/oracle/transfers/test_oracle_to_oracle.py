@@ -1,4 +1,3 @@
-#
 # Licensed to the Apache Software Foundation (ASF) under one
 # or more contributor license agreements.  See the NOTICE file
 # distributed with this work for additional information
@@ -17,55 +16,24 @@
 # under the License.
 from __future__ import annotations
 
-from unittest import mock
-from unittest.mock import MagicMock
+import importlib
 
-from airflow.providers.oracle.hooks.oracle import OracleHook
-from airflow.providers.oracle.transfers.oracle_to_oracle import OracleToOracleOperator
+import pytest
+
+DEPRECATED_MODULE = "airflow.providers.oracle.transfers.oracle_to_oracle"
+NEW_MODULE = "airflow.providers.oracle.oracledb.transfers.oracle_to_oracle"
 
 
-class TestOracleToOracleTransfer:
-    def test_execute(self):
-        oracle_destination_conn_id = "oracle_destination_conn_id"
-        destination_table = "destination_table"
-        oracle_source_conn_id = "oracle_source_conn_id"
-        source_sql = "select sysdate from dual where trunc(sysdate) = :p_data"
-        source_sql_params = {":p_data": "2018-01-01"}
-        rows_chunk = 5000
-        cursor_description = [
-            ("id", "<class 'oracledb.NUMBER'>", 39, None, 38, 0, 0),
-            ("description", "<class 'oracledb.STRING'>", 60, 240, None, None, 1),
-        ]
-        cursor_rows = [[1, "description 1"], [2, "description 2"]]
+@pytest.mark.parametrize(
+    "name",
+    [
+        "OracleToOracleOperator",
+    ],
+)
+def test_deprecated_import_redirects_to_oracledb(name):
+    deprecated_module = importlib.import_module(DEPRECATED_MODULE)
 
-        mock_dest_hook = MagicMock(spec=OracleHook)
-        mock_src_hook = MagicMock(spec=OracleHook)
-        mock_src_conn = mock_src_hook.get_conn.return_value.__enter__.return_value
-        mock_cursor = mock_src_conn.cursor.return_value
-        mock_cursor.description.__iter__.return_value = cursor_description
-        mock_cursor.fetchmany.side_effect = [cursor_rows, []]
+    with pytest.warns((DeprecationWarning, FutureWarning), match=f"{NEW_MODULE}.{name}"):
+        deprecated_attribute = getattr(deprecated_module, name)
 
-        op = OracleToOracleOperator(
-            task_id="copy_data",
-            oracle_destination_conn_id=oracle_destination_conn_id,
-            destination_table=destination_table,
-            oracle_source_conn_id=oracle_source_conn_id,
-            source_sql=source_sql,
-            source_sql_params=source_sql_params,
-            rows_chunk=rows_chunk,
-        )
-
-        op._execute(mock_src_hook, mock_dest_hook, None)
-
-        assert mock_src_hook.get_conn.called
-        assert mock_src_conn.cursor.called
-        mock_cursor.execute.assert_called_once_with(source_sql, source_sql_params)
-
-        calls = [
-            mock.call(rows_chunk),
-            mock.call(rows_chunk),
-        ]
-        mock_cursor.fetchmany.assert_has_calls(calls)
-        mock_dest_hook.bulk_insert_rows.assert_called_once_with(
-            destination_table, cursor_rows, commit_every=rows_chunk, target_fields=["id", "description"]
-        )
+    assert deprecated_attribute is getattr(importlib.import_module(NEW_MODULE), name)

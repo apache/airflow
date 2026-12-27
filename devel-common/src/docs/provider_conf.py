@@ -182,6 +182,9 @@ if PACKAGE_NAME in PROVIDER_PACKAGES_WITH_LLMS_TXT:
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
 empty_subpackages = ["apache", "atlassian", "common", "cncf", "dbt", "ibm", "microsoft"]
+if PACKAGE_ID.startswith("oracle."):
+    # The deprecated ``oracle`` provider documents this page, so only its nested providers leave it out.
+    empty_subpackages.append("oracle")
 exclude_patterns = [
     "operators/_partials",
     "_api/airflow/index.rst",

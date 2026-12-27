@@ -31,14 +31,6 @@
 .. toctree::
     :hidden:
     :maxdepth: 1
-    :caption: Guides
-
-    Connection types <connections/oracle>
-    Operators <operators>
-
-.. toctree::
-    :hidden:
-    :maxdepth: 1
     :caption: References
 
     Python API <_api/airflow/providers/oracle/index>
@@ -46,16 +38,8 @@
 .. toctree::
     :hidden:
     :maxdepth: 1
-    :caption: System tests
-
-    System Tests <_api/tests/system/oracle/index>
-
-.. toctree::
-    :hidden:
-    :maxdepth: 1
     :caption: Resources
 
-    Example Dags <_api/airflow/providers/oracle/example_dags/index>
     PyPI Repository <https://pypi.org/project/apache-airflow-providers-oracle/>
     Installing from sources <installing-providers-from-sources>
 
@@ -75,8 +59,11 @@ apache-airflow-providers-oracle package
 
 `Oracle <https://www.oracle.com/database/technologies/>`__
 
+This provider is deprecated. It only keeps the old import paths working by redirecting them to
+``apache-airflow-providers-oracle-oracledb``. Use that provider instead.
 
-Release: 4.7.1
+
+Release: 4.8.0
 
 Provider package
 ----------------
@@ -96,33 +83,12 @@ Requirements
 
 The minimum Apache Airflow version supported by this provider distribution is ``2.11.0``.
 
-==========================================  ==================
-PIP package                                 Version required
-==========================================  ==================
-``apache-airflow``                          ``>=2.11.0``
-``apache-airflow-providers-common-compat``  ``>=1.8.0``
-``apache-airflow-providers-common-sql``     ``>=1.32.0``
-``oracledb``                                ``>=2.3.0``
-==========================================  ==================
-
-Optional cross provider package dependencies
---------------------------------------------
-
-Those are dependencies that might be needed in order to use all the features of the package.
-You need to install the specified provider distributions in order to use them.
-
-You can install such cross-provider dependencies when installing from PyPI. For example:
-
-.. code-block:: bash
-
-    pip install apache-airflow-providers-oracle[openlineage]
-
-
-==============================================================================================================  ===============
-Dependent package                                                                                               Extra
-==============================================================================================================  ===============
-`apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_  ``openlineage``
-==============================================================================================================  ===============
+============================================  ==================
+PIP package                                   Version required
+============================================  ==================
+``apache-airflow``                            ``>=2.11.0``
+``apache-airflow-providers-oracle-oracledb``  ``>=4.8.0``
+============================================  ==================
 
 Optional dependencies
 ---------------------
@@ -148,5 +114,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-oracle 4.7.1 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.7.1.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.7.1.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.7.1.tar.gz.sha512>`__)
-* `The apache-airflow-providers-oracle 4.7.1 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.7.1-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.7.1-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.7.1-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-oracle 4.8.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.8.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.8.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.8.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-oracle 4.8.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.8.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.8.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_oracle-4.8.0-py3-none-any.whl.sha512>`__)

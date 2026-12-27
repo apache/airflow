@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from airflow import DAG
-from airflow.providers.oracle.operators.oracle import OracleStoredProcedureOperator
+from airflow.providers.oracle.oracledb.operators.oracle import OracleStoredProcedureOperator
 
 with DAG(
     max_active_runs=1,

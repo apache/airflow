@@ -25,7 +25,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "apache-airflow-providers-oracle"
-version = "4.7.1"
+version = "4.8.0"
 description = "Provider package apache-airflow-providers-oracle for Apache Airflow"
 readme = "README.rst"
 license = "Apache-2.0"
@@ -59,9 +59,7 @@ requires-python = ">=3.11"
 # After you modify the dependencies, and rebuild your Breeze CI image with ``breeze ci-image build``
 dependencies = [
     "apache-airflow>=2.11.0",
-    "apache-airflow-providers-common-compat>=1.8.0",
-    "apache-airflow-providers-common-sql>=1.32.0",
-    "oracledb>=2.3.0",
+    "apache-airflow-providers-oracle-oracledb>=4.8.0",
 ]
 
 # The optional dependencies should be modified in place in the generated file
@@ -82,14 +80,8 @@ dev = [
     "apache-airflow",
     "apache-airflow-task-sdk",
     "apache-airflow-devel-common",
-    "apache-airflow-providers-common-compat",
-    "apache-airflow-providers-common-sql",
-    "apache-airflow-providers-openlineage",
+    "apache-airflow-providers-oracle-oracledb",
     # Additional devel dependencies (do not remove this line and add extra development dependencies)
-    "numpy>=1.23.2; python_version=='3.11'",
-    "numpy>=1.26.0; python_version=='3.12'",
-    "numpy>=2.1.0; python_version>='3.13' and python_version<'3.14'",
-    "numpy>=2.4.3; python_version>='3.14'",
 ]
 
 # To build docs:
@@ -118,8 +110,8 @@ apache-airflow-providers-common-sql = {workspace = true}
 apache-airflow-providers-standard = {workspace = true}
 
 [project.urls]
-"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-oracle/4.7.1"
-"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-oracle/4.7.1/changelog.html"
+"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-oracle/4.8.0"
+"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-oracle/4.8.0/changelog.html"
 "Bug Tracker" = "https://github.com/apache/airflow/issues"
 "Source Code" = "https://github.com/apache/airflow"
 "Slack Chat" = "https://s.apache.org/airflow-slack"

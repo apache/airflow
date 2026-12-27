@@ -714,6 +714,16 @@ def get_license_files(provider_id: str) -> str:
     return str(["LICENSE", "NOTICE"]).replace('"', "'")
 
 
+def has_nested_providers(provider_id: str) -> bool:
+    """Whether other providers live in the namespace of this provider, as ``oracle.oracledb`` in ``oracle``."""
+    return any(other_id.startswith(f"{provider_id}.") for other_id in get_provider_distributions_metadata())
+
+
+def is_nested_in_provider(provider_id: str) -> bool:
+    """Whether a parent folder of this provider is a provider too, as ``oracle`` is for ``oracle.oracledb``."""
+    return any(provider_id.startswith(f"{other_id}.") for other_id in get_provider_distributions_metadata())
+
+
 def get_provider_jinja_context(
     provider_id: str,
     current_release_version: str,
@@ -735,6 +745,8 @@ def get_provider_jinja_context(
     context: dict[str, Any] = {
         "PROVIDER_ID": provider_details.provider_id,
         "PROVIDER_PATH": provider_details.provider_path,
+        "HAS_NESTED_PROVIDERS": has_nested_providers(provider_details.provider_id),
+        "IS_NESTED_IN_PROVIDER": is_nested_in_provider(provider_details.provider_id),
         "PACKAGE_PIP_NAME": get_pip_package_name(provider_details.provider_id),
         "PACKAGE_DIST_PREFIX": get_dist_package_name_prefix(provider_details.provider_id),
         "FULL_PACKAGE_NAME": provider_details.full_package_name,

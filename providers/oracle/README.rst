@@ -23,10 +23,13 @@
 
 Package ``apache-airflow-providers-oracle``
 
-Release: ``4.7.1``
+Release: ``4.8.0``
 
 
 `Oracle <https://www.oracle.com/database/technologies/>`__
+
+This provider is deprecated. It only keeps the old import paths working by redirecting them to
+``apache-airflow-providers-oracle-oracledb``. Use that provider instead.
 
 
 Provider package
@@ -36,7 +39,7 @@ This is a provider package for ``oracle`` provider. All classes for this provide
 are in ``airflow.providers.oracle`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-oracle/4.7.1/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-oracle/4.8.0/>`_.
 
 Installation
 ------------
@@ -50,33 +53,12 @@ The package supports the following python versions: 3.11,3.12,3.13,3.14
 Requirements
 ------------
 
-==========================================  ==================
-PIP package                                 Version required
-==========================================  ==================
-``apache-airflow``                          ``>=2.11.0``
-``apache-airflow-providers-common-compat``  ``>=1.8.0``
-``apache-airflow-providers-common-sql``     ``>=1.32.0``
-``oracledb``                                ``>=2.3.0``
-==========================================  ==================
-
-Optional cross provider package dependencies
---------------------------------------------
-
-Those are dependencies that might be needed in order to use all the features of the package.
-You need to install the specified providers in order to use them.
-
-You can install such cross-provider dependencies when installing from PyPI. For example:
-
-.. code-block:: bash
-
-    pip install apache-airflow-providers-oracle[openlineage]
-
-
-==============================================================================================================  ===============
-Dependent package                                                                                               Extra
-==============================================================================================================  ===============
-`apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_  ``openlineage``
-==============================================================================================================  ===============
+============================================  ==================
+PIP package                                   Version required
+============================================  ==================
+``apache-airflow``                            ``>=2.11.0``
+``apache-airflow-providers-oracle-oracledb``  ``>=4.8.0``
+============================================  ==================
 
 Optional dependencies
 ----------------------
@@ -89,4 +71,4 @@ Extra            Dependencies
 ===============  ==================================================================================================================================================================================================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-oracle/4.7.1/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-oracle/4.8.0/changelog.html>`_.

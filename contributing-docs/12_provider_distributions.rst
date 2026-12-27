@@ -77,6 +77,11 @@ PROVIDER is the name of the provider distribution. It might be single directory 
 cases we have a nested structure one level down (``apache/cassandra``, ``apache/druid``, ``microsoft/winrm``,
 ``common.io`` for example).
 
+The parent folder of a nested provider is normally not a provider itself. The exception is ``oracle``, which is
+deprecated and only redirects the old import paths to ``oracle.oracledb``. Because ``uv`` then finds the project in
+``providers/oracle`` before it finds the workspace, select the nested provider by name from the root of the
+repository, for example ``uv sync --package apache-airflow-providers-oracle-oracledb``, and not with ``--project``.
+
 What are the pyproject.toml and provider.yaml files
 ---------------------------------------------------
 

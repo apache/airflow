@@ -2415,11 +2415,14 @@ function check_force_lowest_dependencies() {
         # (binary lxml embeds its own libxml2, while xmlsec uses system one).
         # See https://bugs.launchpad.net/lxml/+bug/2110068
 
+        # Select the provider with --package. uv does not find the workspace from the folder of a provider that
+        # is nested in the folder of another provider, such as oracle.oracledb.
         local sync_successful="false"
         for attempt in 1 2 3; do
             echo "Attempt ${attempt} of syncing to lowest dependencies"
             set -x
-            if UV_LOCK_TIMEOUT=200 uv sync --resolution lowest-direct --no-binary-package lxml --no-binary-package xmlsec --all-extras \
+            if UV_LOCK_TIMEOUT=200 uv sync --project "${AIRFLOW_SOURCES}" \
+                --package "apache-airflow-providers-${provider_id//./-}" --resolution lowest-direct --no-binary-package lxml --no-binary-package xmlsec --all-extras \
                 --no-python-downloads --no-managed-python; then
                 set +x
                 sync_successful="true"

@@ -1,4 +1,3 @@
-#
 # Licensed to the Apache Software Foundation (ASF) under one
 # or more contributor license agreements.  See the NOTICE file
 # distributed with this work for additional information
@@ -17,35 +16,25 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+import importlib
 
-import oracledb
+import pytest
 
-from airflow.providers.oracle.hooks.handlers import (
-    fetch_all_handler,
-    fetch_one_handler,
+DEPRECATED_MODULE = "airflow.providers.oracle.hooks.handlers"
+NEW_MODULE = "airflow.providers.oracle.oracledb.hooks.handlers"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "fetch_all_handler",
+        "fetch_one_handler",
+    ],
 )
+def test_deprecated_import_redirects_to_oracledb(name):
+    deprecated_module = importlib.import_module(DEPRECATED_MODULE)
 
-from unit.oracle.test_utils import mock_oracle_lob
+    with pytest.warns((DeprecationWarning, FutureWarning), match=f"{NEW_MODULE}.{name}"):
+        deprecated_attribute = getattr(deprecated_module, name)
 
-
-class TestHandlers:
-    def test_fetch_all_handler(self):
-        cursor = MagicMock(spec=oracledb.Cursor)
-        cursor.description = [("col1", "int"), ("col2", "string")]
-        cursor.fetchall.return_value = [(1, mock_oracle_lob("hello"))]
-
-        assert fetch_all_handler(cursor) == [(1, "hello")]
-
-        cursor.description = None
-        assert fetch_all_handler(cursor) is None
-
-    def test_fetch_one_handler(self):
-        cursor = MagicMock(spec=oracledb.Cursor)
-        cursor.description = [("col1", "int")]
-        cursor.fetchone.return_value = (mock_oracle_lob("hello"),)
-
-        assert fetch_one_handler(cursor) == ("hello",)
-
-        cursor.description = None
-        assert fetch_one_handler(cursor) is None
+    assert deprecated_attribute is getattr(importlib.import_module(NEW_MODULE), name)

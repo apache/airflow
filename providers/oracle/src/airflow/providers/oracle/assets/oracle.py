@@ -14,50 +14,27 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+"""Deprecated. Use :mod:`airflow.providers.oracle.oracledb.assets.oracle` instead."""
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
-from airflow.providers.common.compat.assets import Asset
+from airflow.utils.deprecation_tools import getattr_with_deprecation
 
 if TYPE_CHECKING:
-    from urllib.parse import SplitResult
+    from airflow.providers.oracle.oracledb.assets.oracle import (
+        convert_asset_to_openlineage as convert_asset_to_openlineage,
+        create_asset as create_asset,
+        sanitize_uri as sanitize_uri,
+    )
 
-    from airflow.providers.common.compat.openlineage.facet import Dataset as OpenLineageDataset
+_DEPRECATED_IMPORTS = {
+    "convert_asset_to_openlineage": "airflow.providers.oracle.oracledb.assets.oracle.convert_asset_to_openlineage",
+    "create_asset": "airflow.providers.oracle.oracledb.assets.oracle.create_asset",
+    "sanitize_uri": "airflow.providers.oracle.oracledb.assets.oracle.sanitize_uri",
+}
 
-
-def sanitize_uri(uri: SplitResult) -> SplitResult:
-    if not uri.netloc:
-        raise ValueError("URI format oracle:// must contain a host")
-    if uri.port is None:
-        host = uri.netloc.rstrip(":")
-        uri = uri._replace(netloc=f"{host}:1521")
-    if len(uri.path.split("/")) != 4:  # Leading slash, service name, schema, and table names.
-        raise ValueError("URI format oracle:// must contain service name, schema, and table names")
-    return uri
-
-
-def create_asset(
-    *,
-    host: str,
-    port: int = 1521,
-    service_name: str,
-    schema: str,
-    table: str,
-    extra: dict | None = None,
-) -> Asset:
-    return Asset(uri=f"oracle://{host}:{port}/{service_name}/{schema}/{table}", extra=extra)
-
-
-def convert_asset_to_openlineage(asset: Asset, lineage_context) -> OpenLineageDataset:
-    """Translate Asset with valid AIP-60 uri to OpenLineage with assistance from the hook."""
-    from urllib.parse import urlsplit
-
-    from airflow.providers.common.compat.openlineage.facet import Dataset as OpenLineageDataset
-
-    parsed = urlsplit(asset.uri)
-    _, service_name, schema, table = parsed.path.split(
-        "/"
-    )  # Leading slash, service_name, schema, and table names.
-    return OpenLineageDataset(namespace=f"oracle://{parsed.netloc}", name=f"{service_name}.{schema}.{table}")
+# ``add_deprecated_classes`` can only redirect attributes of the current module since Airflow 3.1.
+__getattr__ = functools.partial(getattr_with_deprecation, _DEPRECATED_IMPORTS, __name__, {}, "")

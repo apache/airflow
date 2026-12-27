@@ -1,4 +1,3 @@
-#
 # Licensed to the Apache Software Foundation (ASF) under one
 # or more contributor license agreements.  See the NOTICE file
 # distributed with this work for additional information
@@ -15,43 +14,25 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+"""Deprecated. Use :mod:`airflow.providers.oracle.oracledb.hooks.handlers` instead."""
+
 from __future__ import annotations
 
-import oracledb
+import functools
+from typing import TYPE_CHECKING
 
+from airflow.utils.deprecation_tools import getattr_with_deprecation
 
-def _read_lob(val):
-    if isinstance(val, oracledb.LOB):
-        return val.read()
-    return val
+if TYPE_CHECKING:
+    from airflow.providers.oracle.oracledb.hooks.handlers import (
+        fetch_all_handler as fetch_all_handler,
+        fetch_one_handler as fetch_one_handler,
+    )
 
+_DEPRECATED_IMPORTS = {
+    "fetch_all_handler": "airflow.providers.oracle.oracledb.hooks.handlers.fetch_all_handler",
+    "fetch_one_handler": "airflow.providers.oracle.oracledb.hooks.handlers.fetch_one_handler",
+}
 
-def _read_lobs(row):
-    if row is not None:
-        return tuple([_read_lob(value) for value in row])
-    return row
-
-
-def fetch_all_handler(cursor) -> list[tuple] | None:
-    """Return results for DbApiHook.run(). If oracledb.LOB objects are present, then those will be read."""
-    if not hasattr(cursor, "description"):
-        raise RuntimeError(
-            "The database we interact with does not support DBAPI 2.0. Use operator and "
-            "handlers that are specifically designed for your database."
-        )
-    if cursor.description is not None:
-        results = [_read_lobs(row) for row in cursor.fetchall()]
-        return results
-    return None
-
-
-def fetch_one_handler(cursor) -> tuple | None:
-    """Return first result for DbApiHook.run(). If oracledb.LOB objects are present, then those will be read."""
-    if not hasattr(cursor, "description"):
-        raise RuntimeError(
-            "The database we interact with does not support DBAPI 2.0. Use operator and "
-            "handlers that are specifically designed for your database."
-        )
-    if cursor.description is not None:
-        return _read_lobs(cursor.fetchone())
-    return None
+# ``add_deprecated_classes`` can only redirect attributes of the current module since Airflow 3.1.
+__getattr__ = functools.partial(getattr_with_deprecation, _DEPRECATED_IMPORTS, __name__, {}, "")

@@ -67,7 +67,7 @@ Extra (optional)
 
 
     Connect using ``dsn``, Host and ``sid``, Host and ``service_name``,
-    or only Host `(OracleHook.getconn Documentation) <https://airflow.apache.org/docs/apache-airflow-providers-oracle/stable/_modules/airflow/providers/oracle/hooks/oracle.html#OracleHook.get_conn>`_.
+    or only Host `(OracleHook.getconn Documentation) <https://airflow.apache.org/docs/apache-airflow-providers-oracle-oracledb/stable/_modules/airflow/providers/oracle/oracledb/hooks/oracle.html#OracleHook.get_conn>`_.
 
     For example:
 

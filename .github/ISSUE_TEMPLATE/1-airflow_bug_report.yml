@@ -192,6 +192,7 @@ body:
         - opensearch
         - opsgenie
         - oracle
+        - oracle-oracledb
         - pagerduty
         - papermill
         - pgvector
