@@ -133,7 +133,11 @@ class TestOSSHook:
         assert request.bucket == MOCK_BUCKET_NAME
         assert request.key == MOCK_KEY
 
-    @mock.patch(OSS_STRING.format("OSSHook.get_connection"), return_value=Connection(conn_id="oss"))
+    @mock.patch(
+        OSS_STRING.format("OSSHook.get_connection"),
+        autospec=True,
+        return_value=Connection(conn_id="oss", conn_type="oss"),
+    )
     @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_delete_object_by_url_keeps_special_characters(self, mock_get_client, _):
         self.hook.delete_object(f"oss://{MOCK_BUCKET_NAME}/reports/invoice#42.csv")
