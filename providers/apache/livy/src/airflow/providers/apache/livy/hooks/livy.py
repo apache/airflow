@@ -595,6 +595,19 @@ class LivyAsyncHook(HttpAsyncHook):
             return {"response": result["response"], "status": "error"}
         return {"response": result["response"], "status": "success"}
 
+    async def delete_batch(self, session_id: int | str) -> dict[str, Any]:
+        """
+        Delete the specified batch asynchronously.
+
+        :param session_id: identifier of the batch sessions
+        :return: result of the request, with the status ``success`` or ``error``
+        """
+        self._validate_session_id(session_id)
+        self.log.info("Deleting batch session %s", session_id)
+        return await self.run_method(
+            endpoint=f"/batches/{session_id}", method="DELETE", headers=self.extra_headers
+        )
+
     async def dump_batch_logs(self, session_id: int | str) -> Any:
         """
         Dump the session logs for a specified batch asynchronously.

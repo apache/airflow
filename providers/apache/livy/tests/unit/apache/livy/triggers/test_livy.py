@@ -21,8 +21,9 @@ from datetime import timedelta
 from unittest import mock
 
 import pytest
-from aiohttp import ClientConnectionError
+from aiohttp import ClientConnectionError, ClientResponse, ClientResponseError, ClientSession, RequestInfo
 
+from airflow.models import Connection
 from airflow.providers.apache.livy.hooks.livy import BatchState, LivyHook
 from airflow.providers.apache.livy.triggers.livy import LivyTrigger
 from airflow.triggers.base import TriggerEvent
@@ -238,3 +239,53 @@ class TestLivyTrigger:
             "response": "Batch 1 timed out",
             "log_lines": ["mock_log"],
         }
+
+    @pytest.mark.parametrize(
+        ("endpoint_prefix", "expected_url"),
+        [
+            pytest.param(None, "http://livy:8998/batches/1", id="no-prefix"),
+            pytest.param("/custom", "http://livy:8998/custom/batches/1", id="prefix"),
+        ],
+    )
+    @pytest.mark.asyncio
+    @mock.patch.object(ClientSession, "delete", new_callable=mock.AsyncMock, spec=ClientSession.delete)
+    async def test_livy_trigger_on_kill_deletes_batch(
+        self, mock_delete, create_connection_without_db, endpoint_prefix, expected_url
+    ):
+        create_connection_without_db(
+            Connection(conn_id="livy_kill", conn_type="livy", host="livy", port=8998, schema="http")
+        )
+        mock_delete.return_value = mock.MagicMock(spec=ClientResponse)
+        mock_delete.return_value.json.return_value = {"msg": "deleted"}
+        trigger = LivyTrigger(
+            batch_id=1,
+            spark_params={},
+            livy_conn_id="livy_kill",
+            polling_interval=30,
+            extra_headers={"X-Requested-By": "user"},
+            endpoint_prefix=endpoint_prefix,
+        )
+
+        await trigger.on_kill()
+
+        mock_delete.assert_awaited_once()
+        assert mock_delete.call_args.args == (expected_url,)
+        assert mock_delete.call_args.kwargs["headers"]["X-Requested-By"] == "user"
+
+    @pytest.mark.asyncio
+    @mock.patch.object(ClientSession, "delete", new_callable=mock.AsyncMock, spec=ClientSession.delete)
+    async def test_livy_trigger_on_kill_warns_when_batch_is_not_deleted(
+        self, mock_delete, create_connection_without_db, caplog
+    ):
+        create_connection_without_db(
+            Connection(conn_id="livy_kill", conn_type="livy", host="livy", port=8998, schema="http")
+        )
+        mock_delete.return_value = mock.MagicMock(spec=ClientResponse)
+        mock_delete.return_value.raise_for_status.side_effect = ClientResponseError(
+            request_info=mock.Mock(spec=RequestInfo), history=(), status=404, message="Not Found"
+        )
+        trigger = LivyTrigger(batch_id=1, spark_params={}, livy_conn_id="livy_kill", polling_interval=30)
+
+        await trigger.on_kill()
+
+        assert any(message.startswith("Could not delete Livy batch 1") for message in caplog.messages)

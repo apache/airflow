@@ -114,6 +114,12 @@ class LivyTrigger(BaseTrigger):
                 }
             )
 
+    async def on_kill(self) -> None:
+        """Delete the batch when the task is killed by a user action."""
+        result = await self._get_async_hook().delete_batch(self._batch_id)
+        if result["status"] == "error":
+            self.log.warning("Could not delete Livy batch %s: %s", self._batch_id, result)
+
     async def poll_for_termination(self, batch_id: int | str) -> dict[str, Any]:
         """
         Pool Livy for batch termination asynchronously.
