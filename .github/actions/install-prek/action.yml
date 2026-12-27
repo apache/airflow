@@ -89,7 +89,7 @@ runs:
         UV_VERSION: ${{ steps.versions.outputs.uv-version }}
         TY_VERSION: ${{ steps.versions.outputs.ty-version }}
       run: |
-        uv tool install ty==${TY_VERSION} --with uv==${UV_VERSION}
+        uv tool install --no-build ty==${TY_VERSION} --with uv==${UV_VERSION}
       working-directory: ${{ github.workspace }}
     # The stash contains only prek's cache. Preserve unrelated host caches (uv/pip/etc.) so later
     # setup in the same job does not needlessly download them again.
