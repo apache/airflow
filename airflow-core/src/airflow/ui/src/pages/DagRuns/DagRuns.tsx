@@ -371,15 +371,20 @@ export const DagRuns = () => {
   const nextCursor = data?.next_cursor ?? undefined;
   const previousCursor = data?.previous_cursor ?? undefined;
 
-  const { allRowsSelected, clearSelections, deselectKeys, handleRowSelect, handleSelectAll, selectedRows } =
-    useRowSelection({
-      data: data?.dag_runs,
-      getKey: getRowKey,
-    });
+  const {
+    allRowsSelected,
+    clearSelections,
+    deselectKeys,
+    handleRowSelect,
+    handleSelectAll,
+    selectedItems: selectedDagRuns,
+    selectedRows,
+  } = useRowSelection({
+    data: dagRuns,
+    getKey: getRowKey,
+  });
 
   const pluginActions = usePluginActions("dag_run");
-
-  const selectedDagRuns = dagRuns.filter((dagRun) => selectedRows.has(getRowKey(dagRun)));
 
   const columns = runColumns({
     dagId,

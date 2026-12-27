@@ -18,10 +18,15 @@
  */
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
+import { Wrapper } from "src/utils/Wrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
+
+import { DagRuns } from "./DagRuns";
 
 beforeAll(() => preloadAppRoutes(["/dag_runs"]));
 
@@ -32,6 +37,61 @@ vi.mock("src/components/RenderedJsonField", () => ({
     <div data-collapsed={collapsed} data-testid="rendered-json-field" />
   ),
 }));
+
+const selectRun = async (dagId: string) => {
+  const row = await screen.findByRole("row", { name: new RegExp(dagId, "u") }, { timeout: 5000 });
+
+  fireEvent.click(within(row).getByRole("checkbox"));
+};
+
+describe("DagRuns bulk actions", () => {
+  it.each(["clear", "markAs", "delete"])("includes runs selected across pages in %s", async (action) => {
+    const first = { dag_id: "first_dag", dag_run_id: "manual_run" };
+    const second = { dag_id: "second_dag", dag_run_id: "manual_run" };
+    let body: unknown;
+
+    server.use(
+      http.get("/api/v2/dags/~/dagRuns", ({ request }) => {
+        const isSecondPage = new URL(request.url).searchParams.get("cursor") === "next";
+        const run = isSecondPage ? second : first;
+
+        return HttpResponse.json({
+          dag_runs: [
+            { ...run, dag_display_name: run.dag_id, dag_versions: [], run_type: "manual", state: "success" },
+          ],
+          next_cursor: isSecondPage ? null : "next",
+          total_entries: 2,
+        });
+      }),
+      http.post("/api/v2/dags/~/clearDagRuns", async ({ request }) => {
+        body = await request.json();
+
+        return HttpResponse.json({ task_instances: [], total_entries: 0 });
+      }),
+      http.patch("/api/v2/dags/~/dagRuns", async ({ request }) => {
+        body = await request.json();
+
+        return HttpResponse.json({});
+      }),
+    );
+
+    render(<DagRuns />, { wrapper: Wrapper });
+    await selectRun(first.dag_id);
+    fireEvent.click(screen.getByTestId("next"));
+    await selectRun(second.dag_id);
+    fireEvent.click(await screen.findByText(`runAndTaskActions.${action}.button`));
+
+    if (action === "clear") {
+      await waitFor(() => expect(body).toMatchObject({ dag_runs: [first, second], dry_run: true }));
+    } else {
+      if (action === "markAs") {
+        fireEvent.click(await screen.findByRole("menuitem", { name: /states\.failed/u }));
+      }
+      fireEvent.click(await screen.findByRole("button", { name: /modal\.confirm/u }));
+      await waitFor(() => expect(body).toMatchObject({ actions: [{ entities: [first, second] }] }));
+    }
+  });
+});
 
 // The dag_runs mock handler (see src/mocks/handlers/dag_runs.ts) returns:
 //   - run_before_filter (logical_date: 2024-12-31) — excluded when filtering Jan 2025
