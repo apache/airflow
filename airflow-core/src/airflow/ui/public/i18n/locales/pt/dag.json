@@ -337,7 +337,7 @@
     "clearAll": {
       "resource": "todo o armazenamento de estado da tarefa",
       "title": "Limpar todo o armazenamento de estado da tarefa",
-      "warning": "Todo o armazenamento de estado da tarefa será apagado. Tarefas que usam este armazenamento para acompanhar trabalho externo não poderão retomar sem executar de novo desde o início."
+      "warning": "Todo o armazenamento de estado da tarefa será apagado, incluindo o histórico de execução durável exibido na página de logs da tarefa. Tarefas que usam este armazenamento para acompanhar trabalho externo não poderão retomar sem executar de novo desde o início."
     },
     "delete": "Excluir armazenamento de estado da tarefa",
     "deleteWarning": "A tarefa perderá esta memória persistida. Se a tarefa usa esta chave para acompanhar trabalho externo (por exemplo, o ID de um job externo), não poderá retomá-lo.",
