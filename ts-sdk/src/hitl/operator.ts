@@ -30,10 +30,9 @@
 // response is read against, as it is for any task that runs after a deployment.
 
 import type { JsonValue } from "../sdk/client-types.js";
-import { isPlainRecord, type Dag } from "../sdk/dag.js";
+import { getDagTaskRecords, isPlainRecord, type Dag } from "../sdk/dag.js";
 import { getDagDownstreamTaskIds } from "../sdk/dag-graph.js";
 import { brandOperator, type OperatorContext, type OperatorOutcome } from "../sdk/operator.js";
-import { runInTaskScope } from "../sdk/task.js";
 import type { HITLResult, HITLTask, HITLTaskFields, HITLText, HITLUser } from "./spec.js";
 
 export const APPROVE = "Approve";
@@ -68,7 +67,7 @@ async function executeHITL(task: HITLTask<never>, op: OperatorContext): Promise<
   // XComs still being there.
   const args = await op.resolveArgs(task.argNames);
   const render = (text: HITLText<never, string | null>) =>
-    runInTaskScope({ ctx, client }, () => renderText(text, args));
+    op.runInScope(() => renderText(text, args));
   const subject = await render(task.subject);
   const body = task.body === undefined ? null : await render(task.body);
   if (typeof subject !== "string" || subject.length === 0) {
@@ -232,7 +231,11 @@ function checkParamsInput(
   return `params_input ${JSON.stringify(received)} does not match params ${JSON.stringify(declared)}`;
 }
 
-/** The tasks a rejection skips: the direct downstream, or every task downstream. */
+/**
+ * The tasks a rejection skips: the direct downstream, or every task downstream. A teardown is
+ * never skipped, so it still cleans up, as `ApprovalOperator.execute_complete` leaves teardowns
+ * out; the tasks after one are still skipped.
+ */
 function getSkipTargets(dag: Dag, taskId: string, ignoreDownstreamTriggerRules: boolean): string[] {
   const downstream = getDagDownstreamTaskIds(dag);
   const found = new Set(downstream.get(taskId) ?? []);
@@ -247,7 +250,8 @@ function getSkipTargets(dag: Dag, taskId: string, ignoreDownstreamTriggerRules: 
       }
     }
   }
-  return [...found].sort();
+  const records = getDagTaskRecords(dag);
+  return [...found].filter((id) => !records.get(id)?.isTeardown).sort();
 }
 
 /**

@@ -57,6 +57,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.settings import ToolOrOutput
 from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
 from pydantic_core import to_jsonable_python
+from structlog.typing import FilteringBoundLogger
 
 from airflow.providers.common.ai.durable import fingerprint as fingerprint_module
 from airflow.providers.common.ai.durable.fingerprint import (
@@ -402,6 +403,19 @@ class TestModelRequestFingerprint:
 
         assert no_timeout == float_timeout == httpx_timeout
 
+    @pytest.mark.parametrize("setting", [{"max_retries": 0}, {"request_timeout": 30.0}])
+    def test_request_retry_settings_excluded_from_fingerprint(self, setting):
+        """Changing how a failed request is retried must not re-run cached steps."""
+        without = fingerprint_model_request(
+            "m", make_messages(), {"temperature": 0.2}, ModelRequestParameters()
+        )
+        with_setting = fingerprint_model_request(
+            "m", make_messages(), {"temperature": 0.2, **setting}, ModelRequestParameters()
+        )
+
+        assert without is not None
+        assert without == with_setting
+
     def test_prompt_cache_settings_excluded_from_fingerprint(self):
         """Turning ``cache_prompt`` on or off between attempts must not re-run cached steps."""
         uncached = fingerprint_model_request(
@@ -440,6 +454,28 @@ class TestModelRequestFingerprint:
         assert low is not None
         assert high is not None
         assert low != high
+
+    def test_a_stamped_chain_leaves_out_which_chain_a_response_came_from(self):
+        """An agent stamps its own chain's id on every response it replays, so an edited chain differs only there."""
+
+        def history(model_id: str) -> list:
+            return [
+                ModelRequest(parts=[UserPromptPart("go")]),
+                ModelResponse(parts=[TextPart("hi")], model_id=model_id),
+                ModelRequest(parts=[UserPromptPart("next")]),
+            ]
+
+        old = history("fallback:a,b")
+        new = history("fallback:a,c")
+        params = ModelRequestParameters()
+
+        assert fingerprint_model_request(
+            "m", old, None, params, exclude_response_model_id=True
+        ) == fingerprint_model_request("m", new, None, params, exclude_response_model_id=True)
+        assert fingerprint_model_request("m", old, None, params) != fingerprint_model_request(
+            "m", new, None, params
+        )
+        assert fingerprint_model_request("m", old, None, params) == _json_mode_reference("m", old, params)
 
 
 class TestToolCallFingerprint:
@@ -823,7 +859,9 @@ class TestUnwalkablePayloadsDegradeRatherThanRaise:
     def test_warning_names_the_type_of_the_error(self):
         # Patched rather than captured: on Airflow 2 the task logger wraps the stdlib logger,
         # which structlog's test capture does not see.
-        with patch("airflow.providers.common.ai.durable.fingerprint.log") as fingerprint_log:
+        with patch(
+            "airflow.providers.common.ai.durable.fingerprint.log", spec=FilteringBoundLogger
+        ) as fingerprint_log:
             fingerprint_tool_call("t", {"v": _RowsWithFirst(rows=[])}, "id1")
 
         fingerprint_log.warning.assert_called_once()

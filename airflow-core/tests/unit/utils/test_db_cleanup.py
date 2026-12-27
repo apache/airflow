@@ -30,11 +30,13 @@ from uuid import uuid4
 import pendulum
 import pytest
 import sqlalchemy as sa
+import time_machine
 from sqlalchemy import (
     Column,
     Integer,
     MetaData,
     Table,
+    delete,
     event,
     func,
     insert,
@@ -42,6 +44,7 @@ from sqlalchemy import (
     literal,
     select,
     text,
+    update,
 )
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.declarative import DeclarativeMeta
@@ -60,6 +63,7 @@ from airflow.models.asset import (
     asset_alias_asset_event_association_table,
     association_table,
 )
+from airflow.models.dag_bundle_manifest import DagBundleManifest, DagBundleManifestRef
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.deadline import Deadline
@@ -72,6 +76,7 @@ from airflow.models.xcom import XComModel, XComModelV1, XComModelV2
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
+from airflow.utils.db import reflect_tables
 from airflow.utils.db_cleanup import (
     ARCHIVE_TABLE_PREFIX,
     CreateTableAs,
@@ -91,6 +96,7 @@ from airflow.utils.db_cleanup import (
 )
 from airflow.utils.session import create_session
 from airflow.utils.sqlalchemy import CompactUUID
+from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.attempt_ownership import (
@@ -755,6 +761,146 @@ class TestDBCleanup:
         assert set(remaining) == {(dag_id, base_date.add(days=2)) for dag_id in dag_ids}
 
     @pytest.mark.parametrize(
+        ("cutoff_days", "runs", "expected"),
+        [
+            pytest.param(
+                0,
+                [
+                    ("a", "started_old", DagRunType.MANUAL, DagRunState.SUCCESS, -1, 1, 1, 1),
+                    ("a", "started_new", DagRunType.MANUAL, DagRunState.SUCCESS, 1, 1, -1, -1),
+                    ("a", "failed_end_old", DagRunType.MANUAL, DagRunState.FAILED, None, -1, 1, 1),
+                    ("a", "failed_end_new", DagRunType.MANUAL, DagRunState.FAILED, None, 1, -1, -1),
+                    ("a", "success_unstarted_old", DagRunType.MANUAL, DagRunState.SUCCESS, None, -1, 1, 1),
+                    ("a", "cancelled_created_old", DagRunType.MANUAL, DagRunState.FAILED, None, None, -1, 1),
+                    ("a", "cancelled_created_new", DagRunType.MANUAL, DagRunState.FAILED, None, None, 1, -1),
+                    ("a", "pre_3_2_old", DagRunType.MANUAL, DagRunState.FAILED, None, None, None, -1),
+                    ("a", "pre_3_2_new", DagRunType.MANUAL, DagRunState.FAILED, None, None, None, 1),
+                    ("a", "queued_old", DagRunType.MANUAL, DagRunState.QUEUED, None, None, -1, -1),
+                ],
+                {
+                    ("a", "started_new"),
+                    ("a", "failed_end_new"),
+                    ("a", "cancelled_created_new"),
+                    ("a", "pre_3_2_new"),
+                    ("a", "queued_old"),
+                },
+                id="cutoff_precedence",
+            ),
+            pytest.param(
+                10,
+                [
+                    ("unstarted", "failed_0", DagRunType.SCHEDULED, DagRunState.FAILED, None, 0, 0, 0),
+                    ("unstarted", "cancelled_1", DagRunType.SCHEDULED, DagRunState.FAILED, None, None, 1, 0),
+                    ("unstarted", "manual_started", DagRunType.MANUAL, DagRunState.SUCCESS, 0, 1, 0, 0),
+                    ("unstarted", "queued_2", DagRunType.SCHEDULED, DagRunState.QUEUED, None, None, 5, 5),
+                    ("mixed", "started_0", DagRunType.SCHEDULED, DagRunState.SUCCESS, 0, 3, 0, 0),
+                    ("mixed", "failed_later", DagRunType.SCHEDULED, DagRunState.FAILED, None, 1, 0, 0),
+                    ("mixed", "cancelled_later", DagRunType.SCHEDULED, DagRunState.FAILED, None, None, 2, 0),
+                    ("mixed", "queued_1", DagRunType.SCHEDULED, DagRunState.QUEUED, None, None, 5, 5),
+                ],
+                {
+                    ("unstarted", "cancelled_1"),
+                    ("unstarted", "queued_2"),
+                    ("mixed", "started_0"),
+                    ("mixed", "queued_1"),
+                },
+                id="keep_last_precedence",
+            ),
+        ],
+    )
+    def test_dag_run_without_start_date_cleanup_and_keep_last(self, cutoff_days, runs, expected):
+        base = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
+        dag_ids = {key: f"test-dag-{key}-{uuid4()}" for key in {run[0] for run in runs}}
+
+        def at(days):
+            return None if days is None else base.add(days=days)
+
+        with create_session() as session:
+            bundle_name = f"testing-{uuid4()}"
+            session.add(DagBundleModel(name=bundle_name))
+            session.flush()
+            session.add_all(DagModel(dag_id=dag_id, bundle_name=bundle_name) for dag_id in dag_ids.values())
+            session.add_all(
+                DagRun(dag_ids[key], run_id=run_id, run_type=run_type, run_after=at(run_after))
+                for key, run_id, run_type, *_, run_after in runs
+            )
+            session.flush()
+            # Bypass DagRun.set_state (overwrites start_date/end_date) and created_at's INSERT default.
+            for key, run_id, _, state, start, end, created, _ in runs:
+                session.execute(
+                    sa.update(DagRun)
+                    .where(DagRun.dag_id == dag_ids[key], DagRun.run_id == run_id)
+                    .values(state=state, start_date=at(start), end_date=at(end), created_at=at(created))
+                )
+            session.commit()
+
+            _cleanup_table(
+                **config_dict["dag_run"].__dict__,
+                clean_before_timestamp=base.add(days=cutoff_days),
+                dry_run=False,
+                session=session,
+                skip_archive=True,
+            )
+
+            remaining = set(
+                session.execute(
+                    select(DagRun.dag_id, DagRun.run_id).where(DagRun.dag_id.in_(dag_ids.values()))
+                ).all()
+            )
+
+        assert remaining == {(dag_ids[key], run_id) for key, run_id in expected}
+
+    def test_run_cleanup_deletes_failed_and_cancelled_queued_runs_and_keeps_requeued_run(self):
+        created = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
+        bundle_name = f"testing-{uuid4()}"
+        dag_id = f"test-dag-{uuid4()}"
+
+        with create_session() as session:
+            session.add(DagBundleModel(name=bundle_name))
+            session.flush()
+            session.add(DagModel(dag_id=dag_id, bundle_name=bundle_name))
+            with time_machine.travel(created, tick=False):
+                failed, cancelled, requeued = (
+                    DagRun(
+                        dag_id,
+                        run_id=run_id,
+                        run_type=DagRunType.MANUAL,
+                        state=DagRunState.QUEUED,
+                        run_after=created,
+                    )
+                    for run_id in ("failed_while_queued", "cancelled_backfill", "requeued")
+                )
+                session.add_all([failed, cancelled, requeued])
+                session.flush()
+                failed.state = DagRunState.FAILED
+                session.execute(
+                    sa.update(DagRun)
+                    .where(
+                        DagRun.dag_id == dag_id,
+                        DagRun.run_id == "cancelled_backfill",
+                        DagRun.state == DagRunState.QUEUED,
+                    )
+                    .values(state=DagRunState.FAILED)
+                    .execution_options(synchronize_session=False)
+                )
+                for state in (DagRunState.RUNNING, DagRunState.SUCCESS, DagRunState.QUEUED):
+                    requeued.state = state
+            session.commit()
+
+            run_cleanup(
+                clean_before_timestamp=created.add(years=1),
+                table_names=["dag_run"],
+                confirm=False,
+                skip_archive=True,
+                session=session,
+                error_on_cleanup_failure=True,
+            )
+
+            remaining = set(session.scalars(select(DagRun.run_id).where(DagRun.dag_id == dag_id)))
+
+        assert remaining == {"requeued"}
+
+    @pytest.mark.parametrize(
         "batch_size",
         [pytest.param(None, id="unbatched"), pytest.param(2, id="batched")],
     )
@@ -1378,6 +1524,7 @@ class TestDBCleanup:
             "dag_priority_parsing_request",  # Records are purged once per DAG Processing loop, not a
             # significant source of data.
             "dag_bundle",  # leave alone - not appropriate for cleanup
+            "dag_bundle_manifest_ref",  # leave alone - one row per bundle, replaced in place
             "team",  # leave alone - team configuration, not run data
             # leave alone - per-asset key/value state, upserted in place (PK is asset_id+key),
             # so it is bounded and current, not accumulating history; removed with its asset
@@ -2594,6 +2741,172 @@ class TestPartitionedAssetKeyLogCleanup:
         assert ids["old orphan"] not in surviving
         assert ids["old but live"] in surviving, "evidence for a pending partition run must not be deleted"
         assert ids["recent orphan"] in surviving, "age filter still applies to orphans"
+
+
+@pytest.mark.db_test
+class TestBundleManifestCleanup:
+    """A manifest is purged only if it is old and no Dag, Dag run, Dag version or current release names it."""
+
+    def setup_method(self):
+        with create_session() as session:
+            session.execute(text("DELETE FROM dag_bundle_manifest_ref"))
+            session.execute(text("DELETE FROM dag_bundle_manifest"))
+            for name in _get_archived_table_names(["dag_bundle_manifest"], session):
+                session.execute(text(f"DROP TABLE {name}"))
+            session.commit()
+
+    teardown_method = setup_method
+
+    @staticmethod
+    def _clean_manifests(cutoff, *, skip_archive=True):
+        with create_session() as session:
+            _cleanup_table(
+                **config_dict["dag_bundle_manifest"].__dict__,
+                clean_before_timestamp=cutoff,
+                dry_run=False,
+                verbose=False,
+                confirm=False,
+                skip_archive=skip_archive,
+                session=session,
+            )
+
+    @staticmethod
+    def _get_surviving_manifests():
+        with create_session() as session:
+            return set(
+                session.execute(select(DagBundleManifest.bundle_name, DagBundleManifest.bundle_version)).all()
+            )
+
+    def test_only_unreferenced_old_manifests_are_purged(self, dag_maker):
+        now = pendulum.now(tz="UTC")
+        old = now.subtract(days=30)
+        cutoff = now.subtract(days=1)
+        with dag_maker("bundle_manifest_cleanup_probe"):
+            PythonOperator(task_id="probe", python_callable=print)
+        dag_run = dag_maker.create_dagrun()
+        dag_run.bundle_version = "dag_run"
+        dag_run.created_dag_version.bundle_version = "dag_version"
+        dag_maker.dag_model.bundle_version = "dag"
+
+        with create_session() as session:
+            session.add_all(
+                [
+                    DagBundleManifest(bundle_name=bundle, bundle_version=version, manifest={}, created_at=old)
+                    for bundle in ("b", "other")
+                    for version in (
+                        "unreferenced",
+                        "dag_run",
+                        "dag_version",
+                        "dag",
+                        "dag_bundle_manifest_ref",
+                    )
+                ]
+                + [
+                    DagBundleManifest(bundle_name="b", bundle_version="recent", manifest={}, created_at=now),
+                    DagBundleManifestRef(
+                        bundle_name="b", bundle_version="dag_bundle_manifest_ref", payload={}, revision=1
+                    ),
+                    DagBundleManifestRef(
+                        bundle_name="unversioned", bundle_version=None, payload={}, revision=1
+                    ),
+                ]
+            )
+            session.commit()
+
+        self._clean_manifests(cutoff)
+
+        # A version is kept whichever bundle the Dag, Dag run, Dag version or reference names.
+        assert self._get_surviving_manifests() == {
+            ("b", "dag_run"),
+            ("b", "dag_version"),
+            ("b", "dag"),
+            ("b", "dag_bundle_manifest_ref"),
+            ("b", "recent"),
+            ("other", "dag_run"),
+            ("other", "dag_version"),
+            ("other", "dag"),
+            ("other", "dag_bundle_manifest_ref"),
+        }
+
+    def test_manifest_is_purged_once_the_release_reference_moves_off_it(self):
+        now = pendulum.now(tz="UTC")
+        old = now.subtract(days=30)
+        with create_session() as session:
+            session.add_all(
+                [
+                    DagBundleManifest(bundle_name="x", bundle_version="first", manifest={}, created_at=old),
+                    DagBundleManifest(bundle_name="x", bundle_version="second", manifest={}, created_at=old),
+                    DagBundleManifest(bundle_name="y", bundle_version="second", manifest={}, created_at=old),
+                    DagBundleManifestRef(bundle_name="x", bundle_version="first", payload={}, revision=1),
+                    DagBundleManifestRef(bundle_name="y", bundle_version="second", payload={}, revision=1),
+                ]
+            )
+            session.commit()
+
+        self._clean_manifests(now.subtract(days=1))
+        assert self._get_surviving_manifests() == {("x", "first"), ("x", "second"), ("y", "second")}
+
+        with create_session() as session:
+            session.execute(
+                update(DagBundleManifestRef)
+                .where(DagBundleManifestRef.bundle_name == "x")
+                .values(bundle_version="second", revision=2)
+            )
+            session.commit()
+
+        self._clean_manifests(now.subtract(days=1))
+        assert self._get_surviving_manifests() == {("x", "second"), ("y", "second")}
+
+    def test_a_reference_needs_its_manifest_and_keeps_it(self):
+        with create_session() as session:
+            session.add_all(
+                [
+                    DagBundleManifest(bundle_name="b", bundle_version="named", manifest={}),
+                    DagBundleManifestRef(bundle_name="b", bundle_version="named", payload={}, revision=1),
+                ]
+            )
+            session.commit()
+
+        with pytest.raises(IntegrityError), create_session() as session:
+            session.execute(delete(DagBundleManifest))
+        with pytest.raises(IntegrityError), create_session() as session:
+            session.add(
+                DagBundleManifestRef(bundle_name="c", bundle_version="missing", payload={}, revision=1)
+            )
+
+    @patch("airflow.utils.db_cleanup.reflect_tables", autospec=True)
+    def test_archived_manifest_named_by_a_reference_added_before_the_delete_is_not_deleted(
+        self, reflect_tables_mock
+    ):
+        now = pendulum.now(tz="UTC")
+        old = now.subtract(days=30)
+        with create_session() as session:
+            session.add_all(
+                [
+                    DagBundleManifest(bundle_name="b", bundle_version="raced", manifest={}, created_at=old),
+                    DagBundleManifest(bundle_name="b", bundle_version="gone", manifest={}, created_at=old),
+                ]
+            )
+            session.commit()
+
+        raced = False
+
+        def reflect_and_race(tables, session, **kwargs):
+            nonlocal raced
+            if not raced and len(tables) == 2:
+                raced = True
+                with create_session() as other_session:
+                    other_session.add(
+                        DagBundleManifestRef(bundle_name="b", bundle_version="raced", payload={}, revision=1)
+                    )
+            return reflect_tables(tables, session, **kwargs)
+
+        reflect_tables_mock.side_effect = reflect_and_race
+
+        self._clean_manifests(now.subtract(days=1), skip_archive=False)
+
+        assert raced, "the reference was never added mid-pass; the race was not reproduced"
+        assert self._get_surviving_manifests() == {("b", "raced")}
 
 
 def _delete_test_timestamp():

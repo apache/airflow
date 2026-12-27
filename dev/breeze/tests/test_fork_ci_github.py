@@ -64,6 +64,7 @@ def test_gives_up_after_the_last_attempt_without_waiting(mock_run, mock_sleep):
         "gh: Server Error (HTTP 502)",
         'Post "https://api.github.com/graphql": read tcp 10.1.0.4:51234->140.82.112.6:443: read: connection reset by peer',
         'Post "https://api.github.com/graphql": unexpected EOF',
+        "gh: unexpected end of JSON input",
         'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
         'Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout',
     ],
@@ -307,3 +308,21 @@ def test_does_not_shrink_run_job_pages_for_errors_other_than_server_errors(mock_
     with pytest.raises(GitHubError, match="HTTP 404"):
         GitHubClient().get_run_jobs("someone/airflow", 7)
     mock_run.assert_called_once()
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_github.subprocess.run", autospec=True)
+def test_reopen(mock_run):
+    mock_run.return_value = _completed()
+
+    GitHubClient().reopen(1)
+
+    assert mock_run.call_args.args[0] == [
+        "gh",
+        "api",
+        "-X",
+        "PATCH",
+        "repos/apache/airflow/pulls/1",
+        "--input",
+        "-",
+    ]
+    assert json.loads(mock_run.call_args.kwargs["input"]) == {"state": "open"}

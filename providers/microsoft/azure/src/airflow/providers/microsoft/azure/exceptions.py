@@ -25,6 +25,9 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
+from typing import Any, ClassVar
+
 from airflow.providers.common.compat.sdk import AirflowException
 
 
@@ -71,3 +74,23 @@ class MSGraphPageNotInTaskStateStoreError(AirflowException):
     A page is gone, or an earlier version of the provider kept the pages; the next try starts again from the
     first page.
     """
+
+
+class ThrottledRequestError(AirflowException):
+    """
+    The service throttled the request: 429 Too Many Requests, or 503 Service Unavailable.
+
+    Raised once the HTTP client's own retries are spent. Microsoft Graph and SharePoint answer
+    throttling with either status and a ``Retry-After`` header. ``retry_after`` holds the seconds
+    that header asked to wait, or None without one, so the task's retry can wait at least that
+    long.
+    """
+
+    STATUS_CODES: ClassVar[frozenset[HTTPStatus]] = frozenset(
+        {HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE}
+    )
+
+    def __init__(self, message: Any, status_code: int, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.status_code = HTTPStatus(status_code)
+        self.retry_after = retry_after

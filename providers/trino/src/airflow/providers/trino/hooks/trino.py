@@ -270,7 +270,7 @@ class TrinoHook(DbApiHook):
         column_descriptions = cursor.description
         if data:
             df = pd.DataFrame(data, **kwargs)
-            df.rename(columns={n: c[0] for n, c in zip(df.columns, column_descriptions)}, inplace=True)
+            df = df.rename(columns={n: c[0] for n, c in zip(df.columns, column_descriptions)})
         else:
             df = pd.DataFrame(**kwargs)
         return df
@@ -410,9 +410,9 @@ class TrinoHook(DbApiHook):
         """Return Trino dialect."""
         return "trino"
 
-    def get_openlineage_default_schema(self):
-        """Return Trino default schema."""
-        return trino.constants.DEFAULT_SCHEMA
+    def get_openlineage_default_schema(self) -> str | None:
+        """Return the connection schema, which ``get_conn`` uses as the Trino session schema."""
+        return self.connection.schema or None
 
     def get_uri(self) -> str:
         """Return the Trino URI for the connection."""

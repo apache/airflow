@@ -11,35 +11,37 @@ plugins:
   - magpie-release-management
 
 reconciled:
-  version: 0.9.0.dev202611151633
-  at:      2026-11-16
+  version: 0.9.0.dev202612210135
+  at:      2026-12-21
   skills:
     activity-sweep:             sha256:a39919af92a37e2d
     announce-draft:             sha256:edffafcd9d9948ab
     archive-sweep:              sha256:1665af8aae9c2b58
     audit-finding-fix:          sha256:a31ea1f8e96846eb
-    audit-report:               sha256:ecab5c5c3e52d580
+    audit-report:               sha256:5c22d1c50e86fb56
     backlog-stats:              sha256:0f124437a9fa54f9
-    code-review:                sha256:5540df0191ad8033
-    deduplicate:                sha256:10a3cb1b8a2892e2
+    code-review:                sha256:0411b3fbfc2061d9
+    deduplicate:                sha256:5fd4724d8b575f41
     fix-workflow:               sha256:cdd7487f53514882
     good-first-issue-author:    sha256:ac2d0fda09c67231
-    good-first-issue-sweep:     sha256:591ae352325ca83d
-    identity-map:               sha256:78eccfcead182fca
-    isolated-setup-install:     sha256:cb0c81b693d9aa76
-    issue-fix:                  sha256:550eabe3b9bb3689
-    issue-import-from-scan:     sha256:7adfbe73f79606b1
-    issue-import-via-forwarder: sha256:43894008501eb56d
+    good-first-issue-sweep:     sha256:aa2a37038ff2896f
+    hardening-apply:            sha256:4c4896514cf0c75b
+    identity-map:               sha256:93424eb4b7ef4f94
+    isolated-setup-install:     sha256:d7446af2e74dfbd7
+    issue-fix:                  sha256:f6bd0a2b735cdb67
+    issue-import-from-scan:     sha256:d29c25bf8851e909
+    issue-import-via-forwarder: sha256:3d5df4d129bdd27a
     keys-sync:                  sha256:61e10c986bb0d3ec
     merge-candidates:           sha256:99ac70a7b7f1228c
     newcomer-issue-explainer:   sha256:8cfe453a3113abe2
+    newcomer-pr-discovery:      sha256:ff886939c276e4f3
     onboarding-concierge:       sha256:4105a6571bcb70c2
     pr-stale-sweep:             sha256:086e859fb8751476
-    pr-triage:                  sha256:a72418ac1e5ebbf9
+    pr-triage:                  sha256:7dd4ad7a778a646b
     pre-first-pr-check:         sha256:4219bd5fdce4e81d
     prepare:                    sha256:9380580d6421d8b4
-    promote:                    sha256:ecfb43e47fa5905e
-    rc-cut:                     sha256:60623e456e72bbf6
+    promote:                    sha256:95d1f106f4c1a45d
+    rc-cut:                     sha256:0478493d6304c0d0
     reassess:                   sha256:cb023dff6e95a57a
     reassess-stats:             sha256:44c7826660a3ae71
     reproducer:                 sha256:85440f7009f84de6
@@ -50,7 +52,7 @@ reconciled:
     stats:                      sha256:9e5dedfbf2f9f716
     thread-mentor:              sha256:bdf8343d503d01ef
     triage:                     sha256:fb90bdc45aec5f8a
-    verify-rc:                  sha256:594e276d2b0a7906
-    vote-draft:                 sha256:6d70a52ead840ca2
-    vote-tally:                 sha256:34592bfacb7cf955
+    verify-rc:                  sha256:549dee401dd1daef
+    vote-draft:                 sha256:8b482c33fe48c4c6
+    vote-tally:                 sha256:aacdc361c89f7290
     welcome:                    sha256:a61c6575d69da08a

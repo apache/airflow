@@ -22,7 +22,7 @@
     "entry_two": "רשומות",
     "lastUpdatedBy": "עודכן לאחרונה על-ידי",
     "lastUpdatedByApi": "API",
-    "lastUpdatedByWatcher": "Watcher",
+    "lastUpdatedByWatcher": "צופה",
     "title": "מאגר מצבי נכסים"
   },
   "consumingDags": "צורכים Dags",
@@ -57,6 +57,15 @@
   "group": "קבוצה",
   "lastAssetEvent": "אירוע אחרון בנכס",
   "name": "שם",
+  "partitions": {
+    "consumerRuns": "הרצות צורכות",
+    "consumerRunsHelp": "הרצות Dag שצרכו את אירוע הנכס האחרון של המחיצה",
+    "lastProducerRun": "הרצה מייצרת אחרונה",
+    "status": {
+      "in_progress": "בתהליך",
+      "materialized": "מומשה"
+    }
+  },
   "producingTasks": "מייצר משימות",
   "scheduledDags": "Dags מתוזמנים",
   "scheduling": "תזמון",
@@ -65,5 +74,11 @@
   "watcher_one": "צופה",
   "watcher_other": "צופים",
   "watcher_two": "צופים",
+  "watcherFailing_one": "צופה שנכשל",
+  "watcherFailing_other": "צופים שנכשלים",
+  "watcherFailing_two": "צופים שנכשלים",
+  "watcherOrphaned_one": "צופה ללא מפעיל",
+  "watcherOrphaned_other": "צופים ללא מפעיל",
+  "watcherOrphaned_two": "צופים ללא מפעיל",
   "watchers": "צופים"
 }

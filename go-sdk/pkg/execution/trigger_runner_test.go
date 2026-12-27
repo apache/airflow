@@ -386,18 +386,20 @@ func TestTriggerDagRunPollHonorsTheStatesOfTheTask(t *testing.T) {
 	assert.Equal(t, 4, len(supervisor.types())-2-1, "four polls after the link, trigger and run_id")
 }
 
+func sleepUntilCancelled(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func TestTriggerDagRunPollStopsWhenTheTaskIsCancelled(t *testing.T) {
 	triggerTestEnv(t, nil)
-	defaultTriggerEnv.sleep = func(ctx context.Context, d time.Duration) error {
-		timer := time.NewTimer(d)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return nil
-		}
-	}
+	defaultTriggerEnv.sleep = sleepUntilCancelled
 	supervisor := &triggerSupervisor{states: []string{"running"}}
 	poke := time.Hour
 	spec := bundle.TriggerSpec{DagID: "downstream", WaitForCompletion: true, PokeInterval: &poke}
@@ -418,6 +420,42 @@ func TestTriggerDagRunPollStopsWhenTheTaskIsCancelled(t *testing.T) {
 		t.Fatal("the task kept sleeping after its context was cancelled")
 	}
 	assert.NotContains(t, supervisor.types(), "GetDagRunState")
+}
+
+// TestTriggerDagRunFailsAtItsExecutionTimeout pins that a TriggerDagRun task gets the same
+// execution_timeout as a task with a Go function.
+func TestTriggerDagRunFailsAtItsExecutionTimeout(t *testing.T) {
+	triggerTestEnv(t, nil)
+	defaultTriggerEnv.sleep = sleepUntilCancelled
+	supervisor := &triggerSupervisor{states: []string{"running"}}
+	poke := time.Hour
+	spec := bundle.TriggerSpec{DagID: "downstream", WaitForCompletion: true, PokeInterval: &poke}
+
+	result := runTriggerTask(t, spec, supervisor, func(details *genmodels.StartupDetails) {
+		details.TIContext.ShouldRetry = true
+		details.TIContext.ExecutionTimeout = 0.05
+	})
+
+	assertRetryTask(t, result, "task timed out after 0.05 seconds")
+	assert.NotContains(t, supervisor.types(), "GetDagRunState")
+}
+
+// TestTriggerDagRunFailsOnAPanicUnderAnExecutionTimeout pins that a panic in a TriggerDagRun task
+// under an execution_timeout fails the task instead of crashing the runtime.
+func TestTriggerDagRunFailsOnAPanicUnderAnExecutionTimeout(t *testing.T) {
+	triggerTestEnv(t, nil)
+	defaultTriggerEnv.now = func() time.Time { panic("boom") }
+	supervisor := &triggerSupervisor{}
+
+	result := runTriggerTask(t, bundle.TriggerSpec{DagID: "downstream"}, supervisor,
+		func(details *genmodels.StartupDetails) {
+			details.TIContext.ShouldRetry = true
+			details.TIContext.ExecutionTimeout = 30
+		},
+	)
+
+	assertRetryTask(t, result, "panic: boom")
+	assert.Equal(t, []string{"SetExecutionTimeout"}, supervisor.types())
 }
 
 func TestTriggerDagRunDefers(t *testing.T) {
@@ -643,6 +681,11 @@ func TestTriggerDagRunResumeUsesTheStatesOfTheTask(t *testing.T) {
 }
 
 func TestTriggerTaskExecuteIsNeverCalled(t *testing.T) {
-	err := (&bundle.TriggerTask{}).Execute(context.Background(), nil, nil)
+	err := (&bundle.TriggerTask{}).Execute(
+		context.Background(),
+		nil,
+		nil,
+		bundle.NoExecutionTimeout,
+	)
 	assert.ErrorContains(t, err, "run by the runtime")
 }

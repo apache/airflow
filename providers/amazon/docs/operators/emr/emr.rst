@@ -135,6 +135,38 @@ See the `OpenLineage Spark automatic injection documentation
 <https://airflow.apache.org/docs/apache-airflow-providers-openlineage/stable/spark.html#automatic-injection>`__
 for configuration details and an example.
 
+Durable execution
+"""""""""""""""""
+
+When ``wait_for_completion=True`` in synchronous mode, ``EmrAddStepsOperator`` is *durable* by default.
+After adding the steps, it saves the cluster id and step ids to the
+:doc:`task state store <apache-airflow:core-concepts/task-state-store>` before waiting for them. If the task
+is retried, the operator checks the saved steps:
+
+* if the saved steps belong to a different cluster than the one this try targets, for example because an
+  upstream task created a new cluster, the operator adds the steps to the current cluster
+* if any step failed, was cancelled or interrupted, is being cancelled, or the steps are no longer found, the
+  operator adds the steps again, even if other saved steps are still running
+* otherwise, if any step is still pending or running, the operator waits for the saved steps
+  instead of adding them again
+* if every step completed, the operator returns their ids without adding them again
+
+With ``wait_for_completion=False``, the operator returns as soon as the steps are added. It saves nothing,
+so a retry or clear adds the steps again.
+
+Set ``durable=False`` to always add the steps again on retry. Durable execution requires Airflow 3.3 or newer
+and does not apply to ``deferrable=True``.
+
+The operator does not cancel steps when the task is killed, so after a worker crash, SIGTERM or
+``execution_timeout`` the steps keep running and the retry waits for them.
+
+Clearing a task can keep the saved ids. On Airflow 3.3 every clear keeps them. On 3.4 only clearing task
+instances through the UI or REST API discards them. From Airflow 3.5 every clear discards them by default: tick
+**Keep task state and resume** in the Clear dialog, send ``"keep_task_state": true``, or run
+``airflow tasks clear --keep-task-state`` to keep them. When the ids are kept and every step already completed,
+the cleared task returns without adding the steps again. See
+:doc:`apache-airflow:core-concepts/resumable-tasks` for every way of clearing.
+
 .. _howto/operator:EmrTerminateJobFlowOperator:
 
 Terminate an EMR job flow

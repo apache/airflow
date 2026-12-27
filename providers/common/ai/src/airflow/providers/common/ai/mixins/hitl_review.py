@@ -37,7 +37,9 @@ from airflow.providers.common.ai.utils.hitl_review import (
     AgentSessionData,
     HumanActionData,
     SessionStatus,
+    wrap_review_text,
 )
+from airflow.providers.common.ai.utils.notifiers import render_notifiers, send_notifications
 from airflow.providers.common.ai.utils.output_type import dump_output_for_display
 from airflow.providers.common.ai.utils.prompt import describe_prompt
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
@@ -65,11 +67,23 @@ _MAX_CONSECUTIVE_XCOM_PULL_FAILURES = 10
 _REVIEW_STATE_KEY = "common_ai_hitl_review_state"
 # How long the review state outlives a timed review, so a resume that runs late still finds it.
 _REVIEW_STATE_RETENTION_MARGIN = timedelta(days=1)
+# The same subject and body every round: on Airflow 3.3 a repeat request keeps the first round's,
+# so nothing in them may go stale. The output is read in the HITL Review tab, which also shows
+# earlier rounds.
+_REVIEW_REQUEST_SUBJECT = "Review the output of task `{task_id}`"
+_REVIEW_REQUEST_BODY = (
+    "Read the output and answer in the **HITL Review** tab of this task instance, "
+    "which shows every round of the review. Choosing *Request changes* here needs "
+    "feedback for the model."
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from airflow.providers.common.ai.utils.notifiers import RenderedNotifier
+    from airflow.providers.common.compat.notifier import BaseNotifier
     from airflow.sdk import Context
+    from airflow.sdk.execution_time.hitl import HITLUser
 
 
 def _read_review_state(context: Context, state_sha256: str) -> str:
@@ -127,8 +141,12 @@ class HITLReviewProtocol(Protocol):
     max_hitl_iterations: int
     hitl_timeout: timedelta | None
     hitl_poll_interval: float
+    hitl_notifiers: Sequence[BaseNotifier]
+    hitl_assigned_users: list[HITLUser]
     task_id: str
     log: Any
+    subject: str
+    body: str
 
     @property
     def prompt(self) -> str | Sequence[Any]: ...
@@ -142,6 +160,8 @@ class HITLReviewProtocol(Protocol):
     def complete_hitl_review(self, context: Context, approved_output: str, *, state: str | None) -> Any: ...
 
     def _parks_between_rounds(self) -> bool: ...
+
+    def _render_review_notifiers(self, context: Context) -> list[RenderedNotifier]: ...
 
     def _get_recorded_review_feedback(self, context: Context, session: AgentSessionData) -> str | None: ...
 
@@ -179,6 +199,11 @@ class HITLReviewMixin:
     the task stays running and polls the human action XCom (``airflow_hitl_review_human_action``)
     every ``hitl_poll_interval`` seconds.
 
+    ``hitl_notifiers`` are called each time an output starts waiting for a review, so a reviewer
+    learns about it without watching the UI. The request's subject and body are exposed to their
+    templates as ``{{ task.subject }}`` and ``{{ task.body }}``. A template that cannot render
+    fails the task before the output is shown, while a delivery that raises is only logged.
+
     The review stops after ``hitl_timeout``, one wall-clock budget for all rounds combined, or
     ``max_hitl_iterations``. When polling, it also stops, by re-raising the underlying exception,
     when pulling the human action XCom fails ``_MAX_CONSECUTIVE_XCOM_PULL_FAILURES`` times in a row,
@@ -206,11 +231,24 @@ class HITLReviewMixin:
     And must implement :meth:`regenerate_with_feedback`. To park between rounds on Airflow 3.3+,
     it also implements :meth:`dump_review_state` and :meth:`load_review_state`; without them the
     review polls, as on older Airflow.
+
+    ``hitl_assigned_users`` (``list[HITLUser]``) is optional. Its default, an empty list, lets
+    any user with the permission respond.
     """
+
+    # A class-level default, so an operator that never sets ``hitl_notifiers`` still reviews.
+    hitl_notifiers: Sequence[BaseNotifier] = ()
+    hitl_assigned_users: list[HITLUser] = []
 
     def _parks_between_rounds(self) -> bool:
         """Whether the review parks between rounds; it needs Airflow 3.3+ and a saved conversation."""
         return AIRFLOW_V_3_3_PLUS and type(self).dump_review_state is not HITLReviewMixin.dump_review_state
+
+    def _render_review_notifiers(self: HITLReviewProtocol, context: Context) -> list[RenderedNotifier]:
+        """Render ``hitl_notifiers`` for an output about to wait for review; a template error raises here."""
+        self.subject = _REVIEW_REQUEST_SUBJECT.format(task_id=self.task_id)
+        self.body = _REVIEW_REQUEST_BODY
+        return render_notifiers(self.hitl_notifiers, context, task=self)
 
     def run_hitl_review(
         self: HITLReviewProtocol,
@@ -261,8 +299,10 @@ class HITLReviewMixin:
                     deadline=utcnow() + self.hitl_timeout if self.hitl_timeout else None,
                 )
 
+        notifications = self._render_review_notifiers(context)
         ti.xcom_push(key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
-        ti.xcom_push(key=f"{XCOM_AGENT_OUTPUT_PREFIX}1", value=output_str)
+        ti.xcom_push(key=f"{XCOM_AGENT_OUTPUT_PREFIX}1", value=wrap_review_text(output_str, dag_id=ti.dag_id))
+        send_notifications(notifications)
 
         self.log.info(
             "Feedback session created for %s/%s/%s (poll every %ds).",
@@ -307,8 +347,14 @@ class HITLReviewMixin:
                 feedback,
             )
             # The HITL Review tab shows each round from these.
-            ti.xcom_push(key=f"{XCOM_AGENT_OUTPUT_PREFIX}{session.iteration}", value=session.current_output)
-            ti.xcom_push(key=f"{XCOM_HUMAN_FEEDBACK_PREFIX}{session.iteration}", value=feedback)
+            ti.xcom_push(
+                key=f"{XCOM_AGENT_OUTPUT_PREFIX}{session.iteration}",
+                value=wrap_review_text(session.current_output, dag_id=ti.dag_id),
+            )
+            ti.xcom_push(
+                key=f"{XCOM_HUMAN_FEEDBACK_PREFIX}{session.iteration}",
+                value=wrap_review_text(feedback, dag_id=ti.dag_id),
+            )
             session, message_history = self._regenerate_next_round(session, feedback, message_history)
         state = self.dump_review_state(message_history)
         retention = (
@@ -360,18 +406,13 @@ class HITLReviewMixin:
                 _push_session(ti, session, SessionStatus.TIMEOUT_EXCEEDED)
                 raise HITLTimeoutError("Task exceeded timeout.")
 
-        # The same subject, body, options and params every round: on Airflow 3.3 a repeat
-        # request keeps the first round's, so nothing here may go stale. The output is read in
-        # the HITL Review tab, which also shows the earlier rounds.
+        notifications = self._render_review_notifiers(context)
+        # The same options and params every round too, for the same reason as the subject and body.
         upsert_hitl_detail(
             ti_id=ti.id,
             options=[HITL_OPTION_APPROVE, HITL_OPTION_REQUEST_CHANGES, HITL_OPTION_REJECT],
-            subject=f"Review the output of task `{self.task_id}`",
-            body=(
-                "Read the output and answer in the **HITL Review** tab of this task instance, "
-                "which shows every round of the review. Choosing *Request changes* here needs "
-                "feedback for the model."
-            ),
+            subject=self.subject,
+            body=self.body,
             defaults=None,
             multiple=False,
             params={
@@ -381,9 +422,14 @@ class HITLReviewMixin:
                     "schema": {"type": ["string", "null"]},
                 },
             },
+            assigned_users=self.hitl_assigned_users,
         )
         ti.xcom_push(key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
-        ti.xcom_push(key=f"{XCOM_AGENT_OUTPUT_PREFIX}{session.iteration}", value=session.current_output)
+        ti.xcom_push(
+            key=f"{XCOM_AGENT_OUTPUT_PREFIX}{session.iteration}",
+            value=wrap_review_text(session.current_output, dag_id=ti.dag_id),
+        )
+        send_notifications(notifications)
         self.log.info("Waiting for review of iteration %d.", session.iteration)
         raise TaskAwaitingInput(
             method_name="resume_hitl_review",
@@ -468,7 +514,10 @@ class HITLReviewMixin:
 
             if answered_elsewhere:
                 # The HITL Review tab shows the feedback from this XCom.
-                ti.xcom_push(key=f"{XCOM_HUMAN_FEEDBACK_PREFIX}{iteration}", value=feedback)
+                ti.xcom_push(
+                    key=f"{XCOM_HUMAN_FEEDBACK_PREFIX}{iteration}",
+                    value=wrap_review_text(feedback, dag_id=ti.dag_id),
+                )
             if iteration >= self.max_hitl_iterations:
                 _push_session(ti, session, SessionStatus.MAX_ITERATIONS_EXCEEDED)
                 raise HITLMaxIterationsError("Task exceeded max iterations.")
@@ -586,8 +635,13 @@ class HITLReviewMixin:
                     current_output=new_output,
                 )
 
+                notifications = self._render_review_notifiers(context)
                 ti.xcom_push(key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
-                ti.xcom_push(key=f"{XCOM_AGENT_OUTPUT_PREFIX}{new_iteration}", value=new_output)
+                ti.xcom_push(
+                    key=f"{XCOM_AGENT_OUTPUT_PREFIX}{new_iteration}",
+                    value=wrap_review_text(new_output, dag_id=ti.dag_id),
+                )
+                send_notifications(notifications)
 
                 self.log.info("Regenerated output (iteration %d) — waiting for review.", new_iteration)
 

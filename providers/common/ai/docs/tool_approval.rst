@@ -20,6 +20,9 @@
 Approve an agent's tool calls
 =============================
 
+.. meta::
+    :description: Pause an agent before it runs a tool you marked for approval, such as one that refunds an order or writes to a table, and let a person approve or reject that call from the Required Actions page.
+
 .. seealso::
     To approve, edit or reject an LLM operator's output instead, see :doc:`approval_gates`;
     to review an agent's final answer over several rounds, see :doc:`hitl_review`.
@@ -97,9 +100,10 @@ request, such as a second reviewer who never reloaded the page, is not applied t
 calls waiting now: the task asks about them again under a new number. An answer sent
 through the REST API without that field is applied to the waiting request.
 
-Without ``durable=True``, a retry or a clear asks again for the calls the new attempt
+Without durable execution (see :ref:`durable-execution` for when it is on), a retry or a
+clear asks again for the calls the new attempt
 makes, including ones a reviewer approved in an earlier attempt that then failed. The
-approved call already ran once, so keep gated tools idempotent. With ``durable=True`` a
+approved call already ran once, so keep gated tools idempotent. With durable execution a
 retry replays an approved call that returned instead of asking again
 (:ref:`next section <tool-approval-durable>`); a call that failed partway still runs again.
 
@@ -116,11 +120,12 @@ task.
 With durable execution
 ----------------------
 
-With ``durable=True`` (see :doc:`durable_execution`), the reviewer's answer is a step in
+With durable execution (on by default for a task that can retry on Airflow 3.3 and later;
+see :doc:`durable_execution`), the reviewer's answer is a step in
 the task's journal. When the reviewer answers, the task runs the agent again from the
 prompt: the model requests and tool calls before the pause replay from the journal
 instead of running again, and the approval step gets the answer. The resumed run's
-``Durable:`` line in the task log counts what replayed. With ``@task.agent``, the function
+``Durable (...)`` summary line in the task log counts what replayed. With ``@task.agent``, the function
 that returns the prompt runs again on each resume, as it does on a retry.
 
 Every answer is kept in the task state store beside the journal, and deleted with it when
@@ -167,6 +172,73 @@ guards nothing.
 The arguments shown to the reviewer pass through Airflow's secrets masker first,
 so a value under a key such as ``api_key`` or ``password``, or a value already
 registered as a secret, is shown masked.
+
+.. _howto/tool_approval_notify:
+
+Notify the reviewer
+-------------------
+
+Airflow sends no notification when a task pauses, so a reviewer who is not watching
+**Required Actions** does not know a call is waiting. Pass ``tool_approval_notifiers``
+a notifier, or a list of them, and each one is called every time the task pauses for
+an approval:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
+    :language: python
+    :start-after: [START howto_agent_tool_approval_notifiers]
+    :end-before: [END howto_agent_tool_approval_notifiers]
+
+Any notifier that implements ``notify()`` works here. The operator renders a copy of the
+notifier and calls ``notify()`` on it, so a notifier that implements only ``async_notify()``, or
+does its work in an overridden ``__call__``, sends nothing. The example's ``LogNotifier`` writes
+its message to
+the task log, so it runs without a Slack or SMTP connection:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
+    :language: python
+    :start-after: [START howto_agent_hitl_log_notifier]
+    :end-before: [END howto_agent_hitl_log_notifier]
+
+A notifier's templates read the request as ``{{ task.subject }}`` and
+``{{ task.body }}``. They hold the text the Required Actions page shows, so the
+tool arguments have been through Airflow's secrets masker, which hides values under
+keys such as ``api_key`` and values registered as secrets, and nothing else. Where the
+arguments can be sensitive, send only ``{{ task.subject }}`` and the link into channels
+outside Airflow's auth boundary. ``{{ ti.log_url }}`` links to the task instance.
+Set ``[api] base_url`` to the address reviewers open, or the link points at
+``localhost:8080``. The message appears in the task log just before the task parks:
+
+.. code-block:: text
+
+    Approve refund_order for task `handle_ticket` (request 1)
+    The agent wants to run:
+
+    **refund_order**
+
+    ```json
+    {
+      "order_id": 7
+    }
+    ```
+    Decide at http://localhost:8080/dags/example_agent_tool_approval_notifiers/runs/manual__2026-12-01T20%3A23%3A46.112070%2B00%3A00/tasks/handle_ticket?try_number=1
+    Waiting for approval of refund_order
+    Pausing task as AWAITING_INPUT.
+
+On Airflow 3.4 and later, where a run can pause more than once, each pause sends its
+own message with the request's number in the subject. Resuming after an answer sends
+nothing; only a new pause does. With durable execution, a retry that replays a recorded
+answer asks nobody and sends nothing.
+
+The templates are compiled when the task starts, so one that does not compile, with a
+syntax error or in most cases an unknown filter, fails the task before the agent runs.
+They are rendered before the request is
+written. One that cannot render fails the task then, with nothing left waiting for an
+answer. Sending happens after
+the request is written: a notifier that raises there is logged as
+``Notifier <notifier> failed; the request stays open``, the remaining notifiers still
+run, and the task pauses as usual. Each notifier gets 30 seconds. One that has not
+returned by then is logged and the task pauses without waiting for it, so a message
+still being sent may not arrive.
 
 .. _howto/tool_approval_judge:
 
@@ -255,24 +327,26 @@ Requirements and limits
   (:ref:`sandbox-attach`).
 - Tools that hand work to an external system (pydantic-ai's ``CallDeferred``) are
   not supported; the task fails without retrying.
-- With ``durable=True``, a tool that needs approval has to be called by the task's agent
+- Under durable execution, a tool that needs approval has to be called by the task's agent
   itself. One reached from inside another tool, such as the task's agent run again by a tool
   (``ctx.agent.run``, in the tool's event loop or in a thread it starts), fails the task
   with ``UnsupportedToolDeferralError`` unless the tool catches it: once that tool is
   recorded, a retry replays it without reaching the approval again.
-- Without ``durable=True``, the conversation so far, including tool results, is kept
+- Without durable execution, the conversation so far, including tool results, is kept
   in the task's :doc:`task state store <apache-airflow:core-concepts/task-state-store>`
   while the task waits. It is deleted when the resumed run succeeds or fails, and replaced
   when it pauses again; a later try deletes one left behind by a try that ended
   while waiting. With a ``tool_approval_timeout``, it also expires a day after the
   timeout.
-- If a templated connection id (see :ref:`sql-toolset-templated-connection`) renders
+- If a templated connection id (see :ref:`sql-toolset-templated-connection`) or a
+  templated ``SQLToolset.hook_params`` (see :ref:`sql-toolset-hook-params`) renders
   differently when the task resumes, the task fails rather than run an approved
-  call against a connection the reviewer did not see. With ``durable=True``, a retry
+  call against a connection or database the reviewer did not see. Under durable execution, a retry
   that renders it differently does not apply the earlier answers and asks again. The check compares toolset
-  ids, which name the connection for ``SQLToolset``, ``MCPToolset`` and
-  ``HookToolset``; it does not notice an edit to the connection itself.
-- Without ``durable=True``, each resumed run gets its own pydantic-ai ``run_id``,
+  ids, which name the connection for ``SQLToolset``, ``MCPToolset``,
+  ``HookToolset`` and ``HttpToolset``, and for ``SQLToolset`` also carry a digest of ``hook_params``; it
+  does not notice an edit to the connection itself.
+- Without durable execution, each resumed run gets its own pydantic-ai ``run_id``,
   ``<task-instance id>-resumed-<n>`` when it resumes from pause ``n``; with it, the resumed
   run keeps the durable run's id. The ``run_id`` XCom holds the last one, and the ``usage``
   XCom covers every part of the run.

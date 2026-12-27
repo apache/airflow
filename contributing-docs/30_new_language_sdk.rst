@@ -496,6 +496,14 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
 ``dag-args`` (MUST †)
     Dag-level arguments (schedule, tags, default queue, and so on) can be set on a Dag definition.
 
+``timetable`` (MAY †)
+    A Dag definition can be scheduled by any of Airflow's built-in time-based timetables, such as
+    ``CronTriggerTimetable``, ``DeltaDataIntervalTimetable`` or ``EventsTimetable``, including
+    hybrids such as ``AssetOrTimeSchedule``. A cron expression or preset passed as the schedule
+    is not enough. The SDK can also reference a custom timetable from an Airflow plugin.
+    Scheduling only on asset events is ``asset-scheduling``. A timetable runs in the scheduler,
+    so a Language SDK never defines one.
+
 ``task-args`` (MUST †)
     Task-level arguments (retries, pool, queue, and so on) can be set on a task of a Dag definition.
 
@@ -527,6 +535,31 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     A task group can be repeated at runtime, the equivalent of Python's ``@task_group``
     with ``.loop()``, bounded by ``max_iterations`` and an optional ``until`` condition.
 
+``setup-teardown`` (MAY †)
+    A Dag definition can declare setup and teardown tasks, the equivalent of Python's ``@setup`` and
+    ``@teardown``. A setup writes ``is_setup``. A teardown writes ``is_teardown`` and the
+    ``all_done_setup_success`` trigger rule, and may set ``on_failure_fail_dagrun``. A task group can
+    hold them, and an edge out of the group leaves from its last tasks that are not teardowns. A
+    task that triggers a Dag run can be a setup or a teardown, as Python's ``as_setup`` and
+    ``as_teardown`` allow.
+
+    ADR-0023 assigns these checks to the Dag processor, but the Dag processor does not make them, so
+    an SDK must reject these when the Dag is defined:
+
+    - a trigger rule set on a teardown, which Python's ``@teardown`` decorator rejects;
+    - ``on_failure_fail_dagrun`` set to true on a task that is not a teardown, which Python's setter
+      rejects;
+    - a task directly downstream of a setup that is not a teardown and has a trigger rule other than
+      ``all_success``, as Python's ``DAG.validate_setup_teardown`` does, naming the rule as the SDK
+      spells it;
+    - an edge out of a task group whose last tasks are all teardowns that follow only setups, and that
+      finds no task to leave from instead, upstream of the group or in a group that holds it, whatever
+      the edge leads to, where Python leaves from the last tasks of the whole Dag and fails with a
+      cycle error or draws edges from unrelated tasks;
+    - in an SDK with ``task-loops``, a setup or teardown task inside a loop body.
+
+    See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
+
 ``if-else-branching`` (SHOULD †)
     A task can decide between two downstream paths and skip the one not taken.
 
@@ -543,8 +576,16 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
 ``human-in-the-loop`` (MAY †)
     A Dag definition can declare a task that waits for human input.
 
+``task-test`` (SHOULD †)
+    The SDK provides a documented way to run one task of a Dag definition locally the way Airflow
+    runs it, as ``airflow tasks test`` does for a Python Dag. A unit-test helper that calls the
+    task code directly does not count. The mechanism is not prescribed: an ``airflow`` CLI command,
+    a CLI of the SDK, or a subcommand of the bundle run by its own runtime (``java``, ``node``, the
+    Go binary) all count.
+
 ``dag-test`` (SHOULD †)
-    A Dag definition can be exercised locally with ``airflow dags test``.
+    The SDK provides a documented way to run a whole Dag definition locally, with any of the
+    mechanisms ``task-test`` allows, running the tasks in the order their dependencies define.
 
 ``asset-definition`` (MAY †)
     Assets can be declared in the target language: the equivalents of Python's ``Asset``,
@@ -590,6 +631,9 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     The two authoring modes ask different things of the SDK: in a Dag definition the SDK
     declares the callback as a function in its own language, while for a ``@task.stub`` task
     the callback is declared in the Python Dag and the SDK's execution path has to get it run.
+
+``dag-result`` (MAY)
+    A task can be the Dag run's result, so the ``/wait`` API of the Dag run returns its value. Core sends ``TIRunContext.returns_dag_result`` only for a stub task marked as a Dag result, and only to clients on Execution API / supervisor schema 2027-02-28 or later. A runtime treats an absent flag as false, and sets ``SetXCom.dag_result`` on the XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also emits ``returns_dag_result`` on the task, which must not be a loop member and must push an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off or is inside a loop.
 
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~

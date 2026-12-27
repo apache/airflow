@@ -114,7 +114,7 @@ says", which is why the two are not interchangeable.
 Where this sits among the retry layers
 --------------------------------------
 
-Three mechanisms handle failure at different time scales, and they compose rather than
+Four mechanisms handle failure at different time scales, and they compose rather than
 replace each other:
 
 .. list-table::
@@ -124,6 +124,10 @@ replace each other:
    * - Scope
      - Mechanism
      - Handles
+   * - Within one request
+     - The SDK's own retries (two by default for OpenAI, Anthropic and Google;
+       ``max_retries`` in pydantic-ai's ``ModelSettings``)
+     - A brief 429, 502 or 503 from this vendor; see :ref:`pydantic-ai-request-retries`
    * - Within one model call
      - ``fallback_conn_ids``
      - This vendor's API is returning errors; ask the next one (any ``ModelAPIError``,
@@ -147,7 +151,7 @@ provider's own exception. Which one depends on how the agent runs:
   ``@task.agent`` decorators raise
   :class:`~airflow.providers.common.ai.fallback_exceptions.FallbackChainExhaustedError`, a
   subclass of ``FallbackExceptionGroup``. The error each connection raised is in its
-  ``member_errors``, and with ``durable=True`` its ``replayed_steps`` and ``recorded_steps``
+  ``member_errors``, and under durable execution its ``replayed_steps`` and ``recorded_steps``
   say how far the attempt got.
 * In a plain ``@task`` that builds an agent with ``PydanticAIHook`` and runs it, the task
   raises pydantic-ai's own ``FallbackExceptionGroup``. It has no ``member_errors``,
@@ -166,9 +170,11 @@ Costs to know before configuring a long chain
 ---------------------------------------------
 
 **The timeout multiplies.** pydantic-ai applies a ``ModelSettings`` timeout to each model
-in the chain, not to the chain as a whole, and the OpenAI and Anthropic SDKs retry a
-timed-out request twice before giving up on that model. A 30-second timeout across three
-such connections is therefore up to 270 seconds, plus backoff, for one call.
+in the chain, not to the chain as a whole, and OpenAI, Anthropic and Google models retry a
+timed-out request twice before the chain gives up on that model. A 30-second timeout across
+three such connections is therefore up to 270 seconds, plus backoff, for one call. To bound
+all the attempts on one model together, set ``request_timeout`` in the same settings: with
+both at 30 seconds, the call takes up to 90.
 
 **There is no circuit breaker.** Every call tries the primary first. During an outage each
 task instance pays the primary's timeouts and retries again before failing over, so 500
@@ -184,7 +190,7 @@ connection.
 5xx. A malformed prompt is the one error every connection in the chain shares: the same
 request body goes to each of them, so all reject it alike before the task finally sees the
 failure -- N requests for a request that was never going to succeed. Each rejection comes
-back at once, and the OpenAI and Anthropic SDKs do not retry a 400, so the cost is the
+back at once, and the OpenAI, Anthropic and Google SDKs do not retry a 400, so the cost is the
 requests themselves rather than N timeouts. An expired key does not cost the same way -- it
 is per-connection, so the next connection in the chain presents its own credentials and, if
 they are still valid, answers normally; that is the chain doing its job, not a repeated failure. A misspelled model name is

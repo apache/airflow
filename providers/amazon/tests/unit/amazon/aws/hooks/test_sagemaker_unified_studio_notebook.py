@@ -17,13 +17,16 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.client import ClientMeta
 
 from airflow.providers.amazon.aws.hooks.sagemaker_unified_studio_notebook import (
     SageMakerUnifiedStudioNotebookHook,
 )
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 DOMAIN_ID = "dzd_example"
 PROJECT_ID = "proj_example"
@@ -36,9 +39,9 @@ HOOK_MODULE = "airflow.providers.amazon.aws.hooks.sagemaker_unified_studio_noteb
 class TestSageMakerUnifiedStudioNotebookHook:
     @pytest.fixture(autouse=True)
     def setup(self):
-        self.mock_client = MagicMock()
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = self.mock_client
+        self.mock_client = MagicMock(spec=get_client_class("datazone"))
+        self.mock_client.meta = MagicMock(spec=ClientMeta, region_name="us-east-1")
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", self.mock_client):
             self.hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             yield
 
@@ -160,7 +163,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
 
     # --- wait_for_notebook_run ---
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
+    @patch(f"{HOOK_MODULE}.time.sleep", autospec=True)
     def test_wait_for_notebook_run_immediate_success(self, mock_sleep):
         """Run completes on first poll."""
         self.mock_client.get_notebook_run.return_value = {"status": "SUCCEEDED"}
@@ -170,7 +173,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         assert result == {"Status": "SUCCEEDED", "NotebookRunId": NOTEBOOK_RUN_ID}
         mock_sleep.assert_not_called()
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
+    @patch(f"{HOOK_MODULE}.time.sleep", autospec=True)
     def test_wait_for_notebook_run_polls_then_succeeds(self, mock_sleep):
         """Run is in progress for a few polls then completes."""
         self.mock_client.get_notebook_run.side_effect = [
@@ -185,7 +188,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         assert result == {"Status": "SUCCEEDED", "NotebookRunId": NOTEBOOK_RUN_ID}
         assert mock_sleep.call_count == 3
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
+    @patch(f"{HOOK_MODULE}.time.sleep", autospec=True)
     def test_wait_for_notebook_run_fails(self, mock_sleep):
         """Run fails with an error message."""
         self.mock_client.get_notebook_run.return_value = {
@@ -196,7 +199,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         with pytest.raises(RuntimeError, match="Notebook crashed"):
             self.hook.wait_for_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=5)
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
+    @patch(f"{HOOK_MODULE}.time.sleep", autospec=True)
     def test_wait_for_notebook_run_timeout(self, mock_sleep):
         """Run times out after max attempts."""
         self.mock_client.get_notebook_run.return_value = {"status": "RUNNING"}
@@ -211,7 +214,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
 
         assert self.mock_client.get_notebook_run.call_count == 12
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
+    @patch(f"{HOOK_MODULE}.time.sleep", autospec=True)
     def test_wait_for_notebook_run_default_timeout(self, mock_sleep):
         """Default waiter_max_attempts derived from 12-hour timeout."""
         self.mock_client.get_notebook_run.return_value = {"status": "SUCCEEDED"}
@@ -222,7 +225,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
 
         assert result == {"Status": "SUCCEEDED", "NotebookRunId": NOTEBOOK_RUN_ID}
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
+    @patch(f"{HOOK_MODULE}.time.sleep", autospec=True)
     def test_wait_for_notebook_run_empty_timeout_configuration(self, mock_sleep):
         """Empty timeout_configuration falls back to default 12-hour timeout."""
         self.mock_client.get_notebook_run.return_value = {"status": "SUCCEEDED"}
@@ -238,8 +241,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
     def test_validate_api_availability_missing_start_notebook_run(self):
         """Raises RuntimeError when start_notebook_run is not available on the client."""
         mock_client = MagicMock(spec=[])  # no APIs available
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = mock_client
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", mock_client):
             hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             with pytest.raises(RuntimeError, match="start_notebook_run.*not available"):
                 hook._validate_api_availability()
@@ -247,8 +249,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
     def test_validate_api_availability_missing_get_notebook_run(self):
         """Raises RuntimeError when get_notebook_run is not available on the client."""
         mock_client = MagicMock(spec=["start_notebook_run"])
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = mock_client
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", mock_client):
             hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             with pytest.raises(RuntimeError, match="get_notebook_run.*not available"):
                 hook._validate_api_availability()
@@ -261,8 +262,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
     def test_start_notebook_run_raises_when_api_unavailable(self):
         """start_notebook_run fails fast when the API is not available on the client."""
         mock_client = MagicMock(spec=[])
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = mock_client
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", mock_client):
             hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             with pytest.raises(RuntimeError, match="not available"):
                 hook.start_notebook_run(
@@ -274,8 +274,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
     def test_get_notebook_run_raises_when_api_unavailable(self):
         """get_notebook_run fails fast when the API is not available on the client."""
         mock_client = MagicMock(spec=[])
-        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", new_callable=PropertyMock) as mock_conn:
-            mock_conn.return_value = mock_client
+        with patch.object(SageMakerUnifiedStudioNotebookHook, "conn", mock_client):
             hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
             with pytest.raises(RuntimeError, match="not available"):
                 hook.get_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID)
@@ -499,7 +498,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         bucket = "test-bucket"
         self._stub_project_bucket(bucket)
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             mock_s3_hook_cls.return_value.read_key.return_value = json.dumps(outputs)
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
@@ -525,7 +524,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
             "provisionedResources": [{"name": "s3BucketPath", "value": f"s3://{bucket}"}],
         }
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             mock_s3_hook_cls.return_value.read_key.return_value = json.dumps(outputs)
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
@@ -545,7 +544,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         error_response = {"Error": {"Code": "NoSuchKey", "Message": "Not found"}}
         self._stub_project_bucket()
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             mock_s3_hook_cls.return_value.read_key.side_effect = ClientError(error_response, "GetObject")
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
@@ -563,7 +562,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         error_response = {"Error": {"Code": "404", "Message": "Not Found"}}
         self._stub_project_bucket()
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             mock_s3_hook_cls.return_value.read_key.side_effect = ClientError(error_response, "HeadObject")
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
@@ -578,7 +577,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         """Returns empty dict when S3 file contains invalid JSON."""
         self._stub_project_bucket()
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             mock_s3_hook_cls.return_value.read_key.return_value = "not valid json {{{"
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
@@ -593,7 +592,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         """Returns empty dict when S3 file contains valid JSON but not a dict."""
         self._stub_project_bucket()
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             mock_s3_hook_cls.return_value.read_key.return_value = json.dumps(["a", "b"])
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
@@ -608,7 +607,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         """Returns empty dict on unexpected S3 errors."""
         self._stub_project_bucket()
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             mock_s3_hook_cls.return_value.read_key.side_effect = ConnectionError("Network issue")
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
@@ -623,7 +622,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         """Returns empty dict when S3 file contains an empty JSON object."""
         self._stub_project_bucket()
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             mock_s3_hook_cls.return_value.read_key.return_value = json.dumps({})
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
@@ -641,7 +640,7 @@ class TestSageMakerUnifiedStudioNotebookHook:
         error_response = {"Error": {"Code": "AccessDenied", "Message": "no access"}}
         self.mock_client.list_environments.side_effect = ClientError(error_response, "ListEnvironments")
 
-        with patch(f"{HOOK_MODULE}.S3Hook") as mock_s3_hook_cls:
+        with patch(f"{HOOK_MODULE}.S3Hook", autospec=True) as mock_s3_hook_cls:
             result = self.hook.get_notebook_outputs(
                 notebook_identifier=NOTEBOOK_ID,
                 notebook_run_id=NOTEBOOK_RUN_ID,
