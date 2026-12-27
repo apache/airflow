@@ -303,11 +303,11 @@ class _PollTerminated(Exception):
 
 class _SubscriberOverflow(Exception):
     """
-    Raised in a subscriber whose queue exceeded its maxsize.
+    Raised when a subscriber cannot keep up with the shared stream.
 
-    Surfaces the slow subscriber loudly through the standard trigger-failure
-    path (rather than silently dropping events) so Airflow's retry / failure
-    semantics apply. Other subscribers in the same group are unaffected.
+    This can happen when its queue is already full at broadcast time or
+    remains full beyond the ack-mode capacity timeout. The subscriber fails
+    through the standard trigger-failure path; other subscribers are unaffected.
     """
 
 
@@ -1209,18 +1209,16 @@ class _SharedStreamGroup:
         """
         Force a slow subscriber to fail with :class:`_SubscriberOverflow`.
 
-        The broadcast hit ``QueueFull`` for this subscriber's queue, which
-        means the subscriber's :meth:`filter_shared_stream` is falling behind
-        the upstream cadence. Rather than dropping events silently — which
-        would invisibly violate Asset event-driven semantics — we drain
-        whatever stale events are pending and replace them with a
-        :class:`_PollFailure` so the subscriber's ``run_trigger`` sees the
-        error on its next ``__anext__``. Other subscribers in the same group
-        are unaffected.
+        The subscriber is falling behind the upstream cadence. Rather than
+        dropping events silently — which would invisibly violate Asset
+        event-driven semantics — we drain whatever stale events are pending
+        and replace them with a :class:`_PollFailure` so the subscriber's
+        ``run_trigger`` sees the error on its next ``__anext__``. Other
+        subscribers in the same group are unaffected.
         """
         self._subscriber_capacity_changed.set()
         self.log.warning(
-            "Shared stream subscriber overflowed; failing this trigger",
+            "Shared stream subscriber fell behind; failing this trigger",
             key=self.key,
             trigger_id=trigger_id,
             queue_maxsize=queue.maxsize,
@@ -1230,7 +1228,7 @@ class _SharedStreamGroup:
             _PollFailure(
                 _SubscriberOverflow(
                     f"shared stream {self.key!r} fell behind for trigger {trigger_id}: "
-                    f"subscriber queue exceeded maxsize={queue.maxsize}"
+                    f"subscriber queue remained full (maxsize={queue.maxsize})"
                 )
             ),
         )
