@@ -1928,6 +1928,11 @@ class TestSQLColumnCheckOperatorBuildCheckResults:
             ({"less_than": 10, "tolerance": 0.1}, "< 11.0"),
             ({"leq_to": 10, "tolerance": 0.1}, "<= 11.0"),
             ({"geq_to": 10, "leq_to": 20, "tolerance": 0.1}, ">= 9.0, <= 22.0"),
+            ({"equal_to": -10, "tolerance": 0.5}, ">= -15.0, <= -5.0"),
+            ({"greater_than": -10, "tolerance": 0.5}, "> -15.0"),
+            ({"geq_to": -10, "tolerance": 0.5}, ">= -15.0"),
+            ({"less_than": -10, "tolerance": 0.5}, "< -5.0"),
+            ({"leq_to": -10, "tolerance": 0.5}, "<= -5.0"),
         ],
     )
     def test_format_column_expected_with_tolerance(self, check_values, expected):

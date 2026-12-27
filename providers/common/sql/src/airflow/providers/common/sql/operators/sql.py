@@ -896,7 +896,7 @@ class SQLColumnCheckOperator(BaseSQLOperator):
 
         Range operators (``greater_than``, ``geq_to``, ``less_than``, ``leq_to``) always yield
         ``accepted_range``.  ``equal_to`` with a non-zero tolerance also yields ``accepted_range``
-        because the check expands to ``[value*(1-tol), value*(1+tol)]``.  For ``equal_to``-only
+        because the check expands to ``value`` plus or minus ``abs(value)*tol``.  For ``equal_to``-only
         checks without tolerance, ``null_check`` and ``unique_check`` use their semantic names
         (``not_null``, ``unique``) when asserting the canonical zero value; any other target becomes
         ``accepted_values``.  Custom check names fall through unchanged.
@@ -936,19 +936,25 @@ class SQLColumnCheckOperator(BaseSQLOperator):
                 if key in check_values
             )
         tol = float(tol)  # The operator already treats is as numeric in `_get_match`.
+
+        def _lower(expected):
+            return expected - abs(expected) * tol
+
+        def _upper(expected):
+            return expected + abs(expected) * tol
+
         parts = []
         if "equal_to" in check_values:
-            v = check_values["equal_to"]
-            parts.append(f">= {v * (1 - tol)}")
-            parts.append(f"<= {v * (1 + tol)}")
+            parts.append(f">= {_lower(check_values['equal_to'])}")
+            parts.append(f"<= {_upper(check_values['equal_to'])}")
         if "greater_than" in check_values:
-            parts.append(f"> {check_values['greater_than'] * (1 - tol)}")
+            parts.append(f"> {_lower(check_values['greater_than'])}")
         if "geq_to" in check_values:
-            parts.append(f">= {check_values['geq_to'] * (1 - tol)}")
+            parts.append(f">= {_lower(check_values['geq_to'])}")
         if "less_than" in check_values:
-            parts.append(f"< {check_values['less_than'] * (1 + tol)}")
+            parts.append(f"< {_upper(check_values['less_than'])}")
         if "leq_to" in check_values:
-            parts.append(f"<= {check_values['leq_to'] * (1 + tol)}")
+            parts.append(f"<= {_upper(check_values['leq_to'])}")
         return ", ".join(parts)
 
 
