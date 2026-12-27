@@ -48,7 +48,7 @@ OPTIONAL_PROVIDERS_DEPENDENCIES: dict[str, dict[str, str | None]] = {
     # value: a dictionary containing package distributions with an optional version specifier, e.g., >=2.3.4
     # yandexcloud is automatically removed in case botocore is upgraded to latest
     r".*example_yandexcloud.*\.py": {"yandexcloud": None},
-    # Every Dag in it uses pydantic-ai-harness Memory, which only the opt-in code-mode extra installs
+    # Every Dag in it uses pydantic-ai-harness Memory, which only the opt-in code-mode, memory and skills extras install
     r".*example_agent_memory\.py": {"pydantic-ai-harness": ">=0.24.0"},
 }
 IGNORE_AIRFLOW_PROVIDER_DEPRECATION_WARNING: tuple[str, ...] = (

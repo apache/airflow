@@ -36,7 +36,7 @@ class TestRedisPublishOperator:
 
         self.dag = DAG("test_redis_dag_id", schedule=None, default_args=args)
 
-        self.mock_context = MagicMock()
+        self.mock_context = MagicMock(spec=dict)
         self.channel = "test"
 
     def test_execute_hello(self):

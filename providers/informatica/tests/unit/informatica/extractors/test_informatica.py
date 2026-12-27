@@ -52,7 +52,7 @@ def setup_connections(create_connection_without_db):
     )
 
 
-@patch("airflow.providers.informatica.hooks.edc.InformaticaEDCHook._request")
+@patch("airflow.providers.informatica.hooks.edc.InformaticaEDCHook._request", autospec=True)
 def test_get_object(mock_request, extractor):
     """Test get_object delegates to hook and returns result."""
     mock_request.return_value.json.return_value = {"id": "obj1", "name": "test_obj"}
@@ -62,7 +62,7 @@ def test_get_object(mock_request, extractor):
     assert result["name"] == "test_obj"
 
 
-@patch("airflow.providers.informatica.hooks.edc.InformaticaEDCHook._request")
+@patch("airflow.providers.informatica.hooks.edc.InformaticaEDCHook._request", autospec=True)
 def test_create_lineage_link(mock_request, extractor):
     """Test create_lineage_link delegates to hook and returns result."""
     mock_request.return_value.json.return_value = {"success": True}

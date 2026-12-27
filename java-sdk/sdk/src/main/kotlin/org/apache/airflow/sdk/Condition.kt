@@ -154,6 +154,24 @@ class ConditionRef private constructor(
     return this
   }
 
+  /**
+   * Declares a param of the deciding task, which overrides the Dag's param of the same name for it.
+   *
+   * @param name Param name.
+   * @param param Default value, description and schema of the param.
+   * @return This condition, for chaining.
+   * @throws IllegalArgumentException if [name] is empty, or the task already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): ConditionRef {
+    ref.param(name, param)
+    return this
+  }
+
   override fun nodes(): List<TaskDef> = ref.nodes()
 
   override fun before(vararg next: Deps.Flow): ConditionRef {

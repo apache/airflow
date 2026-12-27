@@ -1,5 +1,8 @@
 {
   "alerts": {
+    "collapseAlerts": "알림 접기",
+    "expandAlerts_one": "알림 {{count, number}}개 더 보기",
+    "expandAlerts_other": "알림 {{count, number}}개 더 보기",
     "seeLessContext": "접기",
     "seeMoreContext": "더 보기",
     "showMoreAlerts_one": "알림 +{{count, number}}개 더 보기",
@@ -57,7 +60,7 @@
     "bundle": "번들",
     "copyStackTrace": "스택 트레이스 복사",
     "dagImportError_one": "Dag 가져오기 오류",
-    "dagImportError_other": "Dag 가져오기 오류들",
+    "dagImportError_other": "Dag 가져오기 오류",
     "searchByFile": "파일로 검색",
     "timestamp": "타임스탬프"
   },

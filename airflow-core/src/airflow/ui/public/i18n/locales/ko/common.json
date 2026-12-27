@@ -1,11 +1,11 @@
 {
   "admin": {
     "Config": "설정",
-    "Connections": "커넥션들",
-    "Plugins": "플러그인들",
-    "Pools": "풀들",
+    "Connections": "커넥션",
+    "Plugins": "플러그인",
+    "Pools": "풀",
     "Providers": "제공자들",
-    "Variables": "변수들"
+    "Variables": "변수"
   },
   "allOperators": "모든 오퍼레이터",
   "allTeams": "모든 팀",
@@ -16,14 +16,14 @@
     "systemMode": "시스템 설정 따르기"
   },
   "asset_one": "에셋",
-  "asset_other": "에셋들",
+  "asset_other": "에셋",
   "assetEvent_one": "에셋 이벤트",
-  "assetEvent_other": "에셋 이벤트들",
+  "assetEvent_other": "에셋 이벤트",
   "assetInactive": {
     "tooltip": "업스트림 에셋이 비활성화되어 있습니다. 다시 활성화될 때까지 스케줄러가 파티션 평가를 보류합니다."
   },
   "backfill_one": "백필",
-  "backfill_other": "백필들",
+  "backfill_other": "백필",
   "breadcrumb": "탐색 경로",
   "browse": {
     "auditLog": "감사 로그",
@@ -38,7 +38,7 @@
   "collapseDetailsPanel": "세부 정보 패널 접기",
   "consumingAsset": "소비 에셋",
   "createdAssetEvent_one": "생성된 에셋 이벤트",
-  "createdAssetEvent_other": "생성된 에셋 이벤트들",
+  "createdAssetEvent_other": "생성된 에셋 이벤트",
   "dag_one": "Dag",
   "dag_other": "Dags",
   "dagBundle_one": "Dag 번들",
@@ -91,7 +91,7 @@
     "triggeringUser": "트리거한 사용자 이름"
   },
   "dagRun_one": "Dag 실행",
-  "dagRun_other": "Dag 실행들",
+  "dagRun_other": "Dag 실행",
   "dagRunId": "Dag 실행 ID",
   "dagRunState": "Dag 실행 상태",
   "delete": "삭제",
@@ -148,6 +148,7 @@
   "filters": {
     "addFilter": "필터 추가",
     "allIterations": "전체",
+    "clearInput": "{{label}} 지우기",
     "completedAt": "완료 시간",
     "date": "날짜",
     "durationFrom": "기간 (시작)",
@@ -163,6 +164,7 @@
     "maxActiveRunsFrom": "최대 활성 실행 수 (시작)",
     "maxActiveRunsTo": "최대 활성 실행 수 (종료)",
     "removeFilter": "필터 제거",
+    "removeNamedFilter": "{{label}} 필터 제거",
     "runAfterFrom": "실행 이후 (시작)",
     "runAfterTo": "실행 이후 (종료)",
     "searchAsset": "에셋 검색",
@@ -213,6 +215,7 @@
   },
   "no": "아니요",
   "noItemsFound": "{{modelName}}을(를) 찾을 수 없음",
+  "none": "없음",
   "note": {
     "add": "메모 추가",
     "dagRun": "Dag 실행 메모",

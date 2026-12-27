@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+import argparse
 
 from airflow.providers.keycloak.auth_manager.cli.utils import dry_run_message_wrap, dry_run_preview
 
@@ -27,8 +27,7 @@ class TestDryRunMessageWrap:
         def test_func(args):
             return "executed"
 
-        args = MagicMock()
-        args.dry_run = True
+        args = argparse.Namespace(dry_run=True)
         result = test_func(args)
 
         captured = capsys.readouterr()

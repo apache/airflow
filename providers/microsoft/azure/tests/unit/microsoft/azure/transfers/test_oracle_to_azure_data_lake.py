@@ -45,7 +45,7 @@ class TestOracleToAzureDataLakeTransfer:
             ("description", "<class 'oracledb.STRING'>", 60, 240, None, None, 1),
         ]
         cursor_rows = [[1, "description 1"], [2, "description 2"]]
-        mock_cursor = MagicMock()
+        mock_cursor = MagicMock(spec=["description", "__iter__"])
         mock_cursor.description = cursor_description
         mock_cursor.__iter__.return_value = cursor_rows
 
@@ -90,12 +90,12 @@ class TestOracleToAzureDataLakeTransfer:
             ("description", "<class 'oracledb.STRING'>", 60, 240, None, None, 1),
         ]
         cursor_rows = [[1, "description 1"], [2, "description 2"]]
-        cursor_mock = MagicMock()
-        cursor_mock.description.return_value = cursor_description
+        cursor_mock = MagicMock(spec=["close", "description", "execute", "__iter__"])
+        cursor_mock.description = cursor_description
         cursor_mock.__iter__.return_value = cursor_rows
-        mock_oracle_conn = MagicMock()
-        mock_oracle_conn.cursor().return_value = cursor_mock
-        mock_oracle_hook.get_conn().return_value = mock_oracle_conn
+        mock_oracle_conn = MagicMock(spec=["close", "cursor"])
+        mock_oracle_conn.cursor.return_value = cursor_mock
+        mock_oracle_hook.return_value.get_conn.return_value = mock_oracle_conn
 
         op = OracleToAzureDataLakeOperator(
             task_id=task_id,

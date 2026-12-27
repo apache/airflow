@@ -469,6 +469,18 @@ def _validate_manifest_file_entry(file_info: Any) -> str:
     return relative_path
 
 
+def validate_bundle_ref_payload(payload: dict[str, Any], *, expected_bundle_name: str) -> None:
+    """Check that a release-reference payload is for ``expected_bundle_name`` and names a version."""
+    bundle_name = payload.get("bundle_name")
+    if bundle_name != expected_bundle_name:
+        raise BundleManifestError(
+            f"Bundle manifest reference is for bundle {bundle_name!r}, expected {expected_bundle_name!r}"
+        )
+    version = payload.get("version")
+    if not isinstance(version, str) or not version:
+        raise BundleManifestError("Bundle manifest reference does not contain a version")
+
+
 def validate_bundle_version_manifest_structure(
     manifest: Any,
     *,
