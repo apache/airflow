@@ -203,16 +203,6 @@ class _ConnectionHeaderSession(Session):
         super().rebuild_auth(prepared_request, response)
 
 
-def _update_session_headers(session: Session, headers: Mapping[Any, Any], *, from_connection: bool) -> None:
-    if isinstance(session, _ConnectionHeaderSession):
-        if from_connection:
-            session.add_connection_headers(headers)
-        else:
-            session.add_caller_headers(headers)
-    else:
-        session.headers.update(headers)
-
-
 def _parse_retry_after(value: str | None) -> float | None:
     """
     Return the wait a ``Retry-After`` header asks for, in seconds.
@@ -339,10 +329,10 @@ class HttpHook(BaseHook):
         :param extra_options: additional options to be used when executing the request
         :return: A configured requests.Session object.
         """
-        session: Session = _ConnectionHeaderSession()
+        session = _ConnectionHeaderSession()
         connection = self.get_connection(self.http_conn_id)
         self._set_base_url(connection)
-        session = self._configure_session_from_auth(session, connection)  # type: ignore[arg-type]
+        session = cast("_ConnectionHeaderSession", self._configure_session_from_auth(session, connection))  # type: ignore[arg-type]
 
         # Since get_conn can be called outside of run, we'll check this again
         extra_options = extra_options or {}
@@ -351,11 +341,11 @@ class HttpHook(BaseHook):
             # These are being passed from to _configure_session_from_extra, no manipulation has been done yet
             session = self._configure_session_from_extra(session, connection, extra_options)
 
-        session = self._configure_session_from_mount_adapters(session)
+        session = cast("_ConnectionHeaderSession", self._configure_session_from_mount_adapters(session))
         if self.default_headers:
-            _update_session_headers(session, self.default_headers, from_connection=False)
+            session.add_caller_headers(self.default_headers)
         if headers:
-            _update_session_headers(session, headers, from_connection=False)
+            session.add_caller_headers(headers)
         return session
 
     def _set_base_url(self, connection) -> None:
@@ -421,15 +411,15 @@ class HttpHook(BaseHook):
         return None
 
     def _configure_session_from_extra(
-        self, session: Session, connection, extra_options: dict[str, Any]
-    ) -> Session:
+        self, session: _ConnectionHeaderSession, connection, extra_options: dict[str, Any]
+    ) -> _ConnectionHeaderSession:
         """
         Configure the session using both the extra field from the Connection and passed in extra_options.
 
-        :param session: (Session)
+        :param session: (_ConnectionHeaderSession)
         :param connection: HTTP Connection passed into Hook
         :param extra_options: (dict)
-        :return: (Session)
+        :return: (_ConnectionHeaderSession)
         """
         # This is going to update self.merged_extra, which will be used below
         conn_extra_options, self.merged_extra = _process_extra_options_from_connection(
@@ -444,7 +434,7 @@ class HttpHook(BaseHook):
         session.trust_env = self.merged_extra.get("trust_env", True)
 
         try:
-            _update_session_headers(session, conn_extra_options, from_connection=True)
+            session.add_connection_headers(conn_extra_options)
         except TypeError:
             self.log.warning("Connection to %s has invalid extra field.", connection.host)
 

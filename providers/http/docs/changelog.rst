@@ -27,9 +27,6 @@
 Changelog
 ---------
 
-6.5.0
-.....
-
 .. warning::
   ``HttpHook`` and ``HttpAsyncHook`` send Extra headers from the HTTP Connection on the first
   request and on redirects that stay on the same origin. They are not
@@ -39,6 +36,9 @@ Changelog
   rules. If you relied on forwarding Extra headers across hosts, point the
   connection at the final host or set ``allow_redirects=False`` and make the
   second request explicitly.
+
+6.5.0
+.....
 
 Features
 ~~~~~~~~

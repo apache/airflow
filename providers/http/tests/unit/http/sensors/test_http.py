@@ -26,6 +26,7 @@ from requests.auth import AuthBase
 
 from airflow.models.dag import DAG
 from airflow.providers.common.compat.sdk import AirflowException, AirflowSensorTimeout, TaskDeferred, timezone
+from airflow.providers.http.hooks.http import _ConnectionHeaderSession
 from airflow.providers.http.operators.http import HttpOperator
 from airflow.providers.http.sensors.http import HttpSensor
 from airflow.providers.http.triggers.http import HttpSensorTrigger
@@ -316,8 +317,9 @@ class TestHttpSensor:
         assert sensor.http_conn_id == "http_staging"
 
 
-class FakeSession:
+class FakeSession(_ConnectionHeaderSession):
     def __init__(self):
+        super().__init__()
         self.response = requests.Response()
         self.response.status_code = 200
         self.response._content = "apache/airflow".encode("ascii", "ignore")

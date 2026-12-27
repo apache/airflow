@@ -870,32 +870,14 @@ class TestSyncConnectionHeadersAcrossRedirects:
         assert isinstance(session, _ConnectionHeaderSession)
         assert session._connection_header_names == {"x-api-key"}
 
-    def test_connection_headers_dropped_on_cross_origin_redirect(self):
-        session = _ConnectionHeaderSession()
-        session.add_connection_headers({"X-API-Key": "secret", "Accept": "application/json"})
-        original = requests.Request("GET", "https://original.example.com/a").prepare()
+    @staticmethod
+    def _redirect(session: _ConnectionHeaderSession, old_url: str, new_url: str) -> requests.PreparedRequest:
         response = Response()
-        response.request = original
-        prepared = requests.Request("GET", "https://evil.example.com/b").prepare()
+        response.request = requests.Request("GET", old_url).prepare()
+        prepared = requests.Request("GET", new_url).prepare()
         prepared.headers.update(session.headers)
-
         session.rebuild_auth(prepared, response)
-
-        assert "X-API-Key" not in prepared.headers
-        assert "Accept" not in prepared.headers
-
-    def test_connection_headers_kept_on_same_origin_redirect(self):
-        session = _ConnectionHeaderSession()
-        session.add_connection_headers({"X-API-Key": "secret"})
-        original = requests.Request("GET", "https://example.com/a").prepare()
-        response = Response()
-        response.request = original
-        prepared = requests.Request("GET", "https://example.com/b").prepare()
-        prepared.headers.update(session.headers)
-
-        session.rebuild_auth(prepared, response)
-
-        assert prepared.headers["X-API-Key"] == "secret"
+        return prepared
 
     @pytest.mark.parametrize(
         ("new_url", "kept"),
@@ -908,28 +890,19 @@ class TestSyncConnectionHeadersAcrossRedirects:
     )
     def test_origin_change_rules_match_requests(self, new_url, kept):
         session = _ConnectionHeaderSession()
-        session.add_connection_headers({"X-API-Key": "secret"})
-        original = requests.Request("GET", "http://example.com/a").prepare()
-        response = Response()
-        response.request = original
-        prepared = requests.Request("GET", new_url).prepare()
-        prepared.headers.update(session.headers)
+        session.add_connection_headers({"X-API-Key": "secret", "Accept": "application/json"})
 
-        session.rebuild_auth(prepared, response)
+        prepared = self._redirect(session, "http://example.com/a", new_url)
 
         assert ("X-API-Key" in prepared.headers) is kept
+        assert ("Accept" in prepared.headers) is kept
 
     def test_caller_headers_are_not_dropped(self):
         session = _ConnectionHeaderSession()
         session.add_connection_headers({"X-API-Key": "secret"})
         session.add_caller_headers({"X-Caller": "kept", "accept": "text/csv"})
-        original = requests.Request("GET", "https://original.example.com/a").prepare()
-        response = Response()
-        response.request = original
-        prepared = requests.Request("GET", "https://evil.example.com/b").prepare()
-        prepared.headers.update(session.headers)
 
-        session.rebuild_auth(prepared, response)
+        prepared = self._redirect(session, "https://original.example.com/a", "https://evil.example.com/b")
 
         assert prepared.headers["X-Caller"] == "kept"
         assert prepared.headers["accept"] == "text/csv"
