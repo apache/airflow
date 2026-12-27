@@ -176,10 +176,12 @@ For the full public API reference, see the :doc:`api` page.
 
   examples
   dynamic-task-mapping
+  mapped-tasks-vs-iterable-tasks
   deferred-vs-async-operators
   resumable-job-mixin
   api
   concepts
+  task-handler
   lang-sdk
   executable-bundle-spec
   ts-bundle-spec

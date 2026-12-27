@@ -135,7 +135,8 @@ const ConnectionForm = ({
 
       return formattedJson;
     } catch (error_) {
-      const errorMessage = error_ instanceof Error ? error_.message : translate("common:error.unknown");
+      const errorMessage =
+        error_ instanceof Error ? error_.message : translate("common:error.defaultMessage");
 
       setErrors((prev) => ({
         ...prev,
@@ -240,7 +241,7 @@ const ConnectionForm = ({
                           onChange={field.onChange}
                           value={field.value}
                         />
-                        {Boolean(errors.conf) ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
+                        {errors.conf ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
                         {isEditMode ? (
                           <Field.HelperText>
                             {translate("connections.form.helperTextForRedactedFields")}

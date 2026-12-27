@@ -17,18 +17,25 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Callable
+from typing import Any
 from unittest import mock
 
 import pytest
 import structlog
+from task_sdk import model_spec
+from task_sdk.definitions.conftest import make_xcom_arg
 
 from airflow.sdk import BaseOperator, TaskInstanceState, task_group
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions._internal.templater import LiteralValue
+from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.dag import DAG
-from airflow.sdk.definitions.xcom_arg import PlainXComArg
-from airflow.sdk.exceptions import AirflowSkipException
+from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg, PlainXComArg, XComArg, serialize_xcom_arg
+from airflow.sdk.exceptions import AirflowSkipException, XComNotFound
 from airflow.sdk.execution_time.comms import (
     GetXCom,
     GetXComCount,
@@ -37,6 +44,7 @@ from airflow.sdk.execution_time.comms import (
     XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
+from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 from airflow.sdk.serde import deserialize, serialize
 
 log = structlog.get_logger(__name__)
@@ -295,6 +303,28 @@ def test_xcom_map_raise_to_skip(run_ti, mock_supervisor_comms):
     assert result == ["a", "b"]
 
 
+def test_xcom_map_dict(run_ti, mock_supervisor_comms):
+    result = set()
+    with DAG("test") as dag:
+
+        @dag.task
+        def push():
+            return {"a": 1, "b": 2}
+
+        @dag.task
+        def pull(value):
+            result.add(value)
+
+        pull.expand(value=push().map(lambda kv: f"{kv[0]}={kv[1]}"))
+
+    mock_supervisor_comms.send.return_value = XComResult(key=BaseXCom.XCOM_RETURN_KEY, value={"a": 1, "b": 2})
+
+    for map_index in range(2):
+        assert run_ti(dag, "pull", map_index) == TaskInstanceState.SUCCESS
+
+    assert result == {"a=1", "b=2"}
+
+
 def test_xcom_concat(run_ti, mock_supervisor_comms):
     from airflow.sdk.definitions.xcom_arg import _ConcatResult
 
@@ -362,6 +392,49 @@ def test_xcom_concat(run_ti, mock_supervisor_comms):
     assert agg_results == {"a", "b", "c", 1, 2}
 
 
+def test_xcom_concat_expand_with_other_argument(run_ti, mock_supervisor_comms):
+    results = set()
+
+    with DAG("test") as dag:
+
+        @dag.task
+        def push_letters():
+            return ["a", "b", "c"]
+
+        @dag.task
+        def push_numbers():
+            return [1, 2]
+
+        @dag.task
+        def pull(x, y):
+            results.add((x, y))
+
+        # The concat argument is declared last, so it is the first to divide map_index.
+        pull.expand(x=[10, 20], y=push_letters().concat(push_numbers()))
+
+    def xcom_get(msg):
+        if not isinstance(msg, GetXCom):
+            return mock.DEFAULT
+        if msg.task_id == "push_letters":
+            return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value=push_letters.function())
+        if msg.task_id == "push_numbers":
+            return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value=push_numbers.function())
+        return mock.DEFAULT
+
+    mock_supervisor_comms.send.side_effect = xcom_get
+
+    states = [run_ti(dag, "pull", map_index) for map_index in range(10)]
+    assert states == [TaskInstanceState.SUCCESS] * 10
+    assert results == {(x, y) for x in (10, 20) for y in ("a", "b", "c", 1, 2)}
+
+
+def _axcom_pull(**kwargs: Any) -> mock.AsyncMock:
+    """An instance's ``axcom_pull``: autospecced from the class method, its signature would expect ``self``."""
+    pull = mock.create_autospec(RuntimeTaskInstance, instance=True).axcom_pull
+    pull.configure_mock(**kwargs)
+    return pull
+
+
 class TestPlainXComArgResolveMappedGroup:
     """Resolving a task inside a mapped task group from a task outside that group.
 
@@ -376,8 +449,8 @@ class TestPlainXComArgResolveMappedGroup:
 
     @staticmethod
     def _make_ti(*, computed):
-        ti = mock.MagicMock()
-        ti._upstream_map_indexes = None
+        # A spec by name: one from the unbound methods would make assert_awaited_with bind ``self``.
+        ti = mock.MagicMock(spec=model_spec(RuntimeTaskInstance))
         ti._cached_template_context = {"expanded_ti_count": 1}
         ti.run_id = "run-1"
         ti.get_relevant_upstream_map_indexes.return_value = computed
@@ -424,6 +497,212 @@ class TestPlainXComArgResolveMappedGroup:
         ti.xcom_pull.assert_called_once()
         assert ti.xcom_pull.call_args.kwargs["map_indexes"] == 0
 
+    @pytest.mark.asyncio
+    async def test_aresolve_stays_lazy_without_pulling(self):
+        arg = self._make_arg()
+        ti = self._make_ti(computed=None)
+        ti.axcom_pull = _axcom_pull()
+
+        resolved = await arg.aresolve({"ti": ti})
+
+        assert isinstance(resolved, LazyXComSequence)
+        ti.axcom_pull.assert_not_awaited()
+        ti.xcom_pull.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_aresolve_uses_axcom_pull_for_specific_index(self):
+        arg = self._make_arg()
+        ti = self._make_ti(computed=0)
+        ti.axcom_pull = _axcom_pull(return_value="value-0")
+
+        resolved = await arg.aresolve({"ti": ti})
+
+        assert resolved == "value-0"
+        ti.axcom_pull.assert_awaited_once_with(
+            task_ids="do_something", key="test", default=NOTSET, map_indexes=0
+        )
+        ti.xcom_pull.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_aresolve_computes_map_indexes_off_the_loop_thread(self):
+        """
+        Counting upstream task instances is a blocking supervisor call; on the loop thread it would
+        deadlock with the ``asend`` calls of the iterated tasks in flight, so it must run in a worker.
+        """
+        arg = self._make_arg()
+        ti = self._make_ti(computed=0)
+        ti.axcom_pull = _axcom_pull(return_value="value-0")
+        threads: list[threading.Thread] = []
+
+        def compute(**kwargs):
+            threads.append(threading.current_thread())
+            return 0
+
+        ti.get_relevant_upstream_map_indexes.side_effect = compute
+
+        await arg.aresolve({"ti": ti})
+
+        assert threads
+        assert threads[0] is not threading.current_thread()
+
+
+class TestPlainXComArgAresolve:
+    """``aresolve`` on an unmapped upstream pulls through ``ti.axcom_pull`` and never ``ti.xcom_pull``."""
+
+    @staticmethod
+    def _make_arg(key: str = BaseXCom.XCOM_RETURN_KEY, multiple_outputs: bool = False):
+        operator = mock.MagicMock(spec=BaseOperator)
+        operator.is_mapped = False
+        operator.task_id = "do_something"
+        operator.dag_id = "test_dag"
+        operator.multiple_outputs = multiple_outputs
+        operator.get_closest_mapped_task_group.return_value = None
+        return PlainXComArg(operator=operator, key=key)
+
+    @staticmethod
+    def _make_ti(pulled):
+        ti = mock.MagicMock(spec=model_spec(RuntimeTaskInstance))
+        ti.dag_id = "test_dag"
+        ti.xcom_pull.return_value = pulled
+        ti.axcom_pull = _axcom_pull(return_value=pulled)
+        return ti
+
+    @pytest.mark.asyncio
+    async def test_aresolve_pulls_unmapped_instance(self):
+        arg = self._make_arg()
+        ti = self._make_ti(pulled=[1, 2, 3])
+
+        assert await arg.aresolve({"ti": ti}) == [1, 2, 3]
+
+        ti.axcom_pull.assert_awaited_once_with(
+            task_ids="do_something", key=BaseXCom.XCOM_RETURN_KEY, default=NOTSET, map_indexes=-1
+        )
+        ti.xcom_pull.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("key", "multiple_outputs"),
+        [
+            pytest.param(BaseXCom.XCOM_RETURN_KEY, False, id="return-value"),
+            pytest.param("other", True, id="multiple-outputs"),
+        ],
+    )
+    async def test_aresolve_missing_xcom_gives_none_like_resolve(self, key, multiple_outputs):
+        arg = self._make_arg(key=key, multiple_outputs=multiple_outputs)
+        ti = self._make_ti(pulled=NOTSET)
+
+        assert await arg.aresolve({"ti": ti}) is None
+        assert arg.resolve({"ti": ti}) is None
+
+    @pytest.mark.asyncio
+    async def test_aresolve_missing_custom_key_raises_like_resolve(self):
+        arg = self._make_arg(key="other")
+        ti = self._make_ti(pulled=NOTSET)
+
+        with pytest.raises(XComNotFound):
+            await arg.aresolve({"ti": ti})
+        with pytest.raises(XComNotFound):
+            arg.resolve({"ti": ti})
+
+
+def _fail_sync_resolve(*args, **kwargs):
+    pytest.fail("synchronous resolve() must not be used on the async path")
+
+
+class AsyncOnlyValues:
+    """A resolved value that can only be iterated asynchronously, like an XComIterable on the loop."""
+
+    def __init__(self, values):
+        self.values = values
+
+    async def __aiter__(self):
+        for value in self.values:
+            yield value
+
+
+class CustomXComArg(XComArg):
+    """A third-party subclass that only implements the two required methods."""
+
+    def __init__(self, values):
+        self.values = values
+        self.threads: list[threading.Thread] = []
+
+    def iter_references(self):
+        yield from ()
+
+    def resolve(self, context):
+        self.threads.append(threading.current_thread())
+        return self.values
+
+
+class TestXComArgSubclassDefaults:
+    """A subclass implementing only ``iter_references`` and ``resolve`` works on the iterated path."""
+
+    @pytest.mark.asyncio
+    async def test_aresolve_defaults_to_resolve_off_the_loop_thread(self):
+        arg = CustomXComArg([1, 2, 3])
+
+        assert await arg.aresolve({}) == [1, 2, 3]
+        assert arg.threads
+        assert all(thread is not threading.current_thread() for thread in arg.threads)
+
+
+class TestXComArg:
+    @pytest.mark.asyncio
+    async def test_map_xcomarg_aresolve(self):
+        base = make_xcom_arg([1, 2, 3])
+        base.resolve = _fail_sync_resolve
+        mapped = base.map(lambda x: x * 10)
+        assert list(await mapped.aresolve({})) == [10, 20, 30]
+
+    @pytest.mark.asyncio
+    async def test_zip_xcomarg_aresolve(self):
+        a = make_xcom_arg([1, 2])
+        b = make_xcom_arg([10, 20])
+        a.resolve = b.resolve = _fail_sync_resolve
+        zipped = a.zip(b)
+        assert list(await zipped.aresolve({})) == [(1, 10), (2, 20)]
+
+    @pytest.mark.asyncio
+    async def test_concat_xcomarg_aresolve(self):
+        a = make_xcom_arg([1, 2])
+        b = make_xcom_arg([10, 20])
+        a.resolve = b.resolve = _fail_sync_resolve
+        concatenated = a.concat(b)
+        assert list(await concatenated.aresolve({})) == [1, 2, 10, 20]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "build", [lambda a: a.map(lambda x: x), lambda a: a.zip(a), lambda a: a.concat(a)]
+    )
+    async def test_composite_xcomarg_aresolve_rejects_non_sequence_like_resolve(self, build):
+        base = make_xcom_arg(42)
+        composite = build(base)
+        with pytest.raises(ValueError, match="expects sequence or dict"):
+            await composite.aresolve({})
+        with pytest.raises(ValueError, match="expects sequence or dict"):
+            composite.resolve({})
+
+    def test_base_aresolve_falls_back_to_resolve(self):
+        """The base default is resolve() in a worker thread; PlainXComArg's axcom_pull override is an optimisation."""
+        assert asyncio.run(super(PlainXComArg, make_xcom_arg([1, 2])).aresolve({})) == [1, 2]
+
+
+class TestPlainXComArgResolveUnmapped:
+    """An unmapped upstream is pulled at map index -1, sparing the server a lookup of how it is defined."""
+
+    def test_resolve_outside_a_mapped_task_group_pulls_minus_one(self):
+        operator = mock.MagicMock()
+        operator.is_mapped = False
+        operator.task_id = "upstream"
+        operator.dag_id = "test_dag"
+        operator.get_closest_mapped_task_group.return_value = None
+        ti = mock.MagicMock()
+        ti.xcom_pull.return_value = "value"
+
+        assert PlainXComArg(operator=operator, key="test").resolve({"ti": ti}) == "value"
+        assert ti.xcom_pull.call_args.kwargs["map_indexes"] == -1
+
 
 class TestPlainXComArgResolveLoopTask:
     @pytest.fixture
@@ -463,3 +742,53 @@ class TestPlainXComArgResolveLoopTask:
 
         assert resolved == "value"
         assert isinstance(mock_supervisor_comms.send.call_args.args[0], GetXCom)
+
+
+class TestLiteralKeysXComArg:
+    @staticmethod
+    def _make():
+        with DAG("test"):
+            source = BaseOperator(task_id="source")
+        return LiteralKeysXComArg(source, litkeys={"a"}), PlainXComArg(source)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param({"a": "{{ ds }}", "b": 1}, {"a": LiteralValue("{{ ds }}"), "b": 1}, id="mapping"),
+            pytest.param("not a row", "not a row", id="string"),
+            pytest.param(3, 3, id="scalar"),
+        ],
+    )
+    def test_resolve_one(self, value, expected):
+        arg, _ = self._make()
+        with mock.patch.object(PlainXComArg, "resolve", autospec=True, return_value=value):
+            assert arg.resolve({}) == expected
+
+    def test_resolve_sequence_lazily(self):
+        arg, _ = self._make()
+        rows = [{"a": "x"}, ("not", "a", "row")]
+        with mock.patch.object(PlainXComArg, "resolve", autospec=True, return_value=rows):
+            resolved = arg.resolve({})
+        assert len(resolved) == 2
+        assert resolved[0] == {"a": LiteralValue("x")}
+        assert resolved[1] == ("not", "a", "row")
+
+    @pytest.mark.asyncio
+    async def test_aresolve_wraps_as_resolve_does(self):
+        """``.iterate()`` resolves through ``aresolve``, which keeps the same values literal."""
+        arg, _ = self._make()
+        rows = [{"a": "x", "b": "y"}, ("not", "a", "row")]
+        with mock.patch.object(PlainXComArg, "aresolve", autospec=True, return_value=rows):
+            resolved = await arg.aresolve({})
+        assert list(resolved) == [{"a": LiteralValue("x"), "b": "y"}, ("not", "a", "row")]
+        with mock.patch.object(PlainXComArg, "aresolve", autospec=True, return_value={"a": "{{ ds }}"}):
+            assert await arg.aresolve({}) == {"a": LiteralValue("{{ ds }}")}
+
+    def test_repr(self):
+        arg, plain = self._make()
+        assert repr(arg) == f"{repr(plain)[:-1]}, litkeys=['a'])"
+
+    def test_serializes_as_plain_reference(self):
+        arg, plain = self._make()
+        assert serialize_xcom_arg(arg) == serialize_xcom_arg(plain)
+        assert list(arg.iter_references()) == list(plain.iter_references())

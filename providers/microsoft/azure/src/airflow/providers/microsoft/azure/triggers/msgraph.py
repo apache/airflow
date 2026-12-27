@@ -34,14 +34,19 @@ from uuid import UUID
 import pendulum
 
 from airflow.providers.common.compat.module_loading import import_string
+from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
     from io import BytesIO
 
+    import jinja2
     from kiota_abstractions.request_adapter import RequestAdapter
     from msgraph_core import APIVersion
+
+    from airflow.sdk import Context
 
 
 class ResponseSerializer:
@@ -98,6 +103,10 @@ class MSGraphTrigger(BaseTrigger):
     :param pagination_link: Whether `url` was taken from a pagination link of a previous response
         (default is False). When True, its host is verified against the configured Microsoft Graph
         endpoint before the request is made.
+    :param rendered: Whether the templated fields already hold their rendered values (default is False).
+        A task which starts from the triggerer gets every one of its triggers rendered by the triggerer,
+        also the ones a worker deferred with values it rendered itself or took from a response, such as
+        a pagination link. When True, the triggerer leaves the fields as they are.
     """
 
     def __init__(
@@ -117,6 +126,7 @@ class MSGraphTrigger(BaseTrigger):
         api_version: APIVersion | str | None = None,
         serializer: type[ResponseSerializer] = ResponseSerializer,
         pagination_link: bool = False,
+        rendered: bool = False,
     ):
         super().__init__()
         self.conn_id = conn_id
@@ -134,6 +144,7 @@ class MSGraphTrigger(BaseTrigger):
         self.data = data
         self.serializer: ResponseSerializer = self.resolve_type(serializer, default=ResponseSerializer)()
         self.pagination_link = pagination_link
+        self.rendered = rendered
 
     @classmethod
     def resolve_type(cls, value: str | type, default) -> type:
@@ -163,8 +174,13 @@ class MSGraphTrigger(BaseTrigger):
                 "data": self.data,
                 "response_type": self.response_type,
                 "pagination_link": self.pagination_link,
+                "rendered": self.rendered,
             },
         )
+
+    def render_template_fields(self, context: Context, jinja_env: jinja2.Environment | None = None) -> None:
+        if not self.rendered:
+            super().render_template_fields(context=context, jinja_env=jinja_env)
 
     def get_conn(self) -> RequestAdapter:
         """
@@ -223,6 +239,33 @@ class MSGraphTrigger(BaseTrigger):
                         "response": None,
                     }
                 )
+        except ThrottledRequestError as e:
+            self.log.exception("The request was throttled: %s", e)
+            yield TriggerEvent(
+                {
+                    "status": "failure",
+                    "message": str(e),
+                    "status_code": e.status_code.value,
+                    "retry_after": e.retry_after,
+                }
+            )
         except Exception as e:
             self.log.exception("An error occurred: %s", e)
             yield TriggerEvent({"status": "failure", "message": str(e)})
+
+
+def failure_from_event(event: dict[Any, Any]) -> AirflowException:
+    """
+    Return the exception that a failure event from :class:`MSGraphTrigger` reports.
+
+    A throttled request's event holds its ``status_code`` and ``retry_after``, and becomes a
+    :class:`~airflow.providers.microsoft.azure.exceptions.ThrottledRequestError`. Any other failure
+    becomes an ``AirflowException`` with the event's message.
+    """
+    if event.get("status_code") in ThrottledRequestError.STATUS_CODES:
+        return ThrottledRequestError(
+            event.get("message"),
+            status_code=event["status_code"],
+            retry_after=event.get("retry_after"),
+        )
+    return AirflowException(event.get("message"))

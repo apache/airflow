@@ -17,11 +17,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import inspect
 import itertools
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
-from functools import singledispatch
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, overload
 
 import attrs
@@ -31,6 +31,7 @@ from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
 from airflow.sdk.definitions._internal.loop import is_loop_task_read_from_outside
 from airflow.sdk.definitions._internal.mixins import DependencyMixin, ResolveMixin
 from airflow.sdk.definitions._internal.setup_teardown import SetupTeardownContext
+from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
 from airflow.sdk.exceptions import AirflowException, XComNotFound
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
@@ -79,6 +80,11 @@ class XComArg(ResolveMixin, DependencyMixin):
     :param operator: Operator instance to which the XComArg references.
     :param key: Key used to pull the XCom value. Defaults to *XCOM_RETURN_KEY*,
         i.e. the referenced operator's return value.
+
+    **Subclassing.** A subclass has to implement :meth:`iter_references` and :meth:`resolve`. The
+    one other method an iterated task (``.iterate()``) uses, :meth:`aresolve`, has a working
+    default built on those two: it runs ``resolve`` in a worker thread. Override it only to do
+    better, as the built-in subclasses do by pulling through ``ti.axcom_pull`` directly.
     """
 
     @overload
@@ -180,6 +186,19 @@ class XComArg(ResolveMixin, DependencyMixin):
 
     def resolve(self, context: Mapping[str, Any]) -> Any:
         raise NotImplementedError()
+
+    async def aresolve(self, context: Mapping[str, Any]) -> Any:
+        """
+        Async twin of :meth:`resolve`, for callers running on the task's event loop.
+
+        The default runs :meth:`resolve` in a worker thread, so any subclass that implements
+        ``resolve`` works on the iterated path unchanged: a blocking supervisor call made from that
+        thread waits its turn while the loop keeps serving the other indexed tasks, where the same call
+        on the loop thread would hold them all up for its round trip (see
+        ``AsyncAwareExecutor.imap_unordered``). The built-in subclasses override this to pull
+        through ``ti.axcom_pull`` directly and skip the thread hand-off.
+        """
+        return await asyncio.to_thread(self.resolve, context)
 
     def __enter__(self):
         if not self.operator.is_setup and not self.operator.is_teardown:
@@ -332,41 +351,66 @@ class PlainXComArg(XComArg):
 
     def resolve(self, context: Mapping[str, Any]) -> Any:
         ti = context["ti"]
-        task_id = self.operator.task_id
-
-        if self.operator.is_mapped or is_loop_task_read_from_outside(self.operator, ti.task):
-            return LazyXComSequence(xcom_arg=self, ti=ti)
-        tg = self.operator.get_closest_mapped_task_group()
-        if tg is None:
-            # No mapped task group - pull from unmapped instance
-            map_indexes: int | range | None = None
-        else:
-            # Check for pre-computed value from server (backward compatibility)
-            upstream_map_indexes = getattr(ti, "_upstream_map_indexes", None)
-            if upstream_map_indexes is not None:
-                # Use None as default to match original behavior (filter for unmapped XCom)
-                map_indexes = upstream_map_indexes.get(task_id, None)
-            else:
-                # Compute lazily - ti_count will be queried if needed
-                cached_context = getattr(ti, "_cached_template_context", None)
-                ti_count = cached_context.get("expanded_ti_count") if cached_context else None
-                computed = ti.get_relevant_upstream_map_indexes(
-                    upstream=self.operator,
-                    ti_count=ti_count,
-                    session=None,  # Not used in SDK implementation
-                )
-                if computed is None:
-                    # Resolve the mapped task group as a list, even for a single expansion (#69036)
-                    # or all-None values (#48005). Stay lazy: serde materialises the sequence only if
-                    # the value is actually returned and pushed to XCom (see airflow.sdk.serde.serialize).
-                    return LazyXComSequence(xcom_arg=self, ti=ti)
-                map_indexes = computed
+        map_indexes = self._resolve_map_indexes(ti)
+        if isinstance(map_indexes, LazyXComSequence):
+            return map_indexes
         result = ti.xcom_pull(
-            task_ids=task_id,
+            task_ids=self.operator.task_id,
             key=self.key,
             default=NOTSET,
             map_indexes=map_indexes,
         )
+        return self._check_pulled(ti, result)
+
+    async def aresolve(self, context: Mapping[str, Any]) -> Any:
+        ti = context["ti"]
+        # Computing the map indexes may count upstream task instances through a synchronous
+        # supervisor call, so keep it off the loop thread.
+        map_indexes = await asyncio.to_thread(self._resolve_map_indexes, ti)
+        if isinstance(map_indexes, LazyXComSequence):
+            return map_indexes
+        result = await ti.axcom_pull(
+            task_ids=self.operator.task_id,
+            key=self.key,
+            default=NOTSET,
+            map_indexes=map_indexes,
+        )
+        return self._check_pulled(ti, result)
+
+    def _resolve_map_indexes(self, ti: Any) -> LazyXComSequence | int | range:
+        """
+        Return the upstream map indexes to pull, or a lazy sequence over the whole mapped upstream.
+
+        A ``LazyXComSequence`` is returned when the upstream is mapped (or expands to a whole mapped
+        task group), so nothing is pulled eagerly; otherwise ``-1`` pulls the unmapped instance and
+        an int or range pulls the relevant expanded instances.
+        """
+        if self.operator.is_mapped or is_loop_task_read_from_outside(self.operator, ti.task):
+            return LazyXComSequence(xcom_arg=self, ti=ti)
+        tg = self.operator.get_closest_mapped_task_group()
+        if tg is None:
+            # No mapped task group; pull from the unmapped instance explicitly
+            # to spare the server a definition lookup.
+            map_indexes: int | range = -1
+        else:
+            # Compute lazily - ti_count will be queried if needed
+            cached_context = getattr(ti, "_cached_template_context", None)
+            ti_count = cached_context.get("expanded_ti_count") if cached_context else None
+            computed = ti.get_relevant_upstream_map_indexes(
+                upstream=self.operator,
+                ti_count=ti_count,
+                session=None,  # Not used in SDK implementation
+            )
+            if computed is None:
+                # Resolve the mapped task group as a list, even for a single expansion (#69036)
+                # or all-None values (#48005). Stay lazy: serde materialises the sequence only if
+                # the value is actually returned and pushed to XCom (see airflow.sdk.serde.serialize).
+                return LazyXComSequence(xcom_arg=self, ti=ti)
+            map_indexes = computed
+        return map_indexes
+
+    def _check_pulled(self, ti: Any, result: Any) -> Any:
+        """Turn a pulled XCom into the resolved value, or raise when the XCom must exist."""
         if is_arg_set(result):
             return result
         if self.key == BaseXCom.XCOM_RETURN_KEY:
@@ -378,7 +422,7 @@ class PlainXComArg(XComArg):
             # different names than the predefined "XCOM_RETURN_KEY" and won't be found.
             # Therefore, it's better to return "None" like we did above where self.key==XCOM_RETURN_KEY.
             return None
-        raise XComNotFound(ti.dag_id, task_id, self.key)
+        raise XComNotFound(ti.dag_id, self.operator.task_id, self.key)
 
 
 def _get_callable_name(f: Callable | str) -> str:
@@ -400,7 +444,10 @@ class _MapResult(Sequence):
     callables: MapCallables
 
     def __getitem__(self, index: Any) -> Any:
-        value = self.value[index]
+        if isinstance(self.value, dict):
+            value = list(self.value.items())[index]
+        else:
+            value = self.value[index]
 
         for f in self.callables:
             value = f(value)
@@ -449,7 +496,12 @@ class MapXComArg(XComArg):
         return MapXComArg(self.arg, [*self.callables, f])
 
     def resolve(self, context: Mapping[str, Any]) -> Any:
-        value = self.arg.resolve(context)
+        return self._map(self.arg.resolve(context))
+
+    async def aresolve(self, context: Mapping[str, Any]) -> Any:
+        return self._map(await self.arg.aresolve(context))
+
+    def _map(self, value: Any) -> _MapResult:
         if not isinstance(value, (Sequence, dict)):
             raise ValueError(f"XCom map expects sequence or dict, not {type(value).__name__}")
         return _MapResult(value, self.callables)
@@ -511,7 +563,12 @@ class ZipXComArg(XComArg):
             yield from arg.iter_references()
 
     def resolve(self, context: Mapping[str, Any]) -> Any:
-        values = [arg.resolve(context) for arg in self.args]
+        return self._zip([arg.resolve(context) for arg in self.args])
+
+    async def aresolve(self, context: Mapping[str, Any]) -> Any:
+        return self._zip([await arg.aresolve(context) for arg in self.args])
+
+    def _zip(self, values: list[Any]) -> _ZipResult:
         for value in values:
             if not isinstance(value, (Sequence, dict)):
                 raise ValueError(f"XCom zip expects sequence or dict, not {type(value).__name__}")
@@ -572,11 +629,77 @@ class ConcatXComArg(XComArg):
         return ConcatXComArg([*self.args, *others])
 
     def resolve(self, context: Mapping[str, Any]) -> Any:
-        values = [arg.resolve(context) for arg in self.args]
+        return self._concat([arg.resolve(context) for arg in self.args])
+
+    async def aresolve(self, context: Mapping[str, Any]) -> Any:
+        return self._concat([await arg.aresolve(context) for arg in self.args])
+
+    def _concat(self, values: list[Any]) -> _ConcatResult:
         for value in values:
             if not isinstance(value, (Sequence, dict)):
                 raise ValueError(f"XCom concat expects sequence or dict, not {type(value).__name__}")
         return _ConcatResult(values)
+
+
+def _wrap_mapping_literal_values(value: Any, litkeys: set[str]) -> Any:
+    if not isinstance(value, Mapping):
+        return value
+    return {k: LiteralValue(v) if k in litkeys else v for k, v in value.items()}
+
+
+@attrs.define
+class _LiteralKeysResult(Sequence):
+    _value: Sequence
+    _litkeys: set[str]
+
+    def __getitem__(self, index: Any) -> Any:
+        return _wrap_mapping_literal_values(self._value[index], self._litkeys)
+
+    def __iter__(self) -> Iterator:
+        return (_wrap_mapping_literal_values(v, self._litkeys) for v in self._value)
+
+    def __len__(self) -> int:
+        return len(self._value)
+
+
+@attrs.define
+class LiteralKeysXComArg(PlainXComArg):
+    """
+    An XCom reference to mappings whose values for some keys are kept literal.
+
+    The pulled value is one mapping, or a sequence of them. Each mapping's
+    values for *litkeys* are wrapped in :func:`~airflow.sdk.literal`, so a
+    templated field they are passed to keeps them as-is instead of rendering
+    them. A sequence is wrapped lazily, one item at a time.
+
+    The YAML Dag importer uses this to keep ``expand_kwargs()`` rows
+    literal-by-default.
+
+    It serializes as a plain reference. Only a worker resolves it, from the
+    Dag it parses; the scheduler reads only references and map length, which
+    are a plain reference's.
+
+    :meta private:
+    """
+
+    _litkeys: set[str] = attrs.field(kw_only=True)
+
+    def __repr__(self) -> str:
+        s = super().__repr__()  # XComArg(...)
+        return f"{s[:-1]}, litkeys={sorted(self._litkeys)!r})"
+
+    def resolve(self, context: Mapping[str, Any]) -> Any:
+        return self._wrap(super().resolve(context))
+
+    async def aresolve(self, context: Mapping[str, Any]) -> Any:
+        # .iterate() resolves on the event loop: the same wrapping as resolve(), so an iterated
+        # task keeps the literal values too.
+        return self._wrap(await super().aresolve(context))
+
+    def _wrap(self, value: Any) -> Any:
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            return _LiteralKeysResult(value, self._litkeys)
+        return _wrap_mapping_literal_values(value, self._litkeys)
 
 
 _XCOM_ARG_TYPES: Mapping[str, type[XComArg]] = {
@@ -593,46 +716,3 @@ def serialize_xcom_arg(value: XComArg) -> dict[str, Any]:
     if key:
         return {"type": key, **value._serialize()}
     return value._serialize()
-
-
-@singledispatch
-def get_task_map_length(
-    xcom_arg: XComArg, resolved_val: Sized, upstream_map_indexes: dict[str, int]
-) -> int | None:
-    # The base implementation -- specific XComArg subclasses have specialised implementations
-    raise NotImplementedError()
-
-
-@get_task_map_length.register
-def _(xcom_arg: PlainXComArg, resolved_val: Sized, upstream_map_indexes: dict[str, int]):
-    task_id = xcom_arg.operator.task_id
-
-    if xcom_arg.operator.is_mapped:
-        # TODO: How to tell if all the upstream TIs finished?
-        pass
-    return (upstream_map_indexes.get(task_id) or 1) * len(resolved_val)
-
-
-@get_task_map_length.register
-def _(xcom_arg: MapXComArg, resolved_val: Sized, upstream_map_indexes: dict[str, int]):
-    return get_task_map_length(xcom_arg.arg, resolved_val, upstream_map_indexes)
-
-
-@get_task_map_length.register
-def _(xcom_arg: ZipXComArg, resolved_val: Sized, upstream_map_indexes: dict[str, int]):
-    all_lengths = (get_task_map_length(arg, resolved_val, upstream_map_indexes) for arg in xcom_arg.args)
-    ready_lengths = [length for length in all_lengths if length is not None]
-    if len(ready_lengths) != len(xcom_arg.args):
-        return None  # If any of the referenced XComs is not ready, we are not ready either.
-    if is_arg_set(xcom_arg.fillvalue):
-        return max(ready_lengths)
-    return min(ready_lengths)
-
-
-@get_task_map_length.register
-def _(xcom_arg: ConcatXComArg, resolved_val: Sized, upstream_map_indexes: dict[str, int]):
-    all_lengths = (get_task_map_length(arg, resolved_val, upstream_map_indexes) for arg in xcom_arg.args)
-    ready_lengths = [length for length in all_lengths if length is not None]
-    if len(ready_lengths) != len(xcom_arg.args):
-        return None  # If any of the referenced XComs is not ready, we are not ready either.
-    return sum(ready_lengths)

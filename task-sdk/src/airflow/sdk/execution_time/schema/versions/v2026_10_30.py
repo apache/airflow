@@ -26,7 +26,7 @@ require a ``VersionChange`` entry below.
 
 from __future__ import annotations
 
-from cadwyn import VersionChange, schema
+from cadwyn_core import VersionChange, schema
 
 from airflow.dag_processing.processor import DagFileParsingResult  # noqa: SDK002
 from airflow.sdk.api.datamodels._generated import (
@@ -118,4 +118,18 @@ class AddFirstTaskRescheduleStartDateToSupervisorTIRunContext(VersionChange):
 
     instructions_to_migrate_to_previous_version = (
         schema(TIRunContext).field("first_task_reschedule_start_date").didnt_exist,
+    )
+
+
+class AddExpandedTICountToSupervisorTIRunContext(VersionChange):
+    """
+    Add ``expanded_ti_count``, the size of the mapped expansion a task instance belongs to.
+
+    The supervisor-schema mirror of the execution API's ``AddExpandedTICountToTIRunContext``.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("expanded_ti_count").didnt_exist,
     )

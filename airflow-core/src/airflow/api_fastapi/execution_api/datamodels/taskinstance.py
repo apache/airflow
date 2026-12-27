@@ -24,16 +24,19 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
 
 from pydantic import (
     AwareDatetime,
+    Discriminator,
     Field,
     JsonValue,
+    PositiveInt,
     Tag,
     TypeAdapter,
     WithJsonSchema,
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
-from airflow.api_fastapi.common.region import OmitsMissingRegion, RegionId, RegionIndex
+from airflow.api_fastapi.common.region import OmitsMissingRegion, RegionId, RegionIndex, _drop_null_default
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
 from airflow.api_fastapi.execution_api.datamodels.asset import AssetProfile
@@ -121,6 +124,15 @@ class TITerminalStatePayload(StrictBaseModel):
     loop_decision: LoopDecisionPayload | None = None
 
 
+class ExternalClearTargetPayload(StrictBaseModel):
+    """A task in another Dag that clearing the reporting task also clears, as resolved when it ran."""
+
+    dag_id: Annotated[str, Field(min_length=1)]
+    task_id: Annotated[str, Field(min_length=1)]
+    logical_date: UtcDateTime
+    recursion_depth: PositiveInt
+
+
 class TISuccessStatePayload(StrictBaseModel):
     """Schema for updating TaskInstance to success state."""
 
@@ -143,12 +155,8 @@ class TISuccessStatePayload(StrictBaseModel):
     outlet_events: Annotated[list[dict[str, Any]], Field(default_factory=list)]
     rendered_map_index: str | None = None
     loop_decision: LoopDecisionPayload | None = None
-
-
-class TITargetStatePayload(StrictBaseModel):
-    """Schema for updating TaskInstance to a target state, excluding terminal and running states."""
-
-    state: IntermediateTIState
+    external_clear_target: ExternalClearTargetPayload | None = None
+    """A task in another Dag to clear whenever this attempt is cleared with its downstream tasks."""
 
 
 class TIDeferredStatePayload(StrictBaseModel):
@@ -166,23 +174,15 @@ class TIDeferredStatePayload(StrictBaseModel):
         ),
     ]
     classpath: str
-    trigger_kwargs: Annotated[dict[str, JsonValue] | str, Field(default_factory=dict)]
-    """
-    Kwargs to pass to the trigger constructor, either a plain dict or an encrypted string.
-
-    Both forms will be passed along to the trigger, the server will not handle either.
-    """
+    trigger_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
+    """Serde-encoded kwargs to pass to the trigger constructor. The server encrypts them before storing."""
 
     trigger_timeout: timedelta | None = None
     queue: str | None = None
     next_method: str
     """The name of the method on the operator to call in the worker after the trigger has fired."""
     next_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
-    """
-    Kwargs to pass to the above method, either a plain dict or an encrypted string.
-
-    Both forms will be passed along to the TaskSDK upon resume, the server will not handle either.
-    """
+    """Serde-encoded kwargs to pass to the above method; returned on resume with the event added under `event`."""
     rendered_map_index: str | None = None
 
 
@@ -223,11 +223,7 @@ class TIAwaitingInputStatePayload(StrictBaseModel):
     next_method: str
     """The name of the method on the operator to call in the worker after input is received."""
     next_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
-    """
-    Kwargs to pass to the above method, either a plain dict or an encrypted string.
-
-    Both forms will be passed along to the TaskSDK upon resume, the server will not handle either.
-    """
+    """Serde-encoded kwargs to pass to the above method; returned on resume with the event added under `event`."""
     rendered_map_index: str | None = None
 
 
@@ -283,20 +279,18 @@ def ti_state_discriminator(v: dict[str, str] | StrictBaseModel) -> str:
         return "awaiting_input"
     if state == TIState.UP_FOR_RETRY:
         return "up_for_retry"
-    return "_other_"
+    return "__unsupported__"
 
 
 # It is called "_terminal_" to avoid future conflicts if we added an actual state named "terminal"
-# and "_other_" is a catch-all for all other states that are not covered by the other schemas.
 TIStateUpdate = Annotated[
     Annotated[TITerminalStatePayload, Tag("_terminal_")]
     | Annotated[TISuccessStatePayload, Tag("success")]
-    | Annotated[TITargetStatePayload, Tag("_other_")]
     | Annotated[TIDeferredStatePayload, Tag("deferred")]
     | Annotated[TIRescheduleStatePayload, Tag("up_for_reschedule")]
     | Annotated[TIAwaitingInputStatePayload, Tag("awaiting_input")]
     | Annotated[TIRetryStatePayload, Tag("up_for_retry")],
-    Field(discriminator=ti_state_discriminator),
+    Discriminator(ti_state_discriminator),
 ]
 
 
@@ -452,10 +446,70 @@ class LoopContext(BaseModel):
     """Pinned loop definition and enclosing iteration for a task execution."""
 
     node_id: str
-    index: int = Field(ge=0)
+    index: int = Field(ge=1)
     max_iterations: int = Field(gt=0)
     terminal_task_id: str
     terminal_is_mapped: bool
+
+    region_id: uuid.UUID
+    """
+    The loop region holding this iteration, which identifies the trajectory it runs in.
+
+    A mapped task's own ``region_id`` is its expansion's, so this is how its instances are tied to the
+    unmapped tasks of the same iteration.
+    """
+
+    trajectory: int = Field(ge=1)
+    """
+    The number of ``region_id`` in the loop's chain of regions: 1 for the original, n + 1 for its n-th fork.
+
+    Clearing a loop gate with the later iterations forks the newest loop region, and the iterations from
+    ``resumes_from_index`` on run again in the fork.
+    """
+
+    forked_from_region_id: Annotated[
+        SkipJsonSchema[None] | uuid.UUID, Field(json_schema_extra=_drop_null_default)
+    ] = None
+    """
+    The region ``region_id`` was forked from, the previous one in the chain. Absent for the original region.
+
+    The fork replaces the iterations from ``resumes_from_index`` on, which can be held by earlier regions of
+    the chain too.
+    """
+
+    resumes_from_index: Annotated[
+        SkipJsonSchema[None] | int,
+        Field(json_schema_extra=_drop_null_default),
+    ] = None
+    """The first iteration ``region_id`` holds. Absent for the original region, which holds them from 1."""
+
+
+class TaskParamSource(str, Enum):
+    """Who declared a param of a stub task."""
+
+    DAG = "dag"
+    TASK = "task"
+
+
+class TaskParam(BaseModel):
+    """One param of a stub task, as its serialized Dag stores it."""
+
+    value: JsonValue = None
+    """
+    The param's default. Absent when ``required`` is true.
+
+    A null default is a value, so it is sent as ``null`` with ``required`` false.
+    """
+
+    required: bool = False
+    """True when the param has no default and a value must come from the Dag run conf."""
+
+    description: str | None = None
+
+    json_schema: dict[str, JsonValue] = Field(default_factory=dict)
+    """The JSON schema the value is validated against."""
+
+    source: TaskParamSource | None = None
 
 
 class TIRunContext(BaseModel):
@@ -465,6 +519,16 @@ class TIRunContext(BaseModel):
     """DAG run information for the task instance."""
 
     loop: LoopContext | None = None
+
+    expanded_ti_count: Annotated[
+        SkipJsonSchema[None] | int,
+        Field(json_schema_extra=_drop_null_default),
+    ] = None
+    """
+    Number of live, non-removed instances in the mapped task's expansion this instance belongs to.
+
+    ``None`` for a task that isn't mapped. Inside a loop, it counts the instances of this iteration only.
+    """
 
     task_reschedule_count: int = 0
     """How many times the task has been rescheduled."""
@@ -507,10 +571,48 @@ class TIRunContext(BaseModel):
 
     arg_bindings: list[TaskArgBinding] | None = None
     """
-    Ordered positional-argument binding spec for stub (foreign-runtime) tasks.
+    Ordered argument binding spec for stub (foreign-runtime) tasks.
 
     ``None`` for regular tasks and for stub tasks that declare no parameters.
+
+    For a mapped instance of a Python Dag with stub TaskHandler, the supervisor replaces them with
+    the sidecar's ``LiteralArgBinding`` and ``XComSequenceArgBinding`` results before ``StartupDetails``.
     """
+
+    needs_mapped_length: bool | None = None
+    """
+    Whether the supervisor has to measure this task's return value.
+
+    Set only for a Lang-SDK task: True when its return value is expanded over downstream.
+    None for a Python task, which measures its own.
+    """
+
+    execution_timeout: float | None = Field(
+        default=None,
+        description=(
+            "The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. "
+            "Unset when the task sets none. Zero means no timeout and a negative value has already "
+            "elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, "
+            "and gets no value here."
+        ),
+    )
+
+    # The title keeps the generated Go model from reusing another field's untyped ``Params`` type.
+    params: Annotated[dict[str, TaskParam] | None, Field(title="TaskParams")] = None
+    """
+    The params of a stub (foreign-runtime) task, in order: the Dag's params with the task's own on top.
+
+    From the API server, they are as the serialized Dag stores them. The supervisor replaces each value with
+    the resolved one before the runtime sees them. ``None`` for a regular task, and empty for a stub with no
+    params.
+    """
+    returns_dag_result: bool = Field(
+        default=False,
+        description=(
+            "Whether the task's return value is part of the Dag run's result. Set only for a task a language "
+            "SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true."
+        ),
+    )
 
     multi_team: bool = False
     """

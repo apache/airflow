@@ -184,7 +184,6 @@ export const PanelButtons = ({
           <ToggleGroups bg="bg" borderRadius="md" />
           {dagView === "graph" && <GraphTaskFilters />}
           <TaskStreamFilter />
-          {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
           <Popover.Root autoFocus={false} positioning={{ placement: "bottom-end" }}>
             <OptionsTrigger label={translate("dag:panel.buttons.options")} />
             <Portal>
@@ -260,7 +259,7 @@ export const PanelButtons = ({
 
       {dagView !== "graph" && (
         <Flex justifyContent="space-between" mt={2}>
-          <GridFilters />
+          <GridFilters showGanttDateFilters={dagView === "gantt"} />
         </Flex>
       )}
     </Box>

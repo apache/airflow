@@ -32,7 +32,7 @@ Node.js. There are two ways to use it:
 
 Both use the same task API and the same build tool, and one bundle can serve both.
 
-The SDK is the ``apache-airflow-ts-sdk`` npm package (ESM-only). It is in **beta**, and its API may change.
+The SDK is the ``@apache-airflow/ts-sdk`` npm package (ESM-only). Its API may change.
 
 .. warning::
 
@@ -60,12 +60,43 @@ Prerequisites
 * The ``apache-airflow-task-sdk`` package, installed with Airflow, provides
   :class:`~airflow.sdk.coordinators.node.NodeCoordinator`, which runs the TypeScript code. No other Python
   package is needed.
-* In your TypeScript project, install the SDK, and ``esbuild`` to build the bundle:
+* A TypeScript project with the SDK installed (see :ref:`typescript-sdk/create-project`).
 
-  .. code-block:: bash
+.. _typescript-sdk/create-project:
 
-      npm install apache-airflow-ts-sdk
-      npm install --save-dev esbuild
+Create a project
+----------------
+
+There is no project template, so start from an empty npm project. The SDK is ESM-only and the Dag file uses
+top-level ``await``, so the project has to be an ES module. Install the SDK, ``esbuild`` to build the bundle,
+and TypeScript to type check the Dag:
+
+.. code-block:: bash
+
+    mkdir my-dags && cd my-dags
+    npm init -y
+    npm pkg set type=module
+    npm install @apache-airflow/ts-sdk
+    npm install --save-dev esbuild typescript @types/node
+
+Add a ``tsconfig.json`` that resolves modules the way Node.js does:
+
+.. code-block:: json
+
+    {
+      "compilerOptions": {
+        "target": "ES2022",
+        "module": "NodeNext",
+        "moduleResolution": "NodeNext",
+        "strict": true,
+        "noEmit": true,
+        "types": ["node"]
+      },
+      "include": ["src"]
+    }
+
+``airflow-ts-pack`` builds the bundle without type checking it, so a Dag with a type error still builds. Run
+``npx tsc`` before building to catch mistakes such as a misspelled task input.
 
 .. _typescript-sdk/quick-start:
 
@@ -79,23 +110,25 @@ Declare a Dag in ``src/main.ts``:
 
 .. code-block:: typescript
 
-    import { Bundle, Dag } from "apache-airflow-ts-sdk";
+    import { Bundle, Dag } from "@apache-airflow/ts-sdk";
 
     const dag = new Dag("ts_hello", { schedule: "@daily", queue: "typescript" });
 
-    const extract = dag.task("extract", async (): Promise<number> => 42);
-    const report = dag.task("report", async ({ rows }: { rows: number }) => {
+    const extract = async (): Promise<number> => 42;
+    const report = async ({ rows }: { rows: number }) => {
       console.log(`extracted ${rows} rows`);
-    });
+    };
 
-    report({ rows: extract() });
+    const extracted = dag.task("extract", extract);
+    dag.task("report", report, { rows: extracted });
 
     await new Bundle(dag).serve();
 
-Build it into a single file:
+Type check it, then build it into a single file:
 
 .. code-block:: bash
 
+    npx tsc
     npx airflow-ts-pack src/main.ts --outdir dist
 
 Make sure ``dist/bundle.min.mjs`` is in a Dag bundle, for example the default ``dags-folder`` bundle, which
@@ -119,32 +152,29 @@ Declaring a Dag in TypeScript
 Tasks and their inputs
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``dag.task(taskId, handler)`` declares a task and returns a *factory*. Calling the factory places the task in
-the Dag and gives it its inputs, so the calls you write are the dependencies:
+``dag.task(taskId, handler, inputs)`` declares a task, places it in the Dag with its inputs, and returns a
+reference to its result. The references you pass as inputs are the dependencies:
 
 .. code-block:: typescript
 
-    import { Dag } from "apache-airflow-ts-sdk";
+    import { Dag } from "@apache-airflow/ts-sdk";
 
     const dag = new Dag("ts_etl");
 
-    const extract = dag.task("extract", async (): Promise<number> => 42);
-    const transform = dag.task(
-      "transform",
-      async ({ rows, region }: { rows: number; region: string }) => rows * 2,
-    );
-    const load = dag.task("load", async ({ total }: { total: number }) => {});
+    const extract = async (): Promise<number> => 42;
+    const transform = async ({ rows, region }: { rows: number; region: string }) => rows * 2;
+    const load = async ({ total }: { total: number }) => {};
 
-    const extracted = extract();
-    const total = transform({ rows: extracted, region: "us" });
-    load({ total });
+    const extracted = dag.task("extract", extract);
+    const total = dag.task("transform", transform, { rows: extracted, region: "us" });
+    dag.task("load", load, { total });
 
-A handler takes one object of named arguments, and a call names each input. An input is either the
-reference another task's call returned, which makes this task wait for that task and receive its value, or a
-literal JSON value such as ``"us"``. A task with no arguments is called with none, and a single argument is
-named like any other: ``load({ total })``.
+A handler takes one object of named arguments, and the inputs name each one. An input is either the reference
+another ``dag.task`` returned, which makes this task wait for that task and receive its value, or a literal
+JSON value such as ``"us"``. A task with no arguments takes no inputs, and a single argument is named like any
+other: ``{ total }``.
 
-The compiler checks every call: an argument left out, a misspelled one, and a literal of the wrong type are
+The compiler checks every input: an argument left out, a misspelled one, and a literal of the wrong type are
 all compile errors.
 
 The argument type can be a named interface, and the handler a function declared anywhere, including in another
@@ -166,10 +196,9 @@ module. This is also how a task passes data to the next one:
       console.log(`${label}: ${summary.total} rows in ${summary.regions} regions`);
     }
 
-    const summarize = dag.task("summarize", async (): Promise<Summary> => ({ total: 42, regions: 2 }));
-    const reportTask = dag.task("report", report);
+    const summarize = async (): Promise<Summary> => ({ total: 42, regions: 2 });
 
-    reportTask({ summary: summarize(), label: "nightly" });
+    dag.task("report", report, { summary: dag.task("summarize", summarize), label: "nightly" });
 
 ``report`` receives the object ``summarize`` returned as ``summary``, and the literal ``"nightly"`` as
 ``label``. Values move between tasks as XComs, so a task returns data JSON can hold (see
@@ -177,8 +206,6 @@ module. This is also how a task passes data to the next one:
 
 A few rules keep the graph honest:
 
-* Every task is called exactly once. A task that is never called fails when the Dag is read, so none is left
-  out of the graph by accident.
 * A reference has to be the input itself. One placed inside an array or an object is treated as a literal and
   draws no dependency.
 
@@ -189,7 +216,7 @@ The task id may be left out, in which case it is the handler's function name:
 
 .. code-block:: typescript
 
-    const extract = dag.task(async function extract(): Promise<number> {
+    const extracted = dag.task(async function extract(): Promise<number> {
       return 42;
     });
 
@@ -202,7 +229,8 @@ A task id you write is made of letters, digits, dashes and underscores.
 Dag and task options
 ~~~~~~~~~~~~~~~~~~~~
 
-``new Dag`` and ``dag.task`` both take a trailing object of Airflow options. The fields are Airflow's own,
+``new Dag`` and ``dag.task`` both take an object of Airflow options, after the id for ``new Dag`` and after the
+inputs for ``dag.task``. The fields are Airflow's own,
 spelled in camelCase, and a misspelled one is a compile error:
 
 .. code-block:: typescript
@@ -214,14 +242,65 @@ spelled in camelCase, and a misspelled one is a compile error:
       queue: "typescript",
     });
 
-    const load = dag.task("load", loadRows, { retries: 2, retryDelay: 30 });
+    const loaded = dag.task("load", loadRows, { total }, { retries: 2, retryDelay: 30 });
+    dag.task("cleanup", cleanup, undefined, { triggerRule: "all_done" });
+
+A task with no inputs takes ``undefined`` in their place when it has options.
 
 ``schedule`` accepts ``@once``, ``@continuous``, a cron expression, or a cron preset such as ``@daily``. Leave
 it out for a Dag that only runs when triggered. A cron schedule runs in UTC.
 
 Every task of the Dag runs on the Node.js coordinator, so it needs a queue that
 :ref:`queue_to_coordinator <typescript-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and
-each task inherits it. A task's own ``queue`` wins over the Dag's.
+each task inherits it. A task's own ``queue`` wins over the Dag's. A ``queue`` that is set cannot be blank.
+
+Dag and task params
+~~~~~~~~~~~~~~~~~~~
+
+``params`` on a Dag declares the values a run may set through its ``conf``, as :doc:`Params
+</core-concepts/params>` do in Python. Each param is an object with a ``value``, its default, and an optional
+``description`` and ``schema``. The ``schema`` is a JSON Schema, such as ``{ type: "integer", minimum: 1 }``.
+A Dag param with no default is ``{ required: true }``: a run that does not supply it in ``conf`` is rejected.
+A ``value`` of ``null`` is a default like any other, so the run passes when the schema allows null.
+
+.. code-block:: typescript
+
+    const dag = new Dag("report", {
+      params: {
+        region: { value: "us", schema: { enum: ["us", "eu"] } },
+        days: { value: 7, description: "Days to report", schema: { type: "integer", minimum: 1 } },
+        owner: { required: true, schema: { type: "string" } },
+      },
+    });
+
+    dag.task("report", report, undefined, { params: { dryRun: { value: false } } });
+
+Airflow builds the trigger form from the Dag's params and validates the ``conf`` of each run against them, so a
+run with ``region: "asia"`` or without ``owner`` is refused with a ``400``. A task's own ``params`` are added
+on top of the Dag's, and a task's param replaces a Dag param of the same name for that task. Airflow checks the
+``conf`` against the Dag's params only, so a run that leaves out a ``required: true`` param of a task is still
+created. The worker then fails that task before it starts, with ``Invalid params``.
+
+A param is a ``value`` or ``required: true``, never both and never neither, and the ``value`` and the
+``schema`` have to be JSON. Neither can hold ``undefined``, such as an optional ``minimum`` that was not set,
+which Airflow would read as ``null``: leave the key out instead. A ``schema`` cannot have a ``default``,
+``description`` or ``source`` key, which Airflow reads as the param's own, or a ``self`` key, which makes the
+Dag fail to load. A param name cannot be empty, which Python allows.
+
+The trigger form lists the params in the order of the object's keys. JavaScript puts the keys that look like
+an array index, such as ``"10"``, first and in numeric order, so such params come before the others whatever
+order they are written in.
+
+A Dag with a ``schedule`` cannot have a param with no default, as in Python: ``new Dag`` throws. That covers
+``"@once"``, ``"@continuous"`` and a cron expression. Only a Dag with no schedule can have a
+``required: true`` param, because the scheduler creates runs without a ``conf``.
+
+The SDK does not check a default against its schema when the Dag is defined, because it has no JSON Schema
+validator. Airflow validates the Dag's params when it creates a run. For a default that does not match its
+schema, the scheduler logs "Failed creating DagRun" and creates no run, and a manual trigger that does not give
+a valid value is refused with a 400. For a task's param, the run is created, and unless its ``conf`` gives a
+valid value, the worker fails the task before it starts, with ``Invalid params``. Check the defaults against
+their schemas yourself.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -231,8 +310,8 @@ references with ``before`` and ``after``, the TypeScript spelling of Python's ``
 
 .. code-block:: typescript
 
-    const loaded = load({ total });
-    const cleaned = cleanup();
+    const loaded = dag.task("load", load, { total });
+    const cleaned = dag.task("cleanup", cleanup);
 
     loaded.before(cleaned);                // loaded >> cleaned
     cleaned.after(loaded, extracted);      // [loaded, extracted] >> cleaned
@@ -243,35 +322,45 @@ the reference it was called on, so ``loaded.before(cleaned).before(notified)`` d
 Pass a value as an input when the downstream task needs it, and use ``before`` or ``after`` when it only needs
 to run in order.
 
-Wrap a reference in ``label`` to name the edge drawn to it, as Python's ``Label`` does:
+To label an edge the way Python's ``Label`` does, pass ``Label.of(text).on(reference)`` to ``before`` or
+``after``. The text comes before the reference. That way the text sits between the two tasks of the edge in
+the code, just as the label sits between them in the graph:
 
 .. code-block:: typescript
 
-    import { label } from "apache-airflow-ts-sdk";
+    import { Label } from "@apache-airflow/ts-sdk";
 
-    checked.before(label(processed, "rows found"), label(notified, "no rows"));
+    checked.before(Label.of("rows found").on(processed), Label.of("no rows").on(notified));
+    cleaned.after(Label.of("always").on(loaded));      // loaded >> Label("always") >> cleaned
 
-A labeled reference only goes into ``before`` or ``after``; calling either on it throws. Redrawing an
-existing edge, including one an input drew, labels it. That is also how to label the branches of ``dag.if``
-or ``dag.switch`` (see below):
+``on`` also takes several references and puts the same label on the edge to or from each of them:
 
 .. code-block:: typescript
 
-    const rowCheck = dag.if(hasRows, { total });
-    rowCheck.then(loaded).else(reportedEmpty);
-    rowCheck.before(label(loaded, "rows found"), label(reportedEmpty, "no rows"));
+    // loaded >> Label("forks") >> [reportedEmpty, notified]
+    loaded.before(Label.of("forks").on(reportedEmpty, notified));
+
+Pass the value that ``on`` returns only to ``before`` or ``after``. Calling ``before`` or ``after`` on that
+value throws an error. Redrawing an existing edge, including one an input drew, labels it. That is also how
+to label the branches of ``dag.if`` or ``dag.switch`` (see below):
+
+.. code-block:: typescript
+
+    const rowCheck = dag.if("has_rows", hasRows, { total });
+    rowCheck.whenTrue(loaded).whenFalse(reportedEmpty);
+    rowCheck.before(Label.of("rows found").on(loaded), Label.of("no rows").on(reportedEmpty));
 
 Task groups
 ~~~~~~~~~~~
 
-``dag.taskGroup(groupId)`` opens a group with the same ``task`` and ``taskGroup`` methods as the Dag. Every id
-declared in it is prefixed with the group's, as in Python:
+``dag.taskGroup(groupId)`` opens a group with the same ``task``, ``taskGroup``, ``if`` and ``switch`` methods
+as the Dag. Every id declared in it is prefixed with the group's, as in Python:
 
 .. code-block:: typescript
 
     const staging = dag.taskGroup("staging");
-    const staged = staging.task("stage_rows", stageRows)();          // task id "staging.stage_rows"
-    staging.taskGroup("checks").task("nulls", checkNulls)();         // task id "staging.checks.nulls"
+    const staged = staging.task("stage_rows", stageRows);            // task id "staging.stage_rows"
+    staging.taskGroup("checks").task("nulls", checkNulls);           // task id "staging.checks.nulls"
 
     staging.before(loaded);                                          // staging >> loaded
 
@@ -284,6 +373,17 @@ Pass ``{ prefixGroupId: false }`` to keep the ids declared in a group as written
 does in Python; they then have to be unique across the Dag. A group id is made of letters, digits, dashes and
 underscores, and is at most 200 characters.
 
+The same object takes the other options of Python's ``TaskGroup``: ``groupDisplayName``, ``tooltip``, ``docMd``,
+``uiColor`` and ``uiFgColor``, each a string the UI shows as it does for a Python group.
+
+.. code-block:: typescript
+
+    const transform = dag.taskGroup("transform", {
+      groupDisplayName: "Transform",
+      tooltip: "cleans the rows",
+      uiColor: "#f0f0f0",
+    });
+
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -295,11 +395,13 @@ Conditional branching
       return total > 0;
     }
 
-    dag.if(hasRows, { total }).then(loaded).else(reportedEmpty);
+    dag.if("has_rows", hasRows, { total }).whenTrue(loaded).whenFalse(reportedEmpty);
 
-Its inputs come second, and an optional third argument takes task options, such as ``taskId``; the id is
-otherwise the handler's name. The compiler checks that the handler returns a boolean. ``else`` is optional:
-without it, the ``then`` task is skipped when the condition is false.
+As with ``dag.task``, the task id comes first, as in ``dag.if("has_rows", hasRows, { total })``, or is the
+handler's name when it is left out. The inputs follow the handler, and an optional last argument takes task
+options. The compiler checks that the handler returns a boolean. ``whenTrue`` and ``whenFalse`` can be
+called in either order. ``whenTrue`` is required, and a condition without it fails when the Dag is read;
+``whenFalse`` is optional: without it, the ``whenTrue`` task is skipped when the condition is false.
 
 The tasks a condition guards take no input from it. To use a value the condition computed, read it with
 ``getClient().getXCom``.
@@ -316,23 +418,107 @@ candidates:
 
 .. code-block:: typescript
 
-    const daily = publishDaily();
-    const weekly = publishWeekly();
+    const daily = dag.task("publish_daily", publishDaily);
+    const weekly = dag.task("publish_weekly", publishWeekly);
 
     async function pickCadence() {
       const cadence = await getClient().getVariable("cadence");
       return cadence === "weekly" ? weekly : daily;
     }
 
-    dag.switch(pickCadence).case(daily).case(weekly);
+    dag.switch("pick_cadence", pickCadence).case(daily).case(weekly);
 
-It takes inputs and options as ``dag.if`` does. A case is a task reference, so the compiler checks it exists,
+It takes its id, inputs and options as ``dag.if`` does: the id first, or the handler's name when it is left
+out. A case is a task reference, so the compiler checks it exists,
 and renaming a handler cannot silently change which task runs. The deciding task's value is the id of the
 task it chose.
 
 Exactly one case runs, and there is no default: a decider that returns anything else fails, naming what it
 returned and what it could have returned. To run several tasks together on one outcome, put them behind a
 single task, or give each its own ``dag.if``.
+
+Task loops
+~~~~~~~~~~
+
+``loop`` runs a task group again and again, up to ``maxIterations``, until its handler says stop. The handler
+runs after every iteration as the loop's gate task, and ``getLoop()`` gives a task its iteration and the
+previous iteration's result:
+
+.. code-block:: typescript
+
+    import { getLoop, type LoopDecision, type XComSequence } from "@apache-airflow/ts-sdk";
+
+    type Metrics = { estimate: number; error: number };
+
+    const refine = dag.taskGroup("refine");
+
+    const improve = async () => {
+      const loop = await getLoop();
+      const estimate = loop.getPrevious<Metrics>()?.estimate ?? 1.0;
+      return (estimate + 2.0 / estimate) / 2.0;
+    };
+    const evaluate = ({ estimate }: { estimate: number }) => ({
+      estimate,
+      error: Math.abs(estimate * estimate - 2),
+    });
+
+    async function accurateEnough({ result }: { result: Metrics }): Promise<LoopDecision> {
+      return { stop: result.error < 1e-6, reason: `error ${result.error.toExponential(1)}` };
+    }
+
+    const report = async ({ history }: { history: XComSequence<Metrics> }) => {
+      console.log(`settled after ${await history.length()} iterations`);
+    };
+
+    const estimate = refine.task("improve", improve);
+    const evaluated = refine.task("evaluate", evaluate, { estimate });
+    const refinement = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
+
+    // every iteration's Metrics, as an XComSequence
+    dag.task("report", report, { history: refinement.all(evaluated) });
+    refinement.before(dag.task("cleanup", () => {}));   // after the whole loop
+
+Without a handler, ``poll.loop({ maxIterations: 3 })`` runs the group a fixed number of times. A task outside
+the loop reads a body task's output through the loop's ``all()``, which gives every iteration's value as an
+``XComSequence``. See :ref:`loops-and-mapped-tasks` for when to use a loop. The API reference for
+`loop <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/taskgroupref/#loop>`__,
+`LoopRef <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/loopref/>`__,
+`getLoop <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/getloop/>`__ and
+`XComSequence <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/xcomsequence/>`__ lists the rules
+a loop follows.
+
+Setup and teardown tasks
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``setup`` and ``teardown`` sit beside ``task`` on a Dag and on a task group, and take the same arguments. A
+setup prepares what the tasks after it use. A teardown cleans up, and runs once the tasks between it and its
+setups are done, even when they fail, as long as its setup succeeded. A teardown is paired with the setups
+upstream of it, so draw the edge from the setup by passing its result or with ``after``.
+
+.. code-block:: typescript
+
+    const clusterId = dag.setup("create_cluster", async (): Promise<string> => startCluster());
+    const queried = dag.task("run_query", runQuery, { clusterId });
+    dag.teardown("delete_cluster", stopCluster, { clusterId }, { onFailureFailDagrun: true }).after(queried);
+
+A teardown takes the options of a task without ``triggerRule``, which is always ``all_done_setup_success``,
+and ``onFailureFailDagrun``, which fails the Dag run when the teardown fails. A ``triggerRule`` on a teardown
+throws, as it does for Python's ``@teardown`` decorator, and so does ``onFailureFailDagrun: true`` on a task
+that is not a teardown, as Python's ``on_failure_fail_dagrun`` setter does. As in Python, a task after a setup
+must keep the ``all_success`` trigger rule unless it is a teardown; serializing the Dag throws otherwise. A loop
+body cannot hold a setup or a teardown, as ADR-0023 decides; finishing the Dag's definition throws otherwise,
+before it is serialized. The Dag processor does not check these rules.
+
+In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's teardown
+runs beside what follows the group. A group has none when each of its last tasks is a teardown that follows only
+setups, as when each setup leads only to its teardown. The edge then leaves from the tasks before the group; for a
+group inside another, it tries the last tasks of the group that holds it next, then the tasks before that group, and
+so on up. If it still finds none, the Dag throws when it is finished, whatever the edge leads to. Python leaves from
+the last tasks of the whole Dag instead, which fails with a cycle error when the edge leads to one of them and
+otherwise draws edges from unrelated tasks, so the tasks after the group do not wait for the group either way. An
+operator such as ``triggerDagRun(...)`` can be a setup or a teardown, as in Python; a condition from ``if`` or a
+switch from ``switch`` cannot. Mapped setup and teardown tasks are not supported.
+``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -341,12 +527,12 @@ Triggering another Dag
 
 .. code-block:: typescript
 
-    import { triggerDagRun } from "apache-airflow-ts-sdk";
+    import { triggerDagRun } from "@apache-airflow/ts-sdk";
 
     const triggered = dag.task(
       "trigger_downstream",
       triggerDagRun({ dagId: "downstream_etl", conf: { source: "ts_etl" }, waitForCompletion: true }),
-    )();
+    );
 
     triggered.after(loaded);
 
@@ -406,11 +592,11 @@ on a ``Bundle``:
 
 .. code-block:: typescript
 
-    import { Bundle, getClient, TaskHandler } from "apache-airflow-ts-sdk";
+    import { Bundle, getClient, TaskHandler } from "@apache-airflow/ts-sdk";
 
     export async function buildMessage() {
       const client = getClient();
-      const upstream = await client.getXCom<string>({ key: "return_value", taskId: "python_start" });
+      const upstream = await client.getXCom<string>({ taskId: "python_start" });
       const greeting = await client.getVariable("typescript_example_greeting");
       return `${greeting ?? "hello from TypeScript"}; upstream=${upstream ?? "missing"}`;
     }
@@ -510,9 +696,14 @@ Two functions give it what it needs while it runs:
      - Returns
    * - ``getContext()``
      - The task's context (a ``TaskContext``): ``dagId``, ``taskId`` (including any task group prefix),
-       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), and ``signal``, an ``AbortSignal``
-       that fires when Airflow stops the task. Pass ``signal`` to ``fetch()``, timers, or any other API that
-       accepts one, so the task can stop cleanly.
+       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``dagRun``, and ``signal``,
+       an ``AbortSignal`` that fires when Airflow stops the task or its ``executionTimeout`` passes.
+       ``dagRun`` (a ``DagRun``) holds the Dag run's ``dagId``, ``runId``, ``logicalDate``, ``dataIntervalStart`` and
+       ``dataIntervalEnd`` (each a ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the
+       run has no logical date), ``runType`` (such as ``"scheduled"`` or ``"manual"``), and ``conf``
+       (``{}`` when the run has none).
+       Pass ``signal`` to ``fetch()``, timers, or any other API that accepts one, so the task can stop cleanly.
+       ``getContext<T>()`` types ``dagRun.conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
    * - ``getClient()``
      - A ``TaskClient`` for Airflow Variables, Connections, XComs and the task state store.
 
@@ -521,34 +712,62 @@ throw outside it. Await everything the handler starts: work still running after 
 after Airflow has recorded the task's result.
 
 A value the handler returns becomes the task's ``return_value`` XCom, as with Python's ``@task``, and is what a
-downstream task receives. An uncaught exception or a rejected promise fails the task, and retries it if the task
-has retries.
+downstream task receives. A handler that returns nothing (``undefined``) pushes nothing; returning ``null``
+stores a null XCom. A task that sets ``doXcomPush: false`` pushes no ``return_value``. An uncaught exception or
+a rejected promise fails the task, and retries it if the task has retries.
+
+When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTimeoutError`` as its ``reason``. The
+handler then has until Airflow sends SIGTERM,
+:ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the timeout, to finish. When it
+finishes, or at the SIGTERM, the task fails with the timeout, even if the handler returned a value, and retries if it
+has retries. The process then exits, so any work still running stops with it. A handler that never yields to the
+event loop, such as one stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
+``[core] killed_task_cleanup_time`` after the SIGTERM.
 
 The ``TaskClient``
 ~~~~~~~~~~~~~~~~~~
 
-* ``getVariable(key)`` returns the Variable as a string, or ``null`` when it does not exist.
-  ``getVariableOrThrow(key)`` throws ``VariableNotFoundError`` instead, like Python's ``Variable.get`` without
-  a default.
-* ``setVariable(key, value, description?)`` stores a Variable, replacing any existing value, and
-  ``deleteVariable(key)`` removes one. Values are strings, so serialize structured data, for example with
-  ``JSON.stringify``, before storing it.
-* ``getConnection(connId)`` returns a ``ConnectionResult`` with ``id`` and ``type``, plus ``host``, ``schema``,
-  ``login``, ``password``, ``port`` and ``extra``, each of which may be missing or ``null``. It returns ``null``
-  when the connection does not exist, and ``getConnectionOrThrow(connId)`` throws ``ConnectionNotFoundError``
-  instead, like Python's ``BaseHook.get_connection``.
-* ``getXCom<T>({ key, ... })`` reads an XCom value, or ``null`` when it does not exist. ``dagId``, ``runId``,
-  ``taskId`` and ``mapIndex`` default to the current task; pass ``taskId`` to read an upstream task's XCom.
-  See :ref:`typescript-sdk/types` for how values map to JavaScript types.
-* ``setXCom({ key, value, ... })`` publishes an XCom value.
-* ``taskStateStore`` is this task instance's key/value store, with ``get<T>(key)``,
-  ``set(key, value, { retentionMs? })``, ``delete(key)`` and ``clear()``.
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Method
+     - Description
+   * - ``getVariable(key)``
+     - The Variable as a string, or ``null`` when it does not exist.
+   * - ``getVariableOrThrow(key)``
+     - Same, but throws ``VariableNotFoundError``, like Python's ``Variable.get`` without a default.
+   * - ``setVariable(key, value, description?)``
+     - Stores a Variable, replacing any existing value. Values are strings, so serialize structured data, for
+       example with ``JSON.stringify``.
+   * - ``deleteVariable(key)``
+     - Removes a Variable.
+   * - ``getConnection(connId)``
+     - A ``ConnectionResult`` with ``id`` and ``type``, plus ``host``, ``schema``, ``login``, ``password``,
+       ``port`` and ``extra``, each of which may be missing or ``null``. ``null`` when the connection does not
+       exist.
+   * - ``getConnectionOrThrow(connId)``
+     - Same, but throws ``ConnectionNotFoundError``, like Python's ``BaseHook.get_connection``.
+   * - ``getXCom<T>({ taskId, ... })``
+     - The XCom value ``taskId`` pushed, or ``null`` when it does not exist. ``key`` defaults to
+       ``return_value``, and ``dagId`` and ``runId`` to the current task's. For a mapped task, it is the values
+       of all its instances in an array ordered by map index; pass ``mapIndex`` to read one instance. A map
+       index that selects no task instance reads ``null``. See :ref:`typescript-sdk/types`.
+   * - ``setXCom({ value, ... })``
+     - Publishes an XCom value. ``key`` defaults to ``return_value``, and ``dagId``, ``runId`` and ``taskId``
+       to the current task's. ``mapIndex`` defaults to the current task's own map index when the target is the
+       current task, and to the unmapped value otherwise.
+   * - ``taskStateStore``
+     - This task instance's key/value store, with ``get<T>(key)``, ``set(key, value, { retention? })``,
+       ``delete(key)`` and ``clear()``. See :ref:`typescript-sdk/task-state-store`.
 
 .. note::
 
    A value from a secrets backend, such as an ``AIRFLOW_VAR_*`` environment variable, still wins over the
    stored value when the Variable is read back. ``setVariable`` without a description clears the existing
    description, and ``deleteVariable`` succeeds even when the Variable does not exist.
+
+.. _typescript-sdk/task-state-store:
 
 Task state store
 ----------------
@@ -561,7 +780,7 @@ for the full concept, including the equivalent Python API.
 
 .. code-block:: typescript
 
-    import { getClient, NEVER_EXPIRE } from "apache-airflow-ts-sdk";
+    import { getClient, NEVER_EXPIRE } from "@apache-airflow/ts-sdk";
 
     export async function runSparkJob() {
       const store = getClient().taskStateStore;
@@ -569,7 +788,7 @@ for the full concept, including the equivalent Python API.
       let jobId = await store.get<string>("job_id");
       if (jobId == null) {
         jobId = await submitSparkJob();
-        await store.set("job_id", jobId, { retentionMs: NEVER_EXPIRE });
+        await store.set("job_id", jobId, { retention: NEVER_EXPIRE });
       }
 
       const result = await waitForSparkJob(jobId);
@@ -577,15 +796,17 @@ for the full concept, including the equivalent Python API.
       return result;
     }
 
-**Retention.** ``retentionMs`` is milliseconds to retain the key, counted from the time of the write:
+**Retention.** ``retention`` is how long to keep the key, in seconds (see :ref:`typescript-sdk/durations`),
+counted from the time of the write:
 
-* A number retains the key for that many milliseconds from now; ``retentionMs: 0`` expires the key
+* A number retains the key for that many seconds from now; ``retention: 0`` expires the key
   immediately.
-* ``NEVER_EXPIRE`` (imported from ``apache-airflow-ts-sdk``) stores the key with no expiry, regardless of
+* ``NEVER_EXPIRE`` (imported from ``@apache-airflow/ts-sdk``) stores the key with no expiry, regardless of
   the deployment default.
-* When ``retentionMs`` is omitted the runtime reads ``AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS``, which
-  the coordinator sets from ``[state_store] default_retention_days``. A value of ``0`` there means the key
-  never expires. This is not the same as ``retentionMs: 0`` above, which expires the key immediately.
+* When ``retention`` is omitted the runtime reads ``AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS``,
+  which the coordinator sets from ``[state_store] default_retention_days``. A value of ``0`` there means the
+  key never expires. This is not the same as ``retention: 0`` above, which expires the key
+  immediately.
 
 **Keys** must be non-empty strings of at most 512 characters; they may contain slashes. **Values** must be
 JSON-compatible (see :ref:`typescript-sdk/types`), and can never be ``null`` — ``set`` rejects a ``null``
@@ -594,8 +815,9 @@ value. ``get`` returns ``null`` only to mean "key not found."
 Two behaviors to note:
 
 * ``[workers] state_store_backend`` is not used from TypeScript tasks, so values are always stored inline
-  through the Execution API. A key written by a Python task through a custom worker-side backend reads back
-  from TypeScript as that backend's reference marker string, not the original value.
+  through the Execution API. A key a Python task's custom worker-side backend offloaded reads back from
+  TypeScript as that backend's reference marker string, not the original value; a value the backend kept
+  in the database reads back as-is.
 * ``[state_store] clear_on_success`` removes all of a task instance's state store keys when the task
   succeeds, the same as for Python tasks.
 
@@ -605,6 +827,15 @@ Logging
 Anything a task writes to stdout or stderr, such as ``console.log`` or ``console.error``, appears in the
 Airflow task log: stdout at ``INFO`` level, stderr at ``ERROR``. There is no dedicated structured-logging API
 yet.
+
+.. _typescript-sdk/durations:
+
+Durations
+---------
+
+Every duration in the SDK is a number of seconds, with no unit in its name: the Dag and task options
+``retryDelay``, ``executionTimeout`` and ``dagrunTimeout``, ``responseTimeout`` on a human-in-the-loop task,
+``pokeInterval`` on ``triggerDagRun``, and ``retention`` in the task state store.
 
 .. _typescript-sdk/types:
 
@@ -647,6 +878,51 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
   JavaScript has a single ``number`` type, so integers and decimals arrive as the same type, and an integer
   larger than ``Number.MAX_SAFE_INTEGER`` (2\ :sup:`53` − 1) may lose precision.
 
+Human-in-the-loop tasks
+-----------------------
+
+``approval`` and ``hitl``, from ``@apache-airflow/ts-sdk/hitl``, make a task that waits for a person, as Python's
+``ApprovalOperator`` and ``HITLOperator`` do. Pass one to ``dag.task`` in place of a handler. Options are the
+Python keyword arguments in camelCase:
+
+.. code-block:: typescript
+
+    import { approval } from "@apache-airflow/ts-sdk/hitl";
+
+    const signOff = dag.task(
+      "sign_off",
+      approval({
+        subject: ({ report }: { report: { version: string } }) => `Ship ${report.version}?`,
+        responseTimeout: 4 * 60 * 60, // seconds
+        defaults: "Reject",
+        params: { replicas: { value: 3, schema: { type: "integer", minimum: 1 } } },
+      }),
+      { report },
+    );
+
+    signOff.before(published);
+
+The task waits in ``awaiting_input`` without holding a worker slot, and resumes once someone responds on the
+**Required Actions** page or ``responseTimeout`` passes.
+
+* ``subject`` and ``body`` (Markdown) are a string, or a function of the task's inputs.
+* ``responseTimeout`` is in seconds. When it passes, ``defaults`` is applied, or the task fails without one.
+  ``executionTimeout`` is rejected on a HITL task.
+* ``params`` adds form fields, each with a ``value`` that pre-fills it, and an optional ``description`` and
+  JSON Schema. Answers arrive as ``paramsInput``. An answer that fills in some params but not exactly the declared ones
+  fails the task, as ``HITLOperator`` does. The values are not yet checked against their schema when the task resumes,
+  so an answer given through the REST API can fall outside it.
+* ``assignedUsers`` limits who can respond.
+* The task returns ``{ chosenOptions, paramsInput, respondedAt, respondedByUser, timedout }``.
+
+On ``"Reject"``, ``approval`` succeeds and skips the tasks directly downstream, as ``ApprovalOperator`` does.
+Set ``failOnReject: true`` to fail instead, or ``ignoreDownstreamTriggerRules: true`` to skip everything
+downstream. A rejection never skips a teardown, so the teardown still cleans up. ``hitl`` takes any
+``options``, with ``multiple`` for several, and never skips or fails on the answer.
+
+A retry or a cleared task writes a fresh request. Branching on the response and notifiers are not supported yet.
+``ts-sdk/example/src/hitl.ts`` has one Dag per human-in-the-loop feature.
+
 .. _typescript-sdk/build:
 
 Building a bundle
@@ -663,12 +939,20 @@ file, and Airflow refuses to run a bundle whose content was changed after it was
 * ``--outdir <dir>`` sets the output directory (default ``dist``).
 * ``--outfile <path>`` names the output file exactly, which helps when one directory holds several bundles.
   The name must end in ``.min.mjs``.
+* ``--print-manifest`` also prints the Dag and task ids the bundle serves, as JSON on stdout, so you can
+  check them before you deploy. The JSON also holds the supervisor schema version and each Dag's source
+  file, which can change while the ids stay the same.
 
 ``--outdir`` and ``--outfile`` cannot be used together. ``esbuild`` must be installed before you build; the
-runtime install of ``apache-airflow-ts-sdk`` does not need it.
+runtime install of ``@apache-airflow/ts-sdk`` does not need it.
 
 The bundle's code is minified, with license banners of bundled dependencies kept. The Airflow UI's **Code**
 view shows the file each Dag is declared in, as you wrote it.
+
+The bundle also carries a source map, so a stack trace in a task log or in the Dag processor log points at the
+file and line you wrote rather than at the minified code. A frame names the file relative to the directory you
+ran ``airflow-ts-pack`` from, such as ``ts-project:src/main.ts:6:10``, wherever the bundle is deployed. Run
+``node --enable-source-maps`` to get the same when you run a bundle yourself.
 
 Deploying
 ---------
@@ -772,13 +1056,20 @@ the Dag bundle it was read from.
 Limitations
 -----------
 
-* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, dynamic task
-  mapping and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
-  its tasks in TypeScript with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables and dynamic task
+  mapping have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
+  :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A task cannot read its params.** The worker sends a task's resolved params to the runtime, but the SDK does
+  not pass them to the task. Read what the task needs from ``conf`` instead. ``conf`` holds only the values the
+  run was triggered with, so a run created without one, such as a scheduled run, has no defaults there.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in TypeScript.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
-* **Beta.** The API may change in incompatible ways between releases.
+* **Only a loop's ``all()`` reads every iteration of a loop task from outside the loop.** The ``TaskHandler``
+  of a Python Dag's stub task and ``getClient().getXCom()`` read one value, and Airflow refuses a one-value
+  read of a loop task from outside its loop. Read the loop's output in a Python task, or declare the Dag in
+  TypeScript and pass the loop's ``all()`` as an input.
+* **Experimental.** The API may change in incompatible ways between releases.
 * **One Node.js process per task instance.** Tasks cannot share in-process state; use XComs or an external
   store.

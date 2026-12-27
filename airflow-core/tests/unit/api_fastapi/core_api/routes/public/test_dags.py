@@ -25,6 +25,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, insert, select, update
 
+from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.models.asset import AssetModel, DagScheduleAssetReference
 from airflow.models.dag import DagModel, DagTag
@@ -775,6 +776,18 @@ class TestGetDags(TestDagEndpoint):
         assert body["total_entries"] == 2
         assert [dag["dag_id"] for dag in body["dags"]] == [DAG1_ID, DAG2_ID]
 
+    @pytest.mark.parametrize("order_by", ["state", "start_date", "-state"])
+    def test_rejects_sort_by_dag_run_column_names(self, test_client, order_by):
+        # #44345 moved these two behind `last_run_state` and `last_run_start_date` in `to_replace`
+        # but left the DagRun column names in the allowed list, so the spec advertised them and
+        # sorting by either raised AttributeError on DagModel.
+        response = test_client.get("/dags", params={"order_by": order_by})
+        assert response.status_code == 400
+        assert response.json()["detail"] == (
+            f"Ordering with '{order_by.lstrip('-')}' is disallowed or "
+            f"the attribute does not exist on the model"
+        )
+
     @pytest.mark.parametrize(
         ("setup_favorites", "expected_total_entries", "expected_ids"),
         [
@@ -820,6 +833,41 @@ class TestGetDags(TestDagEndpoint):
     def test_get_dags_should_response_403(self, unauthorized_test_client):
         response = unauthorized_test_client.get("/dags")
         assert response.status_code == 403
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"last_dag_run_state": "success"},
+            {"dag_run_state": ["success"]},
+            {"dag_run_start_date_gte": "2020-01-01T00:00:00Z"},
+            {"dag_run_end_date_lte": "2020-01-01T00:00:00Z"},
+            {"order_by": "last_run_state"},
+            {"order_by": "-last_run_start_date"},
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.RUN
+        ),
+    )
+    def test_get_dags_by_dag_runs_should_response_403_without_dag_run_access(self, _, test_client, params):
+        response = test_client.get("/dags", params=params)
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("params", [{}, {"order_by": "dag_id"}, {"paused": False}])
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.RUN
+        ),
+    )
+    def test_get_dags_without_dag_run_params_does_not_need_dag_run_access(self, _, test_client, params):
+        response = test_client.get("/dags", params=params)
+        assert response.status_code == 200
+        assert DAG1_ID in [dag["dag_id"] for dag in response.json()["dags"]]
 
     @pytest.mark.parametrize(
         ("filter_value", "expected_ids"),
@@ -903,6 +951,14 @@ class TestGetDags(TestDagEndpoint):
             f"Added 3 DAGs but query count increased by {second_query_count - first_query_count} "
             f"({first_query_count} → {second_query_count}), suggesting n+1 queries for tags"
         )
+
+    def test_get_dags_should_not_query_on_event_loop(self, test_client, event_loop_queries):
+        """Nothing is queried while the response is serialized on the event loop."""
+        response = test_client.get("/dags")
+        assert response.status_code == 200
+        tags = {dag["dag_id"]: [tag["name"] for tag in dag["tags"]] for dag in response.json()["dags"]}
+        assert "tag_2" in tags[DAG1_ID]
+        assert event_loop_queries == []
 
     @pytest.mark.parametrize(
         ("deadline", "expected_alert_count"),
@@ -1168,6 +1224,14 @@ class TestPatchDags(TestDagEndpoint):
             paused_dag_ids = {dag["dag_id"] for dag in body["dags"] if dag["is_paused"]}
             assert paused_dag_ids == set(expected_paused_ids)
             check_last_log(session, dag_id=None, event="patch_dags", logical_date=None)
+
+    def test_patch_dags_should_not_query_tags_on_event_loop(self, test_client, event_loop_queries):
+        """Nothing is queried while the response is serialized on the event loop."""
+        response = test_client.patch("/dags", json={"is_paused": True}, params={"dag_id_pattern": "~"})
+        assert response.status_code == 200
+        tags = {dag["dag_id"]: [tag["name"] for tag in dag["tags"]] for dag in response.json()["dags"]}
+        assert "tag_2" in tags[DAG1_ID]
+        assert event_loop_queries == []
 
     @pytest.mark.parametrize(
         ("tags_to_add", "query_params", "body", "expected_ids", "expected_paused_ids"),
@@ -1764,6 +1828,47 @@ class TestDagDetails(TestDagEndpoint):
         assert isinstance(body["is_favorite"], bool)
         assert body["is_favorite"] is False
 
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+    )
+    def test_dag_details_hides_assets_the_caller_may_not_read(
+        self, mock_get_authorized_assets, session, test_client
+    ):
+        dag_model = session.get(DagModel, DAG2_ID)
+        dag_model.asset_expression = {
+            "all": [
+                {"asset": {"uri": "s3://bucket/visible", "name": "visible", "group": "asset", "id": 1}},
+                {"asset": {"uri": "s3://bucket/secret", "name": "secret", "group": "asset", "id": 2}},
+            ]
+        }
+        session.commit()
+        mock_get_authorized_assets.return_value = {1}
+
+        response = test_client.get(f"/dags/{DAG2_ID}/details")
+
+        assert response.status_code == 200
+        assert response.json()["asset_expression"] == {
+            "all": [
+                {
+                    "asset": {
+                        "uri": "s3://bucket/visible",
+                        "name": "visible",
+                        "group": "asset",
+                        "id": 1,
+                        "hidden": False,
+                    }
+                },
+                {"asset": {"uri": None, "name": None, "group": "asset", "id": None, "hidden": True}},
+            ]
+        }
+        assert "s3://bucket/secret" not in response.text
+
+        # Only the response is redacted: writing the blanked leaves back through the request
+        # session would overwrite the stored expression when that session commits.
+        session.expire_all()
+        assert session.get(DagModel, DAG2_ID).asset_expression["all"][1]["asset"]["name"] == "secret"
+
     def test_dag_details_serves_legacy_asset_expression_as_null(self, session, test_client):
         """A pre-3.0 dataset-format ``asset_expression`` that the typed model cannot describe is
         served as ``null`` instead of 500ing the endpoint (handled by ``MaybeAssetExpression``)."""
@@ -1887,6 +1992,24 @@ class TestDagDetails(TestDagEndpoint):
         response = test_client.get(f"/dags/{deadline_dag_id}/details")
         assert response.status_code == 200
         assert response.json()["dag_id"] == deadline_dag_id
+
+    @pytest.mark.parametrize(
+        ("tz", "expected"),
+        [
+            (pendulum.timezone("America/New_York"), "America/New_York"),
+            (pendulum.fixed_timezone(5 * 3600), "+05:00"),
+        ],
+    )
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    @_ALWAYS_RESERIALIZE
+    def test_dag_details_returns_dag_timezone(self, dag_maker, test_client, tz, expected):
+        with dag_maker("test_details_timezone", schedule=None, start_date=datetime(2021, 6, 15, tzinfo=tz)):
+            EmptyOperator(task_id="task1")
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get("/dags/test_details_timezone/details")
+        assert response.status_code == 200
+        assert response.json()["timezone"] == expected
 
 
 class TestGetDag(TestDagEndpoint):

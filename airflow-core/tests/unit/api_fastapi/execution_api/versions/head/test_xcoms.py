@@ -26,7 +26,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI, HTTPException, Path, Request, status
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
@@ -36,17 +36,26 @@ from airflow.api_fastapi.execution_api.datamodels.xcom import XComResponse
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER, InProcessExecutionAPI
 from airflow.api_fastapi.execution_api.security import _jwt_bearer, require_auth
 from airflow.exceptions import TaskNotFound
+from airflow.models.callback import CallbackFetchMethod, ExecutorCallback
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, AmbiguousProducerError, DynamicRegion
 from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.models.taskinstance import LegacyTaskDataOwner, TaskInstance
 from airflow.models.trigger import Trigger
-from airflow.models.xcom import XCOM_RETURN_KEY, XComModel, XComModelV1, XComModelV2, xcom_entity
+from airflow.models.xcom import (
+    EXTERNAL_CLEAR_TARGET_XCOM_KEY,
+    XCOM_RETURN_KEY,
+    XComModel,
+    XComModelV1,
+    XComModelV2,
+    xcom_entity,
+)
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions.callback import SyncCallback
 from airflow.sdk.serde import deserialize, serialize
 from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, TaskInstanceState
@@ -151,6 +160,19 @@ def test_previous_iteration_xcom_uses_retained_predecessor(client, loop_xcoms, s
     assert client.head(url, params=params).headers["Content-Range"] == "map_indexes 1"
 
 
+def test_previous_iteration_of_the_first_pass_finds_nothing(client, loop_xcoms, authenticate_as):
+    """Asking the first pass for its predecessor asks for a pass below the first, which has none."""
+    dr, _, _, previous = loop_xcoms
+    authenticate_as(previous)
+
+    response = client.get(
+        f"/execution/xcoms/{dr.dag_id}/{dr.run_id}/{previous.task_id}/key",
+        params={"previous_iteration": True},
+    )
+
+    assert response.status_code == 404
+
+
 def test_previous_iteration_rejects_prior_dates(client, loop_xcoms):
     dr, producer, _, _ = loop_xcoms
 
@@ -182,7 +204,7 @@ def test_previous_mapped_iteration_reads_retained_slots_before_count_and_slice(
         run_id=dr.run_id,
         node_id="body.mapped",
         parent_region_id=parent.id,
-        parent_region_index=0,
+        parent_region_index=1,
         session=session,
     )
     current = DynamicRegion.get_or_create(
@@ -190,7 +212,7 @@ def test_previous_mapped_iteration_reads_retained_slots_before_count_and_slice(
         run_id=dr.run_id,
         node_id="body.mapped",
         parent_region_id=parent.id,
-        parent_region_index=1,
+        parent_region_index=2,
         session=session,
     )
     session.add_all([previous, current])
@@ -200,13 +222,13 @@ def test_previous_mapped_iteration_reads_retained_slots_before_count_and_slice(
         run_id=dr.run_id,
         node_id="body.mapped",
         parent_region_id=parent.id,
-        parent_region_index=0,
+        parent_region_index=1,
         forked_from_region_id=previous.id,
     )
     session.add(replacement)
     session.flush()
     consumer = next(ti for ti in dr.task_instances if ti.task_id == "body.consumer")
-    consumer.region_id, consumer.region_index = parent.id, 1
+    consumer.region_id, consumer.region_index = parent.id, 2
     for ti in dr.task_instances:
         if ti.task_id == "body.mapped":
             ti.region_id = current.id
@@ -242,8 +264,8 @@ def test_previous_mapped_iteration_reads_retained_slots_before_count_and_slice(
 
 
 LOOP_SEQUENCES = {
-    "unmapped": ("body.step", ["step-0", "step-1", "step-2"]),
-    "mapped": ("body.fanout", ["0-0", "0-1", "1-0", "1-1", "2-0", "2-1"]),
+    "unmapped": ("body.step", ["step-1", "step-2", "step-3"]),
+    "mapped": ("body.fanout", ["1-0", "1-1", "2-0", "2-1", "3-0", "3-1"]),
 }
 
 
@@ -271,9 +293,9 @@ def outside_loop_run(dag_maker, session, authenticate_as):
         )
     )
     tis = {(ti.task_id, ti.region_id, ti.region_index): ti for ti in dr.task_instances}
-    steps = {0: tis["body.step", root.id, 0]}
-    fanouts = {(0, ti.region_index): ti for ti in dr.task_instances if ti.task_id == "body.fanout"}
-    for iteration in (1, 2):
+    steps = {1: tis["body.step", root.id, 1]}
+    fanouts = {(1, ti.region_index): ti for ti in dr.task_instances if ti.task_id == "body.fanout"}
+    for iteration in (2, 3):
         steps[iteration] = TaskInstance(
             dag.get_task("body.step"),
             dr.created_dag_version_id,
@@ -301,7 +323,7 @@ def outside_loop_run(dag_maker, session, authenticate_as):
             )
             session.add(fanouts[iteration, slot])
     session.flush()
-    for iteration in (2, 1, 0):
+    for iteration in (3, 2, 1):
         XComModel.set_for_attempt(
             task_instance_id=steps[iteration].id,
             key="key",
@@ -359,13 +381,13 @@ def test_parsing_attempt_id_does_not_select_a_loop_iteration(
     dr, _, _, steps, _ = outside_loop_run
     token = ExecutionToken.model_validate(
         {
-            "id": steps[0].id,
+            "id": steps[1].id,
             "claims": {
                 "scope": "dag_parse",
                 "exp": 2000000000,
                 "dag_bundles": [session.get(DagModel, dr.dag_id).bundle_name],
                 "job_id": 1,
-                "session_id": steps[0].id,
+                "session_id": steps[1].id,
                 "relative_fileloc": "dag.py",
             },
         }
@@ -393,8 +415,8 @@ def test_outside_task_that_uses_loop_outputs_waits_for_the_gate_and_reads_the_lo
     assert consumer.upstream_task_ids == {"body.__loop_gate"}
     url = f"/execution/xcoms/{dr.dag_id}/{dr.run_id}/body.step/{XCOM_RETURN_KEY}"
     assert client.head(url).headers["Content-Range"] == "map_indexes 3"
-    assert client.get(f"{url}/slice").json() == ["returned-0", "returned-1", "returned-2"]
-    assert client.get(f"{url}/item/-1").json() == "returned-2"
+    assert client.get(f"{url}/slice").json() == ["returned-1", "returned-2", "returned-3"]
+    assert client.get(f"{url}/item/-1").json() == "returned-3"
 
 
 @pytest.mark.parametrize("shape", LOOP_SEQUENCES)
@@ -430,7 +452,7 @@ def test_outside_caller_reads_a_forked_loop_from_the_region_that_owns_each_pass(
         run_id=dr.run_id,
         node_id="body",
         forked_from_region_id=root.id,
-        resumes_from_index=2,
+        resumes_from_index=3,
     )
     nested = DynamicRegion(
         dag_id=dr.dag_id,
@@ -441,7 +463,7 @@ def test_outside_caller_reads_a_forked_loop_from_the_region_that_owns_each_pass(
     )
     session.add(fork)
     session.flush()
-    nested.parent_region_id, nested.parent_region_index = fork.id, 2
+    nested.parent_region_id, nested.parent_region_index = fork.id, 3
     session.add(nested)
     session.flush()
     replacements = [
@@ -450,7 +472,7 @@ def test_outside_caller_reads_a_forked_loop_from_the_region_that_owns_each_pass(
             dr.created_dag_version_id,
             run_id=dr.run_id,
             region_id=fork.id,
-            region_index=2,
+            region_index=3,
         ),
         *(
             TaskInstance(
@@ -465,15 +487,15 @@ def test_outside_caller_reads_a_forked_loop_from_the_region_that_owns_each_pass(
     ]
     session.add_all(replacements)
     session.flush()
-    for ti, value in zip(replacements, ["step-2-again", "2-0-again", "2-1-again"]):
+    for ti, value in zip(replacements, ["step-3-again", "3-0-again", "3-1-again"]):
         XComModel.set_for_attempt(
             task_instance_id=ti.id, key="key", value=value, serialize=False, session=session
         )
     session.commit()
     task_id = LOOP_SEQUENCES[shape][0]
     expected = {
-        "unmapped": ["step-0", "step-1", "step-2-again"],
-        "mapped": ["0-0", "0-1", "1-0", "1-1", "2-0-again", "2-1-again"],
+        "unmapped": ["step-1", "step-2", "step-3-again"],
+        "mapped": ["1-0", "1-1", "2-0", "2-1", "3-0-again", "3-1-again"],
     }[shape]
     url = get_loop_url(dr, task_id)
 
@@ -486,6 +508,133 @@ def test_outside_caller_cannot_read_a_single_value_of_a_loop_task(client, outsid
     dr = outside_loop_run[0]
 
     assert client.get(get_loop_url(dr, "body.step")).status_code == 400
+
+
+@pytest.mark.parametrize("iteration", [1, 2, 3])
+def test_outside_caller_reads_one_pass_of_a_loop_task_it_names(client, outside_loop_run, iteration):
+    """
+    A value pointing at other XComs of its producer (an iterated task's result) names the producer's
+    region and pass, so its reads resolve there whoever makes them, a caller outside the loop included.
+    """
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": iteration}
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"key": "key", "value": f"step-{iteration}"}
+
+
+@pytest.mark.parametrize(
+    "region_index",
+    [
+        pytest.param(0, id="before-the-first-pass"),
+        pytest.param(4, id="after-the-last-pass"),
+        pytest.param(-1, id="negative"),
+    ],
+)
+def test_a_pass_the_loop_did_not_run_is_not_found(client, outside_loop_run, region_index):
+    """A pass outside the ones the loop ran is not found, rather than answered from another pass."""
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": region_index}
+    )
+
+    assert response.status_code == 404, response.json()
+    assert response.json()["detail"]["reason"] == "not_found"
+
+
+def test_a_pass_that_is_not_an_integer_is_refused(client, outside_loop_run):
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": "first"}
+    )
+
+    assert response.status_code == 422
+
+
+def test_loop_task_inside_the_loop_reads_another_pass_it_names(client, outside_loop_run):
+    dr, _, root, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[3])
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": 1}
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"key": "key", "value": "step-1"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"include_prior_dates": True}, id="prior-dates"),
+        pytest.param({"previous_iteration": True}, id="previous-iteration"),
+    ],
+)
+def test_a_named_pass_cannot_be_combined_with_a_relative_scope(client, outside_loop_run, params):
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": 1, **params}
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.fixture
+def plain_task_xcom_url(create_task_instance, session):
+    """The URL of an XCom pushed by a task outside any region."""
+    ti = create_task_instance()
+    session.add(XComModelV2(key="xcom_1", value="top-level", task_instance_id=ti.id))
+    session.commit()
+    return f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1"
+
+
+@pytest.mark.parametrize(
+    ("params", "status_code"),
+    [
+        pytest.param({"region_id": str(uuid4()), "region_index": 1}, 404, id="unknown-region"),
+        pytest.param({"region_id": str(uuid4())}, 400, id="region-without-a-pass"),
+        pytest.param({"region_index": 1}, 400, id="pass-without-a-region"),
+    ],
+)
+def test_a_named_region_is_checked_for_a_task_without_regions(
+    client, plain_task_xcom_url, params, status_code
+):
+    """An explicit region is refused or not found for a plain task, rather than answered with its top-level value."""
+    response = client.get(plain_task_xcom_url, params=params)
+
+    assert response.status_code == status_code, response.json()
+
+
+def test_a_task_without_regions_is_read_in_its_own_region(client, plain_task_xcom_url):
+    response = client.get(plain_task_xcom_url, params={"region_id": str(SENTINEL_REGION_ID)})
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["value"] == "top-level"
+
+
+def test_a_region_without_its_pass_is_refused_for_a_loop_task(client, outside_loop_run):
+    """A region alone names every pass: a read of one value would answer with an arbitrary one."""
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(get_loop_url(dr, "body.step"), params={"region_id": str(root.id)})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "An explicit producer region_id requires its region_index"
+
+
+def test_a_region_with_prior_dates_is_refused_for_a_task_without_regions(client, plain_task_xcom_url):
+    response = client.get(
+        plain_task_xcom_url, params={"region_id": str(SENTINEL_REGION_ID), "include_prior_dates": True}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "An explicit producer region cannot be combined with prior dates"
 
 
 def test_outside_caller_cannot_read_the_previous_iteration_of_a_loop_task(client, outside_loop_run):
@@ -504,7 +653,7 @@ def test_outside_caller_cannot_read_a_loop_with_several_executions(client, sessi
             run_id=dr.run_id,
             node_id="body",
             parent_region_id=root.id,
-            parent_region_index=0,
+            parent_region_index=1,
         )
     )
     session.commit()
@@ -517,15 +666,62 @@ def test_outside_caller_cannot_read_a_loop_with_several_executions(client, sessi
 
 def test_loop_task_reads_from_inside_the_loop_stay_on_one_pass(client, outside_loop_run):
     dr, _, _, steps, authenticate_as = outside_loop_run
-    authenticate_as(steps[1])
+    authenticate_as(steps[2])
     step_url = get_loop_url(dr, "body.step")
     fanout_url = get_loop_url(dr, "body.fanout")
 
     assert client.head(step_url).headers["Content-Range"] == "map_indexes 1"
-    assert client.get(f"{step_url}/slice").json() == ["step-1"]
-    assert client.get(f"{step_url}/slice", params={"previous_iteration": True}).json() == ["step-0"]
-    assert client.get(f"{fanout_url}/slice").json() == ["1-0", "1-1"]
-    assert client.get(f"{fanout_url}/item/-1").json() == "1-1"
+    assert client.get(f"{step_url}/slice").json() == ["step-2"]
+    assert client.get(f"{step_url}/slice", params={"previous_iteration": True}).json() == ["step-1"]
+    assert client.get(f"{fanout_url}/slice").json() == ["2-0", "2-1"]
+    assert client.get(f"{fanout_url}/item/-1").json() == "2-1"
+
+
+def test_outside_caller_reads_every_iteration_of_a_mapped_loop_task(client, outside_loop_run):
+    dr = outside_loop_run[0]
+    url = get_loop_url(dr, "body.fanout")
+
+    response = client.get(url)
+
+    assert [r.status_code for r in response.history] == [307]
+    assert response.json() == LOOP_SEQUENCES["mapped"][1]
+    assert response.json() == client.get(f"{url}/slice").json()
+
+
+@pytest.mark.parametrize(
+    ("task_id", "params", "expected"),
+    [
+        pytest.param("body.step", {}, "step-2", id="unmapped"),
+        pytest.param("body.fanout", {"map_index": 1}, "2-1", id="mapped-one"),
+    ],
+)
+def test_inside_caller_reads_a_loop_task_on_its_own_pass(client, outside_loop_run, task_id, params, expected):
+    dr, _, _, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[2])
+
+    response = client.get(get_loop_url(dr, task_id), params=params)
+
+    assert response.status_code == 200
+    assert response.json() == {"key": "key", "value": expected}
+
+
+def test_inside_caller_reads_every_instance_of_a_loop_task_on_its_own_pass(client, outside_loop_run):
+    dr, _, _, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[2])
+
+    response = client.get(get_loop_url(dr, "body.fanout"))
+
+    assert [r.status_code for r in response.history] == [307]
+    assert response.json() == ["2-0", "2-1"]
+
+
+def test_inside_caller_reads_a_map_index_past_the_expansion_as_not_found(client, outside_loop_run):
+    dr, _, _, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[2])
+
+    response = client.get(get_loop_url(dr, "body.fanout"), params={"map_index": 2})
+
+    assert response.status_code == 404
 
 
 @pytest.fixture
@@ -535,8 +731,8 @@ def deferred_loop_pass(session, outside_loop_run):
     trigger.triggerer_id = TRIGGERER_ID
     session.add(trigger)
     session.flush()
-    steps[1].state = TaskInstanceState.DEFERRED
-    steps[1].trigger_id = trigger.id
+    steps[2].state = TaskInstanceState.DEFERRED
+    steps[2].trigger_id = trigger.id
     session.commit()
     yield dr, steps, trigger
     clear_db_triggers()
@@ -544,7 +740,7 @@ def deferred_loop_pass(session, outside_loop_run):
 
 def test_trigger_in_a_loop_reads_and_writes_as_its_deferred_pass(session, deferred_loop_pass):
     dr, steps, _ = deferred_loop_pass
-    headers = {TRIGGER_TI_ID_HEADER: str(steps[1].id)}
+    headers = {TRIGGER_TI_ID_HEADER: str(steps[2].id)}
     step_url = f"/xcoms/{dr.dag_id}/{dr.run_id}/body.step/key"
 
     sessions_begun = []
@@ -556,10 +752,10 @@ def test_trigger_in_a_loop_reads_and_writes_as_its_deferred_pass(session, deferr
         event.listen(Session, "after_begin", record)
         try:
             with capture_orm_selects("task_instance") as task_instance_selects:
-                assert api.get(step_url, headers=headers).json() == {"key": "key", "value": "step-1"}
+                assert api.get(step_url, headers=headers).json() == {"key": "key", "value": "step-2"}
             assert api.head(step_url, headers=headers).headers["Content-Range"] == "map_indexes 1"
-            assert api.get(f"{step_url}/slice", headers=headers).json() == ["step-1"]
-            assert api.get(f"{step_url}/item/0", headers=headers).json() == "step-1"
+            assert api.get(f"{step_url}/slice", headers=headers).json() == ["step-2"]
+            assert api.get(f"{step_url}/item/0", headers=headers).json() == "step-2"
             assert api.post(f"{step_url}-written", json="from-trigger", headers=headers).status_code == 201
             assert api.delete(step_url, headers=headers).status_code == 200
         finally:
@@ -573,9 +769,9 @@ def test_trigger_in_a_loop_reads_and_writes_as_its_deferred_pass(session, deferr
     assert len(liveness_checks) == 1
     assert len(set(map(id, sessions_begun))) == 6
     session.expire_all()
-    assert XComModelV2.get_for_attempt(steps[1].id, "key-written", session=session).value == "from-trigger"
-    assert XComModelV2.get_for_attempt(steps[1].id, "key", session=session) is None
-    assert XComModelV2.get_for_attempt(steps[0].id, "key", session=session).value == "step-0"
+    assert XComModelV2.get_for_attempt(steps[2].id, "key-written", session=session).value == "from-trigger"
+    assert XComModelV2.get_for_attempt(steps[2].id, "key", session=session) is None
+    assert XComModelV2.get_for_attempt(steps[1].id, "key", session=session).value == "step-1"
 
 
 @pytest.mark.parametrize(
@@ -591,7 +787,7 @@ def test_trigger_ti_id_header_rejected(deferred_loop_pass, api_triggerer_id, hea
     with TestClient(InProcessExecutionAPI(triggerer_id=api_triggerer_id).app) as api:
         response = api.get(
             f"/xcoms/{dr.dag_id}/{dr.run_id}/body.step/key",
-            headers={TRIGGER_TI_ID_HEADER: header or str(steps[1].id)},
+            headers={TRIGGER_TI_ID_HEADER: header or str(steps[2].id)},
         )
 
     assert response.status_code == expected_status
@@ -632,7 +828,7 @@ NOT_A_LIVE_ATTEMPT = "Task instance is not a live attempt"
             "get",
             {"state": TaskInstanceState.FAILED, "trigger_removed": True},
             200,
-            "step-1",
+            "step-2",
             None,
             id="read-live-task-no-longer-deferred",
         ),
@@ -652,20 +848,20 @@ def test_trigger_ti_id_claim_check(
 ):
     dr, steps, trigger = deferred_loop_pass
     trigger.triggerer_id = change.get("triggerer_id", TRIGGERER_ID)
-    steps[1].state = change.get("state", TaskInstanceState.DEFERRED)
+    steps[2].state = change.get("state", TaskInstanceState.DEFERRED)
     if change.get("trigger_removed"):
-        steps[1].trigger_id = None
+        steps[2].trigger_id = None
         session.delete(trigger)
     session.commit()
     if change.get("archived"):
-        steps[1].archive(reason="cleared", session=session)
+        steps[2].archive(reason="cleared", session=session)
         session.commit()
 
     with TestClient(InProcessExecutionAPI(triggerer_id=TRIGGERER_ID).app) as api:
         response = api.request(
             method,
             f"/xcoms/{dr.dag_id}/{dr.run_id}/body.step/key",
-            headers={TRIGGER_TI_ID_HEADER: str(steps[1].id)},
+            headers={TRIGGER_TI_ID_HEADER: str(steps[2].id)},
             json="from-trigger" if method == "post" else None,
         )
 
@@ -686,6 +882,17 @@ def test_normal_xcom_push_rejects_loop_reserved_prefix(client, create_task_insta
     assert response.status_code == 400
 
 
+def test_normal_xcom_push_rejects_the_external_clear_target_key(client, create_task_instance):
+    ti = create_task_instance()
+    forged = {"dag_id": "other", "task_id": "t", "logical_date": "2026-10-01T00:00:00Z", "recursion_depth": 1}
+
+    response = client.post(
+        f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/{EXTERNAL_CLEAR_TARGET_XCOM_KEY}", json=forged
+    )
+
+    assert (response.status_code, response.json()["detail"]) == (400, "Reserved XCom key")
+
+
 def test_loop_result_item_read_loads_no_producer_rows(dag_maker, session, client, authenticate_as):
     @task_group
     def body():
@@ -697,15 +904,15 @@ def test_loop_result_item_read_loads_no_producer_rows(dag_maker, session, client
         create_loop(body, max_iterations=3)
     dr = dag_maker.create_dagrun()
     tis = {(ti.task_id, ti.map_index): ti for ti in dr.task_instances}
-    consumer = tis["body.consumer", 0]
+    consumer = tis["body.consumer", 1]
     loop_region = DynamicRegion.get_or_create(
         dag_id=dr.dag_id, run_id=dr.run_id, node_id="body", session=session
     )
     session.add(loop_region)
     session.flush()
-    consumer.region_id, consumer.region_index = loop_region.id, 1
+    consumer.region_id, consumer.region_index = loop_region.id, 2
     mapped_task = dag.get_task("body.mapped")
-    for iteration in range(3):
+    for iteration in range(1, 4):
         region = DynamicRegion.get_or_create(
             dag_id=dr.dag_id,
             run_id=dr.run_id,
@@ -717,7 +924,7 @@ def test_loop_result_item_read_loads_no_producer_rows(dag_maker, session, client
         session.add(region)
         session.flush()
         for map_index in range(3):
-            ti = tis.get(("body.mapped", map_index)) if iteration == 0 else None
+            ti = tis.get(("body.mapped", map_index)) if iteration == 1 else None
             if ti is None:
                 ti = TaskInstance(mapped_task, consumer.dag_version_id, run_id=dr.run_id, map_index=map_index)
                 session.add(ti)
@@ -745,7 +952,7 @@ def test_loop_result_item_read_loads_no_producer_rows(dag_maker, session, client
     finally:
         event.remove(Session, "loaded_as_persistent", record)
 
-    assert response.json() == "1-0"
+    assert response.json() == "2-0"
     assert loaded == []
 
 
@@ -813,8 +1020,8 @@ def test_xcom_change_to_a_loop_task_from_outside_the_loop_is_rejected(client, si
 @pytest.mark.parametrize(
     ("caller", "target", "params"),
     [
-        pytest.param(("body.step", 0), "body.step", {}, id="own-xcom-inside-loop"),
-        pytest.param(("body.step", 0), "outside", {}, id="from-inside-loop-to-outside"),
+        pytest.param(("body.step", 1), "body.step", {}, id="own-xcom-inside-loop"),
+        pytest.param(("body.step", 1), "outside", {}, id="from-inside-loop-to-outside"),
         pytest.param(("outside", -1), "mapped", {"map_index": 1}, id="mapped-task-outside-loops"),
     ],
 )
@@ -854,7 +1061,7 @@ def test_write_and_delete_conflict_when_several_task_instances_match(
 
 def test_archived_attempt_in_a_loop_keeps_writing_its_own_xcom(client, single_pass_loop, session):
     dr, tis, authenticate_as = single_pass_loop
-    step = tis["body.step", 0]
+    step = tis["body.step", 1]
     authenticate_as(step)
     step.archive(reason="test", session=session)
     session.commit()
@@ -1138,6 +1345,9 @@ class TestXComsGetEndpoint:
             pytest.param(slice(-1, None, -1), id="-1::-1"),
             pytest.param(slice(-2, -1, None), id="-2:-1"),
             pytest.param(slice(-1, -3, -1), id="-1:-3:-1"),
+            pytest.param(slice(-2, 10, None), id="-2:10"),
+            pytest.param(slice(2, -10, -1), id="2:-10:-1"),
+            pytest.param(slice(1, -10, -1), id="1:-10:-1"),
         ],
     )
     def test_xcom_get_with_slice(self, client, dag_maker, session, key):
@@ -1346,6 +1556,296 @@ class TestXComsGetEndpoint:
         assert "XCom" in response.json()["detail"]["message"]
 
 
+class TestXComsGetOmittedMapIndex:
+    """An omitted map index reads a task's value by how the task is defined."""
+
+    @pytest.fixture(autouse=True)
+    def dag_run(self, dag_maker, session):
+        with dag_maker(dag_id="dag", serialized=True):
+            EmptyOperator(task_id="plain")
+            PythonOperator.partial(task_id="mapped", python_callable=str).expand(op_args=[[1], [2], [3]])
+            PythonOperator.partial(task_id="empty", python_callable=str).expand(op_args=[])
+
+            @task_group
+            def group(value):
+                PythonOperator(task_id="inner", python_callable=str)
+                PythonOperator(task_id="sibling", python_callable=str)
+
+            group.expand(value=[1, 2])
+        dag_run = dag_maker.create_dagrun(run_id="runid")
+        tis = {(ti.task_id, ti.region_index): ti for ti in dag_run.get_task_instances(session=session)}
+        # The mapped task's instance 1 pushes nothing.
+        values = {
+            ("plain", -1): "plain",
+            ("mapped", 0): "mapped 0",
+            ("mapped", 2): "mapped 2",
+            ("group.inner", 0): "inner 0",
+            ("group.inner", 1): "inner 1",
+        }
+        for coordinates, value in values.items():
+            session.add(XComModelV2(key=XCOM_RETURN_KEY, value=value, task_instance_id=tis[coordinates].id))
+        session.commit()
+        return dag_run
+
+    @staticmethod
+    def get(client, task_id, *, dag_id="dag", run_id="runid", **params):
+        return client.get(
+            f"/execution/xcoms/{dag_id}/{run_id}/{task_id}/{XCOM_RETURN_KEY}",
+            params=params,
+            follow_redirects=False,
+        )
+
+    @staticmethod
+    def assert_redirected_to_slice(response):
+        assert response.status_code == 307
+        location = response.headers["location"]
+        assert not urllib.parse.urlsplit(location).netloc  # Relative, so a proxy's URL is kept.
+        target = response.request.url.join(location)
+        assert target.path == f"{response.request.url.path}/slice"
+        assert target.query == response.request.url.query
+
+    @pytest.mark.parametrize(
+        ("task_id", "params", "expected"),
+        [
+            pytest.param("plain", {}, "plain", id="unmapped"),
+            pytest.param("plain", {"map_index": -1}, "plain", id="unmapped-minus-one"),
+            pytest.param("plain", {"map_index": 0}, None, id="unmapped-index"),
+            pytest.param("mapped", {"map_index": 0}, "mapped 0", id="mapped-one"),
+            pytest.param("mapped", {"map_index": 1}, None, id="mapped-one-not-pushed"),
+            pytest.param("mapped", {"map_index": 3}, None, id="mapped-past-end"),
+            pytest.param("mapped", {"map_index": -1}, None, id="mapped-minus-one"),
+            pytest.param("mapped", {"offset": -1}, "mapped 2", id="mapped-offset"),
+            pytest.param("mapped", {"include_prior_dates": True}, None, id="mapped-prior-dates"),
+            pytest.param("group.inner", {"map_index": 1}, "inner 1", id="mapped-group-one"),
+            pytest.param("missing", {}, None, id="unknown-task"),
+        ],
+    )
+    def test_read(self, client, task_id, params, expected):
+        response = self.get(client, task_id, **params)
+
+        if expected is None:
+            assert response.status_code == 404
+            assert response.json()["detail"]["reason"] == "not_found"
+        else:
+            assert response.status_code == 200
+            assert response.json() == {"key": XCOM_RETURN_KEY, "value": expected}
+
+    @pytest.mark.parametrize(
+        ("task_id", "params"),
+        [
+            pytest.param("mapped", {}, id="mapped"),
+            pytest.param("mapped", {"previous_iteration": True}, id="mapped-keeps-query"),
+            pytest.param("empty", {}, id="mapped-to-none"),
+            pytest.param("group.inner", {}, id="mapped-group"),
+        ],
+    )
+    def test_every_instance_is_redirected_to_the_slice(self, client, task_id, params):
+        self.assert_redirected_to_slice(self.get(client, task_id, **params))
+
+    @pytest.mark.parametrize(
+        "region",
+        [{"region_id": str(uuid4()), "region_index": 0}, {"region_index": 0}],
+        ids=["region-and-pass", "pass-alone"],
+    )
+    def test_every_instance_of_a_mapped_task_cannot_be_read_for_a_region(self, client, region):
+        """The slice takes no region: redirected there, the read would be answered from another pass."""
+        response = self.get(client, "mapped", **region)
+
+        assert response.status_code == 400
+        assert "cannot be combined with a read of every instance" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
+        ("sent_key", "expected"),
+        [
+            pytest.param("a%2Fb", "a%2Fb/slice", id="slash"),
+            pytest.param("%2E", "%2E/slice", id="dot"),
+            pytest.param("my%20key", "my%20key/slice", id="space"),
+        ],
+    )
+    def test_redirect_quotes_the_key_as_one_segment(self, client, sent_key, expected):
+        response = client.get(f"/execution/xcoms/dag/runid/mapped/{sent_key}", follow_redirects=False)
+        assert response.status_code == 307
+        assert response.headers["location"] == expected
+
+    @pytest.mark.parametrize("task_id", ["plain", "missing"])
+    def test_task_without_regional_instances_does_not_load_the_dag(self, client, mocker, task_id):
+        get_task = mocker.spy(TaskCoordinateResolver, "get_task")
+        self.get(client, task_id)
+        assert get_task.call_count == 0
+
+    @pytest.mark.parametrize("same_run_caller", [True, False], ids=["same-run-caller", "no-caller"])
+    def test_same_run_caller_reads_by_its_own_dag_version(
+        self, client, mocker, session, dag_run, authenticate_as, same_run_caller
+    ):
+        # The task's live instances disagree on its definition across Dag versions.
+        mocker.patch.object(
+            TaskCoordinateResolver, "_producer_task", side_effect=AmbiguousProducerError("differ")
+        )
+        if same_run_caller:
+            authenticate_as(dag_run.get_task_instance("plain", session=session))
+
+        response = self.get(client, "mapped")
+
+        if same_run_caller:
+            self.assert_redirected_to_slice(response)
+        else:
+            assert response.status_code == 409
+
+    def test_caller_in_the_same_mapped_group_reads_every_instance(
+        self, client, session, dag_run, authenticate_as
+    ):
+        """The caller's own map index doesn't narrow an omitted one, even for a task in its mapped group."""
+        sibling = next(
+            ti
+            for ti in dag_run.get_task_instances(session=session)
+            if ti.task_id == "group.sibling" and ti.region_index == 1
+        )
+        authenticate_as(sibling)
+
+        response = self.get(client, "group.inner")
+
+        self.assert_redirected_to_slice(response)
+
+    def test_another_dag_is_read_by_its_own_definition(
+        self, client, dag_maker, session, dag_run, authenticate_as
+    ):
+        # "plain" is mapped in the other Dag, and not in the caller's.
+        with dag_maker(dag_id="other", serialized=True):
+            PythonOperator.partial(task_id="plain", python_callable=str).expand(op_args=[[1], [2]])
+        other_run = dag_maker.create_dagrun(run_id="other_run")
+        for ti in other_run.get_task_instances(session=session):
+            session.add(
+                XComModelV2(key=XCOM_RETURN_KEY, value=f"other {ti.region_index}", task_instance_id=ti.id)
+            )
+        session.commit()
+        authenticate_as(dag_run.get_task_instance("plain", session=session))
+
+        other = self.get(client, "plain", dag_id="other", run_id="other_run")
+        own = self.get(client, "plain")
+
+        self.assert_redirected_to_slice(other)
+        assert own.status_code == 200
+        assert own.json() == {"key": XCOM_RETURN_KEY, "value": "plain"}
+
+
+class TestXComsStoredNull:
+    """A null a producer stores is a value like any other: only a missing row is not found."""
+
+    @pytest.fixture(autouse=True)
+    def dag_run(self, dag_maker, session):
+        with dag_maker(dag_id="dag", serialized=True):
+            PythonOperator.partial(task_id="mapped", python_callable=str).expand(op_args=[[1], [2], [3], [4]])
+            PythonOperator(task_id="plain", python_callable=str)
+        dag_run = dag_maker.create_dagrun(run_id="runid")
+        tis = {(ti.task_id, ti.region_index): ti for ti in dag_run.get_task_instances(session=session)}
+        # The mapped task's instance 2 stores no row at all.
+        values = {("mapped", 0): "a", ("mapped", 1): None, ("mapped", 3): "d", ("plain", -1): None}
+        for coordinates, value in values.items():
+            XComModel.set_for_attempt(
+                task_instance_id=tis[coordinates].id,
+                key=XCOM_RETURN_KEY,
+                value=value,
+                serialize=False,
+                session=session,
+            )
+        session.commit()
+        return dag_run
+
+    @staticmethod
+    def url(task_id, suffix=""):
+        return f"/execution/xcoms/dag/runid/{task_id}/{XCOM_RETURN_KEY}{suffix}"
+
+    @staticmethod
+    def count_sql_nulls(session):
+        """Count the rows that hold SQL NULL, which a JSON null is not."""
+        return session.scalar(
+            select(func.count()).select_from(XComModelV2).where(XComModelV2.value.is_(None))
+        )
+
+    def test_a_stored_null_is_not_a_missing_value(self, client, session):
+        assert self.count_sql_nulls(session) == 0
+
+        stored = client.get(self.url("plain"))
+        missing = client.get(self.url("mapped", "?map_index=2"))
+
+        assert (stored.status_code, stored.json()) == (200, {"key": XCOM_RETURN_KEY, "value": None})
+        assert (missing.status_code, missing.json()["detail"]["reason"]) == (404, "not_found")
+
+    @pytest.mark.parametrize(
+        ("map_index", "expected"),
+        [(0, "a"), (1, None), (3, "d")],
+    )
+    def test_the_value_of_a_mapped_instance_can_be_null(self, client, map_index, expected):
+        response = client.get(self.url("mapped"), params={"map_index": map_index})
+
+        assert (response.status_code, response.json()) == (200, {"key": XCOM_RETURN_KEY, "value": expected})
+
+    @pytest.mark.parametrize(
+        ("offset", "expected"),
+        [(0, "a"), (1, None), (2, "d"), (-1, "d"), (-2, None), (-3, "a")],
+    )
+    def test_an_offset_counts_a_stored_null(self, client, offset, expected):
+        response = client.get(self.url("mapped"), params={"offset": offset})
+
+        assert (response.status_code, response.json()) == (200, {"key": XCOM_RETURN_KEY, "value": expected})
+
+    @pytest.mark.parametrize("offset", [3, -4])
+    def test_an_offset_past_the_rows_is_not_found(self, client, offset):
+        assert client.get(self.url("mapped"), params={"offset": offset}).status_code == 404
+
+    @pytest.mark.parametrize(
+        ("offset", "expected"),
+        [(0, "a"), (1, None), (2, "d"), (-1, "d"), (-2, None)],
+    )
+    def test_a_sequence_item_can_be_null(self, client, offset, expected):
+        response = client.get(self.url("mapped", f"/item/{offset}"))
+
+        assert (response.status_code, response.json()) == (200, expected)
+
+    def test_a_sequence_item_past_the_rows_is_not_found(self, client):
+        response = client.get(self.url("mapped", "/item/3"))
+
+        assert (response.status_code, response.json()["detail"]["reason"]) == (404, "not_found")
+
+    @pytest.mark.parametrize("suffix", ["", "/slice"])
+    def test_every_instance_lists_a_stored_null_and_skips_a_missing_row(self, client, suffix):
+        response = client.get(self.url("mapped", suffix))
+
+        assert (response.status_code, response.json()) == (200, ["a", None, "d"])
+
+    def test_the_count_includes_a_stored_null(self, client):
+        assert client.head(self.url("mapped")).headers["Content-Range"] == "map_indexes 3"
+
+    def test_a_null_that_replaces_a_value_is_a_json_null(self, client, session, dag_run):
+        ti = dag_run.get_task_instance("mapped", map_index=3, session=session)
+
+        XComModel.set_for_attempt(
+            task_instance_id=ti.id, key=XCOM_RETURN_KEY, value=None, serialize=False, session=session
+        )
+        session.commit()
+
+        assert self.count_sql_nulls(session) == 0
+        assert client.get(self.url("mapped", "/slice")).json() == ["a", None, None]
+
+    @pytest.mark.parametrize("body", [{"content": "null"}, {"json": None}], ids=["null-body", "empty-body"])
+    def test_a_posted_null_is_stored_as_a_json_null(self, client, session, dag_run, authenticate_as, body):
+        """The API client sends a null value as no body at all, which reads as null as well."""
+        ti = dag_run.get_task_instance("mapped", map_index=2, session=session)
+        authenticate_as(ti)
+
+        posted = client.post(
+            self.url("mapped", "?map_index=2"), headers={"content-type": "application/json"}, **body
+        )
+
+        assert posted.status_code == 201
+        assert self.count_sql_nulls(session) == 0
+        assert client.get(self.url("mapped", "?map_index=2")).json() == {
+            "key": XCOM_RETURN_KEY,
+            "value": None,
+        }
+        assert client.get(self.url("mapped", "/slice")).json() == ["a", None, None, "d"]
+
+
 class TestXComsSetEndpoint:
     @pytest.mark.parametrize(
         ("value", "expected_value"),
@@ -1381,6 +1881,24 @@ class TestXComsSetEndpoint:
         xcom = XComModelV2.get_for_attempt(ti.id, "xcom_1", session=session)
         assert xcom.value == expected_value
         assert xcom.mapped_length is None, "Should not be mapped"
+
+    def test_xcom_set_rejects_non_json_body(self, client, create_task_instance, authenticate_as, session):
+        """
+        A body that is not JSON must be rejected with 422, as it was before the XCom value
+        stopped being re-validated. A ``text/plain`` body reaches the endpoint as raw bytes,
+        which are not a JSON value and must never reach the database.
+        """
+        ti = create_task_instance()
+        session.commit()
+        authenticate_as(ti)
+
+        response = client.post(
+            f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1",
+            content=b"hello",
+            headers={"Content-Type": "text/plain"},
+        )
+
+        assert response.status_code == 422
 
     @pytest.mark.parametrize(
         ("orig_value", "ser_value", "deser_value"),
@@ -1647,6 +2165,28 @@ class TestXComsDeleteEndpoint:
             assert XComModelV2.get_for_attempt(ti1.id, "xcom_1", session=verify) is not None
 
     @pytest.mark.parametrize(
+        ("key", "detail"),
+        [
+            ("_airflow_loop_decision_reason", "Reserved loop XCom key"),
+            (EXTERNAL_CLEAR_TARGET_XCOM_KEY, "Reserved XCom key"),
+        ],
+    )
+    def test_xcom_delete_rejects_reserved_key(
+        self, client, create_task_instance, authenticate_as, session, key, detail
+    ):
+        ti = create_task_instance()
+        ti.xcom_push(key=key, value='"reason"', session=session)
+        session.commit()
+        authenticate_as(ti)
+
+        response = client.delete(f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/{key}")
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == detail
+        with create_session(scoped=False) as verify:
+            assert XComModelV2.get_for_attempt(ti.id, key, session=verify) is not None
+
+    @pytest.mark.parametrize(
         ("target_task_id", "ti_map_index"),
         [
             pytest.param("missing_task", -1, id="task-not-in-run"),
@@ -1722,6 +2262,17 @@ class TestXComTeamAccess:
     @staticmethod
     def _url(dag_id, key="k"):
         return f"/execution/xcoms/{dag_id}/run1/task/{key}"
+
+    @staticmethod
+    def _make_callback(session, bundle_name):
+        callback = ExecutorCallback(
+            callback_def=SyncCallback("os.getpid", kwargs={}),
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+        )
+        callback.bundle_name = bundle_name
+        session.add(callback)
+        session.commit()
+        return callback
 
     def test_multi_team_disabled_allows_cross_team(self, client, exec_app, session, dag_maker):
         """With multi-team disabled, the check is a no-op even across teams."""
@@ -1814,3 +2365,60 @@ class TestXComTeamAccess:
 
         assert forbidden.status_code == 403, forbidden.json()
         assert allowed.status_code == 200, allowed.json()
+
+    def test_callback_requester_team_scoping(self, client, exec_app, session, dag_maker):
+        """An execution token exchanged for a callback resolves its team via Callback.bundle_name."""
+        team_a_dag = f"team_a_{uuid4().hex}"
+        team_a_dr, _ = self._make_dag(session, dag_maker, team_a_dag, "team_a")
+        self._insert_xcom(session, team_a_dr, key="k", value="v")
+
+        team_b_dag = f"team_b_{uuid4().hex}"
+        self._make_dag(session, dag_maker, team_b_dag, "team_b")
+
+        callback = self._make_callback(session, f"bundle-{team_a_dag}")
+        self._authenticate_as(exec_app, callback.id)
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            same_team = client.get(self._url(team_a_dag, key="k"))
+            other_team = client.get(self._url(team_b_dag, key="k"))
+
+        assert same_team.status_code == 200, same_team.json()
+        assert same_team.json() == {"key": "k", "value": "v"}
+        assert other_team.status_code == 403, other_team.json()
+
+    def test_callback_same_team_write_delete_allowed(self, client, exec_app, session, dag_maker):
+        """A callback may write and delete XCom within its own team."""
+        dag_id = f"dag_{uuid4().hex}"
+        dag_run, _ = self._make_dag(session, dag_maker, dag_id, "team_a")
+        self._insert_xcom(session, dag_run, key="existing", value="v")
+        callback = self._make_callback(session, f"bundle-{dag_id}")
+        self._authenticate_as(exec_app, callback.id)
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            write = client.post(self._url(dag_id, key="newkey"), json="w")
+            delete_ = client.delete(self._url(dag_id, key="existing"))
+
+        assert write.status_code == 201, write.json()
+        assert delete_.status_code == 200, delete_.json()
+
+    @pytest.mark.parametrize("method", ["post", "delete"])
+    @pytest.mark.parametrize(
+        "target_team",
+        [pytest.param(None, id="global"), pytest.param("team_b", id="other-team")],
+    )
+    def test_callback_mutation_forbidden(self, client, exec_app, session, dag_maker, target_team, method):
+        """A team callback cannot write or delete a global or another team's XCom."""
+        requester_dag = f"req_{uuid4().hex}"
+        self._make_dag(session, dag_maker, requester_dag, "team_a")
+        target_dag = f"tgt_{uuid4().hex}"
+        target_dr, _ = self._make_dag(session, dag_maker, target_dag, target_team)
+        self._insert_xcom(session, target_dr)
+        callback = self._make_callback(session, f"bundle-{requester_dag}")
+        self._authenticate_as(exec_app, callback.id)
+
+        kwargs = {"json": "w"} if method == "post" else {}
+        with conf_vars({("core", "multi_team"): "True"}):
+            response = getattr(client, method)(self._url(target_dag), **kwargs)
+
+        assert response.status_code == 403, response.json()
+        assert response.json()["detail"]["reason"] == "access_denied"

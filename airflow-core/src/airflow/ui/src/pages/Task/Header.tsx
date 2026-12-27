@@ -23,26 +23,42 @@ import type { TaskResponse } from "openapi/requests/types.gen";
 
 import DisplayMarkdownButton from "src/components/DisplayMarkdownButton";
 import { HeaderCard } from "src/components/HeaderCard";
+import { SmoothOperatorButton } from "src/components/SmoothOperator/SmoothOperator";
 
 import { TaskIcon } from "src/assets/TaskIcon";
 
-export const Header = ({ task }: { readonly task: TaskResponse }) => {
+/**
+ * The card when the task itself could not be loaded.
+ *
+ * A task removed from the Dag code 404s here while its instances and logs remain, so this sits
+ * above a tab bar that still works rather than replacing it.
+ */
+export const HeaderError = ({ error, taskId }: { readonly error?: unknown; readonly taskId: string }) => (
+  <HeaderCard error={error} icon={<TaskIcon />} stats={[]} title={taskId} type="task" />
+);
+
+export const Header = ({ error, task }: { readonly error?: unknown; readonly task: TaskResponse }) => {
   const { t: translate } = useTranslation();
 
   return (
     <HeaderCard
       actions={
-        task.doc_md === null ? undefined : (
-          <DisplayMarkdownButton
-            bg="bg"
-            header={translate("task.documentation")}
-            icon={<FiBookOpen />}
-            mdContent={task.doc_md}
-            text={translate("docs.documentation")}
-            variant="outline"
-          />
-        )
+        <>
+          {task.doc_md === null ? undefined : (
+            <DisplayMarkdownButton
+              bg="bg"
+              header={translate("task.documentation")}
+              icon={<FiBookOpen />}
+              mdContent={task.doc_md}
+              text={translate("docs.documentation")}
+              variant="outline"
+            />
+          )}
+          <SmoothOperatorButton operatorName={task.operator_name} taskId={task.task_id ?? ""} />
+        </>
       }
+      error={error}
+      errorClosable
       icon={<TaskIcon />}
       stats={[
         { label: translate("task.operator"), value: task.operator_name },

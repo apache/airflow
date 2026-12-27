@@ -42,6 +42,24 @@
 # - literal_inputs: a task's `literals` are values that follow the results of its `upstream` tasks
 #   as the arguments of the task. They add no edge. compare.py does not compare how a task takes its
 #   arguments, so the Dag shows only that no edge comes of a literal and that Airflow loads it.
+# - loops: an entry of `loops` makes the group it names a task loop of `max_iterations`. `until`
+#   names the gate task the loop gets, which decides whether another iteration follows; without
+#   it the loop runs a fixed count. A gate name that a task already has is numbered as
+#   get_unique_task_id numbers it. A loop is made after the `upstream` edges are drawn and before
+#   the `order_edges`, as an author draws edges from a loop once it exists. A task outside a loop may
+#   list a task of the loop in its `upstream`; it then runs after the loop's gate.
+# - setup_teardown: a task with `is_setup: true` is a setup and one with `is_teardown: true` a
+#   teardown, as Python serializes them, which an SDK spells with its `setup` and `teardown` beside
+#   `task` (ADR-0023). A teardown's `spec` may set `on_failure_fail_dagrun`. The teardown's setups
+#   are the setups in its `upstream`, which draw the edge that pairs them. A task with
+#   `trigger_dag_run` can be a setup or a teardown, as Python's as_setup and as_teardown allow. A
+#   task cannot be both, nor a setup or a teardown with `branch`, and both builders fail on it.
+# - derived_gate_names: the SDK names a gate after its function, as Python does, so the `until` name
+#   of a loop is numbered when a task of the loop has it. An SDK whose author always names the gate
+#   refuses a name that is taken instead, as it refuses any task ID that is.
+# - params: `params` in a Dag's or a task's `spec` is a list of `{name, default, required, description,
+#   schema}`, in the order the trigger form shows. `required: true` leaves out the default, as a Param
+#   with no default. A task also gets the params of its Dag, as Python copies them into each task.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -330,3 +348,279 @@ dags:
           - s3://bucket/out
           - {limit: 10, ratio: 0.5, tags: [a, null], nested: {enabled: true}}
           - null
+
+  # refine_estimate of example_task_loops.py: a loop whose gate decides, with a task after the loop.
+  - dag_id: conformance_loop_until
+    requires: [loops]
+    groups: [refine]
+    loops:
+      - group: refine
+        max_iterations: 10
+        until: accurate_enough
+    tasks:
+      - task_id: improve
+        group: refine
+      - task_id: evaluate
+        group: refine
+        upstream: [refine.improve]
+      - task_id: finished
+    order_edges:
+      - [refine, finished]
+
+  # fixed_task_loop of example_task_loops.py: a loop that runs a fixed count, with no gate handler.
+  - dag_id: conformance_loop_count
+    requires: [loops]
+    groups: [accumulate]
+    loops:
+      - group: accumulate
+        max_iterations: 3
+    tasks:
+      - task_id: increment
+        group: accumulate
+
+  # A task outside a loop that reads body tasks, the terminal one and another: both edges leave from
+  # the gate instead.
+  - dag_id: conformance_loop_data_edge
+    requires: [loops]
+    groups: [refine]
+    loops:
+      - group: refine
+        max_iterations: 5
+        until: accurate_enough
+    tasks:
+      - task_id: improve
+        group: refine
+      - task_id: evaluate
+        group: refine
+        upstream: [refine.improve]
+      - task_id: report
+        upstream: [refine.improve, refine.evaluate]
+      - task_id: finished
+        upstream: [report]
+
+  # A gate whose name a task of its loop already has is numbered as get_unique_task_id numbers it. The
+  # refine gate is check__2, since the body holds check and check__1; the poll gate is __loop_gate__1.
+  - dag_id: conformance_loop_gate_collision
+    requires: [loops, derived_gate_names]
+    groups: [refine, poll]
+    loops:
+      - group: refine
+        max_iterations: 4
+        until: check
+      - group: poll
+        max_iterations: 2
+    tasks:
+      - task_id: check
+        group: refine
+      - task_id: check__1
+        group: refine
+        upstream: [refine.check]
+      - task_id: __loop_gate
+        group: poll
+
+  # Loops in a plain group, one holding a plain group. The group's leaves include a loop's gate and
+  # never a body task, and summarize, which reads a task of the wait loop, runs after its gate.
+  - dag_id: conformance_loop_in_group
+    requires: [loops]
+    groups: [outer, outer.poll, outer.wait, outer.wait.sub]
+    loops:
+      - group: outer.poll
+        max_iterations: 3
+      - group: outer.wait
+        max_iterations: 2
+    tasks:
+      - task_id: prepare
+        group: outer
+      - task_id: check
+        group: outer.poll
+      - task_id: probe
+        group: outer.wait.sub
+      - task_id: summarize
+        group: outer
+        upstream: [outer.wait.sub.probe]
+      - task_id: finished
+    order_edges:
+      - [outer, finished]
+
+  # create >> run_query >> delete_cluster.as_teardown(setups=create), where the teardown fails the Dag run.
+  - dag_id: conformance_setup_teardown
+    requires: [setup_teardown]
+    tasks:
+      - task_id: create_cluster
+        is_setup: true
+      - task_id: run_query
+        upstream: [create_cluster]
+      - task_id: delete_cluster
+        is_teardown: true
+        upstream: [create_cluster, run_query]
+        spec:
+          on_failure_fail_dagrun: true
+
+  # A group that holds a setup and a teardown. An edge out of the group leaves from run_query, the
+  # last task that is not a teardown, so delete_cluster runs beside report.
+  - dag_id: conformance_setup_teardown_group
+    requires: [setup_teardown]
+    groups: [job]
+    tasks:
+      - task_id: create_cluster
+        group: job
+        is_setup: true
+      - task_id: run_query
+        group: job
+        upstream: [job.create_cluster]
+      - task_id: delete_cluster
+        group: job
+        is_teardown: true
+        upstream: [job.create_cluster, job.run_query]
+      - task_id: report
+    order_edges:
+      - [job, report]
+
+  # The next Dags are the ones where TaskGroup.get_leaves differs from "the tasks with no downstream
+  # task in the group". An edge out of a group leaves from its leaves.
+
+  # A teardown with no setup is never a leaf: the edge out of the group leaves from work.
+  - dag_id: conformance_setup_teardown_lone_teardown
+    requires: [setup_teardown]
+    groups: [job]
+    tasks:
+      - task_id: work
+        group: job
+      - task_id: cleanup
+        group: job
+        is_teardown: true
+        upstream: [job.work]
+      - task_id: report
+    order_edges:
+      - [job, report]
+
+  # A chain of teardowns is looked through: the edge out of the group leaves from work.
+  - dag_id: conformance_setup_teardown_chained_teardowns
+    requires: [setup_teardown]
+    groups: [job]
+    tasks:
+      - task_id: work
+        group: job
+      - task_id: first_cleanup
+        group: job
+        is_teardown: true
+        upstream: [job.work]
+      - task_id: second_cleanup
+        group: job
+        is_teardown: true
+        upstream: [job.first_cleanup]
+      - task_id: report
+    order_edges:
+      - [job, report]
+
+  # A teardown does not stand for the setup it tears down: the edge out of the group leaves from
+  # prepare only, not from create_cluster.
+  - dag_id: conformance_setup_teardown_setup_without_work
+    requires: [setup_teardown]
+    groups: [job]
+    tasks:
+      - task_id: create_cluster
+        group: job
+        is_setup: true
+      - task_id: prepare
+        group: job
+      - task_id: delete_cluster
+        group: job
+        is_teardown: true
+        upstream: [job.create_cluster, job.prepare]
+      - task_id: report
+    order_edges:
+      - [job, report]
+
+  # A group of only a setup and its teardown has no leaf, so an edge out of it continues from the
+  # task before the group: extract runs before report as well as before the group. The edge into the
+  # group is drawn first, because Python takes the upstream tasks of the group when the edge out of it
+  # is drawn.
+  - dag_id: conformance_setup_teardown_only_group
+    requires: [setup_teardown]
+    groups: [job]
+    tasks:
+      - task_id: extract
+      - task_id: create_cluster
+        group: job
+        is_setup: true
+      - task_id: delete_cluster
+        group: job
+        is_teardown: true
+        upstream: [job.create_cluster]
+      - task_id: report
+    order_edges:
+      - [extract, job]
+      - [job, report]
+
+  # A teardown in a nested group does not make the outer group's leaf: work is not a leaf of outer,
+  # because finish follows it, and cleanup is a teardown. The edge out of outer leaves from finish.
+  - dag_id: conformance_setup_teardown_nested_group
+    requires: [setup_teardown]
+    groups: [outer, outer.inner]
+    tasks:
+      - task_id: work
+        group: outer.inner
+      - task_id: cleanup
+        group: outer.inner
+        is_teardown: true
+        upstream: [outer.inner.work]
+      - task_id: finish
+        group: outer
+      - task_id: report
+    order_edges:
+      - [outer.inner, outer.finish]
+      - [outer, report]
+
+  # A setup and a teardown that trigger other Dags, as TriggerDagRunOperator(...).as_setup() and
+  # .as_teardown() make them. A task that triggers a Dag takes no inputs, so order edges pair them.
+  - dag_id: conformance_setup_teardown_trigger_dag_run
+    requires: [setup_teardown, trigger_dag_run]
+    tasks:
+      - task_id: start_upstream
+        is_setup: true
+        trigger_dag_run:
+          trigger_dag_id: conformance_minimal
+      - task_id: work
+      - task_id: stop_upstream
+        is_teardown: true
+        trigger_dag_run:
+          trigger_dag_id: conformance_once
+        spec:
+          on_failure_fail_dagrun: true
+    order_edges:
+      - [start_upstream, work]
+      - [work, stop_upstream]
+      - [start_upstream, stop_upstream]
+
+  # Params of a Dag and of its tasks: a default with a schema, a description, a param with no default,
+  # a null default and a default that holds a dict. A task takes the params of the Dag, then its own.
+  # A param of the task with the name of one of the Dag replaces it in the same place.
+  - dag_id: conformance_params
+    requires: [params]
+    spec:
+      params:
+        - name: region
+          default: us
+          schema: {type: string, enum: [us, eu]}
+        - name: days
+          default: 7
+          description: Days to report
+          schema: {type: integer, minimum: 1}
+        - name: owner
+          required: true
+          schema: {type: string}
+        - name: note
+        - name: filters
+          default: {tags: [a, b], nested: {limit: 10, ratio: 0.5}}
+    tasks:
+      - task_id: inherits
+      - task_id: adds
+        spec:
+          params:
+            - name: region
+              default: eu
+              schema: {type: string}
+            - name: dry_run
+              default: false
+              schema: {type: boolean}

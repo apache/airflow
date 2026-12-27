@@ -32,7 +32,8 @@
 // property of the "operator" definition becomes a task field, in schema
 // order, unless one of these rules skips it:
 //
-//   - "_"-prefixed keys are serializer internals (_task_module, _is_mapped, ...)
+//   - "_"-prefixed keys are serializer internals (_task_module, _is_mapped, ...),
+//     except _task_display_name, which Python's task_display_name argument sets
 //   - keys in the definition's "required" list are written by the serializer
 //     itself (task_type, ui_color, ...)
 //   - "has_on_*" keys are flags derived from Python callbacks, not settable
@@ -101,9 +102,10 @@ export const EXCLUDED_TASK_FIELDS = {
   multiple_outputs: "TaskFlow (@task) dict-unpacking concern, meaningless outside Python",
   start_from_trigger:
     "deferrable-operator machinery; its start_trigger_args counterpart is an object the spec cannot express",
-  is_setup: "setup/teardown flags carry trigger-rule invariants the SDK does not model yet",
-  is_teardown: "setup/teardown flags carry trigger-rule invariants the SDK does not model yet",
-  on_failure_fail_dagrun: "only valid on teardown tasks, which the SDK does not model yet",
+  is_setup: "written by the serializer for a task declared with setup()",
+  is_teardown: "written by the serializer for a task declared with teardown()",
+  on_failure_fail_dagrun:
+    "only valid on a teardown, so it is an option of teardown() alone (TeardownOptions)",
   returns_dag_result:
     "the SDK does not send dag_result on the return-value XCom push, so the flag would do nothing",
 };
@@ -126,6 +128,7 @@ export const UNEXPRESSIBLE_TASK_FIELDS = {
   template_fields_renderers: "a dict; an operator's field renderers are its own",
   downstream_task_ids: "an array holding the graph, which the Dag builds from its wiring",
   partial_kwargs: "an object; dynamic task mapping, which the SDK does not model yet",
+  expand_input: "an object; dynamic task mapping, which the SDK does not model yet",
   render_template_as_native_obj: "an anyOf the generator cannot narrow to one type",
   inlets: "an array of assets, which the SDK does not model yet",
   outlets: "an array of assets, which the SDK does not model yet",
@@ -200,7 +203,11 @@ export const UNEXPRESSIBLE_DAG_FIELDS = {
 
 /** Whether the serializer, not the author, owns `key` in `definition`. */
 function isSerializerOwned(key, required) {
-  return key.startsWith("_") || required.has(key) || key.startsWith("has_on_");
+  return (
+    (key.startsWith("_") && key !== "_task_display_name") ||
+    required.has(key) ||
+    key.startsWith("has_on_")
+  );
 }
 
 /**
@@ -369,9 +376,9 @@ export function selectDagFields(schema) {
   return fields;
 }
 
-/** `max_active_tis_per_dag` -> `maxActiveTisPerDag`. */
+/** `max_active_tis_per_dag` -> `maxActiveTisPerDag`, `_task_display_name` -> `taskDisplayName`. */
 export function toCamelCase(key) {
-  return key.replace(/_(.)/g, (_match, char) => char.toUpperCase());
+  return key.replace(/^_/, "").replace(/_(.)/g, (_match, char) => char.toUpperCase());
 }
 
 const LICENSE_HEADER = `/*!

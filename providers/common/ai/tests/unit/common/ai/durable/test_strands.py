@@ -21,6 +21,7 @@ import json
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
@@ -33,12 +34,13 @@ if not AIRFLOW_V_3_3_PLUS:
 
 pytest.importorskip("strands")
 
-from strands import Agent, tool
+from strands import Agent, ToolContext, tool
 from strands.storage import InMemoryStorage
 from strands.types.exceptions import MaxTokensReachedException
 
 from airflow.providers.common.ai.durable import strands as durable_strands
 from airflow.providers.common.ai.durable.strands import invoke_durably
+from airflow.providers.common.ai.exceptions import UnsupportedToolDeferralError
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
 from unit.common.ai.durable.test_task_state_store import FakeTaskStateStore
@@ -120,32 +122,36 @@ class _Task:
         fail_at_turn: int | None = None,
         truncate_at_turn: int | None = None,
         kill_in_tool: str | None = None,
+        interrupt_in: tuple[str, ...] = (),
         map_index: int = -1,
+        loop: Any = None,
         **kwargs: Any,
     ) -> str:
         ti = _TaskInstance(map_index=map_index)
         model = _ScriptedModel(self.model_turns, fail_at_turn, truncate_at_turn)
 
-        def call(name: str) -> str:
+        def call(name: str, tool_context: ToolContext) -> str:
+            if name in interrupt_in:
+                tool_context.interrupt(f"confirm {name}", reason=f"{name} needs a human")
             self.tool_calls[name] += 1
             if name == kill_in_tool:
                 raise _WorkerKilled
             return f"{name} done"
 
-        @tool
-        def first() -> str:
+        @tool(context=True)
+        def first(tool_context: ToolContext) -> str:
             """First tool."""
-            return call("first")
+            return call("first", tool_context)
 
-        @tool
-        def second() -> str:
+        @tool(context=True)
+        def second(tool_context: ToolContext) -> str:
             """Second tool."""
-            return call("second")
+            return call("second", tool_context)
 
-        @tool
-        def third() -> str:
+        @tool(context=True)
+        def third(tool_context: ToolContext) -> str:
             """Third tool."""
-            return call("third")
+            return call("third", tool_context)
 
         def factory(**durable_kwargs: Any) -> Agent:
             agent = Agent(model=model, tools=[first, second, third], callback_handler=None, **durable_kwargs)
@@ -153,6 +159,8 @@ class _Task:
             return agent
 
         context = {"ti": ti, "task_state_store": self.store}
+        if loop is not None:
+            context["loop"] = loop
         with mock.patch.object(durable_strands, "get_current_context", autospec=True, return_value=context):
             return str(invoke_durably(factory, prompt, **kwargs)).strip()
 
@@ -171,6 +179,48 @@ class TestInvokeDurably:
     def test_runs_the_agent_to_its_answer(self, task):
         assert task.run() == "done"
         assert task.tool_calls == {"first": 1, "second": 1, "third": 1}
+
+    @pytest.mark.parametrize(
+        ("interrupt_in", "expected"),
+        [
+            pytest.param(("first",), "confirm first", id="one interrupt"),
+            pytest.param(("second", "third"), "confirm second, confirm third", id="two tools in one cycle"),
+        ],
+    )
+    def test_an_interrupt_fails_the_task_naming_it(self, task, interrupt_in, expected):
+        with pytest.raises(UnsupportedToolDeferralError, match=expected) as exc_info:
+            task.run(interrupt_in=interrupt_in)
+        assert "needs a human" not in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        ("interrupt_in", "calls_before_clear", "expected_calls"),
+        [
+            pytest.param(
+                ("first",),
+                {},
+                {"first": 1, "second": 1, "third": 1},
+                id="no tool finished first",
+            ),
+            pytest.param(
+                ("third",),
+                {"first": 1, "second": 1},
+                {"first": 1, "second": 2, "third": 1},
+                id="a tool finished first",
+            ),
+        ],
+    )
+    def test_a_clear_after_an_interrupt_resumes_from_the_last_pause(
+        self, task, interrupt_in, calls_before_clear, expected_calls
+    ):
+        with pytest.raises(UnsupportedToolDeferralError):
+            task.run(interrupt_in=interrupt_in)
+        assert task.store.store
+        assert task.tool_calls == calls_before_clear
+
+        assert task.run() == "done"
+
+        assert task.model_turns == [0, 1, 2]
+        assert task.tool_calls == expected_calls
 
     def test_a_retry_resumes_after_the_last_finished_cycle(self, task):
         with pytest.raises(RuntimeError, match="model unavailable at turn 1"):
@@ -295,10 +345,24 @@ class TestInvokeDurably:
         assert task.run(map_index=0, storage=storage) == "done"
         assert task.tool_calls["first"] == 2
 
+    def test_loop_iterations_sharing_a_storage_keep_their_own_state(self, task):
+        storage = InMemoryStorage()
+        region_id = uuid.uuid4()
+        with pytest.raises(RuntimeError):
+            task.run(fail_at_turn=1, loop=SimpleNamespace(region_id=region_id, index=1), storage=storage)
+
+        # The next iteration starts its own agent rather than resuming iteration 1's.
+        assert task.run(loop=SimpleNamespace(region_id=region_id, index=2), storage=storage) == "done"
+        assert task.tool_calls["first"] == 2
+
+        # And iteration 1 still resumes where it stopped.
+        assert task.run(loop=SimpleNamespace(region_id=region_id, index=1), storage=storage) == "done"
+        assert task.tool_calls["first"] == 2
+
     def test_refuses_a_stateful_model(self, task):
         """Strands drops a restored conversation for a model that keeps it server-side."""
         with (
-            mock.patch.object(_ScriptedModel, "stateful", new_callable=mock.PropertyMock, return_value=True),
+            mock.patch.object(_ScriptedModel, "stateful", new=True),
             pytest.raises(ValueError, match="stateful"),
         ):
             # The model fails at once if it is ever called, rather than loop on lost history.

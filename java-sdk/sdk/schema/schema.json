@@ -1,8 +1,75 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "api_version": "2026-10-30",
+  "api_version": "2027-02-28",
   "description": "Apache Airflow SDK Supervisor Schema",
   "$defs": {
+    "ArgBindingsFailed": {
+      "description": "The Python sidecar could not resolve a mapped task's arguments, and what to do about it.",
+      "properties": {
+        "type": {
+          "const": "ArgBindingsFailed",
+          "default": "ArgBindingsFailed",
+          "title": "Type",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "skip",
+            "fail",
+            "fail_without_retry"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "error": {
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "error"
+      ],
+      "title": "ArgBindingsFailed",
+      "type": "object"
+    },
+    "ArgBindingsResult": {
+      "description": "A mapped task's arguments at this map index, as the Python sidecar resolved them.",
+      "properties": {
+        "type": {
+          "const": "ArgBindingsResult",
+          "default": "ArgBindingsResult",
+          "title": "Type",
+          "type": "string"
+        },
+        "bindings": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "literal": "#/$defs/ResolvedLiteralArgBinding",
+                "sequence": "#/$defs/XComSequenceArgBinding"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ResolvedLiteralArgBinding"
+              },
+              {
+                "$ref": "#/$defs/XComSequenceArgBinding"
+              }
+            ]
+          },
+          "title": "Bindings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "bindings"
+      ],
+      "title": "ArgBindingsResult",
+      "type": "object"
+    },
     "AssetAliasReferenceAssetEventDagRun": {
       "additionalProperties": false,
       "description": "Schema for AssetAliasModel used in AssetEventDagRunReference.",
@@ -34,7 +101,14 @@
           "anyOf": [
             {
               "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "type": "object"
             },
@@ -187,34 +261,6 @@
       "title": "AssetProfile",
       "type": "object"
     },
-    "AssetReferenceAssetEventDagRun": {
-      "additionalProperties": false,
-      "description": "Schema for AssetModel used in AssetEventDagRunReference.",
-      "properties": {
-        "name": {
-          "title": "Name",
-          "type": "string"
-        },
-        "uri": {
-          "title": "Uri",
-          "type": "string"
-        },
-        "extra": {
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "title": "Extra",
-          "type": "object"
-        }
-      },
-      "required": [
-        "name",
-        "uri",
-        "extra"
-      ],
-      "title": "AssetReferenceAssetEventDagRun",
-      "type": "object"
-    },
     "AssetResponse": {
       "description": "Asset schema for responses with fields that are needed for Runtime.",
       "properties": {
@@ -234,7 +280,14 @@
           "anyOf": [
             {
               "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "type": "object"
             },
@@ -244,6 +297,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         }
       },
       "required": [
@@ -273,7 +338,14 @@
           "anyOf": [
             {
               "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "type": "object"
             },
@@ -283,6 +355,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         },
         "type": {
           "const": "AssetResult",
@@ -304,7 +388,14 @@
       "description": "Response to GetAssetStateStore; wraps the generated API response for supervisor to worker comms.",
       "properties": {
         "value": {
-          "$ref": "#/$defs/JsonValue"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "type": {
           "const": "AssetStateStoreResult",
@@ -347,17 +438,10 @@
       "description": "Park a task instance awaiting human input (Human-in-the-loop), without a trigger.",
       "properties": {
         "state": {
-          "anyOf": [
-            {
-              "const": "awaiting_input",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "const": "awaiting_input",
           "default": "awaiting_input",
-          "title": "State"
+          "title": "State",
+          "type": "string"
         },
         "timeout": {
           "anyOf": [
@@ -380,7 +464,14 @@
           "anyOf": [
             {
               "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "type": "object"
             },
@@ -455,6 +546,29 @@
       "title": "BundleInfo",
       "type": "object"
     },
+    "BundleParseContext": {
+      "description": "The accepted settings that the files of a Dag bundle are parsed with.",
+      "properties": {
+        "importers": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "team_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Team Name"
+        }
+      },
+      "title": "BundleParseContext",
+      "type": "object"
+    },
     "ClearAssetStateStoreByName": {
       "properties": {
         "name": {
@@ -513,6 +627,97 @@
       "title": "ClearTaskStateStore",
       "type": "object"
     },
+    "ConnectionResponse": {
+      "description": "Connection schema for responses with fields that are needed for Runtime.",
+      "properties": {
+        "conn_id": {
+          "title": "Conn Id",
+          "type": "string"
+        },
+        "conn_type": {
+          "title": "Conn Type",
+          "type": "string"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Host"
+        },
+        "schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Schema"
+        },
+        "login": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Login"
+        },
+        "password": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Password"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Port"
+        },
+        "extra": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Extra"
+        }
+      },
+      "required": [
+        "conn_id",
+        "conn_type",
+        "host",
+        "schema",
+        "login",
+        "password",
+        "port",
+        "extra"
+      ],
+      "title": "ConnectionResponse",
+      "type": "object"
+    },
     "ConnectionResult": {
       "properties": {
         "conn_id": {
@@ -532,7 +737,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Host"
         },
         "schema": {
@@ -544,7 +748,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Schema"
         },
         "login": {
@@ -556,7 +759,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Login"
         },
         "password": {
@@ -568,7 +770,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Password"
         },
         "port": {
@@ -580,7 +781,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Port"
         },
         "extra": {
@@ -592,7 +792,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Extra"
         },
         "type": {
@@ -604,7 +803,13 @@
       },
       "required": [
         "conn_id",
-        "conn_type"
+        "conn_type",
+        "host",
+        "schema",
+        "login",
+        "password",
+        "port",
+        "extra"
       ],
       "title": "ConnectionResult",
       "type": "object"
@@ -826,6 +1031,48 @@
       "title": "DagCallbackRequest",
       "type": "object"
     },
+    "DagCallbacksNotFound": {
+      "description": "The import found nothing to run for one request, and no failed Execution API request could hide it.",
+      "properties": {
+        "request_index": {
+          "minimum": 0,
+          "title": "Request Index",
+          "type": "integer"
+        },
+        "type": {
+          "const": "DagCallbacksNotFound",
+          "default": "DagCallbacksNotFound",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_index"
+      ],
+      "title": "DagCallbacksNotFound",
+      "type": "object"
+    },
+    "DagCallbacksStarted": {
+      "description": "Ask the manager for permission to start one request's callbacks, awaiting its answer before execution.",
+      "properties": {
+        "request_index": {
+          "minimum": 0,
+          "title": "Request Index",
+          "type": "integer"
+        },
+        "type": {
+          "const": "DagCallbacksStarted",
+          "default": "DagCallbacksStarted",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_index"
+      ],
+      "title": "DagCallbacksStarted",
+      "type": "object"
+    },
     "DagFileParseRequest": {
       "description": "Request for DAG File Parsing.\n\nThis is the request that the manager will send to the DAG parser with the dag file and\nany other necessary metadata.",
       "properties": {
@@ -841,6 +1088,17 @@
         "bundle_name": {
           "title": "Bundle Name",
           "type": "string"
+        },
+        "bundle_config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleParseContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "callback_requests": {
           "items": {
@@ -866,6 +1124,23 @@
           },
           "title": "Callback Requests",
           "type": "array"
+        },
+        "callbacks_require_ack": {
+          "default": false,
+          "title": "Callbacks Require Ack",
+          "type": "boolean"
+        },
+        "team_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Team Name"
         },
         "type": {
           "const": "DagFileParseRequest",
@@ -924,6 +1199,20 @@
           "default": null,
           "title": "Import Errors"
         },
+        "parsed_definitions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Parsed Definitions",
+          "type": "array"
+        },
+        "dag_source_codes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DagSourceCode"
+          },
+          "title": "Dag Source Codes",
+          "type": "object"
+        },
         "type": {
           "const": "DagFileParsingResult",
           "default": "DagFileParsingResult",
@@ -957,7 +1246,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Bundle Name"
         },
         "bundle_version": {
@@ -969,7 +1257,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Bundle Version"
         },
         "relative_fileloc": {
@@ -981,7 +1268,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Relative Fileloc"
         },
         "owners": {
@@ -993,7 +1279,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Owners"
         },
         "tags": {
@@ -1013,7 +1298,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Next Dagrun"
         },
         "type": {
@@ -1026,7 +1310,12 @@
       "required": [
         "dag_id",
         "is_paused",
-        "tags"
+        "bundle_name",
+        "bundle_version",
+        "relative_fileloc",
+        "owners",
+        "tags",
+        "next_dagrun"
       ],
       "title": "DagResult",
       "type": "object"
@@ -1053,13 +1342,19 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Logical Date"
         },
         "start_date": {
-          "format": "date-time",
-          "title": "Start Date",
-          "type": "string"
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Start Date"
         },
         "end_date": {
           "anyOf": [
@@ -1071,7 +1366,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "End Date"
         },
         "state": {
@@ -1088,7 +1382,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Data Interval Start"
         },
         "data_interval_end": {
@@ -1101,7 +1394,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Data Interval End"
         },
         "partition_key": {
@@ -1113,15 +1405,19 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Partition Key"
         }
       },
       "required": [
         "run_id",
         "dag_id",
+        "logical_date",
         "start_date",
-        "state"
+        "end_date",
+        "state",
+        "data_interval_start",
+        "data_interval_end",
+        "partition_key"
       ],
       "title": "DagRunAssetReference",
       "type": "object"
@@ -1176,7 +1472,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Logical Date"
         },
         "data_interval_start": {
@@ -1189,7 +1484,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Data Interval Start"
         },
         "data_interval_end": {
@@ -1202,7 +1496,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Data Interval End"
         },
         "run_after": {
@@ -1220,7 +1513,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Start Date"
         },
         "end_date": {
@@ -1233,7 +1525,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "End Date"
         },
         "clear_number": {
@@ -1295,7 +1586,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Partition Key"
         },
         "partition_date": {
@@ -1345,10 +1635,16 @@
       "required": [
         "dag_id",
         "run_id",
+        "logical_date",
+        "data_interval_start",
+        "data_interval_end",
         "run_after",
+        "start_date",
+        "end_date",
         "run_type",
         "state",
-        "consumed_asset_events"
+        "consumed_asset_events",
+        "partition_key"
       ],
       "title": "DagRunResult",
       "type": "object"
@@ -1395,22 +1691,34 @@
       "title": "DagRunType",
       "type": "string"
     },
+    "DagSourceCode": {
+      "description": "Raw source code and its language identifier for a DAG definition.",
+      "properties": {
+        "source_code": {
+          "title": "Source Code",
+          "type": "string"
+        },
+        "language": {
+          "title": "Language",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_code",
+        "language"
+      ],
+      "title": "DagSourceCode",
+      "type": "object"
+    },
     "DeferTask": {
       "additionalProperties": false,
       "description": "Update a task instance state to deferred.",
       "properties": {
         "state": {
-          "anyOf": [
-            {
-              "const": "deferred",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "const": "deferred",
           "default": "deferred",
-          "title": "State"
+          "title": "State",
+          "type": "string"
         },
         "classpath": {
           "title": "Classpath",
@@ -1420,12 +1728,16 @@
           "anyOf": [
             {
               "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "type": "object"
-            },
-            {
-              "type": "string"
             },
             {
               "type": "null"
@@ -1467,7 +1779,14 @@
           "anyOf": [
             {
               "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "type": "object"
             },
@@ -1762,10 +2081,45 @@
         "DAGRUN_ALREADY_EXISTS",
         "PERMISSION_DENIED",
         "GENERIC_ERROR",
-        "API_SERVER_ERROR"
+        "API_SERVER_ERROR",
+        "XCOM_BACKEND_ERROR"
       ],
       "title": "ErrorType",
       "type": "string"
+    },
+    "ExternalClearTargetPayload": {
+      "additionalProperties": false,
+      "description": "A task in another Dag that clearing the reporting task also clears, as resolved when it ran.",
+      "properties": {
+        "dag_id": {
+          "minLength": 1,
+          "title": "Dag Id",
+          "type": "string"
+        },
+        "task_id": {
+          "minLength": 1,
+          "title": "Task Id",
+          "type": "string"
+        },
+        "logical_date": {
+          "format": "date-time",
+          "title": "Logical Date",
+          "type": "string"
+        },
+        "recursion_depth": {
+          "exclusiveMinimum": 0,
+          "title": "Recursion Depth",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dag_id",
+        "task_id",
+        "logical_date",
+        "recursion_depth"
+      ],
+      "title": "ExternalClearTargetPayload",
+      "type": "object"
     },
     "GetAssetByName": {
       "properties": {
@@ -2698,6 +3052,11 @@
     },
     "GetXCom": {
       "properties": {
+        "previous_iteration": {
+          "default": false,
+          "title": "Previous Iteration",
+          "type": "boolean"
+        },
         "key": {
           "title": "Key",
           "type": "string"
@@ -2731,6 +3090,31 @@
           "title": "Include Prior Dates",
           "type": "boolean"
         },
+        "region_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Id"
+        },
+        "region_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Index"
+        },
         "type": {
           "const": "GetXCom",
           "default": "GetXCom",
@@ -2750,6 +3134,11 @@
     "GetXComCount": {
       "description": "Get the number of (mapped) XCom values available.",
       "properties": {
+        "previous_iteration": {
+          "default": false,
+          "title": "Previous Iteration",
+          "type": "boolean"
+        },
         "key": {
           "title": "Key",
           "type": "string"
@@ -2784,6 +3173,11 @@
     },
     "GetXComSequenceItem": {
       "properties": {
+        "previous_iteration": {
+          "default": false,
+          "title": "Previous Iteration",
+          "type": "boolean"
+        },
         "key": {
           "title": "Key",
           "type": "string"
@@ -2823,6 +3217,11 @@
     },
     "GetXComSequenceSlice": {
       "properties": {
+        "previous_iteration": {
+          "default": false,
+          "title": "Previous Iteration",
+          "type": "boolean"
+        },
         "key": {
           "title": "Key",
           "type": "string"
@@ -2894,6 +3293,25 @@
         "step"
       ],
       "title": "GetXComSequenceSlice",
+      "type": "object"
+    },
+    "GroupArg": {
+      "description": "The expand argument of an enclosing mapped task group that a ``param`` binding reads.",
+      "properties": {
+        "group_id": {
+          "title": "Group Id",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group_id",
+        "key"
+      ],
+      "title": "GroupArg",
       "type": "object"
     },
     "HITLDetailRequestResult": {
@@ -2998,6 +3416,78 @@
       "title": "HITLDetailRequestResult",
       "type": "object"
     },
+    "HITLDetailResponseResult": {
+      "description": "Response to GetHITLDetailResponse request.",
+      "properties": {
+        "response_received": {
+          "title": "Response Received",
+          "type": "boolean"
+        },
+        "responded_by_user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HITLUser"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "responded_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Responded At"
+        },
+        "chosen_options": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Chosen Options"
+        },
+        "params_input": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params Input"
+        },
+        "type": {
+          "const": "HITLDetailResponseResult",
+          "default": "HITLDetailResponseResult",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "response_received",
+        "responded_at",
+        "chosen_options"
+      ],
+      "title": "HITLDetailResponseResult",
+      "type": "object"
+    },
     "HITLUser": {
       "description": "Schema for a Human-in-the-loop users.",
       "properties": {
@@ -3045,7 +3535,32 @@
       "title": "InactiveAssetsResult",
       "type": "object"
     },
-    "JsonValue": {},
+    "JsonValue": {
+      "title": "JsonValue",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "boolean",
+        "null"
+      ]
+    },
+    "KwargsArgBinding": {
+      "description": "A Dag definition's own task only: this index's ``expand_kwargs()`` dict, which the runtime spreads.\n\nHas no name; the binding it resolves to is named ``**``.",
+      "properties": {
+        "kind": {
+          "const": "kwargs",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "KwargsArgBinding",
+      "type": "object"
+    },
     "LazyDeserializedDAG": {
       "description": "Lazily build information from the serialized DAG structure.\n\nAn object that will present \"enough\" of the DAG like interface to update DAG db models etc, without having\nto deserialize the full DAG and Task hierarchy.",
       "properties": {
@@ -3072,6 +3587,33 @@
         "data"
       ],
       "title": "LazyDeserializedDAG",
+      "type": "object"
+    },
+    "LoopDecisionPayload": {
+      "additionalProperties": false,
+      "description": "A loop gate's evaluation of its ``until`` callable.",
+      "properties": {
+        "stop": {
+          "title": "Stop",
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "stop"
+      ],
+      "title": "LoopDecisionPayload",
       "type": "object"
     },
     "MaskSecret": {
@@ -3294,6 +3836,31 @@
           "default": -1,
           "title": "Map Index"
         },
+        "region_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Id"
+        },
+        "region_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Index"
+        },
         "duration": {
           "anyOf": [
             {
@@ -3347,15 +3914,8 @@
           "type": "string"
         },
         "value": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Value"
+          "title": "Value",
+          "type": "string"
         },
         "description": {
           "anyOf": [
@@ -3388,17 +3948,10 @@
       "description": "Update a task instance state to reschedule/up_for_reschedule.",
       "properties": {
         "state": {
-          "anyOf": [
-            {
-              "const": "up_for_reschedule",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "const": "up_for_reschedule",
           "default": "up_for_reschedule",
-          "title": "State"
+          "title": "State",
+          "type": "string"
         },
         "reschedule_date": {
           "format": "date-time",
@@ -3436,22 +3989,125 @@
       "title": "ResendLoggingFD",
       "type": "object"
     },
-    "RetryTask": {
-      "additionalProperties": false,
-      "description": "Update a task instance state to up_for_retry.",
+    "ResolveArgBindings": {
+      "description": "Have the Python sidecar resolve a Dag definition's task arguments at this map index.",
       "properties": {
-        "state": {
+        "type": {
+          "const": "ResolveArgBindings",
+          "default": "ResolveArgBindings",
+          "title": "Type",
+          "type": "string"
+        },
+        "dag": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Dag",
+          "type": "object"
+        }
+      },
+      "required": [
+        "dag"
+      ],
+      "title": "ResolveArgBindings",
+      "type": "object"
+    },
+    "ResolvedLiteralArgBinding": {
+      "description": "A task argument at one map index, with what the runtime still has to do to it.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
           "anyOf": [
             {
-              "const": "up_for_retry",
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "literal",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "from_default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": false,
+          "title": "From Default"
+        },
+        "apply_map": {
+          "default": false,
+          "title": "Apply Map",
+          "type": "boolean"
+        },
+        "kwarg": {
+          "anyOf": [
+            {
               "type": "string"
             },
             {
               "type": "null"
             }
           ],
+          "default": null,
+          "title": "Kwarg"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "spread": {
+          "default": false,
+          "title": "Spread",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "title": "ResolvedLiteralArgBinding",
+      "type": "object"
+    },
+    "RetryTask": {
+      "additionalProperties": false,
+      "description": "Update a task instance state to up_for_retry.",
+      "properties": {
+        "state": {
+          "const": "up_for_retry",
           "default": "up_for_retry",
-          "title": "State"
+          "title": "State",
+          "type": "string"
         },
         "end_date": {
           "format": "date-time",
@@ -3583,6 +4239,27 @@
         "value"
       ],
       "title": "SetAssetStateStoreByUri",
+      "type": "object"
+    },
+    "SetExecutionTimeout": {
+      "description": "Tell the supervisor the task's ``execution_timeout`` so it can enforce it from outside the task process.",
+      "properties": {
+        "timeout_seconds": {
+          "exclusiveMinimum": 0,
+          "title": "Timeout Seconds",
+          "type": "number"
+        },
+        "type": {
+          "const": "SetExecutionTimeout",
+          "default": "SetExecutionTimeout",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "timeout_seconds"
+      ],
+      "title": "SetExecutionTimeout",
       "type": "object"
     },
     "SetRenderedFields": {
@@ -3825,17 +4502,10 @@
       "description": "Update a task's state to success. Includes task_outlets and outlet_events for registering asset events.",
       "properties": {
         "state": {
-          "anyOf": [
-            {
-              "const": "success",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "const": "success",
           "default": "success",
-          "title": "State"
+          "title": "State",
+          "type": "string"
         },
         "end_date": {
           "format": "date-time",
@@ -3884,6 +4554,28 @@
           ],
           "default": null,
           "title": "Rendered Map Index"
+        },
+        "loop_decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoopDecisionPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "external_clear_target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalClearTargetPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "type": {
           "const": "SucceedTask",
@@ -4049,6 +4741,15 @@
       "title": "TaskInstanceState",
       "type": "string"
     },
+    "TaskParamSource": {
+      "description": "Who declared a param of a stub task.",
+      "enum": [
+        "dag",
+        "task"
+      ],
+      "title": "TaskParamSource",
+      "type": "string"
+    },
     "TaskRescheduleStartDate": {
       "description": "Response containing the first reschedule date for a task instance.",
       "properties": {
@@ -4119,6 +4820,29 @@
           ],
           "default": null,
           "title": "Rendered Map Index"
+        },
+        "retry_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry Reason"
+        },
+        "loop_decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoopDecisionPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -4132,7 +4856,14 @@
       "description": "Response to GetTaskStateStore; wraps the generated API response for supervisor to worker comms.",
       "properties": {
         "value": {
-          "$ref": "#/$defs/JsonValue"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "type": {
           "const": "TaskStateStoreResult",
@@ -4267,6 +4998,38 @@
       "title": "TriggerDagRun",
       "type": "object"
     },
+    "UpdateDagRunNote": {
+      "properties": {
+        "ti_id": {
+          "format": "uuid",
+          "title": "Ti Id",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Note"
+        },
+        "type": {
+          "const": "UpdateDagRunNote",
+          "default": "UpdateDagRunNote",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ti_id",
+        "note"
+      ],
+      "title": "UpdateDagRunNote",
+      "type": "object"
+    },
     "UpdateHITLDetail": {
       "description": "Update the response content part of an existing Human-in-the-loop response.",
       "properties": {
@@ -4357,6 +5120,26 @@
       "title": "VariableKeysResult",
       "type": "object"
     },
+    "VariableResponse": {
+      "additionalProperties": false,
+      "description": "Variable schema for responses with fields that are needed for Runtime.",
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "title": "VariableResponse",
+      "type": "object"
+    },
     "VariableResult": {
       "additionalProperties": false,
       "properties": {
@@ -4365,16 +5148,8 @@
           "type": "string"
         },
         "value": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Value"
+          "title": "Value",
+          "type": "string"
         },
         "type": {
           "const": "VariableResult",
@@ -4384,7 +5159,8 @@
         }
       },
       "required": [
-        "key"
+        "key",
+        "value"
       ],
       "title": "VariableResult",
       "type": "object"
@@ -4416,7 +5192,14 @@
           "type": "string"
         },
         "value": {
-          "$ref": "#/$defs/JsonValue"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "type": {
           "const": "XComResult",
@@ -4472,97 +5255,6 @@
       "title": "XComSequenceSliceResult",
       "type": "object"
     },
-    "ConnectionResponse": {
-      "description": "Connection schema for responses with fields that are needed for Runtime.",
-      "properties": {
-        "conn_id": {
-          "title": "Conn Id",
-          "type": "string"
-        },
-        "conn_type": {
-          "title": "Conn Type",
-          "type": "string"
-        },
-        "host": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Host"
-        },
-        "schema": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Schema"
-        },
-        "login": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Login"
-        },
-        "password": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Password"
-        },
-        "port": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Port"
-        },
-        "extra": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Extra"
-        }
-      },
-      "required": [
-        "conn_id",
-        "conn_type",
-        "host",
-        "schema",
-        "login",
-        "password",
-        "port",
-        "extra"
-      ],
-      "title": "ConnectionResponse",
-      "type": "object"
-    },
     "ArgValueSchema": {
       "additionalProperties": {
         "$ref": "#/$defs/JsonValue"
@@ -4573,11 +5265,6 @@
     "LiteralArgBinding": {
       "description": "One positional stub-task argument carrying an inline literal from the Dag file.",
       "properties": {
-        "kind": {
-          "const": "literal",
-          "title": "Kind",
-          "type": "string"
-        },
         "name": {
           "title": "Name",
           "type": "string"
@@ -4592,6 +5279,11 @@
             }
           ],
           "default": null
+        },
+        "kind": {
+          "const": "literal",
+          "title": "Kind",
+          "type": "string"
         },
         "value": {
           "anyOf": [
@@ -4611,38 +5303,15 @@
         }
       },
       "required": [
-        "kind",
-        "name"
+        "name",
+        "kind"
       ],
       "title": "LiteralArgBinding",
       "type": "object"
     },
-    "TaskArgBinding": {
-      "discriminator": {
-        "mapping": {
-          "literal": "#/$defs/LiteralArgBinding",
-          "xcom": "#/$defs/XComArgBinding"
-        },
-        "propertyName": "kind"
-      },
-      "oneOf": [
-        {
-          "$ref": "#/$defs/XComArgBinding"
-        },
-        {
-          "$ref": "#/$defs/LiteralArgBinding"
-        }
-      ],
-      "title": "TaskArgBinding"
-    },
-    "XComArgBinding": {
-      "description": "One positional stub-task argument pulled from an upstream task's XCom.",
+    "ParamArgBinding": {
+      "description": "A parameter whose value differs per map index.",
       "properties": {
-        "kind": {
-          "const": "xcom",
-          "title": "Kind",
-          "type": "string"
-        },
         "name": {
           "title": "Name",
           "type": "string"
@@ -4658,34 +5327,141 @@
           ],
           "default": null
         },
-        "task_id": {
-          "title": "Task Id",
+        "kind": {
+          "const": "param",
+          "title": "Kind",
           "type": "string"
         },
-        "map_index": {
-          "default": -1,
-          "title": "Map Index",
-          "type": "integer"
-        },
-        "element_index": {
+        "default": {
           "anyOf": [
             {
-              "type": "integer"
+              "$ref": "#/$defs/JsonValue"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Element Index"
+          "default": null
+        },
+        "group_arg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroupArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
-        "kind",
         "name",
+        "kind"
+      ],
+      "title": "ParamArgBinding",
+      "type": "object"
+    },
+    "TaskArgBinding": {
+      "discriminator": {
+        "mapping": {
+          "kwargs": "#/$defs/KwargsArgBinding",
+          "literal": "#/$defs/LiteralArgBinding",
+          "param": "#/$defs/ParamArgBinding",
+          "sequence": "#/$defs/XComSequenceArgBinding",
+          "xcom": "#/$defs/XComArgBinding"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/XComArgBinding"
+        },
+        {
+          "$ref": "#/$defs/LiteralArgBinding"
+        },
+        {
+          "$ref": "#/$defs/XComSequenceArgBinding"
+        },
+        {
+          "$ref": "#/$defs/ParamArgBinding"
+        },
+        {
+          "$ref": "#/$defs/KwargsArgBinding"
+        }
+      ],
+      "title": "TaskArgBinding"
+    },
+    "XComArgBinding": {
+      "description": "One positional stub-task argument pulled from an upstream task's XCom.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "xcom",
+          "title": "Kind",
+          "type": "string"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
         "task_id"
       ],
       "title": "XComArgBinding",
+      "type": "object"
+    },
+    "XComSequenceArgBinding": {
+      "description": "A mapped producer's whole output, read as a lazy sequence.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "sequence",
+          "title": "Kind",
+          "type": "string"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "task_id"
+      ],
+      "title": "XComSequenceArgBinding",
       "type": "object"
     },
     "AssetEventDagRunReference": {
@@ -4782,6 +5558,34 @@
         "timestamp"
       ],
       "title": "AssetEventDagRunReference",
+      "type": "object"
+    },
+    "AssetReferenceAssetEventDagRun": {
+      "additionalProperties": false,
+      "description": "Schema for AssetModel used in AssetEventDagRunReference.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "uri": {
+          "title": "Uri",
+          "type": "string"
+        },
+        "extra": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Extra",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "uri",
+        "extra"
+      ],
+      "title": "AssetReferenceAssetEventDagRun",
       "type": "object"
     },
     "DagRun": {
@@ -4970,16 +5774,101 @@
       "title": "DagRun",
       "type": "object"
     },
+    "LoopContext": {
+      "description": "Pinned loop definition and enclosing iteration for a task execution.",
+      "properties": {
+        "node_id": {
+          "title": "Node Id",
+          "type": "string"
+        },
+        "index": {
+          "minimum": 1,
+          "title": "Index",
+          "type": "integer"
+        },
+        "max_iterations": {
+          "exclusiveMinimum": 0,
+          "title": "Max Iterations",
+          "type": "integer"
+        },
+        "terminal_task_id": {
+          "title": "Terminal Task Id",
+          "type": "string"
+        },
+        "terminal_is_mapped": {
+          "title": "Terminal Is Mapped",
+          "type": "boolean"
+        },
+        "region_id": {
+          "format": "uuid",
+          "title": "Region Id",
+          "type": "string"
+        },
+        "trajectory": {
+          "minimum": 1,
+          "title": "Trajectory",
+          "type": "integer"
+        },
+        "forked_from_region_id": {
+          "format": "uuid",
+          "title": "Forked From Region Id",
+          "type": "string"
+        },
+        "resumes_from_index": {
+          "title": "Resumes From Index",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "node_id",
+        "index",
+        "max_iterations",
+        "terminal_task_id",
+        "terminal_is_mapped",
+        "region_id",
+        "trajectory"
+      ],
+      "title": "LoopContext",
+      "type": "object"
+    },
     "TIRunContext": {
       "description": "Response schema for TaskInstance run context.",
       "properties": {
         "dag_run": {
           "$ref": "#/$defs/DagRun"
         },
+        "loop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoopContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expanded_ti_count": {
+          "title": "Expanded Ti Count",
+          "type": "integer"
+        },
         "task_reschedule_count": {
           "default": 0,
           "title": "Task Reschedule Count",
           "type": "integer"
+        },
+        "first_task_reschedule_start_date": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "First Task Reschedule Start Date"
         },
         "max_tries": {
           "title": "Max Tries",
@@ -5066,6 +5955,57 @@
           ],
           "default": null,
           "title": "Arg Bindings"
+        },
+        "needs_mapped_length": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Needs Mapped Length"
+        },
+        "execution_timeout": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.",
+          "title": "Execution Timeout"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/TaskParam"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "TaskParams"
+        },
+        "returns_dag_result": {
+          "default": false,
+          "description": "Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.",
+          "title": "Returns Dag Result",
+          "type": "boolean"
+        },
+        "multi_team": {
+          "default": false,
+          "title": "Multi Team",
+          "type": "boolean"
         }
       },
       "required": [
@@ -5107,6 +6047,15 @@
         "map_index": {
           "default": -1,
           "title": "Map Index",
+          "type": "integer"
+        },
+        "region_id": {
+          "format": "uuid",
+          "title": "Region Id",
+          "type": "string"
+        },
+        "region_index": {
+          "title": "Region Index",
           "type": "integer"
         },
         "hostname": {
@@ -5151,15 +6100,19 @@
       "title": "TaskInstance",
       "type": "object"
     },
-    "VariableResponse": {
-      "additionalProperties": false,
-      "description": "Variable schema for responses with fields that are needed for Runtime.",
+    "TaskParam": {
+      "description": "One param of a stub task, as its serialized Dag stores it.",
       "properties": {
-        "key": {
-          "title": "Key",
-          "type": "string"
-        },
         "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "description": {
           "anyOf": [
             {
               "type": "string"
@@ -5168,14 +6121,29 @@
               "type": "null"
             }
           ],
-          "title": "Value"
+          "default": null,
+          "title": "Description"
+        },
+        "json_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Json Schema",
+          "type": "object"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskParamSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
-      "required": [
-        "key",
-        "value"
-      ],
-      "title": "VariableResponse",
+      "title": "TaskParam",
       "type": "object"
     }
   }

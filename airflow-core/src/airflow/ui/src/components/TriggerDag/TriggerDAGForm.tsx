@@ -24,12 +24,16 @@ import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { FiPlay } from "react-icons/fi";
 
+import { useDagServiceGetDagDetails } from "openapi/queries";
+
 import { RadioCardItem, RadioCardRoot } from "src/system-components";
 
+import { type ObjectDraft, TriggerObjectInput } from "src/context/TriggerObjectInput";
+import { useTimezone } from "src/context/timezone";
 import { useDagParams } from "src/queries/useDagParams";
 import { useParamStore } from "src/queries/useParamStore";
 import { useTogglePause } from "src/queries/useTogglePause";
-import { DEFAULT_DATETIME_FORMAT } from "src/utils/datetimeUtils";
+import { DATE_FORMAT, DEFAULT_DATETIME_FORMAT, formatDate } from "src/utils/datetimeUtils";
 
 import ConfigForm from "../ConfigForm";
 import { DateTimeInput } from "../DateTimeInput";
@@ -64,6 +68,8 @@ type TriggerDAGFormProps = {
     | undefined;
 };
 
+const DAG_DATE_FORMAT = `${DATE_FORMAT} HH:mm z`;
+
 const TriggerDAGForm = ({
   dagId,
   disabled = false,
@@ -81,7 +87,26 @@ const TriggerDAGForm = ({
   const [errors, setErrors] = useState<{ conf?: string; date?: unknown }>({});
   const [formError, setFormError] = useState(false);
   const initialParamsDict = useDagParams(dagId, open);
-  const { conf, initialParamDict, setConf, setInitialParamDict } = useParamStore();
+  const { data: dagDetails } = useDagServiceGetDagDetails({ dagId }, undefined, { enabled: open });
+  const { selectedTimezone } = useTimezone();
+  const { conf, initialParamDict, paramsDict, setConf, setInitialParamDict } = useParamStore();
+  const [objectDrafts, setObjectDrafts] = useState<ReadonlyMap<string, ObjectDraft>>(new Map());
+  const hasInvalidObject = [...objectDrafts].some(
+    ([name, draft]) => draft.error !== undefined && draft.param === paramsDict[name],
+  );
+  const setObjectDraft = (name: string, draft?: ObjectDraft) => {
+    setObjectDrafts((previous) => {
+      const next = new Map(previous);
+
+      if (draft === undefined) {
+        next.delete(name);
+      } else {
+        next.set(name, draft);
+      }
+
+      return next;
+    });
+  };
   const [pausedDagAction, setPausedDagAction] = useState<PausedDagAction>("unpause");
   const [hasAppliedPrefill, setHasAppliedPrefill] = useState(false);
   const { mutate: togglePause } = useTogglePause({ dagId });
@@ -123,6 +148,7 @@ const TriggerDAGForm = ({
     (confObj: Record<string, unknown>) => {
       const confString = JSON.stringify(confObj, undefined, 2);
 
+      setObjectDrafts(new Map());
       reset((prevValues) => ({ ...prevValues, conf: confString }));
       syncConfToStore(confString);
     },
@@ -165,10 +191,37 @@ const TriggerDAGForm = ({
 
   const resetDateError = () => setErrors((prev) => ({ ...prev, date: undefined }));
 
+  const logicalDate = watch("logicalDate");
+  const startDate = dagDetails?.start_date ?? undefined;
+  const endDate = dagDetails?.end_date ?? undefined;
+  const formatDagDate = (date: string) => formatDate(date, selectedTimezone, DAG_DATE_FORMAT);
+  let dagStartEndDate: string | undefined;
+
+  if (startDate !== undefined && endDate !== undefined) {
+    dagStartEndDate = translate("components:triggerDag.dagStartEndDate.both", {
+      endDate: formatDagDate(endDate),
+      startDate: formatDagDate(startDate),
+    });
+  } else if (startDate !== undefined) {
+    dagStartEndDate = translate("components:triggerDag.dagStartEndDate.start", {
+      startDate: formatDagDate(startDate),
+    });
+  } else if (endDate !== undefined) {
+    dagStartEndDate = translate("components:triggerDag.dagStartEndDate.end", {
+      endDate: formatDagDate(endDate),
+    });
+  }
+  // Every task's start and end dates are bounded by the Dag's, so a run outside them creates no
+  // task instances and is marked successful without running anything.
+  const isOutsideDagStartEndDate =
+    Boolean(logicalDate) &&
+    ((startDate !== undefined && dayjs(logicalDate).isBefore(startDate)) ||
+      (endDate !== undefined && dayjs(logicalDate).isAfter(endDate)));
+
   const dataIntervalMode = watch("dataIntervalMode");
   const dataIntervalStart = watch("dataIntervalStart");
   const dataIntervalEnd = watch("dataIntervalEnd");
-  const noDataInterval = !Boolean(dataIntervalStart) || !Boolean(dataIntervalEnd);
+  const noDataInterval = !dataIntervalStart || !dataIntervalEnd;
   const dataIntervalInvalid =
     dataIntervalMode === "manual" &&
     (noDataInterval || dayjs(dataIntervalStart).isAfter(dayjs(dataIntervalEnd)));
@@ -183,7 +236,7 @@ const TriggerDAGForm = ({
   };
 
   return (
-    <>
+    <TriggerObjectInput.Provider value={{ dagId, drafts: objectDrafts, setDraft: setObjectDraft }}>
       <ErrorAlert error={errors.date ?? error} />
       <VStack alignItems="stretch" gap={2} pt={4}>
         {isPartitioned ? undefined : (
@@ -200,6 +253,13 @@ const TriggerDAGForm = ({
                   </Stack>
                   <Stack css={{ flexBasis: "70%" }}>
                     <DateTimeInput {...field} onBlur={resetDateError} size="sm" />
+                    {dagStartEndDate === undefined ? undefined : (
+                      <Field.HelperText color={isOutsideDagStartEndDate ? "fg.warning" : undefined}>
+                        {isOutsideDagStartEndDate
+                          ? `${translate("components:triggerDag.dagStartEndDate.noTaskWillRun")} ${dagStartEndDate}`
+                          : dagStartEndDate}
+                      </Field.HelperText>
+                    )}
                   </Stack>
                 </Field.Root>
               )}
@@ -301,6 +361,7 @@ const TriggerDAGForm = ({
               Boolean(errors.conf) ||
               Boolean(errors.date) ||
               formError ||
+              hasInvalidObject ||
               isPending ||
               dataIntervalInvalid ||
               (Boolean(error) && (error as ExpandedApiError).status === 403)
@@ -311,7 +372,7 @@ const TriggerDAGForm = ({
           </Button>
         </HStack>
       </Box>
-    </>
+    </TriggerObjectInput.Provider>
   );
 };
 

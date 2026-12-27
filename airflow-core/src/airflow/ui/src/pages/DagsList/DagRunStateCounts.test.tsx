@@ -28,7 +28,6 @@ import { DagRunStateCounts } from "./DagRunStateCounts";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string) => key,
   }),
 }));
@@ -96,6 +95,11 @@ describe("DagRunStateCounts", () => {
     renderCounts({ failed: 2 });
     expect(screen.getByTestId("run-state-count-success-my_dag")).toHaveTextContent("0");
     expect(screen.getByTestId("run-state-count-failed-my_dag")).toHaveTextContent("2");
+  });
+
+  it("wraps the badges outside the compact table cell", () => {
+    renderCounts({ failed: 0, queued: 0, running: 0, success: 1000 }, { stateCountLimit: 1000 });
+    expect(screen.getByTestId("run-state-counts-my_dag")).toHaveStyle({ flexWrap: "wrap" });
   });
 
   it("suffixes counts that reached the cap with '+'", () => {

@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch, sentinel
 
 import pytest
 
@@ -38,30 +38,30 @@ OL_LISTENER_PATH = f"{OL_PROVIDER_PATH}.plugins.listener"
 IMPORTLIB_VERSION = "importlib.metadata.version"
 
 
-@patch(f"{OL_LISTENER_PATH}.get_openlineage_listener")
-@patch(f"{OL_CONF_PATH}.is_disabled")
+@patch(f"{OL_LISTENER_PATH}.get_openlineage_listener", autospec=True)
+@patch(f"{OL_CONF_PATH}.is_disabled", autospec=True)
 def test_is_openlineage_provider_accessible(mock_is_disabled, mock_get_listener):
     mock_is_disabled.return_value = False
     mock_get_listener.return_value = True
     assert _is_openlineage_provider_accessible() is True
 
 
-@patch(f"{OL_LISTENER_PATH}.get_openlineage_listener")
-@patch(f"{OL_CONF_PATH}.is_disabled")
+@patch(f"{OL_LISTENER_PATH}.get_openlineage_listener", autospec=True)
+@patch(f"{OL_CONF_PATH}.is_disabled", autospec=True)
 def test_is_openlineage_provider_disabled(mock_is_disabled, mock_get_listener):
     mock_is_disabled.return_value = True
     assert _is_openlineage_provider_accessible() is False
 
 
-@patch(f"{OL_LISTENER_PATH}.get_openlineage_listener")
-@patch(f"{OL_CONF_PATH}.is_disabled")
+@patch(f"{OL_LISTENER_PATH}.get_openlineage_listener", autospec=True)
+@patch(f"{OL_CONF_PATH}.is_disabled", autospec=True)
 def test_is_openlineage_listener_not_found(mock_is_disabled, mock_get_listener):
     mock_is_disabled.return_value = False
     mock_get_listener.return_value = None
     assert _is_openlineage_provider_accessible() is False
 
 
-@patch(f"{OL_CONF_PATH}.is_disabled")
+@patch(f"{OL_CONF_PATH}.is_disabled", autospec=True)
 def test_is_openlineage_provider_accessible_import_error(mock_is_disabled):
     """Test that ImportError is handled when OpenLineage modules cannot be imported."""
     mock_is_disabled.side_effect = RuntimeError("Should not be called.")
@@ -88,9 +88,39 @@ def _mock_ol_parent_info():
     }
 
 
-def test_get_openlineage_parent_info():
+@pytest.mark.parametrize(
+    "root_job_type",
+    [
+        pytest.param(
+            {"processingType": "STREAMING", "integration": "CUSTOM", "jobType": "PIPELINE"}, id="type"
+        ),
+        pytest.param(None, id="no-type"),
+    ],
+)
+@patch(IMPORTLIB_VERSION, autospec=True)
+@patch(f"{OL_MACROS_PATH}.lineage_root_job_namespace", autospec=True)
+@patch(f"{OL_MACROS_PATH}.lineage_root_job_name", autospec=True)
+@patch(f"{OL_MACROS_PATH}.lineage_root_run_id", autospec=True)
+@patch(f"{OL_MACROS_PATH}.lineage_job_namespace", autospec=True)
+@patch(f"{OL_MACROS_PATH}.lineage_job_name", autospec=True)
+@patch(f"{OL_MACROS_PATH}.lineage_run_id", autospec=True)
+@patch(f"{OL_MACROS_PATH}.lineage_root_job_type", autospec=True)
+@patch(f"{OL_MACROS_PATH}.lineage_job_type", autospec=True)
+def test_get_openlineage_parent_info(
+    mock_job_type,
+    mock_root_job_type,
+    mock_run_id,
+    mock_job_name,
+    mock_job_namespace,
+    mock_root_run_id,
+    mock_root_job_name,
+    mock_root_job_namespace,
+    mock_version,
+    root_job_type,
+):
     """Test that _get_openlineage_parent_info calls all macros correctly and returns proper structure."""
-    ti = MagicMock()
+    ti = sentinel.ti
+    parent_job_type = {"processingType": "BATCH", "integration": "AIRFLOW", "jobType": "TASK"}
     expected_values = {
         "parentRunId": "parent-run-id-123",
         "parentJobName": "parent-job-name",
@@ -98,57 +128,72 @@ def test_get_openlineage_parent_info():
         "rootParentRunId": "root-run-id-456",
         "rootParentJobName": "root-job-name",
         "rootParentJobNamespace": "root-namespace",
+        "parentJobType": parent_job_type,
     }
+    if root_job_type is not None:
+        expected_values["rootParentJobType"] = root_job_type
+    mock_run_id.return_value = expected_values["parentRunId"]
+    mock_job_name.return_value = expected_values["parentJobName"]
+    mock_job_namespace.return_value = expected_values["parentJobNamespace"]
+    mock_root_run_id.return_value = expected_values["rootParentRunId"]
+    mock_root_job_name.return_value = expected_values["rootParentJobName"]
+    mock_root_job_namespace.return_value = expected_values["rootParentJobNamespace"]
+    mock_job_type.return_value = parent_job_type
+    mock_root_job_type.return_value = root_job_type
+    mock_version.side_effect = lambda package: (
+        OPENLINEAGE_PROVIDER_MIN_VERSION  # Exactly minimum version
+        if package == "apache-airflow-providers-openlineage"
+        else pytest.fail(f"Unexpected package: {package}")
+    )
 
-    def _mock_version(package):
-        if package == "apache-airflow-providers-openlineage":
-            return OPENLINEAGE_PROVIDER_MIN_VERSION  # Exactly minimum version
-        raise Exception(f"Unexpected package: {package}")
+    result = _get_openlineage_parent_info(ti)
 
-    with (
-        patch(f"{OL_MACROS_PATH}.lineage_run_id", return_value=expected_values["parentRunId"]) as mock_run_id,
-        patch(
-            f"{OL_MACROS_PATH}.lineage_job_name", return_value=expected_values["parentJobName"]
-        ) as mock_job_name,
-        patch(
-            f"{OL_MACROS_PATH}.lineage_job_namespace",
-            return_value=expected_values["parentJobNamespace"],
-        ) as mock_job_namespace,
-        patch(
-            f"{OL_MACROS_PATH}.lineage_root_run_id",
-            return_value=expected_values["rootParentRunId"],
-        ) as mock_root_run_id,
-        patch(
-            f"{OL_MACROS_PATH}.lineage_root_job_name",
-            return_value=expected_values["rootParentJobName"],
-        ) as mock_root_job_name,
-        patch(
-            f"{OL_MACROS_PATH}.lineage_root_job_namespace",
-            return_value=expected_values["rootParentJobNamespace"],
-        ) as mock_root_job_namespace,
-        patch(IMPORTLIB_VERSION, side_effect=_mock_version),
-    ):
-        result = _get_openlineage_parent_info(ti)
+    # Verify all macros were called correctly
+    mock_run_id.assert_called_once_with(ti)
+    mock_job_name.assert_called_once_with(ti)
+    mock_job_namespace.assert_called_once_with()
+    mock_root_run_id.assert_called_once_with(ti)
+    mock_root_job_name.assert_called_once_with(ti)
+    mock_root_job_namespace.assert_called_once_with(ti)
+    mock_job_type.assert_called_once_with()
+    mock_root_job_type.assert_called_once_with(ti)
 
-        # Verify all macros were called correctly
-        mock_run_id.assert_called_once_with(ti)
-        mock_job_name.assert_called_once_with(ti)
-        mock_job_namespace.assert_called_once()  # No args
-        mock_root_run_id.assert_called_once_with(ti)
-        mock_root_job_name.assert_called_once_with(ti)
-        mock_root_job_namespace.assert_called_once_with(ti)
+    assert result == expected_values
 
-        # Verify result structure
-        assert isinstance(result, dict)
-        assert result == expected_values
-        assert set(result.keys()) == {
-            "parentRunId",
-            "parentJobName",
-            "parentJobNamespace",
-            "rootParentRunId",
-            "rootParentJobName",
-            "rootParentJobNamespace",
-        }
+
+@patch(IMPORTLIB_VERSION, autospec=True, return_value=OPENLINEAGE_PROVIDER_MIN_VERSION)
+@patch(f"{OL_MACROS_PATH}.lineage_root_job_namespace", autospec=True, return_value="root-ns")
+@patch(f"{OL_MACROS_PATH}.lineage_root_job_name", autospec=True, return_value="root-job-name")
+@patch(f"{OL_MACROS_PATH}.lineage_root_run_id", autospec=True, return_value="root-run-id")
+@patch(f"{OL_MACROS_PATH}.lineage_job_namespace", autospec=True, return_value="ns")
+@patch(f"{OL_MACROS_PATH}.lineage_job_name", autospec=True, return_value="job-name")
+@patch(f"{OL_MACROS_PATH}.lineage_run_id", autospec=True, return_value="run-id")
+def test_get_openlineage_parent_info_without_job_type_macros(
+    _mock_run_id,
+    _mock_job_name,
+    _mock_job_namespace,
+    _mock_root_run_id,
+    _mock_root_job_name,
+    _mock_root_job_namespace,
+    _mock_version,
+    monkeypatch,
+):
+    """Test that job types are skipped when the OpenLineage provider doesn't have job type macros."""
+    from airflow.providers.openlineage.plugins import macros
+
+    monkeypatch.delattr(macros, "lineage_job_type")
+    monkeypatch.delattr(macros, "lineage_root_job_type")
+
+    result = _get_openlineage_parent_info(sentinel.ti)
+
+    assert result == {
+        "parentRunId": "run-id",
+        "parentJobName": "job-name",
+        "parentJobNamespace": "ns",
+        "rootParentRunId": "root-run-id",
+        "rootParentJobName": "root-job-name",
+        "rootParentJobNamespace": "root-ns",
+    }
 
 
 @pytest.mark.parametrize(
@@ -162,14 +207,14 @@ def test_get_openlineage_parent_info():
 )
 def test_get_openlineage_parent_info_version_check(provider_version, should_raise):
     """Test that _get_openlineage_parent_info raises AirflowOptionalProviderFeatureException when version is insufficient."""
-    ti = MagicMock()
+    ti = sentinel.ti
 
     def _mock_version(package):
         if package == "apache-airflow-providers-openlineage":
             return provider_version
         raise Exception(f"Unexpected package: {package}")
 
-    with patch(IMPORTLIB_VERSION, side_effect=_mock_version):
+    with patch(IMPORTLIB_VERSION, side_effect=_mock_version, autospec=True):
         if should_raise:
             expected_err = (
                 f"OpenLineage provider version `{provider_version}` is lower than "
@@ -181,12 +226,16 @@ def test_get_openlineage_parent_info_version_check(provider_version, should_rais
         else:
             # When version is sufficient, mock all macros to allow execution
             with (
-                patch(f"{OL_MACROS_PATH}.lineage_run_id", return_value="run-id"),
-                patch(f"{OL_MACROS_PATH}.lineage_job_name", return_value="job-name"),
-                patch(f"{OL_MACROS_PATH}.lineage_job_namespace", return_value="job-ns"),
-                patch(f"{OL_MACROS_PATH}.lineage_root_run_id", return_value="root-run-id"),
-                patch(f"{OL_MACROS_PATH}.lineage_root_job_name", return_value="root-job-name"),
-                patch(f"{OL_MACROS_PATH}.lineage_root_job_namespace", return_value="root-job-ns"),
+                patch(f"{OL_MACROS_PATH}.lineage_run_id", return_value="run-id", autospec=True),
+                patch(f"{OL_MACROS_PATH}.lineage_job_name", return_value="job-name", autospec=True),
+                patch(f"{OL_MACROS_PATH}.lineage_job_namespace", return_value="job-ns", autospec=True),
+                patch(f"{OL_MACROS_PATH}.lineage_root_run_id", return_value="root-run-id", autospec=True),
+                patch(f"{OL_MACROS_PATH}.lineage_root_job_name", return_value="root-job-name", autospec=True),
+                patch(
+                    f"{OL_MACROS_PATH}.lineage_root_job_namespace", return_value="root-job-ns", autospec=True
+                ),
+                patch(f"{OL_MACROS_PATH}.lineage_job_type", return_value={}, autospec=True),
+                patch(f"{OL_MACROS_PATH}.lineage_root_job_type", return_value=None, autospec=True),
             ):
                 result = _get_openlineage_parent_info(ti)
                 assert isinstance(result, dict)
@@ -268,9 +317,11 @@ def test_inject_parent_info_with_non_dict_openlineage_returns_unchanged():
         "parentRunId",
         "parentJobName",
         "parentJobNamespace",
+        "parentJobType",
         "rootParentRunId",
-        "rootJobName",
-        "rootJobNamespace",
+        "rootParentJobName",
+        "rootParentJobNamespace",
+        "rootParentJobType",
     ],
 )
 def test_inject_parent_info_with_existing_forbidden_key_returns_unchanged(forbidden_key):
@@ -312,8 +363,8 @@ def test_safe_inject_returns_unchanged_when_provider_not_accessible():
     """Test returns original conf when OpenLineage provider is not accessible."""
     dr_conf = {"some": "config"}
 
-    with patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=False):
-        result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, MagicMock())
+    with patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=False, autospec=True):
+        result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, sentinel.ti)
 
         assert result == dr_conf
         assert result is dr_conf  # Should return same object
@@ -333,11 +384,15 @@ def test_safe_inject_correctly_injects_openlineage_info():
         raise Exception(f"Unexpected package: {package}")
 
     with (
-        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True),
-        patch(IMPORTLIB_VERSION, side_effect=_mock_version),
-        patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value=_mock_ol_parent_info()),
+        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True, autospec=True),
+        patch(IMPORTLIB_VERSION, side_effect=_mock_version, autospec=True),
+        patch(
+            f"{OL_UTILS_PATH}._get_openlineage_parent_info",
+            return_value=_mock_ol_parent_info(),
+            autospec=True,
+        ),
     ):
-        result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, MagicMock())
+        result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, sentinel.ti)
 
         assert result == expected_result
 
@@ -352,11 +407,15 @@ def test_safe_inject_handles_none_empty_and_non_dict_conf(dr_conf):
         raise Exception(f"Unexpected package: {package}")
 
     with (
-        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True),
-        patch(IMPORTLIB_VERSION, side_effect=_mock_version),
-        patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value=_mock_ol_parent_info()),
+        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True, autospec=True),
+        patch(IMPORTLIB_VERSION, side_effect=_mock_version, autospec=True),
+        patch(
+            f"{OL_UTILS_PATH}._get_openlineage_parent_info",
+            return_value=_mock_ol_parent_info(),
+            autospec=True,
+        ),
     ):
-        result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, MagicMock())
+        result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, sentinel.ti)
 
         if dr_conf is None or isinstance(dr_conf, dict):
             assert result == {"openlineage": _mock_ol_parent_info()}
@@ -370,13 +429,19 @@ def test_safe_inject_copies_dict_before_passing():
     dr_conf = {"some": "config", "nested": {"key": "value"}}
 
     with (
-        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True),
-        patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value=_mock_ol_parent_info()),
-        patch(f"{OL_UTILS_PATH}._inject_openlineage_parent_info_to_dagrun_conf") as mock_inject,
+        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True, autospec=True),
+        patch(
+            f"{OL_UTILS_PATH}._get_openlineage_parent_info",
+            return_value=_mock_ol_parent_info(),
+            autospec=True,
+        ),
+        patch(
+            f"{OL_UTILS_PATH}._inject_openlineage_parent_info_to_dagrun_conf", autospec=True
+        ) as mock_inject,
     ):
         expected_result = {**dr_conf, "openlineage": _mock_ol_parent_info()}
         mock_inject.return_value = expected_result
-        safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, MagicMock())
+        safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, sentinel.ti)
 
         # Verify that a copy was passed (not the original)
         mock_inject.assert_called_once()
@@ -393,11 +458,11 @@ def test_safe_inject_copies_dict_before_passing():
 def test_safe_inject_preserves_original_conf_on_exception(exception):
     """Test that original conf is preserved when any exception occurs during injection."""
     dr_conf = {"key": "value", "nested": {"deep": "data"}}
-    ti = MagicMock()
+    ti = sentinel.ti
 
     with (
-        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True),
-        patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", side_effect=exception),
+        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True, autospec=True),
+        patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", side_effect=exception, autospec=True),
     ):
         result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, ti)
 
@@ -419,7 +484,7 @@ def test_safe_inject_preserves_original_conf_on_exception(exception):
 def test_safe_inject_with_provider_version_check(provider_version, should_raise):
     """Test that version checking works correctly - exception caught when insufficient, works when sufficient."""
     dr_conf = {"some": "config"}
-    ti = MagicMock()
+    ti = sentinel.ti
     ol_parent_info = _mock_ol_parent_info()
 
     def _mock_version(package):
@@ -428,8 +493,8 @@ def test_safe_inject_with_provider_version_check(provider_version, should_raise)
         raise Exception(f"Unexpected package: {package}")
 
     with (
-        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True),
-        patch(IMPORTLIB_VERSION, side_effect=_mock_version),
+        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True, autospec=True),
+        patch(IMPORTLIB_VERSION, side_effect=_mock_version, autospec=True),
     ):
         if should_raise:
             # When version is insufficient, _get_openlineage_parent_info will raise
@@ -439,7 +504,9 @@ def test_safe_inject_with_provider_version_check(provider_version, should_raise)
             assert result == dr_conf
         else:
             # When version is sufficient, mock _get_openlineage_parent_info to return data
-            with patch(f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value=ol_parent_info):
+            with patch(
+                f"{OL_UTILS_PATH}._get_openlineage_parent_info", return_value=ol_parent_info, autospec=True
+            ):
                 result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, ti)
                 expected = {
                     "some": "config",
@@ -451,18 +518,19 @@ def test_safe_inject_with_provider_version_check(provider_version, should_raise)
 def test_inject_when_provider_not_found():
     """Test that injection handles case when OpenLineage provider package is not found."""
     dr_conf = {"some": "config"}
-    ti = MagicMock()
+    ti = sentinel.ti
 
     # Simulate the case where _get_openlineage_parent_info raises AirflowOptionalProviderFeatureException
     # because the provider package is not found (this happens inside require_openlineage_version decorator)
     with (
-        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True),
+        patch(f"{OL_UTILS_PATH}._is_openlineage_provider_accessible", return_value=True, autospec=True),
         patch(
             f"{OL_UTILS_PATH}._get_openlineage_parent_info",
             side_effect=AirflowOptionalProviderFeatureException(
                 "OpenLineage provider not found or has no version, "
                 "skipping function `_get_openlineage_parent_info` execution"
             ),
+            autospec=True,
         ),
     ):
         result = safe_inject_openlineage_properties_into_dagrun_conf(dr_conf, ti)

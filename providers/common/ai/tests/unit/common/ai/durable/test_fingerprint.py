@@ -55,8 +55,9 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.settings import ToolOrOutput
-from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
 from pydantic_core import to_jsonable_python
+from structlog.typing import FilteringBoundLogger
 
 from airflow.providers.common.ai.durable import fingerprint as fingerprint_module
 from airflow.providers.common.ai.durable.fingerprint import (
@@ -69,6 +70,7 @@ from airflow.providers.common.ai.durable.fingerprint import (
     _seed_free,
     _template,
     _unpaired,
+    fingerprint_deferred_tool_requests,
     fingerprint_model_request,
     fingerprint_tool_call,
 )
@@ -200,10 +202,11 @@ class TestModelRequestFingerprint:
                 {"parameters_json_schema": {"type": "object", "properties": {"q": {"type": "string"}}}},
                 id="schema",
             ),
+            pytest.param({"metadata": {"scopes": ["read"]}}, id="metadata"),
         ],
     )
     def test_changes_with_tool_content_next_to_the_capability_id(self, tools_param, change):
-        """Only ``capability_id`` is dropped from a tool definition; what the model sees still counts."""
+        """Only ``capability_id`` and the ``airflow`` metadata key are dropped from a tool definition."""
         base = {"name": "t", "parameters_json_schema": {"type": "object"}, "capability_id": "lookup"}
         fp1 = fingerprint_model_request(
             "m", make_messages(), None, ModelRequestParameters(**{tools_param: [ToolDefinition(**base)]})
@@ -216,6 +219,21 @@ class TestModelRequestFingerprint:
         )
 
         assert fp1 != fp2
+
+    @pytest.mark.parametrize("tools_param", ["function_tools", "output_tools"])
+    @pytest.mark.parametrize(
+        "other_metadata", [None, {}, {"scopes": ["read"]}], ids=["no-metadata", "empty", "with-other-keys"]
+    )
+    def test_stable_across_the_replay_opt_out(self, tools_param, other_metadata):
+        """Whether a tool replays is not part of the request, so turning it on or off between attempts keeps the match."""
+
+        def fingerprint(metadata):
+            tool = ToolDefinition(name="t", parameters_json_schema={"type": "object"}, metadata=metadata)
+            return fingerprint_model_request(
+                "m", make_messages(), None, ModelRequestParameters(**{tools_param: [tool]})
+            )
+
+        assert fingerprint({**(other_metadata or {}), "airflow": False}) == fingerprint(other_metadata)
 
     def test_changes_with_revealed_tool_names(self):
         fp1 = fingerprint_model_request(
@@ -349,7 +367,7 @@ class TestModelRequestFingerprint:
         assert live == replayed
 
     def test_unserializable_request_returns_none(self):
-        fp = fingerprint_model_request("m", [object()], None, ModelRequestParameters())  # type: ignore[list-item]
+        fp = fingerprint_model_request("m", [object()], None, ModelRequestParameters())
 
         assert fp is None
 
@@ -358,7 +376,7 @@ class TestModelRequestFingerprint:
         process-local reprs that would never match on retry."""
         fp = fingerprint_model_request(
             "m", make_messages(), {"extra_body": object()}, ModelRequestParameters()
-        )  # type: ignore[typeddict-item]
+        )
 
         assert fp is None
 
@@ -384,6 +402,19 @@ class TestModelRequestFingerprint:
         )
 
         assert no_timeout == float_timeout == httpx_timeout
+
+    @pytest.mark.parametrize("setting", [{"max_retries": 0}, {"request_timeout": 30.0}])
+    def test_request_retry_settings_excluded_from_fingerprint(self, setting):
+        """Changing how a failed request is retried must not re-run cached steps."""
+        without = fingerprint_model_request(
+            "m", make_messages(), {"temperature": 0.2}, ModelRequestParameters()
+        )
+        with_setting = fingerprint_model_request(
+            "m", make_messages(), {"temperature": 0.2, **setting}, ModelRequestParameters()
+        )
+
+        assert without is not None
+        assert without == with_setting
 
     def test_prompt_cache_settings_excluded_from_fingerprint(self):
         """Turning ``cache_prompt`` on or off between attempts must not re-run cached steps."""
@@ -423,6 +454,28 @@ class TestModelRequestFingerprint:
         assert low is not None
         assert high is not None
         assert low != high
+
+    def test_a_stamped_chain_leaves_out_which_chain_a_response_came_from(self):
+        """An agent stamps its own chain's id on every response it replays, so an edited chain differs only there."""
+
+        def history(model_id: str) -> list:
+            return [
+                ModelRequest(parts=[UserPromptPart("go")]),
+                ModelResponse(parts=[TextPart("hi")], model_id=model_id),
+                ModelRequest(parts=[UserPromptPart("next")]),
+            ]
+
+        old = history("fallback:a,b")
+        new = history("fallback:a,c")
+        params = ModelRequestParameters()
+
+        assert fingerprint_model_request(
+            "m", old, None, params, exclude_response_model_id=True
+        ) == fingerprint_model_request("m", new, None, params, exclude_response_model_id=True)
+        assert fingerprint_model_request("m", old, None, params) != fingerprint_model_request(
+            "m", new, None, params
+        )
+        assert fingerprint_model_request("m", old, None, params) == _json_mode_reference("m", old, params)
 
 
 class TestToolCallFingerprint:
@@ -806,7 +859,9 @@ class TestUnwalkablePayloadsDegradeRatherThanRaise:
     def test_warning_names_the_type_of_the_error(self):
         # Patched rather than captured: on Airflow 2 the task logger wraps the stdlib logger,
         # which structlog's test capture does not see.
-        with patch("airflow.providers.common.ai.durable.fingerprint.log") as fingerprint_log:
+        with patch(
+            "airflow.providers.common.ai.durable.fingerprint.log", spec=FilteringBoundLogger
+        ) as fingerprint_log:
             fingerprint_tool_call("t", {"v": _RowsWithFirst(rows=[])}, "id1")
 
         fingerprint_log.warning.assert_called_once()
@@ -1075,7 +1130,7 @@ class TestAliasedAndRootModelSets:
         class Aliased:
             tags: set[str] = pydantic.Field(alias="labels")
 
-        assert _render(Aliased(labels=_MANY)) == {"labels": sorted(_MANY)}  # type: ignore[call-arg]
+        assert _render(Aliased(labels=_MANY)) == {"labels": sorted(_MANY)}
 
 
 def _earlier_tool_fingerprint(name, tool_args, tool_call_id):
@@ -2027,3 +2082,41 @@ class TestDigestsAcrossHashSeeds:
 
         assert first is not None
         assert first == second
+
+
+class TestDeferredToolRequests:
+    """The calls an approval answer is for: it must not replay for any other call."""
+
+    @staticmethod
+    def _approvals(*calls: tuple[str, dict[str, Any], str]) -> DeferredToolRequests:
+        return DeferredToolRequests(
+            approvals=[ToolCallPart(name, args, tool_call_id=i) for name, args, i in calls]
+        )
+
+    def test_the_same_calls_hash_the_same(self):
+        calls = ("refund", {"order_id": 1}, "c-1"), ("refund", {"order_id": 2}, "c-2")
+        assert fingerprint_deferred_tool_requests(
+            self._approvals(*calls)
+        ) == fingerprint_deferred_tool_requests(self._approvals(*calls))
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            pytest.param(("refund", {"order_id": 2}, "c-1"), id="arguments"),
+            pytest.param(("refund", {"order_id": 1}, "c-9"), id="call-id"),
+            pytest.param(("cancel", {"order_id": 1}, "c-1"), id="tool"),
+        ],
+    )
+    def test_a_different_call_hashes_differently(self, changed):
+        before = fingerprint_deferred_tool_requests(self._approvals(("refund", {"order_id": 1}, "c-1")))
+        assert fingerprint_deferred_tool_requests(self._approvals(changed)) != before
+
+    def test_an_approval_and_an_external_call_hash_differently(self):
+        call = ToolCallPart("refund", {"order_id": 1}, tool_call_id="c-1")
+        assert fingerprint_deferred_tool_requests(
+            DeferredToolRequests(approvals=[call])
+        ) != fingerprint_deferred_tool_requests(DeferredToolRequests(calls=[call]))
+
+    def test_a_call_that_cannot_be_fingerprinted_leaves_none(self):
+        with patch.object(fingerprint_module, "fingerprint_tool_call", autospec=True, return_value=None):
+            assert fingerprint_deferred_tool_requests(self._approvals(("refund", {}, "c-1"))) is None

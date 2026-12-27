@@ -20,11 +20,11 @@
 Using Modal from Airflow
 ========================
 
-This provider ships a hook, not operators. A task gets a
-:class:`~airflow.providers.modal.hooks.modal.ModalHook`, asks it for a handle to a deployed
-function, class or sandbox, and then uses the Modal SDK on that handle exactly as it would
-outside Airflow. What the hook adds is that every handle carries the connection's credentials
-and environment.
+A task gets a :class:`~airflow.providers.modal.hooks.modal.ModalHook`, asks it for a handle to a
+deployed function, class or sandbox, and then uses the Modal SDK on that handle exactly as it
+would outside Airflow. What the hook adds is that every handle carries the connection's
+credentials and environment. To run a function's body on Modal without deploying it first, use
+``@task.modal`` instead; see :ref:`howto/decorator:modal`.
 
 Invoking a deployed function
 ----------------------------
@@ -128,8 +128,16 @@ Modal `environments <https://modal.com/docs/guide/environments>`__ separate depl
 the same name, for example a ``training`` app in ``main`` and another in ``dev``. The
 connection's ``environment`` extra picks one, and every hook method applies it:
 ``lookup_app``, ``get_function``, ``get_cls``, ``get_secret``, ``get_volume``,
-``create_sandbox`` (through the app it resolves). When the extra is empty, the Modal SDK uses
-``MODAL_ENVIRONMENT`` or the active profile's environment, and otherwise the workspace default.
+``create_sandbox`` (through the app it resolves, under which it also builds the sandbox's
+image). When the extra is empty, the Modal SDK uses ``MODAL_ENVIRONMENT`` or the active
+profile's environment, and otherwise the workspace default.
+
+A credential scoped to one environment, such as a Modal service user with a role on that
+environment alone, cannot read the workspace default. With such a credential, every named
+object passed to ``create_sandbox`` has to name the environment: take secrets and volumes from
+``get_secret`` and ``get_volume``, and pass ``environment_name=hook.environment_name`` to any
+other ``from_name`` call, such as ``modal.Proxy.from_name``. One built without it, like
+``modal.Secret.from_name("name")``, is looked up in the SDK's default environment.
 
 Raw SDK calls made with ``hook.client_kwargs`` carry the credentials only. Pass
 ``environment_name=hook.environment_name`` yourself on any SDK call that accepts it, or the
@@ -150,9 +158,8 @@ Execution semantics
 What this provider does not do yet
 ----------------------------------
 
-* No operators, sensors or deferrable triggers; blocking calls in a ``@task`` are the pattern.
+* No operators or sensors for deployed functions; blocking calls in a ``@task`` are the
+  pattern. ``@task.modal`` (:ref:`howto/decorator:modal`) is the one deferrable path.
 * No executor. Tasks run on Airflow workers and call out to Modal; they do not run inside Modal.
-* Token authentication only. Modal's OAuth client credentials are not modeled on the
-  connection.
-* *Test connection* on the connection form checks that the token authenticates against the
-  Modal API. It does not check that the ``environment`` exists or that any app is deployed.
+* *Test connection* on the connection form checks that the credentials authenticate against
+  the Modal API. It does not check that the ``environment`` exists or that any app is deployed.

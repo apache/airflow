@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 from airflow.providers.common.ai.toolsets.hook import HookToolset
-from airflow.providers.common.ai.toolsets.logging import LoggingToolset
 from airflow.providers.common.ai.toolsets.managed_agent import (
     BaseManagedAgentToolset,
     ManagedAgentToolset,
@@ -33,7 +32,7 @@ __all__ = [
     "BaseManagedAgentToolset",
     "DataFusionToolset",
     "HookToolset",
-    "LoggingToolset",
+    "HttpToolset",
     "MCPToolset",
     "ManagedAgentToolset",
     "ObjectStorageToolset",
@@ -58,6 +57,14 @@ def __getattr__(name: str):
 
             raise AirflowOptionalProviderFeatureException(e)
         return SQLToolset
+    if name == "HttpToolset":
+        try:
+            from airflow.providers.common.ai.toolsets.http import HttpToolset
+        except ImportError as e:
+            from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
+
+            raise AirflowOptionalProviderFeatureException(e)
+        return HttpToolset
     if name == "MCPToolset":
         try:
             from airflow.providers.common.ai.toolsets.mcp import MCPToolset

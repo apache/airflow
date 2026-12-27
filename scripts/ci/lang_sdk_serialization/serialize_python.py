@@ -39,8 +39,9 @@ from typing import Any
 import yaml
 
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
-from airflow.sdk import DAG, BaseOperator, Label, TaskGroup
+from airflow.sdk import DAG, BaseOperator, Label, Param, TaskGroup
 from airflow.sdk.bases.branch import BaseBranchOperator
+from airflow.sdk.definitions._internal.loop import LoopTaskGroup, add_loop_gate
 from airflow.serialization.serialized_objects import DagSerialization
 
 
@@ -70,28 +71,68 @@ yaml.SafeLoader.add_constructor("!datetime", construct_datetime)
 yaml.SafeLoader.add_constructor("!timedelta", construct_timedelta)
 
 
+def build_params(spec: dict[str, Any]) -> dict[str, Any]:
+    """Return *spec* with its ``params`` list as the dict of Params that DAG and operators take."""
+    if "params" not in spec:
+        return spec
+    params = {
+        entry["name"]: Param(
+            **({} if entry.get("required") else {"default": entry.get("default")}),
+            description=entry.get("description"),
+            schema=entry.get("schema", {}),
+        )
+        for entry in spec["params"]
+    }
+    return {**spec, "params": params}
+
+
 def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
-    spec = task.get("spec", {})
+    spec = build_params(task.get("spec", {}))
+    is_setup = task.get("is_setup", False)
+    is_teardown = task.get("is_teardown", False)
+    if is_setup and is_teardown:
+        raise ValueError(f"task {task_id!r}: is_setup and is_teardown cannot both be set")
+    if (is_setup or is_teardown) and "branch" in task:
+        raise ValueError(f"task {task_id!r}: a setup or a teardown cannot be combined with branch")
+    # Python lets only a teardown set on_failure_fail_dagrun, and as_teardown is what makes the task one.
+    spec = dict(spec)
+    on_failure_fail_dagrun = spec.pop("on_failure_fail_dagrun", None) if is_teardown else None
+    built: BaseOperator
     if "trigger_dag_run" in task:
-        return TriggerDagRunOperator(
+        built = TriggerDagRunOperator(
             task_id=task_id, dag=dag, task_group=group, **task["trigger_dag_run"], **spec
         )
-    operator = NoopBranchOperator if "branch" in task else NoopOperator
-    return operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    else:
+        operator = NoopBranchOperator if "branch" in task else NoopOperator
+        built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    if is_teardown:
+        return built.as_teardown(on_failure_fail_dagrun=on_failure_fail_dagrun)
+    return built.as_setup() if is_setup else built
 
 
 def build_dag(case: dict[str, Any]) -> DAG:
-    dag = DAG(case["dag_id"], **case.get("spec", {}))
+    dag = DAG(case["dag_id"], **build_params(case.get("spec", {})))
+    loops = {loop["group"]: loop for loop in case.get("loops", [])}
     groups: dict[str, TaskGroup] = {}
+    loop_groups: dict[str, LoopTaskGroup] = {}
     for entry in case.get("groups", []):
         # A group id is fully qualified, so its parent is whatever comes before the last dot.
         group_id, spec = (entry, {}) if isinstance(entry, str) else (entry["id"], entry.get("spec", {}))
         parent_id, _, local_id = group_id.rpartition(".")
-        groups[group_id] = TaskGroup(
-            local_id, dag=dag, parent_group=groups[parent_id] if parent_id else None, **spec
-        )
+        parent = groups[parent_id] if parent_id else None
+        if (loop := loops.get(group_id)) is not None:
+            groups[group_id] = loop_groups[group_id] = LoopTaskGroup(
+                group_id=local_id,
+                dag=dag,
+                parent_group=parent,
+                max_iterations=loop["max_iterations"],
+                has_until="until" in loop,
+                **spec,
+            )
+        else:
+            groups[group_id] = TaskGroup(local_id, dag=dag, parent_group=parent, **spec)
     # A task is named by its group and its own id even when its group leaves the group id off the
     # id the task gets, as prefix_group_id=False does.
     tasks: dict[str, BaseOperator] = {}
@@ -106,12 +147,24 @@ def build_dag(case: dict[str, Any]) -> DAG:
         for chosen in [branch.get("then"), branch.get("else"), *branch.get("cases", [])]:
             if chosen is not None:
                 tasks[qualified_id] >> tasks[chosen]
+    for group_id, loop in loops.items():
+        add_loop_gate(loop_groups[group_id], build_until(loop["until"]) if "until" in loop else None)
     for upstream, downstream, *label in case.get("order_edges", []):
         edge = get_node(tasks, groups, upstream)
         if label:
             edge = edge >> Label(label[0])
         edge >> get_node(tasks, groups, downstream)
     return dag
+
+
+def build_until(name: str):
+    """Stand in for an ``until`` handler named ``name``: the gate takes its id from the name."""
+
+    def decide() -> bool:
+        return True
+
+    decide.__name__ = name
+    return decide
 
 
 def get_node(tasks: dict[str, BaseOperator], groups: dict[str, TaskGroup], node_id: str):

@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import inspect
 import json
 import re
 import threading
@@ -30,7 +31,7 @@ import pytest
 from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai._run_context import RunContext
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_core import ValidationError
 
@@ -38,15 +39,19 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.ai.toolsets.hook import (
     _BASE64_PARAM_NOTE,
     _DATETIME_PARAM_NOTE,
+    _SERIALIZED_RETURN_NOTE,
     HookToolset,
     _extract_description,
     _introspect_signature,
     _parse_param_docs,
+    _parse_return_doc,
 )
 from airflow.providers.common.ai.utils.tool_definition import (
     _SUPPORTS_RETURN_SCHEMA,
     serialize_for_llm,
 )
+
+from unit.common.ai.tool_parts import is_tool_result, is_tool_retry
 
 if TYPE_CHECKING:
     from decimal import Decimal
@@ -102,7 +107,7 @@ class _FakeHook:
 class TestHookToolsetInit:
     def test_requires_non_empty_allowed_methods(self):
         with pytest.raises(ValueError, match="non-empty"):
-            HookToolset(MagicMock(), allowed_methods=[])
+            HookToolset(_FakeHook(), allowed_methods=[])
 
     def test_rejects_nonexistent_method(self):
         hook = _FakeHook()
@@ -110,10 +115,6 @@ class TestHookToolsetInit:
             HookToolset(hook, allowed_methods=["nonexistent"])
 
     def test_rejects_non_callable_attribute(self):
-        hook = MagicMock()
-        hook.some_attr = "not callable"
-
-        # MagicMock attributes are callable by default, so use a real object
         class HookWithAttr:
             data = [1, 2, 3]
 
@@ -185,13 +186,13 @@ class TestHookToolsetGetTools:
     def test_returns_tools_for_allowed_methods(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys", "read_file"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert set(tools.keys()) == {"list_keys", "read_file"}
 
     def test_tool_definitions_have_correct_schemas(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         tool_def = tools["list_keys"].tool_def
         assert tool_def.name == "list_keys"
@@ -204,7 +205,7 @@ class TestHookToolsetGetTools:
     def test_tool_prefix(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"], tool_prefix="s3")
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert "s3_list_keys" in tools
 
     @pytest.mark.parametrize("tool_prefix", ["my-hook", "1abc", "has space"])
@@ -220,7 +221,7 @@ class TestHookToolsetGetTools:
         hook = _FakeHook()
         with pytest.warns(AirflowProviderDeprecationWarning, match="tool_name_prefix"):
             ts = HookToolset(hook, allowed_methods=["list_keys"], tool_name_prefix=tool_name_prefix)
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert expected in tools
 
     def test_tool_name_prefix_warning_suggests_migrated_value(self):
@@ -250,21 +251,21 @@ class TestHookToolsetGetTools:
     def test_description_from_docstring(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         assert tools["list_keys"].tool_def.description == "List object keys in a bucket."
 
     def test_description_fallback_for_no_docstring(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["no_docstring"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         assert tools["no_docstring"].tool_def.description == "No docstring"
 
     def test_tools_are_sequential(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert tools["list_keys"].tool_def.sequential is True
 
     @pytest.mark.skipif(
@@ -274,13 +275,13 @@ class TestHookToolsetGetTools:
         # call_tool always returns a serialized string, so code mode should see `-> str`.
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert tools["list_keys"].tool_def.return_schema == {"type": "string"}
 
     def test_param_docs_enriched_in_schema(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         props = tools["list_keys"].tool_def.parameters_json_schema["properties"]
         assert "description" in props["bucket"]
@@ -324,7 +325,7 @@ class TestHookToolsetArgsValidator:
     @pytest.fixture
     def list_keys_tool(self):
         ts = HookToolset(_FakeHook(), allowed_methods=["list_keys"])
-        return asyncio.run(ts.get_tools(ctx=MagicMock()))["list_keys"]
+        return asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))["list_keys"]
 
     def test_enforces_method_signature(self, list_keys_tool):
         with pytest.raises(ValidationError, match="bucket"):
@@ -341,7 +342,7 @@ class TestHookToolsetArgsValidator:
 
     def test_preserves_kwargs_accepted_by_method(self):
         ts = HookToolset(_FakeHook(), allowed_methods=["request"])
-        tool = asyncio.run(ts.get_tools(ctx=MagicMock()))["request"]
+        tool = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))["request"]
         args = {"endpoint": None, "data": {"key": "value"}, "timeout": 10}
         assert tool.args_validator.validate_python(args) == args
 
@@ -350,13 +351,13 @@ class TestHookToolsetCallTool:
     def test_dispatches_to_hook_method(self):
         hook = _FakeHook()
         ts = HookToolset(hook, allowed_methods=["list_keys"])
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         result = asyncio.run(
             ts.call_tool(
                 "list_keys",
                 {"bucket": "my-bucket", "prefix": "data/"},
-                ctx=MagicMock(),
+                ctx=MagicMock(spec=RunContext),
                 tool=tools["list_keys"],
             )
         )
@@ -373,7 +374,7 @@ class TestHookToolsetCallTool:
         hook = _FakeHook()
         with pytest.warns(expected_warning) if expected_warning else contextlib.nullcontext():
             ts = HookToolset(hook, allowed_methods=["read_file"], **kwargs)
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
 
         result = asyncio.run(
             ts.call_tool(
@@ -559,8 +560,8 @@ class TestHookToolsetEncodedArgs:
         attempts = iter([bad, good])
 
         def model(messages, info):
-            retried = [p for m in messages for p in m.parts if isinstance(p, RetryPromptPart)]
-            returned = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+            retried = [p for m in messages for p in m.parts if is_tool_retry(p)]
+            returned = [p for m in messages for p in m.parts if is_tool_result(p)]
             if returned:
                 return ModelResponse(parts=[TextPart(f"{retried[0].content} | {returned[0].content}")])
             return ModelResponse(parts=[ToolCallPart(method_name, next(attempts), tool_call_id="c")])
@@ -750,7 +751,7 @@ class TestExtractDescription:
             Second paragraph with details.
             """
 
-        assert _extract_description(fn) == "First paragraph."
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == "First paragraph."
 
     def test_multiline_first_paragraph(self):
         def fn():
@@ -760,13 +761,31 @@ class TestExtractDescription:
             Second paragraph.
             """
 
-        assert _extract_description(fn) == "First line of the first paragraph."
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == "First line of the first paragraph."
 
     def test_no_docstring_uses_method_name(self):
         def some_method():
             pass
 
-        assert _extract_description(some_method) == "Some method"
+        assert _extract_description(some_method, inspect.getdoc(some_method) or "") == "Some method"
+
+    @pytest.mark.parametrize(
+        ("docstring", "expected"),
+        [
+            pytest.param(
+                ":class:`Foo` URI of the thing.\n\n:return: x",
+                ":class:`Foo` URI of the thing.",
+                id="rst_role",
+            ),
+            pytest.param(":param x: An x.\n:return: y", "Fn", id="field_first_falls_back_to_name"),
+        ],
+    )
+    def test_a_sphinx_field_ends_the_summary_but_a_role_does_not(self, docstring, expected):
+        def fn():
+            pass
+
+        fn.__doc__ = docstring
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == expected
 
 
 class TestParseParamDocs:
@@ -779,6 +798,75 @@ class TestParseParamDocs:
         result = _parse_param_docs(docstring)
         assert result["name"] == "The name of the thing."
         assert result["count"] == "How many items."
+
+    def test_sphinx_last_param_stops_at_dedented_text(self):
+        # Shaped like S3Hook.list_keys, whose example block followed apply_wildcard into its description.
+        docstring = """List keys.
+
+        :param prefix: a key prefix
+        :param apply_wildcard: whether to treat '*' as a wildcard.
+
+        **Example**: Returns the matching keys:
+
+        .. code-block:: python
+
+            hook.list_keys(prefix="data/*", apply_wildcard=True)
+
+        :return: a list of matched keys
+        """
+        result = _parse_param_docs(docstring)
+        assert result == {"prefix": "a key prefix", "apply_wildcard": "whether to treat '*' as a wildcard."}
+
+    def test_sphinx_continuation_line_starting_with_a_role(self):
+        # Shaped like BigQueryHook.create_routine, whose description was cut off at "Either a".
+        docstring = """Create a routine.
+
+        :param routine: The routine to create. Either a
+            :class:`~google.cloud.bigquery.routine.Routine` instance or a dict.
+        :param routine_id: The routine identifier.
+        """
+        result = _parse_param_docs(docstring)
+        assert result["routine"] == (
+            "The routine to create. Either a :class:`~google.cloud.bigquery.routine.Routine` instance or a dict."
+        )
+        assert result["routine_id"] == "The routine identifier."
+
+    def test_sphinx_description_continues_after_a_blank_line(self):
+        # Shaped like S3Hook.copy_object, whose source_bucket_key has an indented second paragraph.
+        docstring = """Copy an object.
+
+        :param source_bucket_key: The key of the source object.
+
+            It can be either full s3:// style url or relative path from root level.
+        :param dest_bucket_key: The key of the object to copy to.
+        """
+        assert _parse_param_docs(docstring) == {
+            "source_bucket_key": (
+                "The key of the source object. "
+                "It can be either full s3:// style url or relative path from root level."
+            ),
+            "dest_bucket_key": "The key of the object to copy to.",
+        }
+
+    def test_sphinx_param_without_description_is_left_out(self):
+        # Shaped like GKEHook._append_label, whose val was described as ":return: The cluster proto ...".
+        docstring = """Append a label.
+
+        :param key: The key label
+        :param val:
+        :return: The cluster proto updated with new label
+        """
+        assert _parse_param_docs(docstring) == {"key": "The key label"}
+
+    def test_empty_sphinx_param_does_not_hide_google_args(self):
+        docstring = """Read records.
+
+        Args:
+            path: Path to read.
+
+        :param undocumented:
+        """
+        assert _parse_param_docs(docstring) == {"path": "Path to read."}
 
     def test_google_style(self):
         docstring = """Do something.
@@ -931,8 +1019,8 @@ class TestHookToolsetPinnedArguments:
         attempts = iter([{"bucket": "payroll", "prefix": "x"}, {"prefix": "x"}])
 
         def model(messages, info):
-            retried = [p for m in messages for p in m.parts if isinstance(p, RetryPromptPart)]
-            returned = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+            retried = [p for m in messages for p in m.parts if is_tool_retry(p)]
+            returned = [p for m in messages for p in m.parts if is_tool_result(p)]
             if returned:
                 return ModelResponse(parts=[TextPart(str(retried[0].content))])
             return ModelResponse(parts=[ToolCallPart("list_keys", next(attempts), tool_call_id="c")])
@@ -974,3 +1062,91 @@ class TestHookToolsetPinnedArguments:
             asyncio.run(ts.call_tool("copy", {"key": "k"}, ctx=ctx, tool=tools["copy"]))
 
         assert [call[2]["tags"] for call in hook.calls] == [{"a": "1"}, {"a": "1"}]
+
+
+class TestReturnDescription:
+    @pytest.mark.parametrize(
+        ("docstring", "expected"),
+        [
+            pytest.param(
+                "Do it.\n\n:param x: An x.\n:return: the content of the key\n",
+                "the content of the key",
+                id="sphinx_return",
+            ),
+            pytest.param("Do it.\n\n:returns: the keys\n", "the keys", id="sphinx_returns"),
+            pytest.param(
+                "Do it.\n\n:return: the whole object,\n    decoded as UTF-8.\n\nExample:\n    x = 1\n",
+                "the whole object, decoded as UTF-8.",
+                id="sphinx_continuation_stops_at_dedented_text",
+            ),
+            pytest.param(
+                "Do it.\n\nArgs:\n    x: An x.\n\nReturns:\n    The matched keys,\n    newest first.\n",
+                "The matched keys, newest first.",
+                id="google",
+            ),
+            pytest.param(
+                "Do it.\n\nReturns:\n    The keys.\n\nRaises:\n    ValueError: When empty.\n",
+                "The keys.",
+                id="google_stops_before_raises",
+            ),
+            pytest.param(
+                "Do it.\n\n:return: the first part.\n\n    The second part.\n\n:raises ValueError: Never.\n",
+                "the first part. The second part.",
+                id="sphinx_blank_line_inside_description",
+            ),
+            pytest.param("Do it.\n\n:param x: An x.\n", "", id="no_return_field"),
+            pytest.param("", "", id="empty"),
+        ],
+    )
+    def test_parse_return_doc(self, docstring, expected):
+        assert _parse_return_doc(docstring) == expected
+
+    @staticmethod
+    def _get_description(hook, method):
+        ts = HookToolset(hook, allowed_methods=[method])
+        return asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))[method].tool_def.description
+
+    def test_the_return_description_follows_the_summary(self):
+        class Hook:
+            def read_key(self, key: str) -> str:
+                """
+                Read a key from S3.
+
+                :param key: S3 key.
+                :return: the content of the key
+                """
+                return key
+
+        assert self._get_description(Hook(), "read_key") == (
+            "<summary>Read a key from S3.</summary>\n"
+            "<returns>\n<description>the content of the key "
+            f"{_SERIALIZED_RETURN_NOTE}</description>\n</returns>"
+        )
+
+    def test_a_return_field_directly_after_the_summary_is_not_repeated(self):
+        class Hook:
+            def read_key(self, key: str) -> str:
+                """Read a key.
+                :return: the content
+                """
+                return key
+
+        description = self._get_description(Hook(), "read_key")
+        assert description.startswith("<summary>Read a key.</summary>")
+        assert description.count("the content") == 1
+
+    def test_an_override_without_a_docstring_keeps_the_parent_return_text(self):
+        class Parent:
+            def get_uri(self) -> str:
+                """
+                Get the URI.
+
+                :return: the extracted uri.
+                """
+                return ""
+
+        class Child(Parent):
+            def get_uri(self) -> str:
+                return ""
+
+        assert "the extracted uri." in self._get_description(Child(), "get_uri")

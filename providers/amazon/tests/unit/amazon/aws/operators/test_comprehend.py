@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
+from botocore.client import ClientMeta
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.comprehend import ComprehendHook
@@ -31,6 +32,8 @@ from airflow.providers.amazon.aws.operators.comprehend import (
 )
 from airflow.providers.amazon.version_compat import NOTSET
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 if TYPE_CHECKING:
@@ -43,6 +46,7 @@ INPUT_DATA_CONFIG = {
 OUTPUT_DATA_CONFIG = {"S3Uri": "s3://output-data-comprehend/redacted_output/"}
 LANGUAGE_CODE = "en"
 ROLE_ARN = "role_arn"
+CLIENT_META = mock.MagicMock(spec=ClientMeta, region_name="us-east-1", partition="aws")
 
 
 class TestComprehendBaseOperator:
@@ -64,7 +68,7 @@ class TestComprehendBaseOperator:
         assert comprehend_base_op.aws_conn_id == (aws_conn_id if aws_conn_id is not NOTSET else "aws_default")
         assert comprehend_base_op.region_name == (region_name if region_name is not NOTSET else None)
 
-    @mock.patch.object(ComprehendBaseOperator, "hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(ComprehendBaseOperator, "hook", spec=ComprehendHook)
     def test_initialize_comprehend_base_operator_hook(self, comprehend_base_operator_mock_hook):
         comprehend_base_op = ComprehendBaseOperator(
             task_id="comprehend_base_operator",
@@ -73,12 +77,7 @@ class TestComprehendBaseOperator:
             language_code=LANGUAGE_CODE,
             data_access_role_arn=ROLE_ARN,
         )
-        mocked_hook = mock.MagicMock(name="MockHook")
-        mocked_client = mock.MagicMock(name="MockClient")
-        mocked_hook.conn = mocked_client
-        comprehend_base_operator_mock_hook.return_value = mocked_hook
-        assert comprehend_base_op.client == mocked_client
-        comprehend_base_operator_mock_hook.assert_called_once()
+        assert comprehend_base_op.client == comprehend_base_operator_mock_hook.conn
 
     def test_overwritten_conn_passed_to_hook(self):
         OVERWRITTEN_CONN = "new-conn-id"
@@ -113,7 +112,9 @@ class TestComprehendStartPiiEntitiesDetectionJobOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(ComprehendHook, "conn") as _conn:
+        with mock.patch.object(
+            ComprehendHook, "conn", spec=get_client_class("comprehend"), meta=CLIENT_META
+        ) as _conn:
             _conn.start_pii_entities_detection_job.return_value = {"JobId": self.JOB_ID}
             yield _conn
 
@@ -133,7 +134,7 @@ class TestComprehendStartPiiEntitiesDetectionJobOperator:
             language_code=LANGUAGE_CODE,
             start_pii_entities_kwargs={"JobName": self.JOB_NAME, "RedactionConfig": self.REDACTION_CONFIG},
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     def test_init(self):
         assert self.operator.input_data_config == INPUT_DATA_CONFIG
@@ -144,7 +145,7 @@ class TestComprehendStartPiiEntitiesDetectionJobOperator:
         assert self.operator.start_pii_entities_kwargs.get("JobName") == self.JOB_NAME
         assert self.operator.start_pii_entities_kwargs.get("RedactionConfig") == self.REDACTION_CONFIG
 
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"), meta=CLIENT_META)
     def test_start_pii_entities_detection_job_name_starts_with_service_name(self, comprehend_mock_conn):
         self.op = ComprehendStartPiiEntitiesDetectionJobOperator(
             task_id="start_pii_entities_detection_job",
@@ -173,20 +174,22 @@ class TestComprehendStartPiiEntitiesDetectionJobOperator:
         [
             pytest.param(False, False, id="no_wait"),
             pytest.param(True, False, id="wait"),
-            pytest.param(False, True, id="defer"),
+            pytest.param(True, True, id="defer"),
+            pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(ComprehendHook, "get_waiter")
+    @mock.patch.object(ComprehendHook, "get_waiter", autospec=True)
     def test_start_pii_entities_detection_job_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, comprehend_hook
     ):
         self.operator.wait_for_completion = wait_for_completion
         self.operator.deferrable = deferrable
 
-        response = self.operator.execute({})
+        with expect_deferral_warning(deferrable=deferrable, wait_for_completion=wait_for_completion):
+            response = self.operator.execute({})
 
         assert response == self.JOB_ID
-        assert comprehend_hook.get_waiter.call_count == wait_for_completion
+        assert comprehend_hook.get_waiter.call_count == (wait_for_completion and not deferrable)
         assert self.operator.defer.call_count == deferrable
 
     def test_template_fields(self):
@@ -211,7 +214,9 @@ class TestComprehendCreateDocumentClassifierOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(ComprehendHook, "conn") as _conn:
+        with mock.patch.object(
+            ComprehendHook, "conn", spec=get_client_class("comprehend"), meta=CLIENT_META
+        ) as _conn:
             _conn.create_document_classifier.return_value = {"DocumentClassifierArn": self.CLASSIFIER_ARN}
             yield _conn
 
@@ -232,7 +237,7 @@ class TestComprehendCreateDocumentClassifierOperator:
             mode="MULTI_CLASS",
             document_classifier_kwargs={"VersionName": "v1"},
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     def test_init(self):
         assert self.operator.input_data_config == self.INPUT_DATA_CONFIG
@@ -246,7 +251,7 @@ class TestComprehendCreateDocumentClassifierOperator:
         assert self.operator.waiter_delay == 60
         assert self.operator.waiter_max_attempts == 60
 
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"), meta=CLIENT_META)
     def test_create_document_classifier(self, mock_conn):
         self.op = ComprehendCreateDocumentClassifierOperator(
             task_id="create_document_classifier",
@@ -275,20 +280,22 @@ class TestComprehendCreateDocumentClassifierOperator:
         [
             pytest.param(False, False, id="no_wait"),
             pytest.param(True, False, id="wait"),
-            pytest.param(False, True, id="defer"),
+            pytest.param(True, True, id="defer"),
+            pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(ComprehendHook, "get_waiter")
+    @mock.patch.object(ComprehendHook, "get_waiter", autospec=True)
     def test_create_document_classifier_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, comprehend_hook
     ):
         self.operator.wait_for_completion = wait_for_completion
         self.operator.deferrable = deferrable
 
-        response = self.operator.execute({})
+        with expect_deferral_warning(deferrable=deferrable, wait_for_completion=wait_for_completion):
+            response = self.operator.execute({})
 
         assert response == self.CLASSIFIER_ARN
-        assert comprehend_hook.get_waiter.call_count == wait_for_completion
+        assert comprehend_hook.get_waiter.call_count == (wait_for_completion and not deferrable)
         assert self.operator.defer.call_count == deferrable
 
     def test_template_fields(self):

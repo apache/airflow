@@ -32,6 +32,7 @@ from kubernetes.client import Configuration, models as k8s
 from pendulum.tz.timezone import FixedTimezone, Timezone
 from uuid6 import uuid7
 
+from airflow._shared.module_loading import import_string
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.datamodels import taskinstance as ti_datamodel
 from airflow.callbacks.callback_requests import DagCallbackRequest, TaskCallbackRequest
@@ -58,6 +59,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.sdk import (
+    DAG as SdkDAG,
     BaseOperator,
     IdentityMapper,
     StartOfDayMapper,
@@ -83,12 +85,14 @@ from airflow.sdk.definitions.deadline import (
     VariableInterval,
 )
 from airflow.sdk.definitions.decorators import task
+from airflow.sdk.definitions.iterableoperator import IterableOperator
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param
 from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy, RetryAction, RetryRule
 from airflow.sdk.definitions.taskgroup import TaskGroup
 from airflow.sdk.execution_time.context import OutletEventAccessor, OutletEventAccessors
 from airflow.serialization import serialized_objects
+from airflow.serialization.decoders import decode_asset_like
 from airflow.serialization.definitions.assets import (
     SerializedAsset,
     SerializedAssetAlias,
@@ -102,13 +106,18 @@ from airflow.serialization.definitions.deadline import (
     SerializedDeadlineAlert,
     SerializedVariableInterval,
 )
-from airflow.serialization.encoders import ensure_serialized_asset, ensure_serialized_deadline_alert
+from airflow.serialization.encoders import (
+    encode_asset_like,
+    ensure_serialized_asset,
+    ensure_serialized_deadline_alert,
+)
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import PartitionMapperNotFound
 from airflow.serialization.serialized_objects import (
     BaseSerialization,
     DagSerialization,
     LazyDeserializedDAG,
+    OperatorSerialization,
     _has_kubernetes,
 )
 from airflow.utils.db import LazySelectSequence
@@ -820,6 +829,22 @@ def test_encode_asset_without_access_control_omits_key():
     asset = Asset(name="test", uri="s3://bucket/key")
     encoded = encode_asset_like(asset)
     assert "access_control" not in encoded
+
+
+def test_asset_description_survives_encoding_and_decoding():
+    encoded = encode_asset_like(
+        Asset(name="orders", uri="s3://bucket/orders", description="One row per order")
+    )
+
+    assert encoded["description"] == "One row per order"
+    assert decode_asset_like(encoded).description == "One row per order"
+
+
+def test_asset_without_description_encodes_no_key_and_decodes_to_none():
+    encoded = encode_asset_like(Asset(name="orders", uri="s3://bucket/orders"))
+
+    assert "description" not in encoded
+    assert decode_asset_like(encoded).description is None
 
 
 def test_decode_asset_with_access_control():
@@ -1581,10 +1606,7 @@ class TestKubernetesImportAvoidance:
         decoded = BaseSerialization.deserialize(BaseSerialization.serialize(pod))
 
         assert isinstance(decoded, k8s.V1Pod)
-        # The top-level pod and every nested model must carry a clean, picklable Configuration.
-        pickle.dumps(decoded)
-        assert decoded.local_vars_configuration.refresh_api_key_hook is None
-        assert decoded.spec.containers[0].local_vars_configuration.refresh_api_key_hook is None
+        assert pickle.loads(pickle.dumps(decoded)).to_dict() == pod.to_dict()
 
 
 @pytest.mark.db_test
@@ -1703,25 +1725,22 @@ def test_deadline_fields_refuse_unexpected_classes_without_constructing_them(fie
     assert _DeadlineGadget.instantiated is False, "the class was constructed before being rejected"
 
 
-def test_deadline_callback_kwargs_still_construct_nested_classes():
-    """Documents a known residual: kwargs are still generically deserialized.
+@pytest.mark.parametrize("encoding", ["current", "legacy"])
+def test_deadline_callback_kwargs_are_kept_encoded(encoding):
+    """Callback kwargs are not decoded with the alert: classes named there are not constructed.
 
-    The outer payload is a valid AsyncCallback and the class sits under ``kwargs``,
-    which serde deserializes recursively. This is NOT closed here, and the test asserts
-    the current behaviour rather than the desired one so the gap is visible and a future
-    change has to update it deliberately.
-
-    It is not specific to deadlines -- it is the general property of deserializing
-    Dag-author data, shared with every other serde call site. Closing it means deferring
-    the kwargs decode to the process that runs the callback, which spans two consumption
-    paths using two different encodings and belongs with that broader work.
+    The kwargs are decoded where the callback runs, so the decoded alert holds them exactly as
+    they were stored, and encoding the alert again writes them back unchanged.
     """
     from unittest import mock
 
     from airflow.sdk import serde
+    from airflow.sdk._shared.serialization import OLD_DATA, OLD_TYPE
 
     gadget_name = f"{_DeadlineGadget.__module__}.{_DeadlineGadget.__qualname__}"
     _DeadlineGadget.instantiated = False
+    nested = _encode_as(gadget_name) if encoding == "current" else {OLD_TYPE: gadget_name, OLD_DATA: {}}
+    encoded_kwargs = {"nested": nested, "items": [nested], "plain": "value"}
 
     valid = DeadlineAlert(
         reference=DeadlineReference.DAGRUN_QUEUED_AT,
@@ -1730,15 +1749,72 @@ def test_deadline_callback_kwargs_still_construct_nested_classes():
     )
     serialized = BaseSerialization.serialize(valid)
     callback_payload = serialized[Encoding.VAR][DeadlineAlertFields.CALLBACK]
-    callback_payload[serde.DATA]["kwargs"] = {"evil": _encode_as(gadget_name)}
+    callback_payload[serde.DATA]["kwargs"] = encoded_kwargs
 
     with mock.patch.object(serde, "_extra_allowed", serde._extra_allowed | {gadget_name}):
+        decoded = BaseSerialization.deserialize(serialized)
+        reencoded = BaseSerialization.serialize(decoded)
+
+    assert _DeadlineGadget.instantiated is False
+    assert isinstance(decoded.callback, AsyncCallback)
+    assert decoded.callback.kwargs == encoded_kwargs
+    assert reencoded[Encoding.VAR][DeadlineAlertFields.CALLBACK] == callback_payload
+
+
+def test_deadline_callback_kwargs_legacy_container_is_unwrapped():
+    from airflow.sdk import serde
+    from airflow.sdk._shared.serialization import OLD_DATA, OLD_DICT, OLD_TYPE
+
+    valid = DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_QUEUED_AT,
+        interval=timedelta(hours=1),
+        callback=AsyncCallback(TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS),
+    )
+    serialized = BaseSerialization.serialize(valid)
+    callback_payload = serialized[Encoding.VAR][DeadlineAlertFields.CALLBACK]
+    callback_payload[serde.DATA]["kwargs"] = {OLD_TYPE: OLD_DICT, OLD_DATA: TEST_CALLBACK_KWARGS}
+
+    decoded = BaseSerialization.deserialize(serialized)
+
+    assert decoded.callback.kwargs == TEST_CALLBACK_KWARGS
+
+
+@pytest.mark.parametrize("kwargs", [["not", "a", "mapping"], _encode_as("builtins.dict")])
+def test_deadline_callback_kwargs_must_be_a_mapping(kwargs):
+    from airflow.sdk import serde
+
+    valid = DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_QUEUED_AT,
+        interval=timedelta(hours=1),
+        callback=AsyncCallback(TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS),
+    )
+    serialized = BaseSerialization.serialize(valid)
+    serialized[Encoding.VAR][DeadlineAlertFields.CALLBACK][serde.DATA]["kwargs"] = kwargs
+
+    with pytest.raises(ValueError, match="kwargs is not a mapping"):
         BaseSerialization.deserialize(serialized)
 
-    assert _DeadlineGadget.instantiated is True, (
-        "kwargs deserialization behaviour changed -- if this is now closed, update the "
-        "docstring on _decode_deadline_callback and this test together"
+
+def test_deadline_alert_with_live_callback_kwargs_round_trips():
+    """An alert written by the Dag processor keeps its kwargs encoded through decode and re-encode."""
+    from airflow.sdk import serde
+
+    original = DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_QUEUED_AT,
+        interval=timedelta(hours=1),
+        callback=AsyncCallback(
+            TEST_CALLBACK_PATH, kwargs={"interval": timedelta(minutes=5), "pair": (1, 2), "plain": {"a": 1}}
+        ),
     )
+    serialized = BaseSerialization.serialize(original)
+
+    decoded = BaseSerialization.deserialize(serialized)
+
+    assert (
+        decoded.callback.kwargs
+        == serialized[Encoding.VAR][DeadlineAlertFields.CALLBACK][serde.DATA]["kwargs"]
+    )
+    assert BaseSerialization.serialize(decoded) == serialized
 
 
 @pytest.mark.parametrize("field", [DeadlineAlertFields.CALLBACK, DeadlineAlertFields.INTERVAL])
@@ -1821,3 +1897,35 @@ def test_deadline_callback_rejects_field_belonging_to_the_other_subclass(callbac
 
     with pytest.raises(ValueError, match=f"Unexpected deadline callback fields: {foreign_field}"):
         BaseSerialization.deserialize(serialized)
+
+
+def _iterate_classic_operator():
+    return BashOperator.partial(task_id="a").iterate(bash_command=["echo 1"])
+
+
+def _iterate_taskflow_task():
+    @task
+    def double(x):
+        return x * 2
+
+    return double.iterate(x=[1, 2]).operator
+
+
+@pytest.mark.parametrize(
+    ("iterate", "operator_name"),
+    [
+        pytest.param(_iterate_classic_operator, "BashOperator", id="classic"),
+        pytest.param(_iterate_taskflow_task, "@task", id="taskflow"),
+    ],
+)
+def test_operator_iterate_serde_refers_to_the_class_that_runs(iterate, operator_name):
+    """The class an iterated task is serialized under can be imported: the IterableOperator that runs it."""
+
+    with SdkDAG("iterated"):
+        real_op = iterate()
+
+    serialized = OperatorSerialization.serialize_operator(real_op)
+
+    assert import_string(f"{serialized['_task_module']}.{serialized['task_type']}") is IterableOperator
+    assert serialized["_operator_name"] == operator_name
+    assert OperatorSerialization.deserialize_operator(serialized).operator_name == operator_name

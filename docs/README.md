@@ -59,7 +59,7 @@ Documentation for a general overview and summaries not connected with any specif
 
 # Architecture of documentation for Airflow
 
-Building documentation for Airflow is optimized for speed and for the convenience workflows of the release
+Building documentation for Airflow is optimized for speed and for the convenience of release workflows.
 managers and committers who publish and fix the documentation - that's why it's a little complex, as we have
 multiple repositories and multiple sources of documentation involved.
 
@@ -198,7 +198,9 @@ Such a main build also publishes the latest "sphinx-airflow-theme" package to Gi
 of documentation can automatically pick it up from there. This means that if you want to make changes to
 `javascript` or `css` that are part of the theme, you need to do it in `airflow-site` repository and
 merge it to `main` branch in order to be able to run the documentation build in `apache-airflow` repository
-and pick up the latest version of the theme.
+and pick up the latest version of the theme. To preview an unreleased theme change, see the
+`--sphinx-airflow-theme-path` option in
+[Building documentation in Breeze](../contributing-docs/11_documentation_building.rst#building-documentation-in-breeze).
 
 The version of sphinx theme is fixed in both repositories:
 

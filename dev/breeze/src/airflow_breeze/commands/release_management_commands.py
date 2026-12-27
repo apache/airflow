@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import ast
 import glob
+import hashlib
+import itertools
+import json
 import operator
 import os
 import random
@@ -31,9 +34,10 @@ import time
 from collections import defaultdict
 from collections.abc import Generator, Iterable
 from copy import deepcopy
-from datetime import datetime
+from dataclasses import replace
+from datetime import UTC, datetime
 from enum import Enum
-from functools import partial
+from functools import cache, partial
 from multiprocessing import get_context
 from pathlib import Path
 from subprocess import DEVNULL
@@ -55,6 +59,7 @@ from airflow_breeze.commands.common_options import (
     option_commit_sha,
     option_debug_resources,
     option_dry_run,
+    option_fail_on_pending_provider_candidates,
     option_github_repository,
     option_github_token,
     option_include_not_ready_providers,
@@ -89,26 +94,44 @@ from airflow_breeze.commands.common_package_installation_options import (
 )
 from airflow_breeze.commands.release_management_group import release_management_group
 from airflow_breeze.global_constants import (
+    AIRFLOW_BUILD_IMAGE_LABEL,
+    ALL_PYTHON_MAJOR_MINOR_VERSIONS,
     ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION,
     ALLOWED_DEBIAN_VERSIONS,
     ALLOWED_DISTRIBUTION_FORMATS,
     ALLOWED_PLATFORMS,
     APACHE_AIRFLOW_GITHUB_REPOSITORY,
     CONSTRAINTS,
+    CONSTRAINTS_NO_PROVIDERS,
     CURRENT_PYTHON_MAJOR_MINOR_VERSIONS,
+    DEBIAN_VERSION_TO_HARDENED_IMAGE_DISTRO,
     DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
     DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES,
     DESTINATION_LOCATIONS,
+    HARDENED_OS_DEPS_IMAGE_REPOSITORY,
+    HARDENED_PYTHON_IMAGE_DIGESTS,
+    HARDENED_PYTHON_IMAGE_MIRROR,
+    HARDENED_PYTHON_IMAGE_SOURCE,
     MULTI_PLATFORM,
+    OS_DEPS_IMAGE_DEBIAN_VERSION,
+    OS_DEPS_IMAGE_TYPES,
+    PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS,
     SCHEMA_DESTINATION_LOCATIONS,
     UV_VERSION,
+    OsDepsImageType,
     get_airflow_mypy_version,
     get_airflow_version,
     get_airflowctl_version,
+    get_hardened_python_base_image,
+    get_hardened_python_image_retention_tag,
+    get_hardened_python_image_tag,
+    get_os_deps_image_python_tag,
+    get_pinned_os_deps_image,
     get_task_sdk_version,
     get_ts_sdk_version,
 )
 from airflow_breeze.params.build_ci_params import BuildCiParams
+from airflow_breeze.params.build_prod_params import BuildProdParams
 from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.prepare_providers.provider_distributions import (
     PrepareReleasePackageErrorBuildingPackageException,
@@ -140,6 +163,7 @@ from airflow_breeze.utils.docker_command_utils import (
     fix_ownership_using_docker,
     perform_environment_checks,
 )
+from airflow_breeze.utils.git_remotes import get_github_repo
 from airflow_breeze.utils.github import retrieve_github_token
 from airflow_breeze.utils.helm_chart_utils import chart_version
 from airflow_breeze.utils.packages import (
@@ -203,6 +227,7 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from github import Issue, PullRequest
+    from github.Repository import Repository
     from packaging.version import Version
 
     PullRequestOrIssue: TypeAlias = PullRequest.PullRequest | Issue.Issue
@@ -258,7 +283,15 @@ MY_DIR_PATH = os.path.dirname(__file__)
 SOURCE_DIR_PATH = str(AIRFLOW_ROOT_PATH)
 PR_PATTERN = re.compile(r".*\(#([0-9]+)\)")
 PR_REFERENCE_PATTERN = re.compile(r"#([0-9]+)")
-ISSUE_MATCH_IN_BODY = re.compile(r" #([0-9]+)(?![0-9])")
+# Only references the PR author marked on purpose - a closing keyword or "related", as the PR
+# template asks. Any other "#N" in a PR body is usually a passing mention of another PR.
+ISSUE_REFERENCE = r"(?:https://github\.com/apache/airflow/issues/|(?:apache/airflow)?#)[0-9]+(?![0-9])"
+# The keyword covers the whole list that follows it on the same line, e.g. "related: #1, #2 and #3".
+ISSUE_MATCH_IN_BODY = re.compile(
+    r"(?<![\w/])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|solve[sd]?|related)(?:[ \t]+to)?[ \t:*_]*"
+    rf"({ISSUE_REFERENCE}(?:[ \t]*,?[ \t]*(?:and|&)?[ \t]*{ISSUE_REFERENCE})*)",
+    re.IGNORECASE,
+)
 # Release-management commits (provider documentation / release preparation) are pure
 # release-process noise: they are not user-facing changes and existing providers already
 # exclude them (the release tooling parks them in the changelog's excluded section). Match
@@ -278,6 +311,39 @@ def remove_code_blocks(text: str) -> str:
     return text
 
 
+def find_linked_issue_numbers(body: str) -> list[int]:
+    """Return the numbers of the issues that a PR body closes or marks as related."""
+    return sorted(
+        {
+            int(number)
+            for match in ISSUE_MATCH_IN_BODY.finditer(body)
+            for number in re.findall(r"([0-9]+)(?![0-9/])", match.group(1))
+        }
+    )
+
+
+def get_linked_issues(repo: Repository, pr: PullRequestOrIssue) -> list[Issue.Issue]:
+    """Return the issues that the body of the PR closes or marks as related."""
+    from github import UnknownObjectException
+
+    linked_issues: list[Issue.Issue] = []
+    if not pr.body:
+        return linked_issues
+    for issue_number in find_linked_issue_numbers(remove_code_blocks(pr.body)):
+        console_print(
+            f"Retrieving linked issue #{issue_number}: https://github.com/apache/airflow/issues/{issue_number}"
+        )
+        try:
+            issue = repo.get_issue(issue_number)
+        except UnknownObjectException:
+            console_print(f"Failed to retrieve linked issue #{issue_number}: Unknown Issue")
+            continue
+        # GitHub serves a pull request as an issue too. A linked PR has no reporter to ask for testing.
+        if issue.pull_request is None:
+            linked_issues.append(issue)
+    return linked_issues
+
+
 class VersionedFile(NamedTuple):
     base: str
     version: str
@@ -287,14 +353,14 @@ class VersionedFile(NamedTuple):
     file_name: str
 
 
-AIRFLOW_PIP_VERSION = "26.2.1"
-AIRFLOW_UV_VERSION = "0.12.18"
+AIRFLOW_PIP_VERSION = "26.3"
+AIRFLOW_UV_VERSION = "0.13.13"
 AIRFLOW_USE_UV = False
-GITPYTHON_VERSION = "3.1.62"
+GITPYTHON_VERSION = "3.2.1"
 RICH_VERSION = "15.0.0"
-PREK_VERSION = "0.5.3"
-HATCH_VERSION = "1.18.1"
-PYYAML_VERSION = "6.0.3"
+PREK_VERSION = "0.6.0"
+HATCH_VERSION = "1.18.2"
+PYYAML_VERSION = "6.0.4"
 
 # prek environment and this is done with node, no python installation is needed.
 # Pin on virtualenv is temporary for pypa/hatch#2193
@@ -418,6 +484,8 @@ def _build_local_build_image():
             "--load",
             "--tag",
             AIRFLOW_BUILD_IMAGE_TAG,
+            "--label",
+            AIRFLOW_BUILD_IMAGE_LABEL,
         ],
         text=True,
         check=True,
@@ -1426,7 +1494,7 @@ def run_generate_constraints(
     output: Output | None,
 ) -> tuple[int, str]:
     result = execute_command_in_shell(
-        shell_params,
+        replace(shell_params, mount_uv_lock=False),
         project_name=f"breeze-constraints-{shell_params.python.replace('.', '-')}",
         command="/opt/airflow/scripts/in_container/run_generate_constraints.py",
         output=output,
@@ -1538,7 +1606,7 @@ def tag_providers(
                 # stdout for every remote, which would make the search below find nothing.
                 dry_run_override=False,
             )
-            if "apache/airflow.git" in result.stdout:
+            if (get_github_repo(result.stdout.strip()) or "").casefold() == APACHE_AIRFLOW_GITHUB_REPOSITORY:
                 found_remote = remote
                 break
         except subprocess.CalledProcessError:
@@ -1584,6 +1652,7 @@ def tag_providers(
 @option_python_versions
 @option_airflow_constraints_mode_ci
 @option_allow_pre_releases
+@option_fail_on_pending_provider_candidates
 @option_github_repository
 @option_use_uv
 @option_verbose
@@ -1593,6 +1662,7 @@ def generate_constraints(
     airflow_constraints_mode: str,
     allow_pre_releases: bool,
     debug_resources: bool,
+    fail_on_pending_provider_candidates: bool,
     github_repository: str,
     parallelism: int,
     python: str,
@@ -1637,6 +1707,7 @@ def generate_constraints(
             ShellParams(
                 airflow_constraints_mode=airflow_constraints_mode,
                 allow_pre_releases=allow_pre_releases,
+                fail_on_pending_provider_candidates=fail_on_pending_provider_candidates,
                 github_repository=github_repository,
                 python=python,
                 use_uv=use_uv,
@@ -1656,6 +1727,7 @@ def generate_constraints(
         shell_params = ShellParams(
             airflow_constraints_mode=airflow_constraints_mode,
             allow_pre_releases=allow_pre_releases,
+            fail_on_pending_provider_candidates=fail_on_pending_provider_candidates,
             github_repository=github_repository,
             python=python,
             use_uv=use_uv,
@@ -2318,6 +2390,46 @@ def clean_old_provider_artifacts(
                 run_command(command, check=False)
 
 
+DEFAULT_PYTHON_FOR_IMAGES_PATTERN = re.compile(
+    r'^DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES = \(?\s*"(\d+\.\d+)"', re.MULTILINE
+)
+
+
+@cache
+def get_default_python_for_images(airflow_version: str) -> str:
+    """
+    Return the Python version whose image the plain ``X.Y.Z`` and ``latest`` tags of a release point to.
+
+    Each release line sets it on its own branches, so the images of another line released from this branch
+    (for example a 3.4.x patch release run from main) take it from that line's ``vX-Y-stable`` branch.
+    """
+    import requests
+    from packaging.version import Version
+
+    major, minor = Version(airflow_version).release[:2]
+    if Version(get_airflow_version()).release[:2] == (major, minor):
+        return DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES
+    branch = f"v{major}-{minor}-stable"
+    url = (
+        f"https://raw.githubusercontent.com/{APACHE_AIRFLOW_GITHUB_REPOSITORY}/{branch}"
+        f"/dev/breeze/src/airflow_breeze/global_constants.py"
+    )
+    try:
+        response = requests.get(url, timeout=60)
+    except requests.RequestException as e:
+        console_print(f"[error]Could not read the default image Python of {branch} from {url}: {e}[/]")
+        sys.exit(1)
+    match = DEFAULT_PYTHON_FOR_IMAGES_PATTERN.search(response.text) if response.status_code == 200 else None
+    if not match:
+        console_print(
+            f"[error]Could not read the default image Python of {branch} from {url} "
+            f"(status code {response.status_code}).[/]"
+        )
+        sys.exit(1)
+    console_print(f"[info]Using Python {match[1]} as the default image Python of {branch}.[/]")
+    return match[1]
+
+
 def alias_images(
     airflow_version: str,
     dockerhub_repo: str,
@@ -2328,9 +2440,9 @@ def alias_images(
     console_print("[info]Waiting for a few seconds for the new images to refresh.[/]")
     time.sleep(10)
     console_print("[info]Aliasing images with links to the newly created images.[/]")
+    default_python = get_default_python_for_images(airflow_version)
     for python in python_versions:
-        # Always alias the last python version to point to the non-python version
-        if python == DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES:
+        if python == default_python:
             console_print(
                 f"[info]Aliasing the {image_prefix}{airflow_version}-python{python} "
                 f"version with {image_prefix}{airflow_version}[/]"
@@ -2354,7 +2466,7 @@ def alias_images(
                     f"{dockerhub_repo}:{airflow_version}-python{python}",
                     f"{dockerhub_repo}:latest-python{python}",
                 )
-            if python == DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES:
+            if python == default_python:
                 alias_image(
                     f"{dockerhub_repo}:{image_prefix}{airflow_version}",
                     f"{dockerhub_repo}:{image_prefix}latest",
@@ -2374,6 +2486,61 @@ def check_skip_latest(airflow_version, skip_latest):
             console_print("[info]Also tagging the images with latest tags as this is release version.[/]")
     check_docker_buildx_plugin()
     return skip_latest
+
+
+def get_release_base_image(python: str) -> str:
+    """Return the image the final stage of a released image is built FROM."""
+    return get_pinned_os_deps_image("runtime", python) or get_hardened_python_base_image(python)
+
+
+def get_base_image_annotations(python: str, levels: str) -> list[str]:
+    base_name, _, base_digest = get_release_base_image(python).partition("@")
+    annotations = [f"{levels}:org.opencontainers.image.base.name={base_name}"]
+    if base_digest:
+        annotations.append(f"{levels}:org.opencontainers.image.base.digest={base_digest}")
+    return [flag for annotation in annotations for flag in ("--annotation", annotation)]
+
+
+def get_release_image_attestation_flags(python: str) -> list[str]:
+    """Return the buildx flags that attach supply-chain metadata to a released image.
+
+    BuildKit stores the SBOM (SPDX, of the OS packages and Python distributions of the final image) and
+    the SLSA provenance as attestation manifests in the image index, where registries and image scanners
+    look for them, as they do for the hardened base images. The max provenance mode records every build
+    argument - none of them is a secret in a release build - and the digests of all images the build
+    started from.
+    """
+    return [
+        "--sbom=true",
+        "--provenance=mode=max",
+        *get_base_image_annotations(python, levels="index,manifest"),
+    ]
+
+
+def get_index_annotations_from_labels(image: str) -> list[str]:
+    """Return the OCI annotations for a multi-platform index, copied from its image's OCI labels.
+
+    Registries show the annotations of the index a tag points to, not the labels of the images in it.
+    """
+    # A dry run does not inspect the image, so there are no labels to copy.
+    if get_dry_run():
+        return []
+    result = run_command(
+        ["docker", "buildx", "imagetools", "inspect", image, "--format", "{{json .Image}}"],
+        capture_output=True,
+        text=True,
+    )
+    image_config = json.loads(result.stdout)
+    # A multi-platform image has its configuration per platform; their OCI labels are the same.
+    if "config" not in image_config:
+        image_config = next(iter(image_config.values()))
+    labels: dict[str, str] = image_config.get("config", {}).get("Labels") or {}
+    return [
+        flag
+        for key, value in sorted(labels.items())
+        if key.startswith("org.opencontainers.image.") and value
+        for flag in ("--annotation", f"index:{key}={value}")
+    ]
 
 
 @release_management_group.command(
@@ -2471,21 +2638,27 @@ def release_prod_images(
     else:
         image_prefix = ""
         image_type = "regular"
+    date_created = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     for python in python_versions:
         build_args = {
-            "AIRFLOW_CONSTRAINTS": "constraints-no-providers",
-            "BASE_IMAGE": "debian:bookworm-slim",
+            "BASE_IMAGE": get_hardened_python_base_image(python),
             "AIRFLOW_PYTHON_VERSION": ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python, python),
             "AIRFLOW_VERSION": airflow_version,
+            "AIRFLOW_IMAGE_DATE_CREATED": date_created,
             "INCLUDE_PRE_RELEASE": "true" if include_pre_release else "false",
             "INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "false",
             "DOCKER_CONTEXT_FILES": "./docker-context-files",
             "AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION": "false",
         }
+        for os_deps_image_type in OS_DEPS_IMAGE_TYPES:
+            os_deps_image = get_pinned_os_deps_image(os_deps_image_type.name, python)
+            if os_deps_image_type.dockerfile == "Dockerfile" and os_deps_image:
+                build_args[os_deps_image_type.build_arg] = os_deps_image
         if commit_sha:
             build_args["COMMIT_SHA"] = commit_sha
         if slim_images:
             build_args["AIRFLOW_EXTRAS"] = ""
+            build_args["AIRFLOW_CONSTRAINTS_MODE"] = CONSTRAINTS_NO_PROVIDERS
         console_print(f"[info]Building {image_type} {airflow_version} image for Python {python}[/]")
         python_build_args = deepcopy(build_args)
         image_name = f"{dockerhub_repo}:{image_prefix}{airflow_version}-python{python}"
@@ -2496,6 +2669,7 @@ def release_prod_images(
             "--builder",
             "airflow_cache",
             *convert_build_args_dict_to_array_of_args(build_args=python_build_args),
+            *get_release_image_attestation_flags(python),
             "--platform",
             platform,
             "--push",
@@ -2523,7 +2697,7 @@ def release_prod_images(
         run_command(docker_buildx_command)
         if metadata_file:
             console_print(f"[green]Metadata file stored in {metadata_file}")
-        if python == DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES and not metadata_file:
+        if not metadata_file and python == get_default_python_for_images(airflow_version):
             console_print(f"[info]Aliasing the latest {python} version to {image_prefix}{airflow_version}[/]")
             alias_image(
                 image_name,
@@ -2569,6 +2743,19 @@ def release_prod_images(
     "only by digests not by the tag because we are going to merge several images in multi-platform one.",
     required=True,
 )
+@click.option(
+    "--staged-digests-folder",
+    type=click.Path(dir_okay=True, file_okay=False, writable=True, path_type=Path),
+    envvar="STAGED_DIGESTS_FOLDER",
+    help="Stage the merged images: write their digests to this folder for publish-prod-images and leave "
+    "out the version and latest aliases, which are created when the images are published.",
+)
+@click.option(
+    "--staging-tag-suffix",
+    envvar="STAGING_TAG_SUFFIX",
+    help="Suffix of the tags the images are staged with, unique to the run (e.g. run-123-1). Required "
+    "with --staged-digests-folder.",
+)
 @option_verbose
 def merge_prod_images(
     airflow_version: str,
@@ -2577,7 +2764,12 @@ def merge_prod_images(
     python: str | None,
     skip_latest: bool,
     metadata_folder: Path,
+    staged_digests_folder: Path | None,
+    staging_tag_suffix: str | None,
 ):
+    if staged_digests_folder and not staging_tag_suffix:
+        console_print("[error]--staged-digests-folder needs --staging-tag-suffix.[/]")
+        sys.exit(1)
     perform_environment_checks()
     check_remote_ghcr_io_commands()
     check_docker_buildx_plugin()
@@ -2592,9 +2784,14 @@ def merge_prod_images(
         metadata_files = list(
             metadata_folder.rglob(f"metadata-{airflow_version}-{image_prefix}linux*-{python}.json")
         )
-        image_name = f"{dockerhub_repo}:{image_prefix}{airflow_version}-python{python}"
-        import json
-
+        tag = f"{image_prefix}{airflow_version}-python{python}"
+        # A staged image gets a tag only this run writes, so the digest read back from it is this run's
+        # image. Runs for the same version could otherwise move a shared tag between merge and read.
+        image_name = (
+            f"{dockerhub_repo}:{tag}-{staging_tag_suffix}"
+            if staged_digests_folder
+            else f"{dockerhub_repo}:{tag}"
+        )
         metadata_array = [json.loads(file.read_text()) for file in metadata_files]
         digests_to_merge = [
             dockerhub_repo + "@" + metadata_content["containerimage.digest"]
@@ -2607,11 +2804,120 @@ def merge_prod_images(
             "buildx",
             "imagetools",
             "create",
+            *get_index_annotations_from_labels(digests_to_merge[0]),
+            *get_base_image_annotations(python, levels="index"),
             *digests_to_merge,
             "-t",
             image_name,
         ]
         run_command(imagetool_command)
+        if staged_digests_folder:
+            write_staged_digest(staged_digests_folder, tag, image_name)
+    if staged_digests_folder:
+        return
+    alias_images(
+        airflow_version,
+        dockerhub_repo,
+        python_versions,
+        image_prefix=image_prefix,
+        skip_latest=skip_latest,
+    )
+
+
+def get_staged_digest_file(staged_digests_folder: Path, tag: str) -> Path:
+    return staged_digests_folder / f"staged-{tag}.json"
+
+
+def write_staged_digest(staged_digests_folder: Path, tag: str, image_name: str) -> None:
+    """Record the digest the image of ``tag`` was staged as, under the run-unique ``image_name``."""
+    if get_dry_run():
+        digest = "sha256:dry-run"
+    else:
+        digest = run_command(
+            ["regctl", "image", "digest", image_name], capture_output=True, text=True
+        ).stdout.strip()
+    staged_digests_folder.mkdir(parents=True, exist_ok=True)
+    digest_file = get_staged_digest_file(staged_digests_folder, tag)
+    digest_file.write_text(json.dumps({"tag": tag, "digest": digest}))
+    console_print(f"[info]Staged {image_name} as {digest} in {digest_file}[/]")
+
+
+def read_staged_digest(staged_digests_folder: Path, tag: str) -> str:
+    # The digests of each Python version are downloaded as an artifact of their own, into a subfolder.
+    digest_files = list(staged_digests_folder.rglob(get_staged_digest_file(Path(), tag).name))
+    if len(digest_files) != 1:
+        console_print(
+            f"[error]Expected one staged digest file for {tag} in {staged_digests_folder}, "
+            f"found {len(digest_files)}: {digest_files}[/]"
+        )
+        sys.exit(1)
+    digest = json.loads(digest_files[0].read_text())["digest"]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and not get_dry_run():
+        console_print(f"[error]The staged digest of {tag} in {digest_files[0]} is not valid: {digest}[/]")
+        sys.exit(1)
+    return digest
+
+
+@release_management_group.command(
+    name="publish-prod-images",
+    help="Publish staged production images to DockerHub, with their aliases (needs DockerHub permissions).",
+)
+@click.option("--airflow-version", required=True, help="Airflow version to release (2.3.0, 2.3.0rc1 etc.)")
+@option_dry_run
+@click.option(
+    "--dockerhub-repo",
+    default=APACHE_AIRFLOW_GITHUB_REPOSITORY,
+    show_default=True,
+    envvar="DOCKERHUB_REPO",
+    help="DockerHub repository for the images",
+)
+@click.option(
+    "--staging-repo",
+    required=True,
+    envvar="STAGING_REPO",
+    help="Repository the images were staged in by merge-prod-images (e.g. ghcr.io/apache/airflow/release-staging)",
+)
+@option_python_no_default
+@click.option(
+    "--skip-latest",
+    is_flag=True,
+    envvar="SKIP_LATEST",
+    help="Whether to skip publishing the latest images (so that 'latest' images are not updated). "
+    "This should only be used if you release image for previous branches. Automatically set when "
+    "rc/alpha/beta images are built.",
+)
+@click.option(
+    "--slim-images",
+    is_flag=True,
+    envvar="SLIM_IMAGES",
+    help="Whether to publish slim images instead of the regular ones.",
+)
+@click.option(
+    "--staged-digests-folder",
+    type=click.Path(exists=True, dir_okay=True, file_okay=False, path_type=Path),
+    envvar="STAGED_DIGESTS_FOLDER",
+    required=True,
+    help="Folder with the digests merge-prod-images staged the images as.",
+)
+@option_verbose
+def publish_prod_images(
+    airflow_version: str,
+    dockerhub_repo: str,
+    staging_repo: str,
+    slim_images: bool,
+    python: str | None,
+    skip_latest: bool,
+    staged_digests_folder: Path,
+):
+    perform_environment_checks()
+    check_regctl_installed()
+    skip_latest = check_skip_latest(airflow_version, skip_latest)
+    python_versions = CURRENT_PYTHON_MAJOR_MINOR_VERSIONS if python is None else [python]
+    image_prefix = "slim-" if slim_images else ""
+    for python in python_versions:
+        tag = f"{image_prefix}{airflow_version}-python{python}"
+        digest = read_staged_digest(staged_digests_folder, tag)
+        alias_image(f"{staging_repo}@{digest}", f"{dockerhub_repo}:{tag}")
     alias_images(
         airflow_version,
         dockerhub_repo,
@@ -2656,6 +2962,12 @@ def get_suffix_from_package_in_dist(dist_files: list[str], package: str) -> str 
     return None
 
 
+COMMENTED_OUT_CHANGES_MARKERS = (
+    ".. Below changes are excluded from the changelog",
+    ".. Review and move the new changes",
+)
+
+
 def get_prs_for_package(provider_id: str, current_release_version: str | None = None) -> list[int]:
     prs: list[int] = []
     seen_prs: set[int] = set()
@@ -2679,8 +2991,8 @@ def get_prs_for_package(provider_id: str, current_release_version: str | None = 
             if len(line) > 1 and all(c == "." for c in line.strip()):
                 # Header for next version reached
                 break
-            if line.startswith(".. Below changes are excluded from the changelog"):
-                # The reminder of PRs is not important skipping it
+            if line.startswith(COMMENTED_OUT_CHANGES_MARKERS):
+                # The rest of the release section is commented out, so it is not in the changelog.
                 break
             if line.lstrip().startswith("*"):
                 for pr_match in PR_REFERENCE_PATTERN.findall(line):
@@ -2776,54 +3088,6 @@ def create_github_issue_url(title: str, body: str, labels: Iterable[str]) -> str
     )
 
 
-def get_commented_out_prs_from_provider_changelogs() -> list[int]:
-    """
-    Returns list of PRs that are commented out in the changelog.
-    :return: list of PR numbers that appear only in comments in changelog.rst files in "providers" dir
-    """
-    commented_prs = set()
-
-    # Get all provider distributions
-    provider_distributions_metadata = get_provider_distributions_metadata()
-
-    for provider_id in provider_distributions_metadata.keys():
-        provider_details = get_provider_details(provider_id)
-        changelog_path = provider_details.changelog_path
-        print(f"[info]Checking changelog {changelog_path} for PRs to be excluded automatically.")
-        if not changelog_path.exists():
-            continue
-
-        changelog_lines = changelog_path.read_text().splitlines()
-        in_excluded_section = False
-
-        for line in changelog_lines:
-            # Check if we're entering an excluded/commented section
-            if line.strip().startswith(
-                ".. Below changes are excluded from the changelog"
-            ) or line.strip().startswith(".. Review and move the new changes"):
-                in_excluded_section = True
-                continue
-            # Check if we're exiting the excluded section (new version header or regular content)
-            # Version headers are lines that contain only dots (like "4.10.1" followed by "......")
-            # Or lines that start with actual content sections like "Misc", "Features", etc.
-            if (
-                in_excluded_section
-                and line
-                and not line.strip().startswith("..")
-                and not line.strip().startswith("*")
-            ):
-                # end excluded section with empty line
-                if line.strip() == "":
-                    in_excluded_section = False
-
-            # Extract PRs from excluded sections
-            if in_excluded_section and line.strip().startswith("*"):
-                for pr_match in PR_REFERENCE_PATTERN.findall(line):
-                    commented_prs.add(int(pr_match))
-
-    return sorted(commented_prs)
-
-
 @release_management_group.command(
     name="generate-issue-content-providers", help="Generates content for issue to test the release."
 )
@@ -2880,11 +3144,6 @@ def generate_issue_content_providers(
             excluded_prs = {int(pr) for pr in excluded_pr_list.split(",")}
         else:
             excluded_prs = set()
-        commented_prs = get_commented_out_prs_from_provider_changelogs()
-        console_print(
-            "[info]Automatically excluding {len(commented_prs)} PRs that are only commented out in changelog:"
-        )
-        excluded_prs.update(commented_prs)
         all_prs: set[int] = set()
         all_retrieved_prs: set[int] = set()
         provider_prs: dict[str, list[int]] = {}
@@ -2963,32 +3222,10 @@ def generate_issue_content_providers(
                         console_print(f"[red]The PR #{pr_number} could not be found[/]")
                 pull_requests[pr_number] = pr_or_issue  # type: ignore[assignment]
 
-                # Retrieve linked issues
-                if pr_number in pull_requests and pull_requests[pr_number].body:
-                    body = " ".join(pull_requests[pr_number].body.splitlines())
-                    linked_issue_numbers = {
-                        int(issue_match.group(1)) for issue_match in ISSUE_MATCH_IN_BODY.finditer(body)
-                    }
-                    for linked_issue_number in linked_issue_numbers:
-                        try:
-                            _ = repo.get_issue(linked_issue_number)
-                        except UnknownObjectException:
-                            progress.console.print(
-                                f"Failed to retrieve linked issue #{linked_issue_number}: is not a issue,"
-                                f"likely a discussion is linked."
-                            )
-                        progress.console.print(
-                            f"Retrieving Linked issue PR#{linked_issue_number}: "
-                            f"https://github.com/apache/airflow/issues/{linked_issue_number}"
-                        )
-                        try:
-                            if pr_number not in linked_issues:
-                                linked_issues[pr_number] = []
-                            linked_issues[pr_number].append(repo.get_issue(linked_issue_number))
-                        except UnknownObjectException:
-                            progress.console.print(
-                                f"Failed to retrieve linked issue #{linked_issue_number}: Unknown Issue"
-                            )
+                if pr_or_issue is not None:
+                    issues_of_pr = get_linked_issues(repo, pr_or_issue)
+                    if issues_of_pr:
+                        linked_issues[pr_number] = issues_of_pr
                 progress.advance(task)
         providers: dict[str, ProviderPRInfo] = {}
         for provider_id in prepared_package_ids:
@@ -4012,7 +4249,7 @@ SOURCE_API_YAML_PATH = (
     AIRFLOW_ROOT_PATH / "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
 )
 TARGET_API_YAML_PATH = PYTHON_CLIENT_DIR_PATH / "v2.yaml"
-OPENAPI_GENERATOR_CLI_VER = "7.25.0"
+OPENAPI_GENERATOR_CLI_VER = "7.28.0"
 
 GENERATED_CLIENT_DIRECTORIES_TO_COPY: list[Path] = [
     Path("airflow_client") / "client",
@@ -4030,6 +4267,16 @@ FILES_TO_COPY_TO_CLIENT_REPO = [
     "test_python_client.py",
     "version.txt",
 ]
+KEEP_EXPLICIT_NONE_FIELDS = (
+    "for _field_name, _field in type(self).model_fields.items():\n"
+    "    _alias = _field.alias or _field_name\n"
+    "    if (\n"
+    "        _field_name in self.model_fields_set\n"
+    "        and _alias not in _dict\n"
+    "        and getattr(self, _field_name) is None\n"
+    "    ):\n"
+    "        _dict[_alias] = None"
+)
 
 
 def _get_python_client_version(version_suffix=None):
@@ -4094,6 +4341,38 @@ def _generate_python_client_sources(python_client_version: str) -> None:
     for file in sorted(PYTHON_CLIENT_TMP_DIR.glob("*")):
         console_print(f"[info]  {file.name}[/]")
     console_print()
+
+
+def _insert_after_model_dump(source: str, statements: str) -> str:
+    injected = ast.parse(statements).body
+
+    class ToDictPatch(ast.NodeTransformer):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+            if node.name != "to_dict":
+                return node
+            for idx, stmt in enumerate(node.body):
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id == "_dict"
+                    and isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute)
+                    and stmt.value.func.attr == "model_dump"
+                ):
+                    node.body[idx + 1 : idx + 1] = injected
+                    break
+            return node
+
+    tree = ast.parse(source)
+    ToDictPatch().visit(tree)
+    ast.fix_missing_locations(tree)
+    return ast.unparse(tree)
+
+
+def _patch_generated_model(model_file: str, statements: str) -> None:
+    model_path = PYTHON_CLIENT_TMP_DIR / "airflow_client" / "client" / "models" / model_file
+    source = model_path.read_text(encoding="utf-8")
+    model_path.write_text(_insert_after_model_dump(source, statements), encoding="utf-8")
 
 
 def _copy_selected_sources_from_tmp_directory_to_clients_python():
@@ -4317,37 +4596,10 @@ def prepare_python_client(
         ``_ensure_default_python_for_reproducible_client`` at the start of the command, so the
         ``ast.unparse`` re-emit below is reproducible.
         """
-        TRIGGER_MODEL_PATH = PYTHON_CLIENT_TMP_DIR / Path(
-            "airflow_client/client/models/trigger_dag_run_post_body.py"
+        _patch_generated_model(
+            "trigger_dag_run_post_body.py",
+            'if "logical_date" not in _dict:\n    _dict["logical_date"] = None',
         )
-
-        class LogicalDateDictPatch(ast.NodeTransformer):
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
-                if node.name != "to_dict":
-                    return node
-
-                # Inject this:
-                injected = ast.parse('if "logical_date" not in _dict:\n    _dict["logical_date"] = None').body
-
-                for idx, stmt in enumerate(node.body):
-                    if (
-                        isinstance(stmt, ast.Assign)
-                        and isinstance(stmt.targets[0], ast.Name)
-                        and stmt.targets[0].id == "_dict"
-                        and isinstance(stmt.value, ast.Call)
-                        and isinstance(stmt.value.func, ast.Attribute)
-                        and stmt.value.func.attr == "model_dump"
-                    ):
-                        node.body.insert(idx + 1, *injected)
-                        break
-
-                return node
-
-        source = TRIGGER_MODEL_PATH.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        LogicalDateDictPatch().visit(tree)
-        ast.fix_missing_locations(tree)
-        TRIGGER_MODEL_PATH.write_text(ast.unparse(tree), encoding="utf-8")
 
     _generate_python_client_sources(python_client_version=_get_python_client_version())
 
@@ -4356,6 +4608,11 @@ def prepare_python_client(
         patch_trigger_dag_run_post_body()
     except Exception:
         console_print("[warning]Failed to patch trigger_dag_run_post_body.py - skipping this step[/]")
+
+    try:
+        _patch_generated_model("connection_test_body.py", KEEP_EXPLICIT_NONE_FIELDS)
+    except Exception:
+        console_print("[warning]Failed to patch connection_test_body.py - skipping this step[/]")
 
     _copy_selected_sources_from_tmp_directory_to_clients_python()
 
@@ -4784,26 +5041,7 @@ def generate_issue_content(
                         f"[warn]Could not retrieve commits for PR#{pr_number}: {e}, skipping[/]"
                     )
 
-            # GitHub does not have linked issues in PR - but we quite rigorously add Fixes/Closes
-            # Relate so we can find those from the body
-            if pr.body:
-                body = " ".join(pr.body.splitlines())
-                body_without_code_blocks = remove_code_blocks(body)
-                linked_issue_numbers = {
-                    int(issue_match.group(1))
-                    for issue_match in ISSUE_MATCH_IN_BODY.finditer(body_without_code_blocks)
-                }
-                for linked_issue_number in linked_issue_numbers:
-                    progress.console.print(
-                        f"Retrieving Linked issue PR#{linked_issue_number}: "
-                        f"https://github.com/apache/airflow/issue/{linked_issue_number}"
-                    )
-                    try:
-                        linked_issues[pr_number].append(repo.get_issue(linked_issue_number))
-                    except UnknownObjectException:
-                        progress.console.print(
-                            f"Failed to retrieve linked issue #{linked_issue_number}: Unknown Issue"
-                        )
+            linked_issues[pr_number] = get_linked_issues(repo, pr)
             # do not add bot users to the list of users
             if not pr.user.login.endswith("[bot]"):
                 users[pr_number].add(pr.user.login)
@@ -4817,8 +5055,9 @@ def generate_issue_content(
 @release_management_group.command(name="publish-docs-to-s3", help="Publishes docs to S3.")
 @click.option(
     "--source-dir-path",
-    help="Path to the directory with the generated documentation.",
-    required=True,
+    help="Path to the directory with the generated documentation. Required unless "
+    "--packages-metadata-only is used.",
+    default="",
 )
 @click.option(
     "--exclude-docs",
@@ -4854,6 +5093,17 @@ def generate_issue_content(
     is_flag=True,
     help="Skip writing stable versions folder.",
 )
+@click.option(
+    "--skip-packages-metadata",
+    is_flag=True,
+    help="Skip regenerating manifest/packages-metadata.json after the sync. "
+    "Run the command again with --packages-metadata-only to regenerate it.",
+)
+@click.option(
+    "--packages-metadata-only",
+    is_flag=True,
+    help="Only regenerate manifest/packages-metadata.json from the docs already in the bucket.",
+)
 @option_parallelism
 def publish_docs_to_s3(
     source_dir_path: str,
@@ -4865,11 +5115,22 @@ def publish_docs_to_s3(
     publish_all_docs: bool,
     stable_versions: bool,
     skip_write_to_stable_folder: bool,
+    skip_packages_metadata: bool,
+    packages_metadata_only: bool,
 ):
     from airflow_breeze.utils.publish_docs_to_s3 import S3DocsPublish
 
     if publish_all_docs and stable_versions:
         console_print("[error]You cannot use --publish-all and --stable-versions together[/]")
+        sys.exit(1)
+    if packages_metadata_only and (publish_all_docs or stable_versions or skip_packages_metadata):
+        console_print(
+            "[error]You cannot use --packages-metadata-only with --publish-all-docs, "
+            "--stable-versions or --skip-packages-metadata[/]"
+        )
+        sys.exit(1)
+    if not packages_metadata_only and not source_dir_path:
+        console_print("[error]--source-dir-path is required unless --packages-metadata-only is used[/]")
         sys.exit(1)
 
     destination_location = destination_location.rstrip("/")
@@ -4888,7 +5149,10 @@ def publish_docs_to_s3(
         destination_location=destination_location,
         parallelism=parallelism,
         skip_write_to_stable_folder=skip_write_to_stable_folder,
+        skip_packages_metadata=skip_packages_metadata,
     )
+    if packages_metadata_only:
+        docs_to_s3.generate_packages_metadata()
     if publish_all_docs:
         docs_to_s3.publish_all_docs()
     if stable_versions:
@@ -4905,7 +5169,7 @@ def publish_docs_to_s3(
 
 @release_management_group.command(
     name="publish-schemas-to-s3",
-    help="Publishes generated JSON schema artifacts (Execution API, Supervisor) to S3.",
+    help="Publishes generated JSON schema artifacts (Execution API, Supervisor, YAML Dag) to S3.",
 )
 @click.option(
     "--execution-api",
@@ -4915,6 +5179,11 @@ def publish_docs_to_s3(
 @click.option(
     "--supervisor",
     help="Path to the generated Supervisor schema JSON file.",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
+@click.option(
+    "--dag",
+    help="Path to the generated YAML Dag schema JSON file.",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
 @click.option(
@@ -4938,14 +5207,15 @@ def publish_docs_to_s3(
 def publish_schemas_to_s3(
     execution_api: Path | None,
     supervisor: Path | None,
+    dag: Path | None,
     destination_location: str,
     overwrite: bool,
     dry_run: bool,
 ):
     from airflow_breeze.utils.publish_docs_to_s3 import publish_schemas_to_s3 as _publish_schemas_to_s3
 
-    if not execution_api and not supervisor:
-        console_print("[error]Provide at least one of --execution-api or --supervisor[/]")
+    if not execution_api and not supervisor and not dag:
+        console_print("[error]Provide at least one of --execution-api, --supervisor or --dag[/]")
         sys.exit(1)
 
     console_print("[info]Publishing schemas to S3[/]")
@@ -4954,11 +5224,14 @@ def publish_schemas_to_s3(
         console_print(f"[info]Execution API schema: {execution_api}[/]")
     if supervisor:
         console_print(f"[info]Supervisor schema: {supervisor}[/]")
+    if dag:
+        console_print(f"[info]YAML Dag schema: {dag}[/]")
 
     _publish_schemas_to_s3(
         destination_location=destination_location.rstrip("/"),
         execution_api_schema=execution_api,
         supervisor_schema=supervisor,
+        dag_schema=dag,
         overwrite=overwrite,
         dry_run=dry_run,
     )
@@ -4970,6 +5243,17 @@ def publish_schemas_to_s3(
 @option_builder
 @option_python
 @option_airflow_constraints_mode_ci
+@click.option(
+    "--constraints-file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Check this saved constraints file instead of downloading the current constraints branch.",
+)
+@click.option(
+    "--save-constraints-to",
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Also save the downloaded constraints and their commit to this directory. "
+    "A failure to save them is reported as a warning and does not fail the check.",
+)
 @click.option(
     "--diff-mode",
     type=click.Choice(["full", "diff-all", "diff-constraints"], case_sensitive=False),
@@ -5001,6 +5285,8 @@ def publish_schemas_to_s3(
 def version_check(
     python: str,
     airflow_constraints_mode: str,
+    constraints_file: Path | None,
+    save_constraints_to: Path | None,
     diff_mode,
     package: tuple[str],
     explain_why: bool,
@@ -5009,6 +5295,11 @@ def version_check(
     github_repository: str,
     builder: str,
 ):
+    if constraints_file and save_constraints_to:
+        console_print(
+            "[error]--save-constraints-to saves downloaded constraints, not a --constraints-file.[/]"
+        )
+        sys.exit(1)
     perform_environment_checks()
     fix_ownership_using_docker()
     cleanup_python_generated_files()
@@ -5031,6 +5322,8 @@ def version_check(
         github_token=github_token,
         github_repository=github_repository,
         cooldown_days=cooldown_days,
+        constraints_file=constraints_file,
+        save_constraints_to=save_constraints_to,
     )
 
 
@@ -5178,3 +5471,483 @@ def check_release_files(
     else:
         console.print("\n[success]All expected files are present![/]")
         sys.exit(0)
+
+
+HARDENED_PYTHON_CATALOG_URL = (
+    "https://raw.githubusercontent.com/docker-hardened-images/catalog/main/image/python/{catalog_distro}/"
+    "{python}-dev.yaml"
+)
+
+
+def get_latest_hardened_python_patchlevel(
+    python: str, debian_version: str = ALLOWED_DEBIAN_VERSIONS[0]
+) -> str | None:
+    """
+    Return the newest patchlevel Docker publishes for a Python major.minor, or None if unknown.
+
+    Read from the image definition in Docker's public catalog. Mirroring it ahead of the pinned
+    patchlevel is what lets the "upgrade important versions" check bump the pin without the bump
+    pointing at a tag the mirror does not have yet.
+    """
+    import requests
+
+    distro = DEBIAN_VERSION_TO_HARDENED_IMAGE_DISTRO[debian_version]
+    # The catalog directory is "debian-13" for the images tagged "debian13".
+    catalog_distro = distro.replace("debian", "debian-", 1)
+    try:
+        response = requests.get(
+            HARDENED_PYTHON_CATALOG_URL.format(catalog_distro=catalog_distro, python=python), timeout=30
+        )
+        response.raise_for_status()
+    except requests.RequestException as e:
+        console_print(f"[warning]Could not read the hardened Python {python} {distro} definition: {e}[/]")
+        return None
+    versions = re.findall(rf"^\s*-\s*(\d+\.\d+\.\d+)-{distro}-dev\s*$", response.text, re.MULTILINE)
+    if not versions:
+        return None
+    return max(versions, key=lambda version: tuple(int(part) for part in version.split(".")))
+
+
+def get_image_digest(image: str) -> str | None:
+    """Return the digest of an image's (multi-platform) manifest in its registry, or None if absent."""
+    result = run_command(
+        ["docker", "buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not result.stdout:
+        return None
+    return json.loads(result.stdout)["digest"]
+
+
+def copy_image(source: str, targets: list[str]) -> bool:
+    console_print(f"[info]Mirroring {source} -> {', '.join(targets)}[/]")
+    # imagetools copies the multi-platform manifest registry-to-registry, so the layers never travel
+    # through the machine running this.
+    tag_flags = [flag for target in targets for flag in ("--tag", target)]
+    result = run_command(["docker", "buildx", "imagetools", "create", *tag_flags, source], check=False)
+    return result.returncode == 0
+
+
+@release_management_group.command(
+    name="mirror-base-images",
+    help="Mirror the hardened Python base images Airflow builds on to Airflow's public registry.",
+)
+@option_python_no_default
+@option_verbose
+@option_dry_run
+def mirror_base_images(python: str | None):
+    # Only main mirrors, so it covers every Python version an active release branch still builds on,
+    # not only the ones main itself uses.
+    preview_versions = [
+        v for v in PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS if v not in ALL_PYTHON_MAJOR_MINOR_VERSIONS
+    ]
+    python_versions = [*ALL_PYTHON_MAJOR_MINOR_VERSIONS, *preview_versions] if python is None else [python]
+    failed: list[str] = []
+    # Tags this run moved to an image other than the one the builds are pinned to. Only a move counts:
+    # a pin that was already behind has had its upgrade triggered by the run that moved the tag.
+    moved: list[str] = []
+    # The digests the OS-dependencies images are built on in the same workflow run - read here rather
+    # than from the moving tags later, which a mirror-only run may move while the images are building.
+    os_deps_base_image_digests: dict[str, str] = {}
+    # Every Debian version is mirrored: the CI image and the default PROD image use the first one, the
+    # others are still available to build PROD images on.
+    for python_version, debian_version in itertools.product(python_versions, ALLOWED_DEBIAN_VERSIONS):
+        preview = python_version in preview_versions
+        latest = get_latest_hardened_python_patchlevel(python_version, debian_version)
+        if preview:
+            if latest is None:
+                console_print(
+                    f"[warning]Docker publishes no hardened Python {python_version} "
+                    f"{DEBIAN_VERSION_TO_HARDENED_IMAGE_DISTRO[debian_version]} image yet - skipping it.[/]"
+                )
+                continue
+            pinned = latest
+        else:
+            pinned = ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python_version, python_version)
+        tag = get_hardened_python_image_tag(pinned, debian_version)
+        # The floating major/minor tag is what documentation and ad-hoc builds refer to, so that they
+        # do not have to be edited on every Python patch release.
+        floating_tag = tag.replace(pinned, python_version, 1)
+        copies = [(tag, [floating_tag])]
+        if latest and latest != pinned:
+            copies.append((tag.replace(pinned, latest, 1), []))
+        for copy_tag, extra_tags in copies:
+            mirrored = f"{HARDENED_PYTHON_IMAGE_MIRROR}:{copy_tag}"
+            targets = [mirrored, *(f"{HARDENED_PYTHON_IMAGE_MIRROR}:{extra}" for extra in extra_tags)]
+            previous_digest = get_image_digest(mirrored)
+            if not copy_image(f"{HARDENED_PYTHON_IMAGE_SOURCE}:{copy_tag}", targets):
+                failed.append(copy_tag)
+                continue
+            digest = get_image_digest(mirrored)
+            if digest is None:
+                continue
+            # The newer patchlevel too, so its OS-dependencies images are published before its pin.
+            # A preview version has no OS-dependencies images and no pin to move past.
+            if debian_version == OS_DEPS_IMAGE_DEBIAN_VERSION and not preview:
+                os_deps_base_image_digests[copy_tag] = digest
+            if (
+                not preview
+                and digest != previous_digest
+                and digest != HARDENED_PYTHON_IMAGE_DIGESTS.get(copy_tag)
+            ):
+                moved.append(copy_tag)
+            # The moving tag is replaced by the next refresh, which would leave the digest an upgrade
+            # PR is testing untagged.
+            if not copy_image(
+                f"{mirrored}@{digest}",
+                [
+                    f"{HARDENED_PYTHON_IMAGE_MIRROR}:{get_hardened_python_image_retention_tag(copy_tag, digest)}"
+                ],
+            ):
+                failed.append(f"{copy_tag}@{digest}")
+        # The builds keep using the pinned digest after the moving tag has moved on, so it stays tagged
+        # too - also when it was pinned before this command started tagging digests.
+        pinned_digest = HARDENED_PYTHON_IMAGE_DIGESTS.get(tag)
+        if pinned_digest and not copy_image(
+            f"{HARDENED_PYTHON_IMAGE_MIRROR}:{tag}@{pinned_digest}",
+            [f"{HARDENED_PYTHON_IMAGE_MIRROR}:{get_hardened_python_image_retention_tag(tag, pinned_digest)}"],
+        ):
+            failed.append(f"{tag}@{pinned_digest}")
+    if moved:
+        console_print(
+            f"[warning]The mirror moved past the pinned base images for: {', '.join(moved)}. "
+            "Run 'breeze ci upgrade' to move the pins.[/]"
+        )
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        with open(github_output, "a") as output_file:
+            output_file.write(f"moved-past-pins={'true' if moved else 'false'}\n")
+            output_file.write(f"os-deps-base-image-digests={json.dumps(os_deps_base_image_digests)}\n")
+    if failed:
+        console_print(f"[error]Failed to mirror: {', '.join(failed)}[/]")
+        sys.exit(1)
+    console_print("[success]All base images mirrored[/]")
+
+
+OS_DEPS_IMAGE_PLATFORMS = ["linux/amd64", "linux/arm64"]
+INSTALL_OS_DEPENDENCIES_SCRIPT_PATH = AIRFLOW_ROOT_PATH / "scripts" / "docker" / "install_os_dependencies.sh"
+
+
+def extract_dockerfile_stage(dockerfile_content: str, target: str) -> str:
+    """Return the text of one stage of a Dockerfile, from its FROM line to the next stage."""
+    match = re.search(
+        rf"^FROM \S+ as {re.escape(target)}\n.*?(?=^FROM |\Z)", dockerfile_content, re.MULTILINE | re.DOTALL
+    )
+    if not match:
+        raise ValueError(f"The Dockerfile has no stage named {target!r}")
+    return match.group(0)
+
+
+def get_os_deps_image_build_args(
+    image_type: OsDepsImageType, python_tag: str, python_digest: str
+) -> dict[str, str]:
+    """
+    Return the build args of an OS-dependencies image built on a mirrored base image tag.
+
+    They must give the installation the same environment the CI and PROD builds give it, or the
+    marker install_os_dependencies.sh writes would not match there and the installation would run again.
+    Those builds pass the Python patchlevel they are pinned to - the one in the base image tag - and
+    the database clients of their default parameters, which the images install too.
+    """
+    build_args = {
+        "BASE_IMAGE": f"{HARDENED_PYTHON_IMAGE_MIRROR}:{python_tag}@{python_digest}",
+        "AIRFLOW_PYTHON_VERSION": python_tag.split("-", 1)[0],
+    }
+    if image_type.dockerfile == "Dockerfile":
+        prod_params = BuildProdParams()
+        build_args.update(
+            {
+                "AIRFLOW_IMAGE_FLAVOR": "hardened",
+                "INSTALL_MYSQL_CLIENT": prod_params.install_mysql_client,
+                "INSTALL_MYSQL_CLIENT_TYPE": prod_params.install_mysql_client_type,
+                "INSTALL_MSSQL_CLIENT": prod_params.install_mssql_client,
+                "INSTALL_POSTGRES_CLIENT": prod_params.install_postgres_client,
+            }
+        )
+    else:
+        build_args["INSTALL_MYSQL_CLIENT_TYPE"] = BuildCiParams().install_mysql_client_type
+    return build_args
+
+
+OS_DEPS_DATABASE_CLIENT_SCRIPTS = ("common.sh", "install_mysql.sh", "install_mssql.sh", "install_postgres.sh")
+
+
+def compute_os_deps_image_inputs_hash(image_type: OsDepsImageType, build_args: dict[str, str]) -> str:
+    """Hash what an OS-dependencies image is built from apart from its base image, whose tag it gets."""
+    inputs = hashlib.sha256()
+    scripts_dir = INSTALL_OS_DEPENDENCIES_SCRIPT_PATH.parent
+    # The same files the marker in install_os_dependencies.sh hashes: a change to any of them must
+    # produce a new image, not only a reinstall on top of the pinned one.
+    for path in [
+        INSTALL_OS_DEPENDENCIES_SCRIPT_PATH,
+        *(scripts_dir / name for name in OS_DEPS_DATABASE_CLIENT_SCRIPTS),
+        *sorted((scripts_dir / "keys").glob("*")),
+    ]:
+        inputs.update(f"{path.relative_to(scripts_dir)}\n".encode())
+        inputs.update(path.read_bytes())
+    dockerfile_content = (AIRFLOW_ROOT_PATH / image_type.dockerfile).read_text()
+    inputs.update(extract_dockerfile_stage(dockerfile_content, image_type.target).encode())
+    for name, value in sorted(build_args.items()):
+        if name != "BASE_IMAGE":
+            inputs.update(f"{name}={value}\n".encode())
+    return inputs.hexdigest()
+
+
+class OsDepsImageBuild(NamedTuple):
+    image_type: OsDepsImageType
+    python: str
+    build_args: dict[str, str]
+    # The tag of the latest published image of this Python patch release - the upgrade check pins the
+    # image it points at, whatever base image digest that was built on.
+    latest_tag: str
+    # Every input of the image is in this tag, so an image is built only once and the tag never moves -
+    # it is what keeps a pinned digest tagged after the latest tag has moved on.
+    content_tag: str
+
+
+DRY_RUN_IMAGE_DIGEST = "sha256:" + "0" * 64
+
+
+def get_os_deps_image_builds(
+    python: str | None, image_types: tuple[str, ...], base_image_digests: dict[str, str] | None = None
+) -> list[OsDepsImageBuild]:
+    """
+    Describe the OS-dependencies images to build on the mirrored base images.
+
+    :param base_image_digests: the base image digest for each mirrored tag - the ones the mirror job of
+        the same workflow run mirrored. The pinned patchlevel missing from it is read from the mirror's
+        moving tag. A newer patchlevel the mirror already copied is built too, so its images are published
+        by the time the upgrade check moves the base image pin to it.
+    """
+    python_versions = CURRENT_PYTHON_MAJOR_MINOR_VERSIONS if python is None else [python]
+    base_image_digests = base_image_digests or {}
+    distro = DEBIAN_VERSION_TO_HARDENED_IMAGE_DISTRO[OS_DEPS_IMAGE_DEBIAN_VERSION]
+    builds = []
+    for python_version in python_versions:
+        pinned_tag = get_hardened_python_image_tag(python_version, OS_DEPS_IMAGE_DEBIAN_VERSION)
+        python_digest = base_image_digests.get(pinned_tag) or get_image_digest(
+            f"{HARDENED_PYTHON_IMAGE_MIRROR}:{pinned_tag}"
+        )
+        if python_digest is None and get_dry_run():
+            # A dry run does not inspect the registry, so the plan is printed for a placeholder digest.
+            python_digest = DRY_RUN_IMAGE_DIGEST
+        if python_digest is None:
+            console_print(f"[error]{HARDENED_PYTHON_IMAGE_MIRROR}:{pinned_tag} is not mirrored[/]")
+            sys.exit(1)
+        python_tag_digests = {pinned_tag: python_digest}
+        for tag, digest in sorted(base_image_digests.items()):
+            if tag != pinned_tag and tag.startswith(f"{python_version}.") and tag.endswith(f"-{distro}-dev"):
+                python_tag_digests[tag] = digest
+        for python_tag, tag_digest in python_tag_digests.items():
+            for image_type in OS_DEPS_IMAGE_TYPES:
+                if image_types and image_type.name not in image_types:
+                    continue
+                build_args = get_os_deps_image_build_args(image_type, python_tag, tag_digest)
+                inputs_hash = compute_os_deps_image_inputs_hash(image_type, build_args)
+                builds.append(
+                    OsDepsImageBuild(
+                        image_type=image_type,
+                        python=python_version,
+                        build_args=build_args,
+                        latest_tag=f"{image_type.name}-{python_tag}",
+                        content_tag=(
+                            f"{get_os_deps_image_python_tag(image_type.name, python_tag, tag_digest)}"
+                            f"-{inputs_hash[:12]}"
+                        ),
+                    )
+                )
+    return builds
+
+
+def get_platform_tag(tag: str, platform: str) -> str:
+    return f"{tag}-{platform.split('/')[-1]}"
+
+
+def parse_base_image_digests(ctx: click.Context, param: click.Parameter, value: str | None) -> dict[str, str]:
+    if not value:
+        return {}
+    try:
+        digests = json.loads(value)
+    except json.JSONDecodeError as e:
+        raise click.BadParameter(f"not valid JSON: {e}") from e
+    if not isinstance(digests, dict):
+        raise click.BadParameter("must be a JSON object mapping base image tags to digests")
+    return digests
+
+
+option_base_image_digests = click.option(
+    "--base-image-digests",
+    callback=parse_base_image_digests,
+    envvar="OS_DEPS_BASE_IMAGE_DIGESTS",
+    help="JSON object with the digest of each mirrored base image tag to build on - the "
+    "'os-deps-base-image-digests' output of mirror-base-images. Tags missing from it are read from the mirror.",
+)
+
+
+def find_built_os_deps_image(build: OsDepsImageBuild, platform: str) -> str | None:
+    """
+    Return an already built OS-dependencies image of a build, for a build of another type to start from.
+
+    The merged image if it is published, the image of the platform otherwise - the one this job has just
+    built, or an earlier run that failed before publishing it.
+    """
+    for tag in (build.content_tag, get_platform_tag(build.content_tag, platform)):
+        image = f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{tag}"
+        if get_image_digest(image):
+            return image
+    return None
+
+
+option_os_deps_image_type = click.option(
+    "--image-type",
+    "image_types",
+    type=BetterChoice([image_type.name for image_type in OS_DEPS_IMAGE_TYPES]),
+    multiple=True,
+    help="Installation type of the OS-dependencies images (if not specified - all of them).",
+)
+
+
+@release_management_group.command(
+    name="build-os-deps-images",
+    help="Build and push the OS-dependencies images for one platform, on the mirrored hardened base images.",
+)
+@option_python_no_default
+@option_os_deps_image_type
+@option_base_image_digests
+@click.option(
+    "--platform",
+    type=BetterChoice(OS_DEPS_IMAGE_PLATFORMS),
+    required=True,
+    help="Platform to build the images for - each one is built natively, on a runner of its own.",
+)
+@option_verbose
+@option_dry_run
+def build_os_deps_images(
+    python: str | None, image_types: tuple[str, ...], base_image_digests: dict[str, str], platform: str
+):
+    failed: list[str] = []
+    # The dev images built - now or before - for each base image, which the runtime builds start from.
+    dev_builds = {
+        build.build_args["BASE_IMAGE"]: build
+        for build in get_os_deps_image_builds(python, ("dev",), base_image_digests)
+    }
+    for build in get_os_deps_image_builds(python, image_types, base_image_digests):
+        image = f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{build.content_tag}"
+        platform_image = (
+            f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{get_platform_tag(build.content_tag, platform)}"
+        )
+        if get_image_digest(image) or get_image_digest(platform_image):
+            console_print(f"[info]{platform_image} is already built[/]")
+            continue
+        console_print(f"[info]Building {platform_image}[/]")
+        # Not part of the content tag: the runtime stage only copies the legacy flavor's Python from the
+        # dev stage, which is empty for the hardened flavor, so the runtime image does not change.
+        extra_build_args = {}
+        dev_build = dev_builds.get(build.build_args["BASE_IMAGE"])
+        if build.image_type.name == "runtime" and dev_build:
+            dev_image = find_built_os_deps_image(dev_build, platform)
+            if dev_image:
+                extra_build_args["DEV_OS_DEPS_IMAGE"] = dev_image
+        result = run_command(
+            [
+                "docker",
+                "buildx",
+                "build",
+                "--file",
+                build.image_type.dockerfile,
+                "--target",
+                build.image_type.target,
+                "--platform",
+                platform,
+                # The point of the image is a fresh installation from the apt repositories - but only of
+                # the target stage: the runtime stage copies from one built on the dev OS dependencies,
+                # which starts from the dev image built before, so it does not install them a second time.
+                "--no-cache-filter",
+                build.image_type.target,
+                "--pull",
+                # A plain image manifest per platform, for publish-os-deps-images to merge.
+                "--provenance=false",
+                *convert_build_args_dict_to_array_of_args(
+                    build_args={**build.build_args, **extra_build_args}
+                ),
+                "--tag",
+                platform_image,
+                "--push",
+                ".",
+            ],
+            check=False,
+            cwd=AIRFLOW_ROOT_PATH,
+        )
+        if result.returncode != 0:
+            failed.append(platform_image)
+    if failed:
+        console_print(f"[error]Failed to build: {', '.join(failed)}[/]")
+        sys.exit(1)
+    console_print(f"[success]All OS-dependencies images for {platform} built[/]")
+
+
+@release_management_group.command(
+    name="publish-os-deps-images",
+    help="Merge the per-platform OS-dependencies images and move the tags the upgrade check pins.",
+)
+@option_python_no_default
+@option_os_deps_image_type
+@option_base_image_digests
+@option_verbose
+@option_dry_run
+def publish_os_deps_images(
+    python: str | None, image_types: tuple[str, ...], base_image_digests: dict[str, str]
+):
+    failed: list[str] = []
+    moved: list[str] = []
+    # A dry run does not inspect the registry, so it takes every image as built to print the plan.
+    dry_run = get_dry_run()
+    for build in get_os_deps_image_builds(python, image_types, base_image_digests):
+        image = f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{build.content_tag}"
+        if get_image_digest(image) is None:
+            platform_images = [
+                f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{get_platform_tag(build.content_tag, platform)}"
+                for platform in OS_DEPS_IMAGE_PLATFORMS
+            ]
+            missing = [
+                platform_image
+                for platform_image in platform_images
+                if not dry_run and not get_image_digest(platform_image)
+            ]
+            if missing:
+                console_print(f"[error]Not built: {', '.join(missing)}[/]")
+                failed.append(image)
+                continue
+            console_print(f"[info]Merging {', '.join(platform_images)} -> {image}[/]")
+            result = run_command(
+                ["docker", "buildx", "imagetools", "create", "--tag", image, *platform_images], check=False
+            )
+            if result.returncode != 0:
+                failed.append(image)
+                continue
+        digest = get_image_digest(image) or (DRY_RUN_IMAGE_DIGEST if dry_run else None)
+        if digest is None:
+            failed.append(image)
+            continue
+        latest_image = f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{build.latest_tag}"
+        if get_image_digest(latest_image) == digest:
+            continue
+        if copy_image(f"{image}@{digest}", [latest_image]):
+            moved.append(build.latest_tag)
+        else:
+            failed.append(latest_image)
+    if moved:
+        console_print(
+            f"[warning]New OS-dependencies images for: {', '.join(moved)}. "
+            "Run 'breeze ci upgrade' to move the pins.[/]"
+        )
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        with open(github_output, "a") as output_file:
+            output_file.write(f"moved-os-deps-images={'true' if moved else 'false'}\n")
+    if failed:
+        console_print(f"[error]Failed to publish: {', '.join(failed)}[/]")
+        sys.exit(1)
+    console_print("[success]All OS-dependencies images published[/]")

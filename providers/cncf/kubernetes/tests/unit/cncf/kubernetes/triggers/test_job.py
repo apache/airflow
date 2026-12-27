@@ -22,11 +22,13 @@ from unittest import mock
 import pytest
 from kubernetes.client import models as k8s
 
+from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHook
 from airflow.providers.cncf.kubernetes.triggers.job import KubernetesJobTrigger
 from airflow.triggers.base import TriggerEvent
 
 TRIGGER_PATH = "airflow.providers.cncf.kubernetes.triggers.job.{}"
 TRIGGER_CLASS = TRIGGER_PATH.format("KubernetesJobTrigger")
+HOOK_PATH = "airflow.providers.cncf.kubernetes.hooks.kubernetes.AsyncKubernetesHook"
 JOB_NAME = "test-job-name"
 POD_NAME = "test-pod-name"
 CONTAINER_NAME = "test-container-name"
@@ -84,18 +86,20 @@ class TestKubernetesJobTrigger:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("poll_interval", [0.5, 60])
-    @mock.patch(f"{TRIGGER_CLASS}.hook")
+    @mock.patch(f"{TRIGGER_CLASS}.hook", spec=AsyncKubernetesHook)
     async def test_run_success(self, mock_hook, trigger, poll_interval):
         trigger.poll_interval = poll_interval
-        mock_job = mock.MagicMock()
-        mock_job.metadata.name = JOB_NAME
-        mock_job.metadata.namespace = NAMESPACE
-        mock_hook.wait_until_job_complete.side_effect = mock.AsyncMock(return_value=mock_job)
+        mock_job = mock.MagicMock(spec=k8s.V1Job)
+        mock_job.metadata = k8s.V1ObjectMeta(name=JOB_NAME, namespace=NAMESPACE)
+        mock_hook.wait_until_job_complete.side_effect = mock.AsyncMock(
+            spec=AsyncKubernetesHook.wait_until_job_complete, return_value=mock_job
+        )
 
-        mock_pod = mock.MagicMock()
-        mock_pod.metadata.name = POD_NAME
-        mock_pod.metadata.namespace = NAMESPACE
-        mock_hook.get_pod.side_effect = mock.AsyncMock(return_value=mock_pod)
+        mock_pod = mock.MagicMock(spec=k8s.V1Pod)
+        mock_pod.metadata = k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE)
+        mock_hook.get_pod.side_effect = mock.AsyncMock(
+            spec=AsyncKubernetesHook.get_pod, return_value=mock_pod
+        )
 
         mock_is_job_failed = mock_hook.is_job_failed
         mock_is_job_failed.return_value = False
@@ -125,7 +129,7 @@ class TestKubernetesJobTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_CLASS}.hook")
+    @mock.patch(f"{TRIGGER_CLASS}.hook", spec=AsyncKubernetesHook)
     async def test_run_success_emits_pod_info_when_get_logs_false(self, mock_hook):
         """pod_names/pod_namespace must be in the event even with get_logs=False.
 
@@ -145,10 +149,10 @@ class TestKubernetesJobTrigger:
             get_logs=False,
             do_xcom_push=XCOM_PUSH,
         )
-        mock_job = mock.create_autospec(k8s.V1Job, instance=True)
-        mock_job.metadata.name = JOB_NAME
-        mock_job.metadata.namespace = NAMESPACE
-        mock_hook.wait_until_job_complete.side_effect = mock.AsyncMock(return_value=mock_job)
+        mock_job = k8s.V1Job(metadata=k8s.V1ObjectMeta(name=JOB_NAME, namespace=NAMESPACE))
+        mock_hook.wait_until_job_complete.side_effect = mock.AsyncMock(
+            spec=AsyncKubernetesHook.wait_until_job_complete, return_value=mock_job
+        )
         mock_hook.is_job_failed.return_value = False
 
         event_actual = await trigger_no_logs.run().asend(None)
@@ -158,17 +162,19 @@ class TestKubernetesJobTrigger:
         assert event_actual.payload["status"] == "success"
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_CLASS}.hook")
+    @mock.patch(f"{TRIGGER_CLASS}.hook", spec=AsyncKubernetesHook)
     async def test_run_fail(self, mock_hook, trigger):
-        mock_job = mock.MagicMock()
-        mock_job.metadata.name = JOB_NAME
-        mock_job.metadata.namespace = NAMESPACE
-        mock_hook.wait_until_job_complete.side_effect = mock.AsyncMock(return_value=mock_job)
+        mock_job = mock.MagicMock(spec=k8s.V1Job)
+        mock_job.metadata = k8s.V1ObjectMeta(name=JOB_NAME, namespace=NAMESPACE)
+        mock_hook.wait_until_job_complete.side_effect = mock.AsyncMock(
+            spec=AsyncKubernetesHook.wait_until_job_complete, return_value=mock_job
+        )
 
-        mock_pod = mock.MagicMock()
-        mock_pod.metadata.name = POD_NAME
-        mock_pod.metadata.namespace = NAMESPACE
-        mock_hook.get_pod.side_effect = mock.AsyncMock(return_value=mock_pod)
+        mock_pod = mock.MagicMock(spec=k8s.V1Pod)
+        mock_pod.metadata = k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE)
+        mock_hook.get_pod.side_effect = mock.AsyncMock(
+            spec=AsyncKubernetesHook.get_pod, return_value=mock_pod
+        )
 
         mock_is_job_failed = mock_hook.is_job_failed
         mock_is_job_failed.return_value = "Error"
@@ -197,7 +203,7 @@ class TestKubernetesJobTrigger:
             }
         )
 
-    @mock.patch(TRIGGER_PATH.format("AsyncKubernetesHook"))
+    @mock.patch(TRIGGER_PATH.format("AsyncKubernetesHook"), autospec=True)
     def test_hook(self, mock_hook, trigger):
         hook_expected = mock_hook.return_value
 
@@ -210,3 +216,10 @@ class TestKubernetesJobTrigger:
             cluster_context=CLUSTER_CONTEXT,
         )
         assert hook_actual == hook_expected
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{HOOK_PATH}.close", autospec=True)
+    async def test_cleanup_closes_hook(self, mock_close, trigger):
+        await trigger.cleanup()
+
+        mock_close.assert_awaited_once_with(trigger.hook)

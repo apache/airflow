@@ -20,6 +20,7 @@ import functools
 import time
 from unittest import mock
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import pendulum
 import pytest
@@ -71,7 +72,7 @@ PIPELINE_RUN_RESPONSE = {"run_id": "run_id"}
 class TestAzureSynapseRunSparkBatchOperator:
     @pytest.fixture(autouse=True)
     def setup_test_cases(self, create_mock_connection):
-        self.mock_ti = MagicMock()
+        self.mock_ti = MagicMock(spec=TaskInstance)
         self.mock_context = {"ti": self.mock_ti}
         self.config = {
             "task_id": TASK_ID,
@@ -92,8 +93,12 @@ class TestAzureSynapseRunSparkBatchOperator:
             )
         )
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.get_job_run_status")
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.run_spark_job")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.get_job_run_status", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.run_spark_job", autospec=True
+    )
     def test_azure_synapse_run_spark_batch_operator_success(
         self, mock_run_spark_job, mock_get_job_run_status
     ):
@@ -105,8 +110,12 @@ class TestAzureSynapseRunSparkBatchOperator:
         op.execute(context=self.mock_context)
         assert op.job_id == JOB_RUN_RESPONSE["id"]
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.get_job_run_status")
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.run_spark_job")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.get_job_run_status", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.run_spark_job", autospec=True
+    )
     def test_azure_synapse_run_spark_batch_operator_error(self, mock_run_spark_job, mock_get_job_run_status):
         mock_get_job_run_status.return_value = "error"
         mock_run_spark_job.return_value = MagicMock(**JOB_RUN_RESPONSE)
@@ -119,9 +128,15 @@ class TestAzureSynapseRunSparkBatchOperator:
         ):
             op.execute(context=self.mock_context)
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.get_job_run_status")
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.run_spark_job")
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.cancel_job_run")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.get_job_run_status", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.run_spark_job", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.cancel_job_run", autospec=True
+    )
     def test_azure_synapse_run_spark_batch_operator_on_kill(
         self, mock_cancel_job_run, mock_run_spark_job, mock_get_job_run_status
     ):
@@ -132,10 +147,14 @@ class TestAzureSynapseRunSparkBatchOperator:
         )
         op.execute(context=self.mock_context)
         op.on_kill()
-        mock_cancel_job_run.assert_called_once_with(job_id=JOB_RUN_RESPONSE["id"])
+        mock_cancel_job_run.assert_called_once_with(mock.ANY, job_id=JOB_RUN_RESPONSE["id"])
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.get_job_run_status")
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.run_spark_job")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.get_job_run_status", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapseHook.run_spark_job", autospec=True
+    )
     def test_job_id_extracted_from_hybrid_model_response(self, mock_run_spark_job, mock_get_job_run_status):
         """Regression test: azure SDK v10 hybrid models don't expose attributes via vars()."""
 
@@ -162,7 +181,7 @@ class TestAzureSynapseRunSparkBatchOperator:
 class TestAzureSynapseRunPipelineOperator:
     @pytest.fixture(autouse=True)
     def setup_test_cases(self, create_mock_connection):
-        self.mock_ti = MagicMock()
+        self.mock_ti = MagicMock(spec=TaskInstance)
         self.mock_context = {"ti": self.mock_ti}
         self.config = {
             "task_id": AZURE_SYNAPSE_PIPELINE_TASK_ID,
@@ -188,12 +207,17 @@ class TestAzureSynapseRunPipelineOperator:
     def create_pipeline_run(status: str):
         """Helper function to create a mock pipeline run with a given execution status."""
 
-        run = MagicMock()
+        run = MagicMock(spec=["status", "message"])
         run.status = status
 
         return run
 
-    @patch.object(AzureSynapsePipelineHook, "run_pipeline", return_value=MagicMock(**PIPELINE_RUN_RESPONSE))
+    @patch.object(
+        AzureSynapsePipelineHook,
+        "run_pipeline",
+        return_value=MagicMock(**PIPELINE_RUN_RESPONSE),
+        autospec=True,
+    )
     @pytest.mark.parametrize(
         ("pipeline_run_status", "expected_output"),
         [
@@ -219,7 +243,9 @@ class TestAzureSynapseRunPipelineOperator:
         assert operator.timeout == self.config["timeout"]
         assert operator.wait_for_termination
 
-        with patch.object(AzureSynapsePipelineHook, "get_pipeline_run") as mock_get_pipeline_run:
+        with patch.object(
+            AzureSynapsePipelineHook, "get_pipeline_run", autospec=True
+        ) as mock_get_pipeline_run:
             mock_get_pipeline_run.return_value = TestAzureSynapseRunPipelineOperator.create_pipeline_run(
                 pipeline_run_status
             )
@@ -255,6 +281,7 @@ class TestAzureSynapseRunPipelineOperator:
 
             # Check if mock_run_pipeline called with particular set of arguments.
             mock_run_pipeline.assert_called_once_with(
+                mock.ANY,
                 pipeline_name=self.config["pipeline_name"],
                 reference_pipeline_run_id=None,
                 is_recovery=None,
@@ -263,7 +290,9 @@ class TestAzureSynapseRunPipelineOperator:
             )
 
             if pipeline_run_status in AzureSynapsePipelineRunStatus.TERMINAL_STATUSES:
-                mock_get_pipeline_run.assert_called_once_with(run_id=mock_run_pipeline.return_value.run_id)
+                mock_get_pipeline_run.assert_called_once_with(
+                    mock.ANY, run_id=mock_run_pipeline.return_value.run_id
+                )
             else:
                 # When the pipeline run status is not in a terminal status or "Succeeded", the operator will
                 # continue to call ``get_pipeline_run()`` until a ``timeout`` number of seconds has passed
@@ -271,9 +300,16 @@ class TestAzureSynapseRunPipelineOperator:
                 # initially and 3 for each check done at a 1 second interval.
                 assert mock_get_pipeline_run.call_count == 4
 
-                mock_get_pipeline_run.assert_called_with(run_id=mock_run_pipeline.return_value.run_id)
+                mock_get_pipeline_run.assert_called_with(
+                    mock.ANY, run_id=mock_run_pipeline.return_value.run_id
+                )
 
-    @patch.object(AzureSynapsePipelineHook, "run_pipeline", return_value=MagicMock(**PIPELINE_RUN_RESPONSE))
+    @patch.object(
+        AzureSynapsePipelineHook,
+        "run_pipeline",
+        return_value=MagicMock(**PIPELINE_RUN_RESPONSE),
+        autospec=True,
+    )
     def test_execute_no_wait_for_termination(self, mock_run_pipeline):
         operator = AzureSynapseRunPipelineOperator(wait_for_termination=False, **self.config)
 
@@ -301,6 +337,7 @@ class TestAzureSynapseRunPipelineOperator:
             )
 
             mock_run_pipeline.assert_called_once_with(
+                mock.ANY,
                 pipeline_name=self.config["pipeline_name"],
                 reference_pipeline_run_id=None,
                 is_recovery=None,
@@ -311,7 +348,9 @@ class TestAzureSynapseRunPipelineOperator:
             # Checking the pipeline run status should _not_ be called when ``wait_for_termination`` is False.
             mock_get_pipeline_run.assert_not_called()
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.run_pipeline")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.run_pipeline", autospec=True
+    )
     def test_run_id_extracted_from_hybrid_model_response(self, mock_run_pipeline):
         """Regression test: azure SDK v10 hybrid models don't expose attributes via vars()."""
 
@@ -444,12 +483,12 @@ class TestAzureSynapseRunPipelineOperatorWithDeferrable:
             )
 
         if AIRFLOW_V_3_0_PLUS:
-            task_instance = _create_task_instance(task=task, dag_version_id=mock.MagicMock())
+            task_instance = _create_task_instance(task=task, dag_version_id=mock.MagicMock(spec=UUID))
         else:
             task_instance = TaskInstance(task=task)
 
         task_instance.dag_run = dag_run
-        task_instance.xcom_push = mock.Mock()
+        task_instance.xcom_push = mock.create_autospec(task_instance.xcom_push)
 
         date_key = "logical_date" if AIRFLOW_V_3_0_PLUS else "execution_date"
 
@@ -466,12 +505,18 @@ class TestAzureSynapseRunPipelineOperatorWithDeferrable:
         }
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.microsoft.azure.operators.synapse.AzureSynapseRunPipelineOperator.defer")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.operators.synapse.AzureSynapseRunPipelineOperator.defer",
+        autospec=True,
+    )
     @mock.patch(
         "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.get_pipeline_run_status",
         return_value=AzureSynapsePipelineRunStatus.SUCCEEDED,
+        autospec=True,
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.run_pipeline")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.run_pipeline", autospec=True
+    )
     def test_synapse_run_pipeline_operator_async_succeeded_before_deferred(
         self, mock_run_pipeline, mock_get_status, mock_defer
     ):
@@ -489,11 +534,17 @@ class TestAzureSynapseRunPipelineOperatorWithDeferrable:
         "status",
         sorted(AzureSynapsePipelineRunStatus.FAILURE_STATES),
     )
-    @mock.patch("airflow.providers.microsoft.azure.operators.synapse.AzureSynapseRunPipelineOperator.defer")
     @mock.patch(
-        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.get_pipeline_run_status"
+        "airflow.providers.microsoft.azure.operators.synapse.AzureSynapseRunPipelineOperator.defer",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.run_pipeline")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.get_pipeline_run_status",
+        autospec=True,
+    )
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.run_pipeline", autospec=True
+    )
     def test_synapse_run_pipeline_operator_async_error_before_deferred(
         self, mock_run_pipeline, mock_get_status, mock_defer, status
     ):
@@ -516,9 +567,12 @@ class TestAzureSynapseRunPipelineOperatorWithDeferrable:
         sorted(AzureSynapsePipelineRunStatus.INTERMEDIATE_STATES),
     )
     @mock.patch(
-        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.get_pipeline_run_status"
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.get_pipeline_run_status",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.run_pipeline")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.synapse.AzureSynapsePipelineHook.run_pipeline", autospec=True
+    )
     def test_synapse_run_pipeline_operator_async(self, mock_run_pipeline, mock_get_status, status):
         """Assert that AzureSynapseRunPipelineOperator(..., deferrable=True) deferred."""
 
@@ -543,7 +597,7 @@ class TestAzureSynapseRunPipelineOperatorWithDeferrable:
     @pytest.mark.db_test
     def test_synapse_run_pipeline_operator_async_execute_complete_success(self):
         """Assert that execute_complete logs success message."""
-        with mock.patch.object(self.task.log, "info") as mock_log_info:
+        with mock.patch.object(self.task.log, "info", autospec=True) as mock_log_info:
             self.task.execute_complete(
                 context={},
                 event={

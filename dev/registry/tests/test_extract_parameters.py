@@ -23,19 +23,23 @@ import builtins
 import json
 import types
 from dataclasses import MISSING, fields
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 import yaml
 from extract_parameters import (
     Module,
+    _find_provider_id,
     _get_source_line,
+    _main_discover,
     _parse_requested_providers,
     _resolve_dotted_path,
     _should_skip_class,
     compare_with_ast,
     discover_classes_from_provider,
     get_category,
+    get_durable_metadata,
     is_durable_capable,
     load_resumable_job_mixin,
     read_guide_docs,
@@ -239,6 +243,27 @@ class ManuallyDurableOperator:
         return None
 
 
+class OptInDurableOperator(ManuallyDurableOperator):
+    """Like AgentOperator and MSGraphAsyncOperator."""
+
+    def __init__(self, durable: bool = False):
+        self.durable = durable
+
+
+class AlwaysDurableOperator(ManuallyDurableOperator):
+    """Like PowerBIDatasetRefreshOperator, which takes `durable` from ResumableJobMixin."""
+
+    def __init__(self, durable: bool = True):
+        self.durable = durable
+
+
+class OnByDefaultDurableOperator(ManuallyDurableOperator):
+    """Like KubernetesPodOperator, which resolves the tri-state in __init__."""
+
+    def __init__(self, durable: bool | None = None):
+        self.durable = True if durable is None else durable
+
+
 class ManuallyDurableSubclass(ManuallyDurableOperator):
     """Overrides execute() itself -- must NOT inherit the parent's declaration,
     since nothing here verifies it preserves the reconnect behavior."""
@@ -383,6 +408,27 @@ class TestIsDurableCapable:
 
         assert is_durable_capable(CommentedNonDelegatingSubclass, FakeResumableJobMixin) is False
 
+    def test_mentioning_execute_resumable_is_not_mistaken_for_a_call(self):
+        """Only a real `execute_resumable()` call counts: a whole-line comment, a trailing
+        comment or a docstring naming it would otherwise report the subclass capable."""
+
+        class WholeLineComment(FullyImplementedResumableOperator):
+            def execute(self, context):
+                # this path deliberately skips execute_resumable(context)
+                return None
+
+        class TrailingComment(FullyImplementedResumableOperator):
+            def execute(self, context):
+                return None  # deliberately skips execute_resumable(context)
+
+        class Docstring(FullyImplementedResumableOperator):
+            def execute(self, context):
+                """Deliberately skips execute_resumable()."""
+                return None
+
+        for operator_cls in (WholeLineComment, TrailingComment, Docstring):
+            assert is_durable_capable(operator_cls, FakeResumableJobMixin) is False, operator_cls.__name__
+
     def test_non_class_execute_call_does_not_shadow_real_delegation(self):
         """A local name that is not a class in the MRO (e.g. a DB cursor) is skipped rather
         than dead-ending the walk before the real delegation below it."""
@@ -420,6 +466,69 @@ class TestIsDurableCapable:
                 return NoOwnExecuteIntermediate.execute(self, context)
 
         assert is_durable_capable(ExplicitDelegatesToIntermediate, FakeResumableJobMixin) is True
+
+
+class TestDurableMetadata:
+    def test_mixin_reports_its_mechanism(self):
+        meta = get_durable_metadata(FullyImplementedResumableOperator, FakeResumableJobMixin)
+        assert meta["durable_mechanism"] == "resumable_mixin"
+        assert meta["durable_gating_class"].endswith("FullyImplementedResumableOperator")
+
+    def test_marker_reports_its_mechanism(self):
+        meta = get_durable_metadata(ManuallyDurableOperator, None)
+        assert meta["durable_mechanism"] == "marker"
+
+    def test_subclass_is_gated_by_the_class_it_inherits_from(self):
+        meta = get_durable_metadata(ManuallyDurableSubclassNoOverride, FakeResumableJobMixin)
+        assert meta["durable_gating_class"].endswith("ManuallyDurableOperator")
+
+    @patch("extract_parameters._find_source_path_in_repo", autospec=True)
+    def test_subclass_in_another_provider_is_gated_by_the_parents_provider(self, find_source_path_in_repo):
+        """Mirrors EksPodOperator in amazon inheriting durability from KubernetesPodOperator."""
+        find_source_path_in_repo.side_effect = {
+            ManuallyDurableOperator: Path("providers/cncf/kubernetes/src/airflow/providers/x.py"),
+            ManuallyDurableSubclassNoOverride: Path("providers/amazon/src/airflow/providers/y.py"),
+        }.get
+        meta = get_durable_metadata(ManuallyDurableSubclassNoOverride, FakeResumableJobMixin)
+        assert meta["durable_gating_provider"] == "cncf-kubernetes"
+
+    def test_explicit_false_default_is_the_only_opt_in(self):
+        assert get_durable_metadata(OptInDurableOperator, None)["durable_opt_in"] is True
+
+    @pytest.mark.parametrize(
+        "operator_cls",
+        [
+            pytest.param(OnByDefaultDurableOperator, id="tri-state-resolved-in-init"),
+            pytest.param(AlwaysDurableOperator, id="explicit-true"),
+            pytest.param(ManuallyDurableOperator, id="no-durable-parameter"),
+        ],
+    )
+    def test_everything_else_is_on_by_default(self, operator_cls):
+        assert get_durable_metadata(operator_cls, None)["durable_opt_in"] is False
+
+    def test_non_durable_class_reports_nothing(self):
+        assert get_durable_metadata(PlainOperator, FakeResumableJobMixin) == {
+            "supports_durable_execution": False,
+            "durable_mechanism": None,
+            "durable_gating_provider": None,
+            "durable_gating_class": None,
+            "durable_since_version": None,
+            "durable_opt_in": False,
+        }
+
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            (
+                "providers/cncf/kubernetes/src/airflow/providers/cncf/kubernetes/operators/pod.py",
+                "cncf-kubernetes",
+            ),
+            ("providers/amazon/src/airflow/providers/amazon/aws/operators/eks.py", "amazon"),
+            ("task-sdk/src/airflow/sdk/bases/resumablejobmixin.py", None),
+        ],
+    )
+    def test_gating_provider_comes_from_the_source_path(self, path, expected):
+        assert _find_provider_id(Path(path)) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -619,6 +728,70 @@ def _wrap_in_foreign_module(func):
     return foreign.__dict__["wrapper"]
 
 
+class GrandparentCallingOverridableHelper:
+    """Its execute() dispatches to a helper a subclass is free to replace."""
+
+    def execute(self, context):
+        return self.run_job(context)
+
+    def run_job(self, context):
+        return None
+
+
+class MiddleDelegatingToSuperExecute(GrandparentCallingOverridableHelper):
+    def execute(self, context):
+        return super().execute(context)
+
+
+class SubclassOverridingHelperToDefer(MiddleDelegatingToSuperExecute):
+    """Only the subclass's copy of `run_job` defers, and the call to it lives two hops up
+    the chain. Resolving `self.<name>()` against the class the hop landed on instead of the
+    class being asked about finds the grandparent's inert copy and reports not deferrable.
+    """
+
+    def run_job(self, context):
+        return self.defer()
+
+    def defer(self, *args, **kwargs):
+        return None
+
+
+class SharedHelperReachedAtTwoBudgets:
+    """`check_state` is reached twice: once down the long leg with too little depth budget
+    left to walk out to the defer, and once straight from execute() with budget to spare.
+    A `visited` key without the remaining depth in it skips the second visit and reports
+    not deferrable.
+    """
+
+    def execute(self, context):
+        self.first_leg(context)
+        return self.check_state(context)
+
+    def first_leg(self, context):
+        return self.second_leg(context)
+
+    def second_leg(self, context):
+        return self.third_leg(context)
+
+    def third_leg(self, context):
+        return self.check_state(context)
+
+    def check_state(self, context):
+        return self.poll(context)
+
+    def poll(self, context):
+        return self.wait_for_job(context)
+
+    def wait_for_job(self, context):
+        return self.submit(context)
+
+    def submit(self, context):
+        return self.defer()
+
+    def defer(self, *args, **kwargs):
+        return None
+
+
 class DeferralCommentOnlyOperator:
     """A comment naming self.defer() is not a deferral, the same way it is not delegation."""
 
@@ -706,6 +879,18 @@ class TestSupportsDeferrable:
 
     def test_comment_mentioning_defer_is_not_mistaken_for_deferral(self):
         assert supports_deferrable(DeferralCommentOnlyOperator) is False
+
+    @pytest.mark.parametrize(
+        "operator_cls",
+        [
+            pytest.param(SubclassOverridingHelperToDefer, id="helper-resolved-against-class-under-test"),
+            pytest.param(SharedHelperReachedAtTwoBudgets, id="helper-rewalked-with-more-depth-budget"),
+        ],
+    )
+    # SharedHelperReachedAtTwoBudgets only exercises the depth-aware `visited` key at this budget.
+    @patch("extract_parameters._MAX_DEFERRAL_WALK_DEPTH", 6)
+    def test_helper_call_is_walked_to_the_deferral(self, operator_cls):
+        assert supports_deferrable(operator_cls) is True
 
 
 # ---------------------------------------------------------------------------
@@ -1779,6 +1964,53 @@ class TestParseRequestedProviders:
 
     def test_duplicate_providers_collapsed(self):
         assert _parse_requested_providers("amazon amazon google") == {"amazon", "google"}
+
+
+class TestMainDiscoverSkipsUnreleasedProviders:
+    """Only providers listed in providers.json may end up in modules.json."""
+
+    @pytest.fixture
+    def discovered(self, tmp_path):
+        """Run ``_main_discover`` over a released and an unreleased provider; return the scanned IDs."""
+        providers_dir = tmp_path / "providers"
+        for pid in ("amazon", "brandnew"):
+            (providers_dir / pid).mkdir(parents=True)
+            (providers_dir / pid / "provider.yaml").write_text(
+                yaml.safe_dump({"package-name": f"apache-airflow-providers-{pid}", "name": pid.title()})
+            )
+        script_dir = tmp_path / "dev" / "registry"
+        script_dir.mkdir(parents=True)
+
+        def run(provider_versions, requested_providers=None):
+            with (
+                patch("extract_parameters.PROVIDERS_DIR", providers_dir),
+                patch("extract_parameters.AIRFLOW_ROOT", tmp_path),
+                patch("extract_parameters.SCRIPT_DIR", script_dir),
+                patch("extract_parameters.OUTPUT_DIRS", [script_dir / "output"]),
+                patch("extract_parameters.load_base_classes", autospec=True, return_value={}),
+                patch("extract_parameters.load_resumable_job_mixin", autospec=True, return_value=None),
+                patch("extract_parameters._fetch_inventories", autospec=True, return_value={}) as fetch,
+                patch(
+                    "extract_parameters.discover_classes_from_provider", autospec=True, return_value=[]
+                ) as discover,
+            ):
+                _main_discover(provider_versions, "2026-01-01T00:00:00", requested_providers)
+            scanned = {call.args[0].parent.name for call in discover.call_args_list}
+            assert fetch.call_args.args[0] == scanned
+            return scanned
+
+        return run
+
+    def test_full_build_skips_provider_missing_from_providers_json(self, discovered, capsys):
+        assert discovered({"amazon": "9.0.0"}) == {"amazon"}
+        assert "Skipping brandnew: not in providers.json" in capsys.readouterr().out
+
+    def test_requested_unreleased_provider_is_skipped(self, discovered):
+        assert discovered({"amazon": "9.0.0"}, {"amazon", "brandnew"}) == {"amazon"}
+
+    def test_provider_listed_in_providers_json_is_kept(self, discovered):
+        """With --allow-unreleased, extract_metadata.py lists the unreleased providers too."""
+        assert discovered({"amazon": "9.0.0", "brandnew": "0.1.0"}) == {"amazon", "brandnew"}
 
 
 class TestResolveDottedPath:

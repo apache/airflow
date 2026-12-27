@@ -34,7 +34,8 @@ try:
 except ImportError as e:
     raise AirflowOptionalProviderFeatureException(e)
 
-from airflow.providers.common.ai.batch.state import compute_identity_key
+from airflow.providers.common.ai.batch.state import compute_identity_key_for_context
+from airflow.providers.common.ai.exceptions import UnsupportedToolDeferralError
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_sync
 from airflow.providers.common.ai.utils.task_logger import get_task_logger
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
@@ -83,9 +84,11 @@ def invoke_durably(
     conversation is saved, together with where the agent paused, before the agent carries
     on. When the task fails and Airflow retries it, the agent is rebuilt from the last
     pause, so the model calls and tool calls of the cycles before it do not run again.
-    Once the agent stops for any other reason, such as its final answer, an interrupt or
-    a cancellation, what was saved is deleted, so clearing the task later starts the
-    agent over. :ref:`howto/frameworks:strands-durable` describes what a retry runs again.
+    Once the agent stops for any other reason, such as its final answer or a cancellation,
+    what was saved is deleted, so clearing the task later starts the agent over. An agent
+    that stops at an interrupt fails the task instead, keeping what was saved, so clearing
+    the task with its task state kept resumes from the last pause.
+    :ref:`howto/frameworks:strands-durable` describes what a retry runs again.
 
     Pass a function that builds the agent, such as ``functools.partial(Agent, ...)``:
 
@@ -110,10 +113,12 @@ def invoke_durably(
         twice when the saved state is from a different prompt.
     :param prompt: The prompt for the agent; ignored when resuming.
     :param session_id: Names the agent's saved state. Defaults to an id derived from the
-        task instance (Dag id, run id, task id and map index), the same on every try. Pass
-        a distinct one for each agent when a task runs more than one; it must stay the same
-        across tries, and when ``storage`` is shared across Dag runs it must differ between
-        them.
+        task instance (Dag id, run id, task id and map index, plus the loop trajectory and
+        iteration inside a task loop), the same on every try. Pass a distinct one for each
+        agent when a task runs more than one; it must stay the same across tries, and when
+        ``storage`` is shared across Dag runs or loop iterations it must differ between
+        them, for example by including ``context["loop"].region_id`` and
+        ``context["loop"].index`` inside a task loop.
     :param storage: Where the agent's state is saved. Defaults to the task instance's task
         state store, on Airflow 3.3 and later; on older versions pass a Strands storage such
         as ``S3Storage``.
@@ -122,6 +127,8 @@ def invoke_durably(
         earlier tries.
     :raises ValueError: If the agent's model keeps the conversation server-side
         (``model.stateful``), since Strands drops a restored conversation for it.
+    :raises UnsupportedToolDeferralError: When the agent stops at an interrupt, which nothing
+        in the task can answer. The task fails without retrying.
     """
     context = get_current_context()
     if storage is None:
@@ -132,15 +139,9 @@ def invoke_durably(
             )
         storage = TaskStateStoreStorage(context["task_state_store"])
     if session_id is None:
-        ti = context["ti"]
         # A hash: short (task state store keys are at most 512 characters) and free of the
         # characters Strands refuses in a session id, whatever the Dag, run and task ids hold.
-        session_id = compute_identity_key(
-            dag_id=ti.dag_id,
-            task_id=ti.task_id,
-            run_id=ti.run_id,
-            map_index=ti.map_index if ti.map_index is not None else -1,
-        )
+        session_id = compute_identity_key_for_context(context)
     prompt_fingerprint = _build_fingerprint(prompt)
 
     session_manager, agent = _build_agent(agent_factory, session_id, storage)
@@ -165,7 +166,7 @@ def invoke_durably(
         request = prompt
 
     # Strands types the prompt as AgentInput, which leaves out its checkpointResume block.
-    result = agent(request)  # type: ignore[arg-type]
+    result = agent(request)
     while result.checkpoint is not None:
         checkpoint = result.checkpoint.to_dict()
         # In the snapshot itself, so the conversation and the pause it belongs to are saved
@@ -173,7 +174,11 @@ def invoke_durably(
         agent.state.set(_CHECKPOINT_STATE_KEY, {"checkpoint": checkpoint, "prompt": prompt_fingerprint})
         run_coroutine_sync(session_manager.save_snapshot(agent, is_latest=True))
         log.debug("Saved a Strands checkpoint", session_id=session_id, **checkpoint)
-        result = agent(_build_checkpoint_resume(checkpoint))  # type: ignore[arg-type]
+        result = agent(_build_checkpoint_resume(checkpoint))
+
+    if result.stop_reason == "interrupt":
+        # Before the delete below, so that clearing the task resumes from the last pause.
+        raise UnsupportedToolDeferralError(_build_interrupt_message(result))
 
     try:
         run_coroutine_sync(session_manager.delete_session())
@@ -198,6 +203,17 @@ def _build_agent(
             "server-side (model.stateful): Strands drops a restored conversation for it."
         )
     return session_manager, agent
+
+
+def _build_interrupt_message(result: AgentResult) -> str:
+    # Names only: a reason comes from the tool or hook and may carry sensitive data, and this message
+    # ends up in the task log.
+    names = ", ".join(sorted({interrupt.name for interrupt in result.interrupts or ()}))
+    return (
+        f"The agent stopped at an interrupt ({names}) to wait for a response, and invoke_durably() "
+        "cannot resume an agent that waits for one. Remove the interrupt from the tool or hook, or "
+        "call the agent yourself and answer result.interrupts."
+    )
 
 
 def _build_fingerprint(prompt: AgentInput) -> str:

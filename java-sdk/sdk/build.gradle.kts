@@ -18,7 +18,6 @@
  */
 
 import java.io.File
-import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Duration
@@ -30,15 +29,14 @@ plugins {
     `java-test-fixtures`
     id("airflow-jvm-conventions")
     id("airflow-publish")
-    id("org.jetbrains.dokka") version "2.2.0"
-    id("org.jetbrains.dokka-javadoc") version "2.2.0"
+    id("org.jetbrains.dokka") version "2.3.0"
+    id("org.jetbrains.dokka-javadoc") version "2.3.0"
     // jsonschema2pojo 1.3.3 targets Java 17:
     // https://github.com/joelittlejohn/jsonschema2pojo/blob/jsonschema2pojo-1.3.3/jsonschema2pojo-gradle-plugin/build.gradle#L45-L48
     id("org.jsonschema2pojo") version "1.2.2"
-    kotlin("plugin.serialization") version "2.4.20"
+    kotlin("plugin.serialization") version "2.4.21"
 }
 
-val schemaBaseUrl = "https://airflow.staged.apache.org/schemas/supervisor-schema"
 val schemaInput = layout.projectDirectory.file("schema/schema.json")
 val pointersDir = layout.buildDirectory.dir("schema-pointers/main")
 val jsonSchemaPackage = "org.apache.airflow.sdk.execution.comm"
@@ -48,24 +46,25 @@ val dagSchemaInput = layout.projectDirectory.file("schema/dag-schema.json")
 val dagDslDir = layout.buildDirectory.dir("generated-resources/dsl/src/main/kotlin")
 
 dependencies {
-    compileOnly("com.github.spotbugs:spotbugs-annotations:4.10.4")
+    compileOnly("com.github.spotbugs:spotbugs-annotations:4.10.5")
     compileOnly("javax.annotation:javax.annotation-api:1.3.2")
 
-    implementation("com.fasterxml.jackson.core:jackson-annotations:2.22")
-    implementation("com.fasterxml.jackson.core:jackson-core:2.22.2")
-    implementation("com.fasterxml.jackson.core:jackson-databind:2.22.2")
-    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:2.22.2")
-    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.2")
+    implementation("com.fasterxml.jackson.core:jackson-annotations:2.23")
+    implementation("com.fasterxml.jackson.core:jackson-core:2.22.4")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.22.4")
+    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:2.22.4")
+    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.4")
     implementation("com.xenomachina:kotlin-argparser:2.0.7")
-    implementation("io.ktor:ktor-network:3.6.0")
+    implementation("io.ktor:ktor-network:3.6.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.msgpack:msgpack-core:0.9.12")
     implementation("org.msgpack:jackson-dataformat-msgpack:0.9.12")
 
     testImplementation(kotlin("test"))
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    // Must match jackson-databind's minor version, or the module fails to register.
+    testImplementation("com.fasterxml.jackson.module:jackson-module-scala_2.13:2.22.4")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.1")
 }
 
 // jsonSchema2Pojo does not accept the single JSON Schema file directly.
@@ -165,11 +164,12 @@ abstract class SyncSupervisorSchemaTask : DefaultTask() {
     @get:Input
     abstract val schemaVersion: Property<String>
 
-    @get:Input
-    abstract val baseUrl: Property<String>
-
     @get:Internal
     abstract val schemaFile: RegularFileProperty
+
+    /** The Task SDK schema; missing outside the monorepo. */
+    @get:Internal
+    abstract val sourceFile: RegularFileProperty
 
     private fun apiVersionOf(file: File): String =
         if (file.exists()) {
@@ -186,32 +186,24 @@ abstract class SyncSupervisorSchemaTask : DefaultTask() {
     fun sync() {
         val file = schemaFile.get().asFile
         val version = schemaVersion.get()
-        if (apiVersionOf(file) == version) {
-            logger.lifecycle("Supervisor Schema is up-to-date (api_version=$version).")
+        val source = sourceFile.get().asFile
+        if (apiVersionOf(source) == version) {
+            if (file.exists() && file.readBytes().contentEquals(source.readBytes())) {
+                logger.lifecycle("Supervisor Schema is up-to-date (api_version=$version).")
+                return
+            }
+            logger.lifecycle("Refreshing Supervisor Schema from $source")
+            file.parentFile.mkdirs()
+            Files.copy(source.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             return
         }
-        val url = "${baseUrl.get()}/$version.json"
-        logger.lifecycle("Refreshing Supervisor Schema with $url")
-        file.parentFile.mkdirs()
-        val tempTarget = Files.createTempFile(file.parentFile.toPath(), "schema", ".json")
-        try {
-            val connection =
-                URI(url).toURL().openConnection().apply {
-                    // Timeout values are arbitrary.
-                    connectTimeout = 30_000
-                    readTimeout = 30_000
-                }
-            connection.getInputStream().use { input ->
-                Files.copy(input, tempTarget, StandardCopyOption.REPLACE_EXISTING)
-            }
-            val downloaded = apiVersionOf(tempTarget.toFile())
-            if (downloaded != version) {
-                throw GradleException("Schema declares api_version='$downloaded' but expected '$version' ($url)")
-            }
-            Files.move(tempTarget, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(tempTarget)
+        val vendored = apiVersionOf(file)
+        if (vendored != version) {
+            throw GradleException(
+                "${file.name} is api_version='$vendored' but airflowSupervisorSchemaVersion is '$version'",
+            )
         }
+        logger.lifecycle("Supervisor Schema is up-to-date (api_version=$version).")
     }
 }
 
@@ -285,7 +277,14 @@ abstract class GenerateDagDslTask : DefaultTask() {
         val attrDefault: String,
         val defaultJson: String?,
         val doc: String,
+        val notBlank: Boolean = false,
     )
+
+    // Schema keys whose value cannot be blank, in every table that holds them.
+    private val notBlankKeys = setOf("queue")
+
+    private fun constrained(fields: List<DslField>): List<DslField> =
+        fields.map { if (it.key in notBlankKeys) it.copy(notBlank = true) else it }
 
     private fun camelCase(key: String): String =
         key
@@ -462,6 +461,22 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "`\"@once\"`, `\"@continuous\"`, a cron expression, or empty for no schedule.",
                     ),
                 )
+                // The schema has no Dag-level queue; a Python Dag sets one through default_args instead.
+                // Every task of a Java Dag runs on the Java coordinator, so one queue on the Dag routes all of them there.
+                if (!dagProps.path("queue").isMissingNode) {
+                    throw GradleException("The schema now has a Dag-level 'queue'; resolve it from the schema instead")
+                }
+                add(
+                    DslField(
+                        "queue",
+                        "queue",
+                        "STRING",
+                        "String",
+                        quote(""),
+                        null,
+                        "Queue each task of the Dag runs on, unless the task sets its own `queue`. It cannot be blank.",
+                    ),
+                )
                 dagAllowlist.forEach { key ->
                     val prop = dagProps.path(key)
                     if (prop.isMissingNode) {
@@ -472,7 +487,7 @@ abstract class GenerateDagDslTask : DefaultTask() {
                             ?: throw GradleException("Dag allowlist key '$key' is not a scalar the DSL can express"),
                     )
                 }
-            }
+            }.let(::constrained)
 
         val excludedSeen = mutableSetOf<String>()
         val taskFields =
@@ -491,7 +506,15 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     val override = if (key == "retry_exponential_backoff") "Double" else null
                     resolveField(key, prop, override)?.let { add(it) }
                 }
-            }
+            }.let(::constrained)
+        // Only a teardown has on_failure_fail_dagrun, and a teardown has no trigger_rule: it always gets
+        // all_done_setup_success. So @Airflow.Teardown has the attributes of @Airflow.Task, with the
+        // one swapped for the other.
+        val onFailureFailDagrun =
+            resolveField("on_failure_fail_dagrun", operator.path("properties").path("on_failure_fail_dagrun"), null)
+                ?.takeIf { it.fieldType == "BOOLEAN" }
+                ?: throw GradleException("on_failure_fail_dagrun is missing from the schema or is not a boolean")
+        val teardownFields = taskFields.filter { it.key != "trigger_rule" } + onFailureFailDagrun
         (excludedTaskKeys - excludedSeen).takeIf { it.isNotEmpty() }?.let {
             throw GradleException("Excluded task keys match no eligible schema property; remove or fix: $it")
         }
@@ -579,6 +602,48 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    /** Task ID. Empty derives it from the annotated function's name. */
             |    val id: String = "",
             |${attrLines(taskFields)}
+            |  )
+            |
+            |  /**
+            |   * Annotation to declare a setup task, which provisions what the tasks after it use.
+            |   * It stands where [Task] does, inside a [TaskGroup] class too, and has [Task]'s
+            |   * attributes. Airflow reads the task's role from the Dag, so the Dag run and
+            |   * clearing treat it as a setup, as they do Python's `@setup`.
+            |   *
+            |   * ```java
+            |   * @Airflow.Setup(id = "create_cluster")
+            |   * public String createCluster() { return Clusters.start(); }
+            |   * ```
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Setup(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(taskFields)}
+            |  )
+            |
+            |  /**
+            |   * Annotation to declare a teardown task, which cleans up what a setup task provisioned.
+            |   * It stands where [Task] does, inside a [TaskGroup] class too, and has [Task]'s
+            |   * attributes, except that it has no `triggerRule`, because a teardown always gets
+            |   * `all_done_setup_success`, and it has `onFailureFailDagrun`, which only a teardown has.
+            |   *
+            |   * A teardown pairs with the setup tasks upstream of it, whether the edge carries a value
+            |   * or only orders the two, so a teardown whose parameter takes a setup's result, or that
+            |   * runs `after` it, is paired with it.
+            |   *
+            |   * ```java
+            |   * @Airflow.Teardown(id = "delete_cluster", onFailureFailDagrun = true)
+            |   * public void deleteCluster(String clusterId) { Clusters.stop(clusterId); }
+            |   * ```
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Teardown(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(teardownFields)}
             |  )
             |
             |  /**
@@ -678,6 +743,100 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks the method that stops a task when Airflow asks the task to stop.
+            |   *
+            |   * The class the annotation processor generates for the task then
+            |   * implements [StoppableTask]. The documentation of its `onKill` method
+            |   * explains when the SDK calls this method. This method is called on the
+            |   * object that runs the task method, so the two methods can share a
+            |   * `volatile` field:
+            |   *
+            |   * ```java
+            |   * private volatile String jobId;
+            |   *
+            |   * @Airflow.Task(id = "build_report", retries = 2)
+            |   * public void buildReport(Context context) throws Exception {
+            |   *   jobId = service.submit();
+            |   *   if (context.isCancelled()) {
+            |   *     service.cancel(jobId);
+            |   *     throw new IllegalStateException("Airflow asked the task to stop");
+            |   *   }
+            |   *   service.waitFor(jobId); // Throws if the job fails or is cancelled.
+            |   * }
+            |   *
+            |   * @Airflow.OnKill(task = "build_report")
+            |   * public void stopReport() throws Exception {
+            |   *   if (jobId != null) service.cancel(jobId);
+            |   * }
+            |   * ```
+            |   *
+            |   * The method can take a [Context] parameter. It cannot take any other
+            |   * parameter, and it cannot be private, static or abstract. If a task
+            |   * method only checks [Context.isCancelled] in a loop, this method can be
+            |   * empty. The generated class checks for a stop request just before it
+            |   * calls the task method, and fails the task if it finds a request.
+            |   *
+            |   * @param task ID of the task. The class that declares this method must
+            |   *    also declare the task with [Task], [If], [Switch] or [TaskHandler].
+            |   *    In a [TaskGroup] class, leave out the group's prefix. A task that
+            |   *    triggers a Dag run has no body to stop, so it cannot have a method
+            |   *    with this annotation.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class OnKill(
+            |    val task: String,
+            |  )
+            |
+            |  /**
+            |   * Marks a static method of the [Dag] class that returns the params of the Dag
+            |   * or of one of its tasks, as a `Map<String, Param>`.
+            |   *
+            |   * Annotation attributes have to be constants, so a map of params cannot be an
+            |   * attribute. The generated builder calls the method instead. The trigger
+            |   * form lists the params in the map's iteration order, and the Dag version's
+            |   * hash depends on that order. A `LinkedHashMap` or a `SortedMap` keeps its
+            |   * order, so use a `LinkedHashMap` to choose it. Any other map is sorted by
+            |   * name, including a wrapper such as `Collections.unmodifiableMap(linked)`,
+            |   * which loses its order. A param name cannot be empty.
+            |   *
+            |   * A Dag with a schedule cannot have a `Param.required()` param, as in Python:
+            |   * serializing it fails, and Airflow shows an import error. The SDK does not
+            |   * check a default against its schema, which Airflow does only when a run is
+            |   * created, so a scheduled Dag with a default that does not match fails every run.
+            |   *
+            |   * ```java
+            |   * @Airflow.Params
+            |   * static Map<String, Param> params() {
+            |   *   var params = new LinkedHashMap<String, Param>();
+            |   *   params.put("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))));
+            |   *   params.put("owner", Param.required().schema(Map.of("type", "string")));
+            |   *   return params;
+            |   * }
+            |   *
+            |   * @Airflow.Params(task = "report")
+            |   * static Map<String, Param> reportParams() {
+            |   *   // One param, so there is no order to choose.
+            |   *   return Map.of("dry_run", Param.of(false));
+            |   * }
+            |   * ```
+            |   *
+            |   * The method takes no parameters, is static and is not private, and its return type
+            |   * is assignable to `Map<String, Param>`, such as `LinkedHashMap<String, Param>`.
+            |   * A Dag class has at most one method for the Dag and one for each task. The
+            |   * compiler reports an error on the method.
+            |   *
+            |   * @param task ID of the task whose own params the method returns, which override
+            |   *    the Dag's for that task. A task inside a task group or a loop is named by its full
+            |   *    dotted ID, such as `extract.load`. Empty means the Dag's params.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Params(
+            |    val task: String = "",
+            |  )
+            |
+            |  /**
             |   * Marks the nested class that declares this Dag's task graph.
             |   *
             |   * Declare it as a `static` nested class that implements the generated
@@ -742,6 +901,63 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  annotation class TaskGroup(
             |    val id: String = "",
             |  )
+            |
+            |  /**
+            |   * Marks a nested class as a task loop: a [TaskGroup] whose tasks run
+            |   * again and again, up to [maxIterations] times, until its [Until]
+            |   * method says stop:
+            |   *
+            |   * ```java
+            |   * @Airflow.Loop(id = "refine", maxIterations = 10)
+            |   * static class Refine {
+            |   *   @Airflow.Task(id = "improve")
+            |   *   public double improve(Loop<Metrics> loop) { ... }
+            |   *
+            |   *   @Airflow.Task(id = "evaluate")
+            |   *   public Metrics evaluate(double estimate) { ... }
+            |   *
+            |   *   @Airflow.Until(id = "accurate_enough")
+            |   *   public LoopDecision accurateEnough(Metrics result) { ... }
+            |   * }
+            |   * ```
+            |   *
+            |   * The loop's body ends in exactly one task, its terminal task, which
+            |   * the SDK orders before the gate. A loop with no [Until] method runs
+            |   * [maxIterations] times. A task method in the loop declares a
+            |   * `Loop<T>` parameter, where `T` is the type the terminal task returns,
+            |   * to read its iteration and the previous iteration's result. A task
+            |   * outside the loop reads every iteration of a body task through an
+            |   * `XComSequence<E>` parameter.
+            |   *
+            |   * @param id Group ID within its enclosing group. Empty derives it from
+            |   *    the annotated class's name.
+            |   * @param maxIterations The most iterations the loop runs. At least 1.
+            |   */
+            |  @Target(AnnotationTarget.CLASS)
+            |  @MustBeDocumented
+            |  annotation class Loop(
+            |    val id: String = "",
+            |    val maxIterations: Int,
+            |  )
+            |
+            |  /**
+            |   * Marks the gate of a [Loop]: the method that runs after each
+            |   * iteration and decides whether another follows. It returns a
+            |   * `LoopDecision`, or a `boolean` for a decision with no reason, and
+            |   * takes the loop's terminal result as a data parameter, bound in
+            |   * `depends()` like any other task's.
+            |   *
+            |   * Configuration attributes are [Task]'s, and apply to the gate task,
+            |   * except that registration refuses `triggerRule`, `dependsOnPast`,
+            |   * `startDate` and `endDate`, which would change when the gate runs.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Until(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(taskFields)}
+            |  )
             |}
             |
             """.trimMargin(),
@@ -757,9 +973,28 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "          \"${f.attribute}\",",
                     "          FieldType.${f.fieldType},",
                     "          $defaultRepr,",
+                    "          ${f.notBlank},",
                     "        ),",
                 ).joinToString("\n")
             }
+
+        // The Field of one schema key, as a constructor call indented by [indent] spaces.
+        fun fieldLiteral(
+            f: DslField,
+            indent: Int,
+        ): String {
+            val pad = " ".repeat(indent)
+            val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
+            return listOf(
+                "${pad}Field(",
+                "$pad  \"${f.key}\",",
+                "$pad  \"${f.attribute}\",",
+                "$pad  FieldType.${f.fieldType},",
+                "$pad  $defaultRepr,",
+                "$pad  ${f.notBlank},",
+                "$pad)",
+            ).joinToString("\n")
+        }
 
         outDir.resolve("org/apache/airflow/sdk/internal").apply { mkdirs() }.resolve("SchemaFields.kt").writeText(
             """
@@ -783,6 +1018,13 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    linkedMapOf(
             |${tableLines(taskFields)}
             |    )
+            |
+            |  /**
+            |   * The `on_failure_fail_dagrun` key of a task. It is not in [TASK], because only a teardown
+            |   * takes it: `TaskDef.config` accepts it on a teardown, and `@Airflow.Teardown` has the attribute.
+            |   */
+            |  val ON_FAILURE_FAIL_DAGRUN: Field =
+            |${fieldLiteral(onFailureFailDagrun, 4)}
             |}
             |
             """.trimMargin(),
@@ -793,8 +1035,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
 val syncSupervisorSchema by tasks.registering(SyncSupervisorSchemaTask::class) {
     description = "Ensure the bundled Supervisor Schema is up-to-date with the Gradle property."
     schemaVersion = airflowSupervisorSchemaVersion
-    baseUrl = schemaBaseUrl
     schemaFile = schemaInput
+    sourceFile = layout.projectDirectory.file("../../task-sdk/src/airflow/sdk/execution_time/schema/schema.json")
 }
 
 tasks.register<GenerateDiscriminatorTask>("generateDiscriminator") {
@@ -936,7 +1178,7 @@ publishing {
 }
 
 // Prints the classpath that runs the conformance serializer, for
-// java-sdk/scripts/ci/prek/check_serialization_conformance.py.
+// scripts/ci/lang_sdk_serialization/check_java_sdk.py.
 tasks.register("printConformanceClasspath") {
     dependsOn("testClasses")
     // Capture early to keep compatibility to the Gradle configuration cache.

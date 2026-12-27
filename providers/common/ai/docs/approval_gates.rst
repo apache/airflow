@@ -157,6 +157,13 @@ earlier output: with ``allow_modifications=True``, Approve returns that earlier 
 unless the reviewer edits it; without it, Approve returns the regenerated output, which
 the reviewer did not see. With ``retries=0``, the default, a rejection is final.
 
+With ``fail_on_reject=False``, the default on ``LLMBranchOperator``, a rejection, including
+a timeout with ``"reject"``, succeeds the task instead and **skips the direct downstream
+tasks except teardowns**, matching
+:class:`~airflow.providers.standard.operators.hitl.ApprovalOperator`. Set
+``ignore_downstream_trigger_rules=True`` to skip every downstream task rather than only the
+direct ones. A timeout with ``"fail"`` still fails the task.
+
 Editing structured output
 -------------------------
 
@@ -191,9 +198,8 @@ Timeouts
 ``[scheduler] trigger_timeout_check_interval`` seconds (15 by default), so a review can
 stay open that long past its deadline. On Airflow 3.1 and 3.2 the triggerer enforces the
 deadline. ``on_approval_timeout="approve"`` returns the generated output when the
-timeout expires. ``"reject"`` still fails this operator; only
-:class:`~airflow.providers.common.ai.operators.llm_branch.LLMBranchOperator` turns a
-rejection into a downstream skip. The chosen option is also pre-highlighted as the
+timeout expires. ``"reject"`` answers the review with a rejection, which fails the task
+unless ``fail_on_reject=False``. The chosen option is also pre-highlighted as the
 default in the review form, so ``"reject"`` makes Reject the primary button.
 
 This example approves the output if nobody answers within 24 hours, and logs each new
@@ -210,21 +216,36 @@ Notifying reviewers
 -------------------
 
 Airflow sends no notification when a review opens.  Pass
-``approval_notifiers`` to tell the reviewers about it through any Airflow
+``approval_notifiers`` to tell the reviewers about it through an Airflow
 notifier (Slack, email, ...), the way
 :class:`~airflow.providers.standard.operators.hitl.HITLOperator` does with
-``notifiers``.  The notifiers run once the review is open and can reference
+``notifiers``.  The notifiers send once the review is open and can reference
 the review ``{{ task.subject }}`` and ``{{ task.body }}`` in their templates,
 as the example under `Timeouts`_ does: its notifier writes the subject and body to the
 task log, just before ``Pausing task as AWAITING_INPUT.``  The ``@task.llm`` decorator
 and the ``LLMOperator`` subclasses (``LLMBranchOperator``, ``LLMSQLQueryOperator``,
 ``LLMSchemaCompareOperator``, ``LLMFileAnalysisOperator``) accept the same
-parameter.  A notifier that raises is logged as
-``Approval notifier <notifier> failed; the review stays open`` and the task still
-waits for the review.  A Jinja ``TemplateError`` in a notifier's template fails the
-task.  A retry re-runs the LLM and re-notifies with the regenerated output.  What the
-reopened review shows depends on the Airflow version, as described under
-`What each answer does`_.
+parameter.  As for tool approvals (:doc:`tool_approval`), any notifier that implements
+``notify()`` works here; one that implements only ``async_notify()``, or does its work
+in an overridden ``__call__``, sends nothing.  Whenever a review may open, the
+notifiers' template fields are compiled before the model is called, so a syntax error,
+or in most cases an unknown filter, fails the task there.  With a ``decision_policy``
+that reviews, that includes a run confident enough not to open a review.  The
+template fields render before the review is written, so one that cannot render fails the
+task and no review is opened.  A template the notifier loads itself while sending is not
+covered: ``SmtpNotifier`` does that when ``subject`` or ``html_content`` is unset, and
+an error there is logged like any other failed delivery.  A notifier that raises while
+sending is logged as ``Notifier <notifier> failed; the request stays open`` and the task
+still waits for the review.  From Airflow 3.2.1, after 30 seconds the task stops waiting
+for a notifier and goes on to wait for the review; a message not yet sent can be lost
+when the task process exits.  Before 3.2.1 the task waits for the notifier, so set a
+timeout on the notifier's own client.  A retry re-runs the LLM and re-notifies with the
+regenerated output.  What the reopened review shows depends on the Airflow version, as
+described under `What each answer does`_.
+
+``AgentOperator`` does not take ``approval_notifiers``. It takes
+``tool_approval_notifiers`` for a pause before a tool call (:doc:`tool_approval`) and
+``hitl_notifiers`` for an output waiting for review (:doc:`hitl_review`).
 
 The default ``body`` contains the rendered prompt and the output.  Where either
 is sensitive, template only ``{{ task.subject }}`` and a link to the review

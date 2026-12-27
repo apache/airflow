@@ -44,10 +44,12 @@ Toolsets
      - Any Airflow connection, through its provider hook
    * - :doc:`SQLToolset <toolsets/sql>`
      - Any common.sql database connection (with table allowlists and AST validation)
+   * - :doc:`HttpToolset <toolsets/http>`
+     - Any HTTP API via an Airflow HTTP connection (one fixed ``GET`` endpoint)
    * - :doc:`DataFusionToolset <toolsets/datafusion>`
      - Object storage (S3, GCS, Azure Blob Storage, local filesystem, Apache Iceberg) via
        Apache DataFusion
-   * - :doc:`LoggingToolset <toolsets/logging>`
+   * - :doc:`ToolLoggingCapability <toolsets/logging>`
      - Airflow task logs
    * - :doc:`MCPToolset <toolsets/mcp>`
      - Any MCP server (user-supplied endpoint)
@@ -58,7 +60,9 @@ Toolsets
      - Modal, Islo, OpenSandbox, OpenShell, Boat and Docker Sandboxes (sbx), through the
        shipped backends; other services can be added with a
        ``SandboxBackend`` subclass
-   * - :doc:`AgentSkillsToolset <toolsets/skills>`
+   * - :doc:`AgentSkills <toolsets/skills>`
+     - Agent skills from local paths and remote Git repositories, cloned with ``GitSkills``
+   * - :doc:`AgentSkillsToolset <toolsets/skills>` (deprecated; use ``AgentSkills``)
      - Agent skills from local paths and remote Git repositories
    * - :doc:`LangChain Bridge <toolsets/langchain>`
      - LangChain tools

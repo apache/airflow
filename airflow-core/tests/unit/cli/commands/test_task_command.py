@@ -353,6 +353,27 @@ def test_ad_hoc_mapped_task_gets_root_region(dag_maker, session, mocker, command
         assert not session.scalars(select(DagRun).where(DagRun.dag_id == "ad_hoc_mapping")).all()
 
 
+@pytest.mark.parametrize("ti_exists", [True, False])
+@mock.patch("airflow.models.taskinstance.task_instance_mutation_hook", autospec=True)
+def test_get_ti_passes_dag_run_to_task_instance_mutation_hook(mock_hook, dag_maker, session, ti_exists):
+    with dag_maker(serialized=True):
+        BashOperator(task_id="task", bash_command="true")
+    dr = dag_maker.create_dagrun()
+    if not ti_exists:
+        session.execute(delete(TaskInstance).where(TaskInstance.dag_id == dr.dag_id))
+        session.commit()
+
+    ti, _ = task_command._get_ti(
+        dag_maker.serialized_dag.get_task("task"),
+        -1,
+        logical_date_or_run_id=dr.run_id,
+        create_if_necessary="db",
+        session=session,
+    )
+
+    mock_hook.assert_called_with(ti, dag_run=dr)
+
+
 class TestCliTasks:
     run_id = "TEST_RUN_ID"
     dag_id = "example_python_operator"
@@ -809,6 +830,47 @@ class TestCliTasks:
             "start_date": ti_start.isoformat(),
             "end_date": ti_end.isoformat(),
         }
+
+    @pytest.mark.parametrize(
+        ("task_regex", "expected_task_ids"),
+        [
+            ("^runme_[02]$", {"runme_0", "runme_2"}),
+            ("unme_[02]", {"runme_0", "runme_2"}),
+            ("runme_0|also_run_this", {"runme_0", "also_run_this"}),
+        ],
+    )
+    @mock.patch("airflow.cli.commands.task_command.SerializedDAG.clear_dags", autospec=True)
+    def test_task_clear_task_regex_matches_as_regex(self, mock_clear_dags, task_regex, expected_task_ids):
+        args = self.parser.parse_args(
+            ["tasks", "clear", "example_bash_operator", "--task-regex", task_regex, "--yes"]
+        )
+        task_command.task_clear(args)
+
+        (dags,) = mock_clear_dags.call_args.args
+        assert set(dags[0].task_ids) == expected_task_ids
+
+    @pytest.mark.parametrize(
+        ("extra_args", "clear_dags_result", "expected_stdout"),
+        [
+            pytest.param(["--yes"], 0, "Nothing to clear.\n", id="yes-nothing-cleared"),
+            pytest.param(["--yes"], 3, "", id="yes-tasks-cleared"),
+            pytest.param([], [], "Nothing to clear.\n", id="prompt-nothing-to-clear"),
+        ],
+    )
+    @mock.patch("airflow.cli.commands.task_command.SerializedDAG.clear_dags", autospec=True)
+    def test_task_clear_reports_nothing_to_clear(
+        self, mock_clear_dags, capsys, extra_args, clear_dags_result, expected_stdout
+    ):
+        mock_clear_dags.return_value = clear_dags_result
+        args = self.parser.parse_args(["tasks", "clear", "example_bash_operator", *extra_args])
+        task_command.task_clear(args)
+
+        assert capsys.readouterr().out == expected_stdout
+
+    def test_task_clear_task_regex_invalid_pattern_reported_before_dag_lookup(self):
+        args = self.parser.parse_args(["tasks", "clear", "no_such_dag", "--task-regex", "runme_[", "--yes"])
+        with pytest.raises(SystemExit, match=r"Invalid --task-regex 'runme_\['"):
+            task_command.task_clear(args)
 
     def test_task_states_for_dag_run_when_dag_run_not_exists(self):
         """

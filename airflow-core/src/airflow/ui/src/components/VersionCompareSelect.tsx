@@ -47,10 +47,12 @@ export const VersionCompareSelect = ({
   const { dagId = "" } = useParams();
   const { data, isLoading } = useDagVersionServiceGetDagVersions({ dagId, orderBy: ["-version_number"] });
 
-  const selectedVersion = data?.dag_versions.find((dv) => dv.version_number === selectedVersionNumber);
+  const selectedVersion = data?.dag_versions.find(
+    (version) => version.version_number === selectedVersionNumber,
+  );
 
   const versionOptions = createListCollection({
-    items: (data?.dag_versions ?? []).map((dv) => ({ value: dv.version_number, version: dv })),
+    items: (data?.dag_versions ?? []).map((version) => ({ value: version.version_number, version })),
   });
 
   const handleStateChange = ({ items }: SelectValueChangeDetails<VersionSelected>) => {

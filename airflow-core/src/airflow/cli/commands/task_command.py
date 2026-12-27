@@ -23,6 +23,7 @@ import importlib
 import json
 import logging
 import os
+import re
 import textwrap
 from contextlib import redirect_stdout
 from typing import TYPE_CHECKING, Protocol, cast
@@ -289,7 +290,7 @@ def _get_ti(
 
     # we do refresh_from_task so that if TI has come back via RPC, we ensure that ti.task
     # is the original task object and not the result of the round trip
-    ti.refresh_from_task(task, pool_override=pool)
+    ti.refresh_from_task(task, pool_override=pool, dag_run=dag_run)
 
     ti.dag_model  # we must ensure dag model is loaded eagerly for bundle info
     # eagerly load consumed_asset_events for template rendering (needed for triggering_asset_events context)
@@ -592,6 +593,13 @@ def task_render(args, dag: DAG | None = None) -> None:
 def task_clear(args) -> None:
     """Clear all task instances or only those matched by regex for a DAG(s)."""
     logging.basicConfig(level=logging.INFO, format=settings.SIMPLE_LOG_FORMAT)
+    task_pattern = None
+    if args.task_regex:
+        try:
+            task_pattern = re.compile(args.task_regex)
+        except re.error as e:
+            raise SystemExit(f"Invalid --task-regex {args.task_regex!r}: {e}")
+
     if args.dag_id and not args.bundle_name and not args.dag_regex and not args.task_regex:
         dags = [get_db_dag(bundle_names=args.bundle_name, dag_id=args.dag_id)]
     else:
@@ -599,10 +607,10 @@ def task_clear(args) -> None:
         # Reading from_db because clear method still not implemented in Task SDK DAG
         dags = get_dags(args.bundle_name, args.dag_id, use_regex=args.dag_regex, from_db=True)
 
-        if args.task_regex:
+        if task_pattern:
             for idx, dag in enumerate(dags):
                 dags[idx] = dag.partial_subset(
-                    task_ids=args.task_regex,
+                    task_ids={task_id for task_id in dag.task_ids if task_pattern.search(task_id)},
                     include_downstream=args.downstream,
                     include_upstream=args.upstream,
                 )
@@ -617,15 +625,19 @@ def task_clear(args) -> None:
             dry_run=True,
         )
         if not tis:
+            print("Nothing to clear.")
             return
         if not ask_yesno(f"You are about to delete these {len(tis)} tasks:\n{tis}\n\nAre you sure? [y/n]"):
             print("Cancelled, nothing was cleared.")
             return
 
-    SerializedDAG.clear_dags(
+    cleared = SerializedDAG.clear_dags(
         dags,
         start_date=args.start_date,
         end_date=args.end_date,
         only_failed=args.only_failed,
         only_running=args.only_running,
+        keep_task_state=args.keep_task_state,
     )
+    if not cleared:
+        print("Nothing to clear.")

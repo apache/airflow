@@ -28,10 +28,14 @@ from click.testing import CliRunner
 from airflow_breeze.commands.workflow_commands import (
     find_providers_missing_from_site_index,
     get_lines_added_to_site_index,
+    workflow_run_mirror_base_images,
     workflow_run_publish,
+    workflow_run_release_constraints,
     workflow_run_sync_staging_to_main,
+    workflow_run_upgrade_check,
 )
 from airflow_breeze.utils.confirm import Answer
+from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 
 
 def _make_gh_response(ref: str | None) -> CompletedProcess:
@@ -63,7 +67,10 @@ class TestPublishDocsTagValidation:
             result = self._invoke(runner, "providers/2026-04-26")
 
         assert result.exit_code == 0
-        mock_trigger.assert_called()
+        # The site is refreshed only once the run uploading the docs has finished too.
+        publish_call, *other_calls = mock_trigger.call_args_list
+        assert publish_call.kwargs["follow_up_workflow"] == "publish-artifacts-to-s3.yml"
+        assert all("follow_up_workflow" not in call.kwargs for call in other_calls)
         # Only one gh api call (tag check), no branch check needed
         mock_run_gh_command.assert_called_once()
 
@@ -258,6 +265,32 @@ class TestPublishDocsSiteIndexCheck:
         mock_run_gh_command.assert_called_once()
         mock_trigger.assert_called()
 
+    @pytest.mark.parametrize(
+        ("site_env", "site_branch"),
+        [
+            pytest.param("staging", "staging", id="staging"),
+            pytest.param("live", "main", id="live"),
+        ],
+    )
+    @patch("airflow_breeze.commands.workflow_commands.trigger_workflow_and_monitor", autospec=True)
+    @patch("airflow_breeze.commands.workflow_commands.run_gh_command", autospec=True)
+    def test_archive_sync_always_runs_from_main(
+        self, mock_run_gh_command, mock_trigger, site_env, site_branch
+    ):
+        mock_run_gh_command.return_value = _make_gh_response("refs/tags/3.4.1")
+
+        result = CliRunner().invoke(
+            workflow_run_publish,
+            ["--ref", "3.4.1", "--site-env", site_env, "apache-airflow"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0
+        calls = {c.kwargs["repo"]: c.kwargs for c in mock_trigger.call_args_list}
+        assert calls["apache/airflow-site"]["branch"] == site_branch
+        assert calls["apache/airflow-site-archive"]["branch"] == "main"
+        assert calls["apache/airflow-site-archive"]["source"] == site_env
+
     @patch("airflow_breeze.commands.workflow_commands.get_dry_run", autospec=True, return_value=True)
     @patch("airflow_breeze.commands.workflow_commands.trigger_workflow_and_monitor", autospec=True)
     @patch("airflow_breeze.commands.workflow_commands.run_gh_command", autospec=True)
@@ -389,3 +422,86 @@ class TestSyncStagingToMain:
         assert "Could not compare staging to main in apache/airflow-site" in result.output
         assert "commit(s)" not in mock_confirm.call_args.args[0]
         assert mock_trigger.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("args", "trigger_upgrade_check", "build_os_deps_images"),
+    [
+        pytest.param([], True, True, id="default"),
+        pytest.param(
+            ["--no-trigger-upgrade-check", "--no-build-os-deps-images"],
+            False,
+            False,
+            id="called-by-the-main-upgrade",
+        ),
+    ],
+)
+@patch("airflow_breeze.commands.workflow_commands.mirror_hardened_base_images", autospec=True)
+def test_mirror_base_images_runs_the_mirror(mock_mirror, args, trigger_upgrade_check, build_os_deps_images):
+    result = CliRunner().invoke(workflow_run_mirror_base_images, args, catch_exceptions=False)
+
+    assert result.exit_code == 0
+    mock_mirror.assert_called_once_with(
+        "apache/airflow",
+        trigger_upgrade_check=trigger_upgrade_check,
+        build_os_deps_images=build_os_deps_images,
+    )
+
+
+@patch("airflow_breeze.commands.workflow_commands.run_command", autospec=True)
+@patch("airflow_breeze.commands.workflow_commands.trigger_workflow_and_monitor", autospec=True)
+def test_upgrade_check_for_main_runs_the_workflow_that_opens_a_pr(mock_trigger, mock_run_command):
+    result = CliRunner().invoke(workflow_run_upgrade_check, ["--branch", "main"], catch_exceptions=False)
+
+    assert result.exit_code == 0
+    mock_trigger.assert_called_once_with(
+        workflow_name="scheduled-upgrade-check-main.yml", repo="apache/airflow", branch="main"
+    )
+    mock_run_command.assert_not_called()
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+@patch("airflow_breeze.commands.workflow_commands.run_command", autospec=True)
+@patch("airflow_breeze.commands.workflow_commands.trigger_workflow_and_monitor", autospec=True)
+def test_upgrade_check_for_a_release_branch_pushes_the_upgrade_from_here(
+    mock_trigger, mock_run_command, returncode
+):
+    mock_run_command.return_value = CompletedProcess([], returncode)
+
+    result = CliRunner().invoke(workflow_run_upgrade_check, ["--branch", "v3-4-test"], catch_exceptions=False)
+
+    assert result.exit_code == returncode
+    mock_run_command.assert_called_once_with(
+        ["breeze", "ci", "upgrade", "--target-branch", "v3-4-test", "--push-to-target-branch"],
+        check=False,
+        cwd=AIRFLOW_ROOT_PATH,
+    )
+    mock_trigger.assert_not_called()
+
+
+@patch("airflow_breeze.commands.workflow_commands.trigger_workflow_and_monitor", autospec=True)
+def test_upgrade_check_offers_only_branches_with_an_upgrade_workflow(mock_trigger):
+    result = CliRunner().invoke(workflow_run_upgrade_check, ["--branch", "v3-4-stable"])
+
+    assert result.exit_code == 2
+    mock_trigger.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        pytest.param([], "", id="unset"),
+        pytest.param(["--fail-on-pending-provider-candidates", "false"], "false", id="false"),
+        pytest.param(["--fail-on-pending-provider-candidates", "true"], "true", id="true"),
+    ],
+)
+@patch("airflow_breeze.commands.workflow_commands.trigger_workflow_and_monitor", autospec=True)
+def test_release_constraints_passes_the_override_flag(mock_trigger, args, expected):
+    result = CliRunner().invoke(
+        workflow_run_release_constraints,
+        ["--version", "3.4.0", "--ref", "v3-4-stable", *args],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    assert mock_trigger.call_args.kwargs["fail-on-pending-provider-candidates"] == expected

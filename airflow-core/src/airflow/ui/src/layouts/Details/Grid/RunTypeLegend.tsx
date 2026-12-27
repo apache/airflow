@@ -20,19 +20,11 @@ import { Box, Flex, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuInfo } from "react-icons/lu";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
-
 import { Tooltip } from "src/system-components";
 
 import { RunTypeIcon } from "src/components/RunTypeIcon";
 
-const runTypes: Array<DAGRunResponse["run_type"]> = [
-  "scheduled",
-  "manual",
-  "backfill",
-  "asset_triggered",
-  "asset_materialization",
-];
+import { RUN_TYPE_LEGEND_ORDER } from "./runTypeLegendOrder";
 
 export const RunTypeLegend = () => {
   const { t: translate } = useTranslation(["dag", "common"]);
@@ -44,9 +36,14 @@ export const RunTypeLegend = () => {
           <Text fontSize="xs" fontWeight="bold" mb={1}>
             {translate("dag:grid.runTypeLegend")}
           </Text>
-          {runTypes.map((runType) => (
+          {RUN_TYPE_LEGEND_ORDER.map((runType) => (
             <Flex align="center" gap={2} key={runType}>
-              <RunTypeIcon runType={runType} />
+              {/* Grid bars show no icon for scheduled runs; the spacer keeps the labels aligned. */}
+              {runType === "scheduled" ? (
+                <Box flexShrink={0} width="1em" />
+              ) : (
+                <RunTypeIcon runType={runType} />
+              )}
               <Text fontSize="xs">{translate(`common:runTypes.${runType}`)}</Text>
             </Flex>
           ))}

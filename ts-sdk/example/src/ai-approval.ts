@@ -33,9 +33,9 @@
 //
 //     airflow-ts-pack src/ai-approval.ts --outfile dist/ai-approval.min.mjs
 
-import { Bundle, Dag } from "apache-airflow-ts-sdk";
-import { hitl } from "apache-airflow-ts-sdk/hitl";
-import type { HITLResult } from "apache-airflow-ts-sdk/hitl";
+import { Bundle, Dag } from "@apache-airflow/ts-sdk";
+import { hitl } from "@apache-airflow/ts-sdk/hitl";
+import type { HITLResult } from "@apache-airflow/ts-sdk/hitl";
 
 /** The queue the deployment's `[sdk] queue_to_coordinator` routes to the Node coordinator. */
 const QUEUE = "typescript";
@@ -126,7 +126,7 @@ const agentStep = dag.task("agent_step", async (): Promise<AgentStep> => {
       input: request.toolCall.input,
     })),
   };
-})();
+});
 
 // 2. A person reviews the draft. The drafted input is in the body and `amount` starts at the
 // drafted figure; `params` are fixed when the Dag is declared, so the form cannot read the draft.
@@ -151,7 +151,8 @@ const review = dag.task(
       },
     },
   }),
-)({ draft: agentStep });
+  { draft: agentStep },
+);
 
 // 3. Append the decision to the history and call the model a second time.
 dag.task(
@@ -193,6 +194,7 @@ dag.task(
     const result = await generateText({ messages });
     return { text: result.text, approvedAmount: approved ? amount : null };
   },
-)({ draft: agentStep, decision: review });
+  { draft: agentStep, decision: review },
+);
 
 await new Bundle(dag).serve();

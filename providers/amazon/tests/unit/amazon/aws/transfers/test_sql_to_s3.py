@@ -20,6 +20,7 @@ from __future__ import annotations
 import gzip
 import importlib.util
 import io
+import weakref
 from unittest import mock
 
 import pandas as pd
@@ -30,7 +31,14 @@ from packaging.version import Version
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
 from airflow.providers.amazon.aws.transfers.sql_to_s3 import SqlToS3Operator
-from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
+from airflow.providers.common.compat.sdk import (
+    DAG,
+    AirflowException,
+    AirflowOptionalProviderFeatureException,
+)
+from airflow.providers.common.sql.hooks.sql import DbApiHook
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
 PANDAS_3_PLUS = Version(pd.__version__).major >= 3
 
@@ -71,13 +79,13 @@ class TestSqlToS3Operator:
             ),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     def test_execute_formats(self, mock_s3_hook, file_format, dtype_backend, df_kwargs, expected_key_suffix):
         query = "query"
         s3_bucket = "bucket"
         s3_key = "key"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         test_df = pd.DataFrame({"a": "1", "b": "2"}, index=[0, 1])
         get_df_mock = mock_dbapi_hook.return_value.get_df
         get_df_mock.return_value = test_df
@@ -139,12 +147,12 @@ class TestSqlToS3Operator:
             ),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     def test_execute_writes_polars_dataframe(
         self, mock_s3_hook, file_format, df_kwargs, expected_key, read_back
     ):
         test_df = pl.DataFrame({"a": [1, 2], "b": ["x", None]})
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         mock_dbapi_hook.return_value.get_df.return_value = test_df
         uploaded = {}
 
@@ -171,13 +179,13 @@ class TestSqlToS3Operator:
         assert list(uploaded) == [expected_key]
         assert read_back(uploaded[expected_key]).equals(test_df)
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     def test_execute_gzip_with_bytesio(self, mock_s3_hook):
         query = "query"
         s3_bucket = "bucket"
         s3_key = "key.csv.gz"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         test_df = pd.DataFrame({"a": "1", "b": "2"}, index=[0, 1])
         get_df_mock = mock_dbapi_hook.return_value.get_df
         get_df_mock.return_value = test_df
@@ -237,13 +245,13 @@ class TestSqlToS3Operator:
             assert dirty_df["strings"].values[2] == params["null_string_result"]
         assert dirty_df["ints"].dtype.kind == "i"
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     def test_fix_dtypes_not_called(self, mock_s3_hook):
         query = "query"
         s3_bucket = "bucket"
         s3_key = "key"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         test_df = pd.DataFrame({"a": "1", "b": "2"}, index=[0, 1])
 
         get_df_mock = mock_dbapi_hook.return_value.get_df
@@ -264,7 +272,7 @@ class TestSqlToS3Operator:
 
         op._get_hook = mock_dbapi_hook
 
-        with mock.patch.object(SqlToS3Operator, "_fix_dtypes") as mock_fix_dtypes:
+        with mock.patch.object(SqlToS3Operator, "_fix_dtypes", autospec=True) as mock_fix_dtypes:
             op.execute(None)
 
         mock_fix_dtypes.assert_not_called()
@@ -320,11 +328,11 @@ class TestSqlToS3Operator:
         else:
             op._ensure_parquet_engine()
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     @mock.patch("importlib.util.find_spec", autospec=True)
     def test_execute_checks_parquet_engine_before_querying(self, mock_find_spec, mock_s3_hook):
         mock_find_spec.side_effect = build_find_spec_stub(set())
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         mock_dbapi_hook.return_value.get_df.return_value = pd.DataFrame({"a": [1]})
         op = SqlToS3Operator(
             query="query",
@@ -500,7 +508,230 @@ class TestSqlToS3Operator:
             )
         )
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.BaseHook.get_connection")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
+    def test_execute_with_page_size_writes_one_file_per_page(self, mock_s3_hook):
+        """Paged like GenericTransfer: one query per page, one file per page, stop on a short page."""
+        pages = [pd.DataFrame({"a": [1, 2]}), pd.DataFrame({"a": [3, 4]}), pd.DataFrame({"a": [5]})]
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
+        get_df_mock = mock_dbapi_hook.return_value.get_df
+        get_df_mock.side_effect = pages
+        uploaded: dict[str, bytes] = {}
+        # Read the buffer at upload time: the operator's text wrapper closes it once the upload is done.
+        mock_s3_hook.return_value.load_file_obj.side_effect = lambda file_obj, key, **kwargs: uploaded.update(
+            {key: file_obj.getvalue()}
+        )
+
+        op = SqlToS3Operator(
+            query="SELECT * FROM t",
+            s3_bucket="bucket",
+            s3_key="key.csv",
+            sql_conn_id="mysql_conn_id",
+            aws_conn_id="aws_conn_id",
+            task_id="task_id",
+            replace=True,
+            df_kwargs={"index": False},
+            page_size=2,
+            dag=None,
+        )
+        op._get_hook = mock_dbapi_hook
+        op.execute(None)
+
+        assert [call.kwargs["sql"] for call in get_df_mock.call_args_list] == [
+            "SELECT * FROM t LIMIT 2 OFFSET 0",
+            "SELECT * FROM t LIMIT 2 OFFSET 2",
+            "SELECT * FROM t LIMIT 2 OFFSET 4",
+        ]
+        uploads = mock_s3_hook.return_value.load_file_obj.call_args_list
+        assert list(uploaded) == ["key_0.csv", "key_1.csv", "key_2.csv"]
+        assert all(call.kwargs["replace"] is True for call in uploads)
+        assert uploaded["key_2.csv"] == b"a\n5\n"
+
+    @pytest.mark.parametrize(
+        ("pages", "expected_keys"),
+        [
+            pytest.param(
+                [pd.DataFrame({"a": [1, 2]}), pd.DataFrame({"a": [3, 4]}), pd.DataFrame({"a": []})],
+                ["key_0.csv", "key_1.csv"],
+                id="exact-multiple-ends-with-an-empty-page",
+            ),
+            pytest.param(
+                [pd.DataFrame({"a": []})], ["key_0.csv"], id="empty-result-still-writes-the-first-page"
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
+    def test_execute_with_page_size_empty_pages(self, mock_s3_hook, pages, expected_keys):
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
+        mock_dbapi_hook.return_value.get_df.side_effect = pages
+
+        op = SqlToS3Operator(
+            query="query",
+            s3_bucket="bucket",
+            s3_key="key",
+            sql_conn_id="mysql_conn_id",
+            aws_conn_id="aws_conn_id",
+            task_id="task_id",
+            page_size=2,
+            dag=None,
+        )
+        op._get_hook = mock_dbapi_hook
+        op.execute(None)
+
+        assert mock_dbapi_hook.return_value.get_df.call_count == len(pages)
+        uploads = mock_s3_hook.return_value.load_file_obj.call_args_list
+        assert [call.kwargs["key"] for call in uploads] == expected_keys
+
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
+    def test_execute_with_page_size_uses_the_pagination_clause(self, mock_s3_hook):
+        """The clause is formatted with the query, the page size and the offset, as GenericTransfer does."""
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
+        mock_dbapi_hook.return_value.get_df.side_effect = [pd.DataFrame({"a": [1]})]
+
+        op = SqlToS3Operator(
+            query="SELECT * FROM t",
+            s3_bucket="bucket",
+            s3_key="key",
+            sql_conn_id="mysql_conn_id",
+            aws_conn_id="aws_conn_id",
+            task_id="task_id",
+            page_size="3",
+            paginated_sql_statement_clause="{0} OFFSET {2} ROWS FETCH NEXT {1} ROWS ONLY",
+            dag=None,
+        )
+        op._get_hook = mock_dbapi_hook
+        op.render_template_fields({})
+        op.execute(None)
+
+        mock_dbapi_hook.return_value.get_df.assert_called_once_with(
+            sql="SELECT * FROM t OFFSET 0 ROWS FETCH NEXT 3 ROWS ONLY", parameters=None, df_type="pandas"
+        )
+
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
+    def test_execute_with_page_size_releases_a_page_before_reading_the_next(self, mock_s3_hook):
+        """Only one page is in memory at a time: the previous page is gone when the next is read."""
+        pages_alive_at_read: list[int] = []
+        page_refs: list[weakref.ref] = []
+
+        def get_df(**kwargs):
+            pages_alive_at_read.append(sum(ref() is not None for ref in page_refs))
+            df = pd.DataFrame({"a": [1, 2]}) if len(page_refs) < 2 else pd.DataFrame({"a": [1]})
+            page_refs.append(weakref.ref(df))
+            return df
+
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
+        mock_dbapi_hook.return_value.get_df.side_effect = get_df
+
+        op = SqlToS3Operator(
+            query="query",
+            s3_bucket="bucket",
+            s3_key="key",
+            sql_conn_id="mysql_conn_id",
+            aws_conn_id="aws_conn_id",
+            task_id="task_id",
+            page_size=2,
+            dag=None,
+        )
+        op._get_hook = mock_dbapi_hook
+        op.execute(None)
+
+        assert pages_alive_at_read == [0, 0, 0]
+        assert mock_s3_hook.return_value.load_file_obj.call_count == 3
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({"max_rows_per_file": 10}, id="max_rows_per_file"),
+            pytest.param({"groupby_kwargs": {"by": "a"}}, id="groupby_kwargs"),
+        ],
+    )
+    def test_page_size_excludes_the_other_ways_to_split_the_output(self, kwargs):
+        with pytest.raises(ValueError, match="page_size can not be combined"):
+            SqlToS3Operator(
+                query="query",
+                s3_bucket="bucket",
+                s3_key="key",
+                sql_conn_id="mysql_conn_id",
+                task_id="task_id",
+                page_size=10,
+                **kwargs,
+            )
+
+    @pytest.mark.parametrize(
+        ("page_size", "expected"),
+        [
+            pytest.param("0", 0, id="rendered-zero-means-unpaged"),
+            pytest.param(3, 3, id="int-stays"),
+            pytest.param(None, None, id="unset-stays"),
+        ],
+    )
+    def test_render_template_fields_converts_page_size(self, page_size, expected):
+        """A templated page_size renders as a string; "0" must mean unpaged, not an endless loop."""
+        op = SqlToS3Operator(
+            query="query",
+            s3_bucket="bucket",
+            s3_key="key",
+            sql_conn_id="mysql_conn_id",
+            task_id="task_id",
+            page_size=page_size,
+            dag=None,
+        )
+
+        op.render_template_fields({})
+
+        assert op.page_size == expected
+
+    def test_render_template_fields_rejects_a_negative_page_size(self):
+        op = SqlToS3Operator(
+            query="query",
+            s3_bucket="bucket",
+            s3_key="key",
+            sql_conn_id="mysql_conn_id",
+            task_id="task_id",
+            page_size="-1",
+            dag=None,
+        )
+
+        with pytest.raises(ValueError, match="page_size can not be negative"):
+            op.render_template_fields({})
+
+    @staticmethod
+    def _mapped_runtime_ti(create_runtime_ti, page_size):
+        with DAG(dag_id="dag", schedule=None):
+            mapped = SqlToS3Operator.partial(
+                task_id="task_id",
+                query="query",
+                s3_bucket="bucket",
+                sql_conn_id="mysql_conn_id",
+                page_size=page_size,
+            ).expand(s3_key=["key"])
+        return create_runtime_ti(task=mapped, map_index=0)
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="create_runtime_ti needs the Task SDK")
+    @pytest.mark.parametrize(
+        ("page_size", "expected"),
+        [
+            pytest.param("{{ 1 + 1 }}", 2, id="templated"),
+            pytest.param("0", 0, id="rendered-zero-means-unpaged"),
+        ],
+    )
+    def test_render_templates_converts_page_size_for_mapped_task(
+        self, create_runtime_ti, page_size, expected
+    ):
+        """A mapped task never calls render_template_fields, so the conversion must not rely on it."""
+        ti = self._mapped_runtime_ti(create_runtime_ti, page_size)
+
+        ti.render_templates(context=ti.get_template_context())
+
+        assert ti.task.page_size == expected
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="create_runtime_ti needs the Task SDK")
+    def test_render_templates_rejects_a_negative_page_size_for_mapped_task(self, create_runtime_ti):
+        ti = self._mapped_runtime_ti(create_runtime_ti, "-1")
+
+        with pytest.raises(ValueError, match="page_size can not be negative"):
+            ti.render_templates(context=ti.get_template_context())
+
+    @mock.patch("airflow.providers.common.sql.operators.sql.BaseHook.get_connection", autospec=True)
     def test_hook_params(self, mock_get_conn):
         mock_get_conn.return_value = Connection(conn_id="postgres_test", conn_type="postgres")
         op = SqlToS3Operator(
@@ -525,13 +756,13 @@ class TestSqlToS3Operator:
             pytest.param(None, "pandas", id="with-default"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     def test_execute_with_df_type(self, mock_s3_hook, df_type_param, expected_df_type):
         query = "query"
         s3_bucket = "bucket"
         s3_key = "key.csv"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         if expected_df_type == "polars":
             test_df = pl.DataFrame({"a": ["1", "1"], "b": ["2", "2"]})
         else:
@@ -678,14 +909,14 @@ class TestSqlToS3Operator:
             pytest.param("polars", False, id="polars-skips-fix-dtypes"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
     def test_fix_dtypes_behavior_by_df_type(self, mock_s3_hook, df_type, should_call_fix_dtypes):
         """Test that _fix_dtypes is called/not called based on df_type."""
         query = "query"
         s3_bucket = "bucket"
         s3_key = "key"
 
-        mock_dbapi_hook = mock.Mock()
+        mock_dbapi_hook = mock.Mock(spec=SqlToS3Operator._get_hook, return_value=mock.Mock(spec=DbApiHook))
         if df_type == "polars":
             test_df = pl.DataFrame({"a": ["1", "1"], "b": ["2", "2"]})
         else:
@@ -706,7 +937,7 @@ class TestSqlToS3Operator:
         )
         op._get_hook = mock_dbapi_hook
 
-        with mock.patch.object(SqlToS3Operator, "_fix_dtypes") as mock_fix_dtypes:
+        with mock.patch.object(SqlToS3Operator, "_fix_dtypes", autospec=True) as mock_fix_dtypes:
             op.execute(None)
 
         if should_call_fix_dtypes:
@@ -783,8 +1014,8 @@ class TestSqlToS3Operator:
             ("parquet", {}, "data.parquet"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook", autospec=True)
     def test_file_format_handling(self, mock_dbapi_hook, mock_s3_hook, fmt, df_kwargs, expected_key):
         s3_bucket = "bucket"
         s3_key = "data." + fmt
@@ -820,8 +1051,8 @@ class TestSqlToS3Operator:
             ("parquet", {}, ".parquet"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.sql_to_s3.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook", autospec=True)
     def test_file_format_handling_with_groupby(
         self, mock_dbapi_hook, mock_s3_hook, file_format, df_kwargs, expected_suffix
     ):

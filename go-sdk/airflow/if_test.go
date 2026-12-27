@@ -284,7 +284,7 @@ func TestDeclaringTheEdgeOfAConditionAgainChangesNothing(t *testing.T) {
 
 	gate := dag.If(isReady)
 	gate.Then(loaded)
-	gate.task.Before(Label(loaded, "when ready"))
+	gate.task.Before(Label("when ready").On(loaded))
 
 	assertTasks(t, gate.task.downstreams, loaded)
 	assertTasks(t, loaded.upstreams, gate.task)
@@ -513,7 +513,7 @@ func runDecider(task *TaskRef, results map[string]any) (*deciderClient, error) {
 		sdk.NewTIRunContext(context.Background(), ti, sdk.DagRun{DagID: "etl", RunID: "run1"}),
 	)
 	ctx = bundle.WithSkipDownstreamTasks(ctx, client.skip)
-	return client, task.task.Execute(ctx, discardLogger(), args)
+	return client, task.task.Execute(ctx, discardLogger(), args, bundle.NoExecutionTimeout)
 }
 
 // TestRegisterRejectsACycleThroughACondition pins that the edge Then records is one the cycle

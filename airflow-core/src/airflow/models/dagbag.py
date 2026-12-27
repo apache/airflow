@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 from cachetools import LRUCache, TTLCache
-from sqlalchemy import String, select
+from sqlalchemy import ForeignKey, String, Uuid, select
 from sqlalchemy.orm import Mapped, joinedload, mapped_column
 
 from airflow._shared.observability.metrics import stats
@@ -51,11 +51,8 @@ class _CacheEntry(NamedTuple):
     dag: SerializedDAG
     dag_hash: str
     # Monotonic timestamp of the last time this entry's dag_hash was confirmed current against the
-    # DB. Used to throttle revalidation: a serialized DAG cannot be rewritten more often than
-    # [core] min_serialized_dag_update_interval, so within that window the cached copy is served
-    # without a DB round-trip. Because the window restarts on each confirmed hit and is on a
-    # different clock than the dag processor's write throttle, worst-case staleness is bounded to
-    # roughly one-to-two update intervals -- still bounded, vs. the previous unbounded-until-restart.
+    # DB. Entries validated within [core] min_serialized_dag_update_interval are served without a
+    # DB round-trip, so a version rewritten in place is served stale for at most that interval.
     last_validated: float
 
 
@@ -118,9 +115,6 @@ class DBDagBag:
 
         if cached is not None:
             now = time.monotonic()
-            # A serialized DAG cannot be rewritten more often than
-            # [core] min_serialized_dag_update_interval, so an entry validated within that window
-            # cannot have gone stale yet -- serve it without touching the DB.
             if now - cached.last_validated < self._revalidation_interval:
                 self._on_cache_hit()
                 return cached.dag
@@ -193,18 +187,31 @@ class DBDagBag:
         return count
 
     @staticmethod
-    def _version_from_dag_run(dag_run: DagRun, *, session: Session) -> UUID | None:
+    def _version_from_dag_run(
+        dag_run: DagRun, *, session: Session, latest_version_id: UUID | None = None
+    ) -> UUID | None:
         # A run with no version of its own can only resolve to the latest. Runs carried over from
         # Airflow 2 are like this, as are runs whose version `airflow db clean` has since deleted --
         # the latter keep their bundle version, so they would otherwise resolve to nothing at all.
         if not dag_run.bundle_version or not dag_run.created_dag_version_id:
+            if latest_version_id:
+                return latest_version_id
             if dag_version := DagVersion.get_latest_version(dag_id=dag_run.dag_id, session=session):
                 return dag_version.id
 
         return dag_run.created_dag_version_id
 
-    def get_dag_for_run(self, dag_run: DagRun, session: Session) -> SerializedDAG | None:
-        if version_id := self._version_from_dag_run(dag_run=dag_run, session=session):
+    def get_dag_for_run(
+        self, dag_run: DagRun, session: Session, *, latest_version_id: UUID | None = None
+    ) -> SerializedDAG | None:
+        """
+        Return the serialized Dag of the version ``dag_run`` resolves to.
+
+        :param latest_version_id: The id of the latest version of the Dag, when the caller already read it.
+        """
+        if version_id := self._version_from_dag_run(
+            dag_run=dag_run, session=session, latest_version_id=latest_version_id
+        ):
             return self._get_dag(version_id=version_id, session=session)
         return None
 
@@ -292,7 +299,7 @@ class CachedDBDagBag(DBDagBag):
 def generate_md5_hash(context):
     bundle_name = context.get_current_parameters()["bundle_name"]
     relative_fileloc = context.get_current_parameters()["relative_fileloc"]
-    return hashlib.md5(f"{bundle_name}:{relative_fileloc}".encode()).hexdigest()
+    return DagPriorityParsingRequest.compute_id(bundle_name, relative_fileloc)
 
 
 class DagPriorityParsingRequest(Base):
@@ -303,9 +310,7 @@ class DagPriorityParsingRequest(Base):
     # Adding a unique constraint to fileloc results in the creation of an index and we have a limitation
     # on the size of the string we can use in the index for MySQL DB. We also have to keep the fileloc
     # size consistent with other tables. This is a workaround to enforce the unique constraint.
-    id: Mapped[str] = mapped_column(
-        String(32), primary_key=True, default=generate_md5_hash, onupdate=generate_md5_hash
-    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=generate_md5_hash)
 
     bundle_name: Mapped[str] = mapped_column(StringID(), nullable=False)
     # The location of the file containing the DAG object
@@ -313,6 +318,14 @@ class DagPriorityParsingRequest(Base):
     # packaged DAG, it will point to the subpath of the DAG within the
     # associated zip.
     relative_fileloc: Mapped[str] = mapped_column(String(2000), nullable=False)
+    processor_job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("job.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    processor_claim_id: Mapped[UUID | None] = mapped_column(Uuid(), nullable=True)
+
+    @staticmethod
+    def compute_id(bundle_name: str, relative_fileloc: str) -> str:
+        return hashlib.md5(f"{bundle_name}:{relative_fileloc}".encode()).hexdigest()
 
     def __init__(self, bundle_name: str, relative_fileloc: str) -> None:
         super().__init__()

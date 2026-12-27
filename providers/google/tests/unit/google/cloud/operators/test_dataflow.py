@@ -39,6 +39,9 @@ from airflow.providers.google.cloud.operators.dataflow import (
 )
 from airflow.version import version
 
+from tests_common.test_utils.task_state import get_non_reserved_task_state_writes
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
+
 TASK_ID = "test-dataflow-operator"
 JOB_ID = "test-dataflow-pipeline-id"
 JOB_NAME = "test-dataflow-pipeline-name"
@@ -124,7 +127,17 @@ TEST_PIPELINE_BODY = {
         }
     },
 }
-CONFLICTING_DEFERABLE_WAIT_UNTIL_FINISHED = "Conflict between deferrable and wait_until_finished parameters because it makes operator as blocking when it requires to be deferred. It should be True as deferrable parameter or True as wait_until_finished."
+CONFLICTING_DEFERRABLE_WAIT_UNTIL_FINISHED = "Conflict between deferrable and wait_until_finished parameters because it makes operator as blocking when it requires to be deferred. It should be True as deferrable parameter or True as wait_until_finished."
+
+
+def _build_flex_template_context(operator, task_store):
+    # Airflow 2.x BaseGoogleLink.persist reads context["task"].
+    return {
+        "ti": mock.MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}),
+        "task_instance": mock.MagicMock(spec_set=["xcom_push"]),
+        "task": operator,
+        "task_state_store": task_store,
+    }
 
 
 class TestDataflowTemplatedJobStartOperator:
@@ -254,7 +267,7 @@ class TestDataflowTemplatedJobStartOperator:
             "impersonation_chain": IMPERSONATION_CHAIN,
             "cancel_timeout": CANCEL_TIMEOUT,
         }
-        with pytest.raises(ValueError, match=CONFLICTING_DEFERABLE_WAIT_UNTIL_FINISHED):
+        with pytest.raises(ValueError, match=CONFLICTING_DEFERRABLE_WAIT_UNTIL_FINISHED):
             DataflowTemplatedJobStartOperator(**init_kwargs)
 
     @pytest.mark.db_test
@@ -323,7 +336,14 @@ class TestDataflowStartFlexTemplateOperator:
 
     @mock.patch(f"{DATAFLOW_PATH}.DataflowHook")
     def test_execute(self, mock_dataflow, sync_operator):
-        sync_operator.execute(mock.MagicMock())
+        job = {"id": JOB_ID, "name": "job", "currentState": DataflowJobStatus.JOB_STATE_DONE}
+        mock_dataflow.return_value.launch_job_with_flex_template.return_value = job
+        mock_dataflow.return_value.get_job.return_value = job
+        mock_dataflow.return_value.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set", "delete"])
+        task_store.get.return_value = None
+
+        sync_operator.execute(_build_flex_template_context(sync_operator, task_store))
         mock_dataflow.assert_called_once_with(
             gcp_conn_id="google_cloud_default",
             drain_pipeline=False,
@@ -333,12 +353,108 @@ class TestDataflowStartFlexTemplateOperator:
             impersonation_chain=None,
             poll_sleep=10,
         )
-        mock_dataflow.return_value.start_flex_template.assert_called_once_with(
+        mock_dataflow.return_value.launch_job_with_flex_template.assert_called_once_with(
             body={"launchParameter": TEST_FLEX_PARAMETERS},
             location=TEST_LOCATION,
             project_id=TEST_PROJECT,
-            on_new_job_callback=mock.ANY,
         )
+        mock_dataflow.return_value.wait_for_done.assert_called_once_with(
+            job_name="", location=TEST_LOCATION, project_id=TEST_PROJECT, job_id=JOB_ID
+        )
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @pytest.mark.parametrize(
+        ("stored_state", "launches", "waits"),
+        [
+            pytest.param(DataflowJobStatus.JOB_STATE_RUNNING, 0, 1, id="reconnect"),
+            pytest.param(DataflowJobStatus.JOB_STATE_STOPPED, 0, 1, id="reconnect_not_started"),
+            pytest.param(DataflowJobStatus.JOB_STATE_DONE, 0, 0, id="already_done"),
+            pytest.param(DataflowJobStatus.JOB_STATE_FAILED, 1, 1, id="start_over_failed"),
+            pytest.param(DataflowJobStatus.JOB_STATE_DRAINED, 1, 1, id="start_over_drained"),
+            pytest.param("not_found", 1, 1, id="start_over_not_found"),
+        ],
+    )
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook", autospec=True)
+    def test_durable_retry(self, mock_hook, sync_operator, stored_state, launches, waits):
+        hook = mock_hook.return_value
+        stored_job = {"id": JOB_ID, "name": "job", "currentState": stored_state}
+        new_job = {"id": "new-job-id", "name": "job", "currentState": DataflowJobStatus.JOB_STATE_DONE}
+        if stored_state == "not_found":
+            hook.get_job.side_effect = [HttpError(httplib2.Response({"status": 404}), b""), new_job]
+        else:
+            # The first read is the retry's status check; after wait_for_done the stored job is finished.
+            stored_reads = iter([stored_job])
+            done_job = {**stored_job, "currentState": DataflowJobStatus.JOB_STATE_DONE}
+            hook.get_job.side_effect = lambda job_id, **_: (
+                next(stored_reads, done_job) if job_id == JOB_ID else new_job
+            )
+        hook.launch_job_with_flex_template.return_value = new_job
+        hook.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = JOB_ID
+        context = _build_flex_template_context(sync_operator, task_store)
+
+        result = sync_operator.execute(context)
+
+        assert hook.launch_job_with_flex_template.call_count == launches
+        assert hook.wait_for_done.call_count == waits
+        expected_id = "new-job-id" if launches else JOB_ID
+        assert result["id"] == expected_id
+        context["task_instance"].xcom_push.assert_called_once_with(key="job_id", value=expected_id)
+        expected_writes = [mock.call("dataflow_job_id", "new-job-id")] if launches else []
+        assert get_non_reserved_task_state_writes(task_store) == expected_writes
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook", autospec=True)
+    def test_not_durable_launches_new_job_despite_stored_id(self, mock_hook):
+        hook = mock_hook.return_value
+        new_job = {"id": "new-job-id", "name": "job", "currentState": DataflowJobStatus.JOB_STATE_DONE}
+        hook.launch_job_with_flex_template.return_value = new_job
+        hook.get_job.return_value = new_job
+        hook.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = JOB_ID
+        operator = DataflowStartFlexTemplateOperator(
+            task_id="start_flex_template_streaming_beam_sql",
+            body={"launchParameter": TEST_FLEX_PARAMETERS},
+            project_id=TEST_PROJECT,
+            location=TEST_LOCATION,
+            durable=False,
+        )
+
+        result = operator.execute(_build_flex_template_context(operator, task_store))
+
+        assert result["id"] == "new-job-id"
+        hook.launch_job_with_flex_template.assert_called_once()
+        task_store.get.assert_not_called()
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @pytest.mark.parametrize(
+        ("final_state", "forgets_id"),
+        [
+            pytest.param(DataflowJobStatus.JOB_STATE_RUNNING, True, id="still_running"),
+            pytest.param(DataflowJobStatus.JOB_STATE_DONE, False, id="done"),
+        ],
+    )
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook", autospec=True)
+    def test_forgets_job_id_when_job_outlives_task(self, mock_hook, sync_operator, final_state, forgets_id):
+        hook = mock_hook.return_value
+        job = {"id": JOB_ID, "name": "job", "currentState": final_state}
+        hook.launch_job_with_flex_template.return_value = job
+        hook.get_job.return_value = job
+        hook.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set", "delete"])
+        task_store.get.return_value = None
+
+        sync_operator.execute(_build_flex_template_context(sync_operator, task_store))
+
+        assert task_store.delete.call_args_list == ([mock.call("dataflow_job_id")] if forgets_id else [])
 
     def test_on_kill(self, sync_operator):
         sync_operator.hook = mock.MagicMock()
@@ -358,7 +474,7 @@ class TestDataflowStartFlexTemplateOperator:
             "wait_until_finished": True,
             "deferrable": True,
         }
-        with pytest.raises(ValueError, match=CONFLICTING_DEFERABLE_WAIT_UNTIL_FINISHED):
+        with pytest.raises(ValueError, match=CONFLICTING_DEFERRABLE_WAIT_UNTIL_FINISHED):
             DataflowStartFlexTemplateOperator(**init_kwargs)
 
     @mock.patch(f"{DATAFLOW_PATH}.DataflowStartFlexTemplateOperator.defer")

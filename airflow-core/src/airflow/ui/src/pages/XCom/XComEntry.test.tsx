@@ -20,25 +20,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { XcomService } from "openapi/requests";
 
+import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { XComEntry } from "./XComEntry";
 
-const server = setupServer();
 const entryUrl = "/api/v2/dags/test_dag/dagRuns/test_run/taskInstances/test_task/xcomEntries/:xcomKey";
 const entryProps = { dagId: "test_dag", mapIndex: -1, runId: "test_run", taskId: "test_task" };
 
 // i18n resources are not loaded in unit tests, so translated text renders as its key.
 const errorTitle = "error.title";
 
-beforeAll(() => server.listen({ onUnhandledFrame: "bypass" }));
-afterEach(() => server.resetHandlers());
-afterAll(() => server.close());
 afterEach(() => vi.restoreAllMocks());
 
 const renderValue = (value: string) => {
@@ -55,6 +51,28 @@ const renderValue = (value: string) => {
 };
 
 describe("XComEntry", () => {
+  it.each([
+    Array.from({ length: 20 }, (_, index) => `Line ${String(index + 1)}`).join("\n"),
+    "x".repeat(201),
+  ])("opens long value %# in a dialog from the View full button", async (longValue) => {
+    renderValue(longValue);
+
+    fireEvent.click(await screen.findByTestId("xcom-view-full"));
+
+    const dialog = await screen.findByRole("dialog", { name: "xcom.value" });
+
+    expect(within(dialog).getByTestId("xcom-full-value").textContent).toBe(longValue);
+    expect(within(dialog).getByRole("button", { name: /copy/iu })).toBeInTheDocument();
+  });
+
+  it("does not show View full for short values", async () => {
+    renderValue("Short value");
+
+    await screen.findByText("Short value");
+
+    expect(screen.queryByTestId("xcom-view-full")).not.toBeInTheDocument();
+  });
+
   it.each([
     { detail: "XCom entry was deleted", status: 404 },
     { detail: "Access to this XCom entry is denied", status: 403 },

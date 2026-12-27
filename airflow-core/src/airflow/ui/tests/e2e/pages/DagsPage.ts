@@ -70,10 +70,6 @@ export class DagsPage extends BasePage {
     return `/dags/${dagName}`;
   }
 
-  public static getDagRunDetailsUrl(dagName: string, dagRunId: string): string {
-    return `/dags/${dagName}/runs/${dagRunId}/details`;
-  }
-
   /**
    * Clear the search input and wait for list to reset
    */
@@ -130,8 +126,8 @@ export class DagsPage extends BasePage {
         await this.page.getByTestId("add-filter-run_state").click();
       }
       await this.page.getByTestId(`run_state-filter-${status}`).click();
-      // Selecting blurs the pill, which collapses it ~150ms later. Hand back a settled bar
-      // instead of one mid-transition.
+      // Selecting collapses the pill a tick later. Hand back a settled bar instead of one
+      // mid-transition.
       await expect(this.runStatePill).toBeVisible({ timeout: 5000 });
     }
     await responsePromise;
@@ -359,7 +355,7 @@ export class DagsPage extends BasePage {
         const url = response.url();
         const method = response.request().method();
 
-        return method === "POST" && Boolean(url.includes("dagRuns")) && Boolean(!url.includes("hitlDetails"));
+        return method === "POST" && url.includes("dagRuns") && !url.includes("hitlDetails");
       },
       { timeout: 30_000 },
     );
@@ -372,7 +368,7 @@ export class DagsPage extends BasePage {
       const responseBody = await apiResponse.text();
       const responseJson = JSON.parse(responseBody) as DAGRunResponse;
 
-      if (Boolean(responseJson.dag_run_id)) {
+      if (responseJson.dag_run_id) {
         return responseJson.dag_run_id;
       }
     } catch {

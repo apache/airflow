@@ -131,7 +131,7 @@ const isMappedTarget = (target: ClearTarget) => target.map_index >= 0 || target.
 // is severed from `props.dagId` / `props.taskInstance`. Disable the rule for
 // the parameter and the prop extraction; everything after uses local
 // variables.
-/* eslint-disable react/destructuring-assignment */
+/* eslint-disable react-js/destructuring-assignment */
 const ClearTaskInstanceDialog = (props: Props) => {
   const allMapped = props.allMapped === true;
   const allMappedTaskId = props.allMapped ? props.taskId : undefined;
@@ -148,14 +148,15 @@ const ClearTaskInstanceDialog = (props: Props) => {
   const { onCleared } = props;
   const closeDialog = props.onClose;
   const openDialog = props.open;
-  /* eslint-enable react/destructuring-assignment */
+  /* eslint-enable react-js/destructuring-assignment */
   const { t: translate } = useTranslation();
   const { onClose, onOpen, open } = useDisclosure();
   const isDialogOpen = openDialog && !open;
 
   // The Dag details and run versions behind the run-on-latest option are read for one run.
   const singleRun = groups.length === 1;
-  const dagId = groups[0]?.dagId ?? "";
+  // Undefined while there is nothing to clear: the bulk actions keep this dialog mounted.
+  const dagId = groups[0]?.dagId;
   const dagRunId = groups[0]?.dagRunId ?? "";
   const loopMode = targets.some((target) => target.in_loop);
   const initialNote = targets.length === 1 ? (targets[0]?.note ?? null) : null;
@@ -177,6 +178,8 @@ const ClearTaskInstanceDialog = (props: Props) => {
   const wholeExpansions = selectedOptions.includes(WHOLE_EXPANSION);
   const [keepTaskState, setKeepTaskState] = useState(keepTaskStateDefault);
   const [preventRunningTask, setPreventRunningTask] = useState(preventRunningTaskDefault);
+  const [includeDependentDags, setIncludeDependentDags] = useState(true);
+  const clearsDependentDags = downstream && includeDependentDags;
 
   const [note, setNote] = useState<string | null>(initialNote);
 
@@ -201,10 +204,11 @@ const ClearTaskInstanceDialog = (props: Props) => {
     closeDialog();
   };
 
-  // Get current DAG's bundle version to compare with task instance's DAG version bundle version
-  const { data: dagDetails } = useDagServiceGetDagDetails({ dagId }, undefined, { enabled: singleRun });
+  const { data: dagDetails } = useDagServiceGetDagDetails({ dagId: dagId ?? "" }, undefined, {
+    enabled: singleRun,
+  });
 
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId }, undefined, {
+  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId: dagId ?? "", dagRunId }, undefined, {
     enabled: openDialog && singleRun,
   });
 
@@ -227,7 +231,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
     getRunOnLatestVersionState({
       latestBundleVersion: dagDetails?.bundle_version,
       latestDagVersionNumber: dagDetails?.latest_dag_version?.version_number,
-      selectedBundleVersion: selectedVersion?.bundle_version,
+      selectedBundleVersion: dagRun?.bundle_version,
       selectedDagVersionNumber: selectedVersion?.version_number,
       selectedVersionMissing: dagRun?.dag_versions.length === 0,
     });
@@ -257,6 +261,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
     requestBody: loopMode
       ? {
           dag_run_id: group.dagRunId,
+          include_dependent_dags: clearsDependentDags,
           include_downstream: downstream,
           include_later_loop_iterations: laterLoopIterations,
           include_upstream: upstream,
@@ -269,6 +274,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
         }
       : {
           dag_run_id: group.dagRunId,
+          include_dependent_dags: clearsDependentDags,
           include_downstream: downstream,
           include_future: future,
           include_past: past,
@@ -286,7 +292,9 @@ const ClearTaskInstanceDialog = (props: Props) => {
     options: {
       enabled: openDialog,
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti: TaskInstanceResponse) => isStatePending(ti.state))
+        query.state.data?.task_instances.some((instance: TaskInstanceResponse) =>
+          isStatePending(instance.state),
+        )
           ? refetchInterval
           : false,
       refetchOnMount: "always",
@@ -313,7 +321,9 @@ const ClearTaskInstanceDialog = (props: Props) => {
   // Loop clears expand on the server (later iterations, whole expansions), so the
   // affected list cannot be turned back into an explicit selection there.
   const hasExclusions = !loopMode && excludedKeys.size > 0;
-  const keptTaskInstances = data.task_instances.filter((ti) => !excludedKeys.has(taskInstanceKey(ti)));
+  const keptTaskInstances = data.task_instances.filter(
+    (instance) => !excludedKeys.has(taskInstanceKey(instance)),
+  );
 
   // The dry run already resolved the full affected set, so on confirm we send those
   // task instances explicitly (minus the unticked ones) with the graph-expansion flags
@@ -324,11 +334,15 @@ const ClearTaskInstanceDialog = (props: Props) => {
   const getKeptRequests = (): Array<ClearRequest> => {
     const idsByRun = new Map<string, { dagId: string; dagRunId: string; ids: Array<string> }>();
 
-    for (const ti of keptTaskInstances) {
-      const key = JSON.stringify([ti.dag_id, ti.dag_run_id]);
-      const entry = idsByRun.get(key) ?? { dagId: ti.dag_id, dagRunId: ti.dag_run_id, ids: [] };
+    for (const instance of keptTaskInstances) {
+      const key = JSON.stringify([instance.dag_id, instance.dag_run_id]);
+      const entry = idsByRun.get(key) ?? {
+        dagId: instance.dag_id,
+        dagRunId: instance.dag_run_id,
+        ids: [],
+      };
 
-      entry.ids.push(ti.id);
+      entry.ids.push(instance.id);
       idsByRun.set(key, entry);
     }
 
@@ -375,7 +389,11 @@ const ClearTaskInstanceDialog = (props: Props) => {
       <Modal
         footerActions={
           <Button
-            disabled={data.total_entries === 0 || keptTaskInstances.length === 0}
+            disabled={
+              (singleRun && (!dagRun || !dagDetails)) ||
+              data.total_entries === 0 ||
+              keptTaskInstances.length === 0
+            }
             loading={isPending}
             onClick={gateRequest === undefined ? confirmClear : onOpen}
           >
@@ -395,6 +413,13 @@ const ClearTaskInstanceDialog = (props: Props) => {
               onCheckedChange={(event) => setPreventRunningTask(Boolean(event.checked))}
             >
               {translate("dags:runAndTaskActions.options.preventRunningTasks")}
+            </Checkbox>
+            <Checkbox
+              checked={clearsDependentDags}
+              disabled={!downstream}
+              onCheckedChange={(event) => setIncludeDependentDags(Boolean(event.checked))}
+            >
+              {translate("dags:runAndTaskActions.options.includeDependentDags")}
             </Checkbox>
             {shouldShowRunOnLatestOption ? (
               <Checkbox

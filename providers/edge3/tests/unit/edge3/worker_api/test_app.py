@@ -20,10 +20,11 @@ import mimetypes
 from unittest import mock
 
 import pytest
-from fastapi.routing import APIRoute
 from starlette.routing import Mount
 
 from airflow.providers.edge3.worker_api.app import create_edge_worker_api_app
+
+from tests_common.test_utils.api_fastapi import iter_api_routes
 
 
 @pytest.fixture
@@ -31,13 +32,12 @@ def app():
     # The React UI bundle (``plugins/www/dist``) is only produced by a JS build step and
     # is not present in a plain source checkout, so the real StaticFiles directory check
     # would fail here regardless of how create_edge_worker_api_app() itself behaves.
-    with mock.patch("airflow.providers.edge3.worker_api.app.StaticFiles") as mocked_static_files:
-        mocked_static_files.side_effect = lambda *args, **kwargs: mock.MagicMock()
+    with mock.patch("airflow.providers.edge3.worker_api.app.StaticFiles", autospec=True):
         yield create_edge_worker_api_app()
 
 
 def _api_route_paths(app) -> set[str]:
-    return {route.path for route in app.routes if isinstance(route, APIRoute)}
+    return {route.path for route in iter_api_routes(app.routes)}
 
 
 class TestCreateEdgeWorkerApiApp:

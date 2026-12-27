@@ -18,13 +18,13 @@
  */
 import { useState } from "react";
 
-import { Box } from "@chakra-ui/react";
+import { Box, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdOutlineTask } from "react-icons/md";
 
 import type { TaskInstanceHistoryResponse, TaskInstanceResponse } from "openapi/requests/types.gen";
 
-import { Alert } from "src/system-components";
+import { Tooltip } from "src/system-components";
 
 import { ClearTaskInstanceButton } from "src/components/Clear";
 import ClearTaskInstanceDialog from "src/components/Clear/TaskInstance/ClearTaskInstanceDialog";
@@ -33,10 +33,14 @@ import { HeaderCard } from "src/components/HeaderCard";
 import { LoopDecisionReason } from "src/components/LoopDecisionReason";
 import { MarkTaskInstanceAsButton } from "src/components/MarkAs";
 import { NotePreview } from "src/components/NotePreview";
+import { PluginActions } from "src/components/PluginActions";
 import ReactMarkdown from "src/components/ReactMarkdown";
+import { SmoothOperatorButton } from "src/components/SmoothOperator/SmoothOperator";
 import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
 
+import { useHasGridSelection } from "src/context/gridSelection";
+import { usePluginActions } from "src/hooks/usePluginActions";
 import { useShowTeam } from "src/hooks/useShowTeam";
 import { useLoopSummary } from "src/queries/useLoopSummary";
 import { useTaskInstanceNote } from "src/queries/useTaskInstanceNote";
@@ -44,12 +48,29 @@ import { useDurationFormat } from "src/utils";
 
 import { stateReasonDisplay } from "./stateReason";
 
-export const HistoryHeader = ({ taskInstance }: { readonly taskInstance: TaskInstanceHistoryResponse }) => {
+/**
+ * The card when the task instance itself could not be loaded.
+ *
+ * Nothing about the instance is in hand, so the identity comes from the URL.
+ */
+export const HeaderError = ({ error, taskId }: { readonly error?: unknown; readonly taskId: string }) => (
+  <HeaderCard error={error} icon={<MdOutlineTask />} stats={[]} title={taskId} type="taskInstance" />
+);
+
+export const HistoryHeader = ({
+  error,
+  taskInstance,
+}: {
+  readonly error?: unknown;
+  readonly taskInstance: TaskInstanceHistoryResponse;
+}) => {
   const { t: translate } = useTranslation();
 
   return (
     <Box display="flex" flexDirection="column" gap={3}>
       <HeaderCard
+        error={error}
+        errorClosable
         icon={<MdOutlineTask />}
         state={taskInstance.state}
         stats={[
@@ -65,9 +86,18 @@ export const HistoryHeader = ({ taskInstance }: { readonly taskInstance: TaskIns
   );
 };
 
-export const Header = ({ taskInstance }: { readonly taskInstance: TaskInstanceResponse }) => {
+export const Header = ({
+  error,
+  taskInstance,
+}: {
+  readonly error?: unknown;
+  readonly taskInstance: TaskInstanceResponse;
+}) => {
+  // The grid's bulk actions replace these while task instances are selected there.
+  const hasGridSelection = useHasGridSelection();
   const { t: translate } = useTranslation();
   const { formatElapsed, renderDuration } = useDurationFormat();
+  const pluginActions = usePluginActions("task_instance");
   const { isPending, note, onOpen, onSave, setNote } = useTaskInstanceNote(taskInstance);
   const showTeam = useShowTeam(taskInstance.team_name);
   const loopIteration = taskInstance.loop_iteration;
@@ -80,7 +110,35 @@ export const Header = ({ taskInstance }: { readonly taskInstance: TaskInstanceRe
     (iteration) => iteration.index === loopIteration?.iteration,
   )?.decision_reason;
 
+  // On the header, not the details tab, so it shows on every tab without duplicating the row.
+  const stateReasonDisplayed = stateReasonDisplay(taskInstance.state);
+  const stateReason = taskInstance.state_reason;
+
   const stats = [
+    // First, and a stat rather than a banner: it reports why this instance is in the state the
+    // header already shows, so it belongs with the rest of that instance's facts.
+    ...(stateReasonDisplayed === undefined || stateReason === null || stateReason === undefined
+      ? []
+      : [
+          {
+            label: translate(`taskInstance.stateReasonSummary.${stateReasonDisplayed.titleKey}`, {
+              totalTries: taskInstance.max_tries + 1,
+              // An up_for_retry row is already the next attempt, so the try that failed is the one
+              // before it, as next_retry_datetime counts it on the backend.
+              tryNumber:
+                taskInstance.state === "up_for_retry" ? taskInstance.try_number - 1 : taskInstance.try_number,
+            }),
+            value: (
+              // A reason can run to a whole traceback, so the stat shows its first line and the
+              // tooltip carries the rest.
+              <Tooltip content={stateReason}>
+                <Text data-testid="state-reason-stat" maxW="320px" truncate>
+                  {stateReason}
+                </Text>
+              </Tooltip>
+            ),
+          },
+        ]),
     { label: translate("task.operator"), value: taskInstance.operator_name },
     ...(taskInstance.map_index > -1
       ? [{ label: translate("mapIndex"), value: taskInstance.rendered_map_index }]
@@ -106,11 +164,11 @@ export const Header = ({ taskInstance }: { readonly taskInstance: TaskInstanceRe
         ]),
     { label: translate("startDate"), value: <Time datetime={taskInstance.start_date} /> },
     { label: translate("endDate"), value: <Time datetime={taskInstance.end_date} /> },
-    ...(Boolean(taskInstance.start_date)
+    ...(taskInstance.start_date
       ? [
           {
             label: translate("duration"),
-            value: Boolean(taskInstance.duration)
+            value: taskInstance.duration
               ? renderDuration(taskInstance.duration)
               : formatElapsed(taskInstance.start_date, taskInstance.end_date),
           },
@@ -133,37 +191,38 @@ export const Header = ({ taskInstance }: { readonly taskInstance: TaskInstanceRe
   // Stable dialog state at header/page level
   const [clearOpen, setClearOpen] = useState(false);
 
-  // On the header, not the details tab, so it shows on every tab without duplicating the row.
-  const stateReasonDisplayed = stateReasonDisplay(taskInstance.state);
-  const stateReason = taskInstance.state_reason;
-
   return (
     <Box display="flex" flexDirection="column" gap={3}>
-      {stateReasonDisplayed === undefined || stateReason === null || stateReason === undefined ? undefined : (
-        <Alert
-          data-testid="state-reason-alert"
-          status={stateReasonDisplayed.status}
-          title={translate(`taskInstance.stateReasonSummary.${stateReasonDisplayed.titleKey}`, {
-            totalTries: taskInstance.max_tries + 1,
-            tryNumber: taskInstance.try_number,
-          })}
-        >
-          {stateReason}
-        </Alert>
-      )}
       <HeaderCard
         actions={
           <>
-            <ClearTaskInstanceButton
-              bg="bg"
-              isHotkeyEnabled
-              onOpen={() => setClearOpen(true)}
-              taskInstance={taskInstance}
-              variant="outline"
+            {hasGridSelection ? undefined : (
+              <>
+                <ClearTaskInstanceButton
+                  bg="bg"
+                  isHotkeyEnabled
+                  onOpen={() => setClearOpen(true)}
+                  taskInstance={taskInstance}
+                  variant="outline"
+                />
+                <MarkTaskInstanceAsButton
+                  bg="bg"
+                  isHotkeyEnabled
+                  taskInstance={taskInstance}
+                  variant="outline"
+                />
+              </>
+            )}
+            <PluginActions
+              {...pluginActions}
+              buttonProps={{ bg: "bg", variant: "outline" }}
+              entity={{ destination: "task_instance", taskInstance }}
             />
-            <MarkTaskInstanceAsButton bg="bg" isHotkeyEnabled taskInstance={taskInstance} variant="outline" />
+            <SmoothOperatorButton operatorName={taskInstance.operator_name} taskId={taskInstance.task_id} />
           </>
         }
+        error={error}
+        errorClosable
         icon={<MdOutlineTask />}
         state={taskInstance.state}
         stats={stats}

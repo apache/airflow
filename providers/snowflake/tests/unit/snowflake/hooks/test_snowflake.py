@@ -18,29 +18,37 @@
 from __future__ import annotations
 
 import base64
+import importlib.metadata
 import json
 import sys
 from copy import deepcopy
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest import mock
-from unittest.mock import Mock, PropertyMock
 
 import pytest
 import requests
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from packaging.version import Version
 from requests.exceptions import ConnectionError, HTTPError
+from snowflake.connector import SnowflakeConnection
+from snowflake.connector.cursor import SnowflakeCursor
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, timezone
-from airflow.providers.snowflake.hooks.snowflake import SnowflakeHook
+from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
+from airflow.providers.snowflake.hooks.snowflake import SnowflakeHook, _is_connector_5_or_later
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 _PASSWORD = "snowflake42"
+# snowflake-sqlalchemy 2.0.0 started percent-encoding "?" in the URL password (SNOW-828206).
+_URI_QUESTION_MARK = (
+    "%3F" if Version(importlib.metadata.version("snowflake-sqlalchemy")) >= Version("2.0.0") else "?"
+)
 
 BASE_CONNECTION_KWARGS: dict = {
     "login": "user",
@@ -71,6 +79,65 @@ CONN_PARAMS_OAUTH_BASE = {
 }
 
 CONN_PARAMS_OAUTH = CONN_PARAMS_OAUTH_BASE | {"refresh_token": "secrettoken"}
+
+
+@pytest.fixture
+def connector_5():
+    with mock.patch(
+        "airflow.providers.snowflake.hooks.snowflake._is_connector_5_or_later",
+        autospec=True,
+        return_value=True,
+    ):
+        yield
+
+
+@pytest.fixture
+def connector_before_5():
+    with mock.patch(
+        "airflow.providers.snowflake.hooks.snowflake._is_connector_5_or_later",
+        autospec=True,
+        return_value=False,
+    ):
+        yield
+
+
+def _patch_connect():
+    # Before connector 5, connect() is wrapped with SnowflakeConnection.__init__'s signature, so
+    # autospec=True would demand a ``self`` argument.
+    return mock.patch("snowflake.connector.connect", autospec=SnowflakeConnection)
+
+
+def _create_response(json_body: dict[str, Any]) -> mock.MagicMock:
+    response = mock.MagicMock(spec=requests.Response, status_code=200)
+    response.json.return_value = json_body
+    return response
+
+
+def _create_cursor(query_ids: list[str]) -> mock.MagicMock:
+    """Return a cursor whose ``sfqid`` moves on to the next of ``query_ids`` with every ``execute()``."""
+    cur = mock.create_autospec(SnowflakeCursor, instance=True, rowcount=0)
+    remaining_query_ids = iter(query_ids)
+
+    def execute(*args, **kwargs):
+        cur.sfqid = next(remaining_query_ids)
+        return cur
+
+    cur.execute.side_effect = execute
+    return cur
+
+
+def _get_conn_connect_kwargs(extra: dict[str, Any]) -> dict[str, Any]:
+    """Return the kwargs ``SnowflakeHook.get_conn`` passes to ``snowflake.connector.connect``."""
+    connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+    connection_kwargs["extra"].update(extra)
+
+    with (
+        mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
+        _patch_connect() as mock_connect,
+    ):
+        SnowflakeHook(snowflake_conn_id="test_conn").get_conn()
+
+    return dict(mock_connect.call_args.kwargs)
 
 
 @pytest.fixture
@@ -105,6 +172,20 @@ def encrypted_temporary_private_key(tmp_path: Path) -> Path:
 @pytest.fixture
 def base64_encoded_encrypted_private_key(encrypted_temporary_private_key: Path) -> str:
     return base64.b64encode(encrypted_temporary_private_key.read_bytes()).decode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        pytest.param((3, 17, 0, None), False, id="3.17"),
+        pytest.param((4, 8, 0, None), False, id="4.8"),
+        pytest.param((5, 0, 0, None), True, id="5.0"),
+        pytest.param((5, 1, 0, None), True, id="5.1"),
+    ],
+)
+def test_is_connector_5_or_later(version, expected):
+    with mock.patch("snowflake.connector.version.VERSION", version):
+        assert _is_connector_5_or_later() is expected
 
 
 class TestPytestSnowflakeHook:
@@ -262,7 +343,7 @@ class TestPytestSnowflakeHook:
                     "password": ";/?:@&=+$, ",
                 },
                 (
-                    "snowflake://user:;%2F?%3A%40&=+$, @airflow.af_region/db/public?"
+                    f"snowflake://user:;%2F{_URI_QUESTION_MARK}%3A%40&=+$, @airflow.af_region/db/public?"
                     "application=AIRFLOW&authenticator=snowflake&role=af_role&warehouse=af_wh"
                 ),
                 {
@@ -600,18 +681,17 @@ class TestPytestSnowflakeHook:
         ):
             SnowflakeHook(snowflake_conn_id="test_conn").get_conn()
 
-    @mock.patch("requests.post")
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params")
+    @mock.patch("requests.post", autospec=True)
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params", autospec=True)
     def test_get_conn_params_should_support_oauth(self, mock_get_conn_params, requests_post):
-        requests_post.return_value = Mock(
-            status_code=200,
-            json=lambda: {
+        requests_post.return_value = _create_response(
+            {
                 "access_token": "supersecretaccesstoken",
                 "expires_in": 600,
                 "refresh_token": "secrettoken",
                 "token_type": "Bearer",
                 "username": "test_user",
-            },
+            }
         )
         connection_kwargs = {
             **BASE_CONNECTION_KWARGS,
@@ -646,22 +726,19 @@ class TestPytestSnowflakeHook:
         assert "region" in conn_params_extra_keys
         assert "account" in conn_params_extra_keys
 
-    @mock.patch("requests.post")
-    @mock.patch(
-        "airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params",
-    )
+    @mock.patch("requests.post", autospec=True)
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params", autospec=True)
     def test_get_conn_params_should_support_oauth_with_token_endpoint(
         self, mock_get_conn_params, requests_post
     ):
-        requests_post.return_value = Mock(
-            status_code=200,
-            json=lambda: {
+        requests_post.return_value = _create_response(
+            {
                 "access_token": "supersecretaccesstoken",
                 "expires_in": 600,
                 "refresh_token": "secrettoken",
                 "token_type": "Bearer",
                 "username": "test_user",
-            },
+            }
         )
         connection_kwargs = {
             **BASE_CONNECTION_KWARGS,
@@ -698,22 +775,19 @@ class TestPytestSnowflakeHook:
         assert "region" in conn_params_extra_keys
         assert "account" in conn_params_extra_keys
 
-    @mock.patch("requests.post")
-    @mock.patch(
-        "airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params",
-    )
+    @mock.patch("requests.post", autospec=True)
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params", autospec=True)
     def test_get_conn_params_should_support_oauth_with_client_credentials(
         self, mock_get_conn_params, requests_post
     ):
-        requests_post.return_value = Mock(
-            status_code=200,
-            json=lambda: {
+        requests_post.return_value = _create_response(
+            {
                 "access_token": "supersecretaccesstoken",
                 "expires_in": 600,
                 "refresh_token": "secrettoken",
                 "token_type": "Bearer",
                 "username": "test_user",
-            },
+            }
         )
         connection_kwargs = {
             **BASE_CONNECTION_KWARGS,
@@ -764,7 +838,9 @@ class TestPytestSnowflakeHook:
             },
         }
 
-        mock_connection_class = mocker.patch("airflow.providers.snowflake.hooks.snowflake.Connection")
+        mock_connection_class = mocker.patch(
+            "airflow.providers.snowflake.hooks.snowflake.Connection", spec=["get"]
+        )
         mock_azure_base_hook = mock_connection_class.get.return_value.get_hook.return_value
         mock_azure_base_hook.get_token.return_value.token = mock_azure_token
 
@@ -788,20 +864,19 @@ class TestPytestSnowflakeHook:
         assert "region" in conn_params
         assert "account" in conn_params
 
-    @mock.patch("requests.post")
+    @mock.patch("requests.post", autospec=True)
     def test_get_conn_params_include_scope(self, mock_requests_post):
         """
         Verify that `_get_conn_params` includes the `scope` field when it is present
         in the connection extras.
         """
-        mock_requests_post.return_value = Mock(
-            status_code=200,
-            json=lambda: {
+        mock_requests_post.return_value = _create_response(
+            {
                 "access_token": "dummy",
                 "expires_in": 600,
                 "token_type": "Bearer",
                 "username": "test_user",
-            },
+            }
         )
 
         connection_kwargs = {
@@ -837,24 +912,129 @@ class TestPytestSnowflakeHook:
                 == "PARTNER_NAME"
             )
 
+    @pytest.mark.usefixtures("connector_before_5")
     def test_get_conn_should_call_connect(self):
         with (
             mock.patch.dict(
                 "os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**BASE_CONNECTION_KWARGS).get_uri()
             ),
-            mock.patch("snowflake.connector.connect") as mock_connect,
+            _patch_connect() as mock_connect,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             conn = hook.get_conn()
             mock_connect.assert_called_once_with(**hook._get_conn_params())
             assert mock_connect.return_value == conn
 
+    @pytest.mark.parametrize(
+        ("extra", "expected_account", "expected_host"),
+        [
+            pytest.param({"region": ""}, "airflow", None, id="no-region"),
+            pytest.param(
+                {"region": "us-east-2.aws"},
+                "airflow",
+                "airflow.us-east-2.aws.snowflakecomputing.com",
+                id="region",
+            ),
+            pytest.param(
+                {"region": "cn-north-1.aws"},
+                "airflow",
+                "airflow.cn-north-1.aws.snowflakecomputing.cn",
+                id="china-region",
+            ),
+            pytest.param(
+                {"account": "airflow.eu-west-1", "region": "us-east-2.aws"},
+                "airflow",
+                "airflow.us-east-2.aws.snowflakecomputing.com",
+                id="region-replaces-account-region",
+            ),
+            pytest.param({"region": "us-west-2"}, "airflow", None, id="default-region"),
+            pytest.param(
+                {"region": "us-east-2.aws", "host": "localhost"},
+                "airflow",
+                "localhost",
+                id="explicit-host-ignores-region",
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("connector_5")
+    def test_get_conn_on_connector_5_builds_host_from_region(self, extra, expected_account, expected_host):
+        connect_kwargs = _get_conn_connect_kwargs(extra)
+
+        assert "region" not in connect_kwargs
+        assert connect_kwargs["account"] == expected_account
+        assert connect_kwargs.get("host") == expected_host
+
+    @pytest.mark.usefixtures("connector_5")
+    def test_get_conn_on_connector_5_rejects_region_that_changes_host(self):
+        with pytest.raises(ValueError, match="Invalid Snowflake region"):
+            _get_conn_connect_kwargs({"region": "evil.example/x"})
+
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            pytest.param({}, True, id="unset-keeps-earlier-behaviour"),
+            pytest.param({"enable_server_session_keep_alive_auto_detection": False}, False, id="false"),
+            pytest.param({"enable_server_session_keep_alive_auto_detection": "false"}, False, id="false-str"),
+            pytest.param({"enable_server_session_keep_alive_auto_detection": True}, True, id="true"),
+        ],
+    )
+    @pytest.mark.usefixtures("connector_5")
+    def test_get_conn_on_connector_5_sets_logout_auto_detection(self, extra, expected):
+        connect_kwargs = _get_conn_connect_kwargs(extra)
+
+        assert connect_kwargs["enable_server_session_keep_alive_auto_detection"] is expected
+
+    @pytest.mark.usefixtures("connector_before_5")
+    def test_get_conn_before_connector_5_drops_logout_auto_detection(self):
+        connect_kwargs = _get_conn_connect_kwargs({"enable_server_session_keep_alive_auto_detection": False})
+
+        assert "enable_server_session_keep_alive_auto_detection" not in connect_kwargs
+
+    @pytest.mark.parametrize(
+        ("extra", "engine_kwargs", "expected"),
+        [
+            pytest.param({}, None, True, id="unset"),
+            pytest.param(
+                {"enable_server_session_keep_alive_auto_detection": False}, None, False, id="connection-false"
+            ),
+            pytest.param(
+                {},
+                {"connect_args": {"enable_server_session_keep_alive_auto_detection": False}},
+                False,
+                id="caller-false",
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("connector_5")
+    def test_get_sqlalchemy_engine_on_connector_5_passes_logout_auto_detection(
+        self, extra, engine_kwargs, expected
+    ):
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"].update(extra)
+
+        with (
+            mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
+        ):
+            SnowflakeHook(snowflake_conn_id="test_conn").get_sqlalchemy_engine(engine_kwargs=engine_kwargs)
+
+        mock_create_engine.assert_called_once_with(
+            "snowflake://user:pw@airflow.af_region/db/public"
+            "?application=AIRFLOW&authenticator=snowflake&role=af_role&warehouse=af_wh",
+            connect_args={"enable_server_session_keep_alive_auto_detection": expected},
+        )
+
+    @pytest.mark.usefixtures("connector_before_5")
     def test_get_sqlalchemy_engine_should_support_pass_auth(self):
         with (
             mock.patch.dict(
                 "os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**BASE_CONNECTION_KWARGS).get_uri()
             ),
-            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             conn = hook.get_sqlalchemy_engine()
@@ -864,13 +1044,16 @@ class TestPytestSnowflakeHook:
             )
             assert mock_create_engine.return_value == conn
 
+    @pytest.mark.usefixtures("connector_before_5")
     def test_get_sqlalchemy_engine_should_support_insecure_mode(self):
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
         connection_kwargs["extra"]["extra__snowflake__insecure_mode"] = "True"
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             conn = hook.get_sqlalchemy_engine()
@@ -881,13 +1064,16 @@ class TestPytestSnowflakeHook:
             )
             assert mock_create_engine.return_value == conn
 
+    @pytest.mark.usefixtures("connector_before_5")
     def test_get_sqlalchemy_engine_should_support_json_result_force_utf8_decoding(self):
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
         connection_kwargs["extra"]["extra__snowflake__json_result_force_utf8_decoding"] = "True"
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             conn = hook.get_sqlalchemy_engine()
@@ -898,13 +1084,16 @@ class TestPytestSnowflakeHook:
             )
             assert mock_create_engine.return_value == conn
 
+    @pytest.mark.usefixtures("connector_before_5")
     def test_get_sqlalchemy_engine_should_support_session_parameters(self):
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
         connection_kwargs["extra"]["session_parameters"] = {"TEST_PARAM": "AA", "TEST_PARAM_B": 123}
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             conn = hook.get_sqlalchemy_engine()
@@ -922,20 +1111,25 @@ class TestPytestSnowflakeHook:
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             conn = hook.get_sqlalchemy_engine()
             assert "private_key" in mock_create_engine.call_args.kwargs["connect_args"]
             assert mock_create_engine.return_value == conn
 
+    @pytest.mark.usefixtures("connector_before_5")
     def test_get_sqlalchemy_engine_should_support_ocsp_fail_open(self):
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
         connection_kwargs["extra"]["ocsp_fail_open"] = "False"
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             conn = hook.get_sqlalchemy_engine()
@@ -996,13 +1190,12 @@ class TestPytestSnowflakeHook:
             ),
         ],
     )
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_storing_query_ids_extra(self, mock_conn, sql, expected_sql, expected_query_ids):
         hook = SnowflakeHook()
         conn = mock_conn.return_value
-        cur = mock.MagicMock(rowcount=0)
+        cur = _create_cursor(expected_query_ids)
         conn.cursor.return_value = cur
-        type(cur).sfqid = mock.PropertyMock(side_effect=expected_query_ids)
         mock_params = {"mock_param": "mock_param"}
         hook.run(sql, parameters=mock_params)
 
@@ -1010,7 +1203,33 @@ class TestPytestSnowflakeHook:
         assert hook.query_ids == expected_query_ids
         cur.close.assert_called()
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.get_first")
+    @mock.patch(
+        "airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._has_autocommit_session_parameter",
+        return_value=False,
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
+    def test_run_resets_descriptions_between_calls(self, mock_conn, mock_has_autocommit):
+        hook = SnowflakeHook()
+        conn = mock_conn.return_value
+        cur = mock.create_autospec(SnowflakeCursor, instance=True, rowcount=0)
+        conn.cursor.return_value = cur
+        cur.fetchall.return_value = [(1,)]
+
+        first_description = [("first_column", None, None, None, None, None, None)]
+        second_description = [("second_column", None, None, None, None, None, None)]
+
+        cur.description = first_description
+        hook.run(["SELECT 1 AS first_column"], handler=fetch_all_handler)
+
+        assert hook.descriptions == [first_description]
+
+        cur.description = second_description
+        hook.run(["SELECT 1 AS second_column"], handler=fetch_all_handler)
+
+        assert hook.descriptions == [second_description]
+
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.get_first", autospec=True)
     def test_connection_success(self, mock_get_first):
         with mock.patch.dict(
             "os.environ", AIRFLOW_CONN_SNOWFLAKE_DEFAULT=Connection(**BASE_CONNECTION_KWARGS).get_uri()
@@ -1020,11 +1239,12 @@ class TestPytestSnowflakeHook:
             status, msg = hook.test_connection()
             assert status is True
             assert msg == "Connection successfully tested"
-            mock_get_first.assert_called_once_with("select 1")
+            mock_get_first.assert_called_once_with(mock.ANY, "select 1")
 
     @mock.patch(
         "airflow.providers.common.sql.hooks.sql.DbApiHook.get_first",
         side_effect=Exception("Connection Errors"),
+        autospec=True,
     )
     def test_connection_failure(self, mock_get_first):
         with mock.patch.dict(
@@ -1034,7 +1254,7 @@ class TestPytestSnowflakeHook:
             status, msg = hook.test_connection()
             assert status is False
             assert msg == "Connection Errors"
-            mock_get_first.assert_called_once_with("select 1")
+            mock_get_first.assert_called_once_with(mock.ANY, "select 1")
 
     def test_empty_sql_parameter(self):
         hook = SnowflakeHook()
@@ -1043,14 +1263,13 @@ class TestPytestSnowflakeHook:
             with pytest.raises(ValueError, match="List of SQL statements is empty"):
                 hook.run(sql=empty_statement)
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_multi_statement_with_split_statements_false(self, mock_conn):
         """When split_statements=False, cursor.execute() receives num_statements=0."""
         hook = SnowflakeHook()
         conn = mock_conn.return_value
-        cur = mock.MagicMock(rowcount=0)
+        cur = _create_cursor(["multi_query_id"])
         conn.cursor.return_value = cur
-        type(cur).sfqid = mock.PropertyMock(return_value="multi_query_id")
 
         sql = "BEGIN; CREATE TABLE t(id INT); INSERT INTO t VALUES(1); COMMIT;"
         hook.run(sql, split_statements=False)
@@ -1062,14 +1281,13 @@ class TestPytestSnowflakeHook:
         )
         assert hook.query_ids == ["multi_query_id"]
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_split_statements_true_does_not_pass_num_statements(self, mock_conn):
         """When split_statements=True, cursor.execute() does not receive num_statements."""
         hook = SnowflakeHook()
         conn = mock_conn.return_value
-        cur = mock.MagicMock(rowcount=0)
+        cur = _create_cursor(["id1", "id2"])
         conn.cursor.return_value = cur
-        type(cur).sfqid = mock.PropertyMock(side_effect=["id1", "id2"])
 
         hook.run("SELECT 1; SELECT 2", split_statements=True)
 
@@ -1077,14 +1295,13 @@ class TestPytestSnowflakeHook:
         for call in cur.execute.call_args_list:
             assert "num_statements" not in call.kwargs
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_sql_list_does_not_pass_num_statements(self, mock_conn):
         """When sql is a list, cursor.execute() does not receive num_statements."""
         hook = SnowflakeHook()
         conn = mock_conn.return_value
-        cur = mock.MagicMock(rowcount=0)
+        cur = _create_cursor(["id1", "id2"])
         conn.cursor.return_value = cur
-        type(cur).sfqid = mock.PropertyMock(side_effect=["id1", "id2"])
 
         hook.run(["SELECT 1;", "SELECT 2;"])
 
@@ -1092,7 +1309,7 @@ class TestPytestSnowflakeHook:
         for call in cur.execute.call_args_list:
             assert "num_statements" not in call.kwargs
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_respects_autocommit_session_parameter(self, mock_conn):
         """When session_parameters has AUTOCOMMIT, set_autocommit is skipped and no commit."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
@@ -1103,9 +1320,8 @@ class TestPytestSnowflakeHook:
         ):
             hook = SnowflakeHook()
             conn = mock_conn.return_value
-            cur = mock.MagicMock(rowcount=0)
+            cur = _create_cursor(["qid"])
             conn.cursor.return_value = cur
-            type(cur).sfqid = mock.PropertyMock(return_value="qid")
 
             hook.run("SELECT 1", autocommit=False)
 
@@ -1114,7 +1330,7 @@ class TestPytestSnowflakeHook:
             # No manual commit since AUTOCOMMIT session param is in effect
             conn.commit.assert_not_called()
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_respects_autocommit_session_parameter_case_insensitive(self, mock_conn):
         """AUTOCOMMIT check is case-insensitive (Snowflake params are case-insensitive)."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
@@ -1125,30 +1341,28 @@ class TestPytestSnowflakeHook:
         ):
             hook = SnowflakeHook()
             conn = mock_conn.return_value
-            cur = mock.MagicMock(rowcount=0)
+            cur = _create_cursor(["qid"])
             conn.cursor.return_value = cur
-            type(cur).sfqid = mock.PropertyMock(return_value="qid")
 
             hook.run("SELECT 1", autocommit=False)
 
             conn.autocommit.assert_not_called()
             conn.commit.assert_not_called()
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_respects_autocommit_from_hook_session_parameters(self, mock_conn):
         """AUTOCOMMIT from hook constructor session_parameters is respected."""
         hook = SnowflakeHook(session_parameters={"AUTOCOMMIT": True})
         conn = mock_conn.return_value
-        cur = mock.MagicMock(rowcount=0)
+        cur = _create_cursor(["qid"])
         conn.cursor.return_value = cur
-        type(cur).sfqid = mock.PropertyMock(return_value="qid")
 
         hook.run("SELECT 1", autocommit=False)
 
         conn.autocommit.assert_not_called()
         conn.commit.assert_not_called()
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_explicit_autocommit_true_overrides_session_parameter(self, mock_conn):
         """When autocommit=True is explicit, it overrides session_parameters."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
@@ -1159,26 +1373,57 @@ class TestPytestSnowflakeHook:
         ):
             hook = SnowflakeHook()
             conn = mock_conn.return_value
-            cur = mock.MagicMock(rowcount=0)
+            cur = _create_cursor(["qid"])
             conn.cursor.return_value = cur
-            type(cur).sfqid = mock.PropertyMock(return_value="qid")
 
             hook.run("SELECT 1", autocommit=True)
 
             conn.autocommit.assert_called_once_with(True)
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_default_autocommit_without_session_parameter(self, mock_conn):
         """Without AUTOCOMMIT in session_parameters, default (False) is applied."""
         hook = SnowflakeHook()
         conn = mock_conn.return_value
-        cur = mock.MagicMock(rowcount=0)
+        cur = _create_cursor(["qid"])
         conn.cursor.return_value = cur
-        type(cur).sfqid = mock.PropertyMock(return_value="qid")
 
         hook.run("SELECT 1")
 
         conn.autocommit.assert_called_once_with(False)
+
+    @pytest.mark.parametrize(
+        ("hook_kwargs", "extra"),
+        [
+            pytest.param({"session_parameters": {"QUERY_TAG": "airflow"}}, {}, id="hook"),
+            pytest.param({}, {"session_parameters": {"QUERY_TAG": "airflow"}}, id="connection"),
+        ],
+    )
+    @_patch_connect()
+    def test_run_keeps_transaction_when_connect_merges_session_parameters(
+        self, mock_connect, hook_kwargs, extra
+    ):
+        """The connector merges the server's AUTOCOMMIT into the session_parameters dict it receives."""
+        conn = mock.MagicMock(spec=SnowflakeConnection)
+        cur = _create_cursor(["qid1", "qid2"])
+        conn.cursor.return_value = cur
+
+        def connect(**kwargs):
+            kwargs["session_parameters"].update({"AUTOCOMMIT": True})
+            return conn
+
+        mock_connect.side_effect = connect
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"].update(extra)
+        with mock.patch.dict(
+            "os.environ",
+            AIRFLOW_CONN_SNOWFLAKE_DEFAULT=Connection(**connection_kwargs).get_uri(),
+        ):
+            hook = SnowflakeHook(**hook_kwargs)
+            hook.run("DELETE FROM t; INSERT INTO t VALUES (1);", autocommit=False)
+
+        conn.autocommit.assert_called_once_with(False)
+        conn.commit.assert_called_once_with()
 
     def test_get_openlineage_default_schema_with_no_schema_set(self):
         connection_kwargs = {
@@ -1189,7 +1434,7 @@ class TestPytestSnowflakeHook:
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             assert hook.get_openlineage_default_schema() == "PUBLIC"
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.get_first")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.get_first", autospec=True)
     def test_get_openlineage_default_schema_with_schema_set(self, mock_get_first):
         with mock.patch.dict(
             "os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**BASE_CONNECTION_KWARGS).get_uri()
@@ -1202,7 +1447,10 @@ class TestPytestSnowflakeHook:
             assert hook_with_schema_param.get_openlineage_default_schema() == "my_schema"
             mock_get_first.assert_not_called()
 
-    @mock.patch("airflow.providers.snowflake.utils.openlineage.emit_openlineage_events_for_snowflake_queries")
+    @mock.patch(
+        "airflow.providers.snowflake.utils.openlineage.emit_openlineage_events_for_snowflake_queries",
+        autospec=True,
+    )
     def test_get_openlineage_database_specific_lineage_with_no_query_ids(self, mock_emit):
         hook = SnowflakeHook(snowflake_conn_id="test_conn")
         assert hook.query_ids == []
@@ -1211,20 +1459,24 @@ class TestPytestSnowflakeHook:
         mock_emit.assert_not_called()
         assert result is None
 
-    @mock.patch("airflow.providers.snowflake.utils.openlineage.emit_openlineage_events_for_snowflake_queries")
+    @mock.patch(
+        "airflow.providers.snowflake.utils.openlineage.emit_openlineage_events_for_snowflake_queries",
+        autospec=True,
+    )
     def test_get_openlineage_database_specific_lineage_with_single_query_id(self, mock_emit):
         from airflow.providers.common.compat.openlineage.facet import ExternalQueryRunFacet
         from airflow.providers.openlineage.extractors import OperatorLineage
+        from airflow.providers.openlineage.sqlparser import DatabaseInfo
 
         hook = SnowflakeHook(snowflake_conn_id="test_conn")
         hook.query_ids = ["query1"]
-        hook.get_connection = mock.MagicMock()
-        hook.get_openlineage_database_info = lambda x: mock.MagicMock(
-            authority="auth", scheme="scheme", database="mydb"
+        hook.get_connection = mock.create_autospec(hook.get_connection)
+        hook.get_openlineage_database_info = lambda connection: DatabaseInfo(
+            scheme="scheme", authority="auth", database="mydb"
         )
         hook.get_openlineage_default_schema = lambda: "myschema"
 
-        ti = mock.MagicMock()
+        ti = mock.sentinel.task_instance
 
         result = hook.get_openlineage_database_specific_lineage(ti)
         mock_emit.assert_called_once_with(
@@ -1244,17 +1496,22 @@ class TestPytestSnowflakeHook:
             }
         )
 
-    @mock.patch("airflow.providers.snowflake.utils.openlineage.emit_openlineage_events_for_snowflake_queries")
+    @mock.patch(
+        "airflow.providers.snowflake.utils.openlineage.emit_openlineage_events_for_snowflake_queries",
+        autospec=True,
+    )
     def test_get_openlineage_database_specific_lineage_with_multiple_query_ids(self, mock_emit):
+        from airflow.providers.openlineage.sqlparser import DatabaseInfo
+
         hook = SnowflakeHook(snowflake_conn_id="test_conn")
         hook.query_ids = ["query1", "query2"]
-        hook.get_connection = mock.MagicMock()
-        hook.get_openlineage_database_info = lambda x: mock.MagicMock(
-            authority="auth", scheme="scheme", database="mydb"
+        hook.get_connection = mock.create_autospec(hook.get_connection)
+        hook.get_openlineage_database_info = lambda connection: DatabaseInfo(
+            scheme="scheme", authority="auth", database="mydb"
         )
         hook.get_openlineage_default_schema = lambda: "myschema"
 
-        ti = mock.MagicMock()
+        ti = mock.sentinel.task_instance
 
         result = hook.get_openlineage_database_specific_lineage(ti)
         mock_emit.assert_called_once_with(
@@ -1270,12 +1527,16 @@ class TestPytestSnowflakeHook:
         )
         assert result is None
 
-    @mock.patch("importlib.metadata.version", return_value="1.99.0")
+    @mock.patch("importlib.metadata.version", return_value="1.99.0", autospec=True)
     def test_get_openlineage_database_specific_lineage_with_old_openlineage_provider(self, mock_version):
+        from airflow.providers.openlineage.sqlparser import DatabaseInfo
+
         hook = SnowflakeHook(snowflake_conn_id="test_conn")
         hook.query_ids = ["query1", "query2"]
-        hook.get_connection = mock.MagicMock()
-        hook.get_openlineage_database_info = lambda x: mock.MagicMock(authority="auth", scheme="scheme")
+        hook.get_connection = mock.create_autospec(hook.get_connection)
+        hook.get_openlineage_database_info = lambda connection: DatabaseInfo(
+            scheme="scheme", authority="auth"
+        )
         hook.get_openlineage_default_schema = lambda: "myschema"
 
         expected_err = (
@@ -1283,15 +1544,18 @@ class TestPytestSnowflakeHook:
             "skipping function `emit_openlineage_events_for_snowflake_queries` execution"
         )
         with pytest.raises(AirflowOptionalProviderFeatureException, match=expected_err):
-            hook.get_openlineage_database_specific_lineage(mock.MagicMock())
+            hook.get_openlineage_database_specific_lineage(mock.sentinel.task_instance)
 
     @pytest.mark.skipif(sys.version_info >= (3, 12), reason="Snowpark Python doesn't support Python 3.12 yet")
-    @mock.patch("snowflake.snowpark.Session.builder")
+    @pytest.mark.usefixtures("connector_5")
+    @mock.patch("snowflake.snowpark.Session.builder", autospec=True)
     def test_get_snowpark_session(self, mock_session_builder):
+        from snowflake.snowpark import Session
+
         from airflow import __version__ as airflow_version
         from airflow.providers.snowflake import __version__ as provider_version
 
-        mock_session = mock.MagicMock()
+        mock_session = mock.MagicMock(spec=Session)
         mock_session_builder.configs.return_value.create.return_value = mock_session
 
         with mock.patch.dict(
@@ -1301,7 +1565,22 @@ class TestPytestSnowflakeHook:
             session = hook.get_snowpark_session()
             assert session == mock_session
 
-            mock_session_builder.configs.assert_called_once_with(hook._get_conn_params())
+            mock_session_builder.configs.assert_called_once_with(
+                {
+                    "account": "airflow",
+                    "application": "AIRFLOW",
+                    "authenticator": "snowflake",
+                    "database": "db",
+                    "enable_server_session_keep_alive_auto_detection": True,
+                    "host": "airflow.af_region.snowflakecomputing.com",
+                    "password": "pw",
+                    "role": "af_role",
+                    "schema": "public",
+                    "session_parameters": None,
+                    "user": "user",
+                    "warehouse": "af_wh",
+                }
+            )
 
             # Verify that update_query_tag was called with the expected tag dictionary
             mock_session.update_query_tag.assert_called_once_with(
@@ -1329,16 +1608,11 @@ class TestPytestSnowflakeHook:
         else:
             assert hook._oauth.validate_grant_type(grant_type) == expected
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.HTTPBasicAuth")
-    @mock.patch("requests.post")
-    @mock.patch(
-        "airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params",
-        new_callable=PropertyMock,
-    )
-    def test_get_oauth_token(self, mock_conn_param, requests_post, mock_auth):
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.HTTPBasicAuth", autospec=True)
+    @mock.patch("requests.post", autospec=True)
+    def test_get_oauth_token(self, requests_post, mock_auth):
         """Test get_oauth_token method makes the right http request"""
         basic_auth = {"Authorization": "Basic usernamepassword"}
-        mock_conn_param.return_value = CONN_PARAMS_OAUTH
         requests_post.return_value.status_code = 200
         mock_auth.return_value = basic_auth
         hook = SnowflakeHook(snowflake_conn_id="mock_conn_id")
@@ -1355,17 +1629,12 @@ class TestPytestSnowflakeHook:
             timeout=30,
         )
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.HTTPBasicAuth")
-    @mock.patch("requests.post")
-    @mock.patch(
-        "airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params",
-        new_callable=PropertyMock,
-    )
-    def test_get_oauth_token_with_token_endpoint(self, mock_conn_param, requests_post, mock_auth):
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.HTTPBasicAuth", autospec=True)
+    @mock.patch("requests.post", autospec=True)
+    def test_get_oauth_token_with_token_endpoint(self, requests_post, mock_auth):
         """Test get_oauth_token method makes the right http request"""
         basic_auth = {"Authorization": "Basic usernamepassword"}
         token_endpoint = "https://example.com/oauth/token"
-        mock_conn_param.return_value = CONN_PARAMS_OAUTH
         requests_post.return_value.status_code = 200
         mock_auth.return_value = basic_auth
 
@@ -1384,8 +1653,8 @@ class TestPytestSnowflakeHook:
             timeout=30,
         )
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.timezone.utcnow")
-    @mock.patch("requests.post")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.timezone.utcnow", autospec=True)
+    @mock.patch("requests.post", autospec=True)
     def test_get_oauth_token_retries_and_succeeds(self, requests_post, mock_timezone_utcnow):
 
         # Freeze time to prevent access token expiration.
@@ -1394,11 +1663,7 @@ class TestPytestSnowflakeHook:
 
         requests_post.side_effect = [
             ConnectionError("temporary network error"),
-            Mock(
-                status_code=200,
-                json=lambda: {"access_token": "retry_token", "expires_in": 600},
-                raise_for_status=lambda: None,
-            ),
+            _create_response({"access_token": "retry_token", "expires_in": 600}),
         ]
 
         connection_kwargs = {
@@ -1424,13 +1689,13 @@ class TestPytestSnowflakeHook:
         assert token == "retry_token"
         assert requests_post.call_count == 2
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.requests.post")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.requests.post", autospec=True)
     def test_get_oauth_token_does_not_retry_on_client_error(self, requests_post):
 
-        response = Mock(status_code=401)
+        response = mock.MagicMock(spec=requests.Response, status_code=401)
         http_error = HTTPError(response=response)
 
-        mock_response = Mock()
+        mock_response = mock.MagicMock(spec=requests.Response)
         mock_response.raise_for_status.side_effect = http_error
 
         requests_post.return_value = mock_response
@@ -1459,7 +1724,7 @@ class TestPytestSnowflakeHook:
         # Should not retry.
         assert requests_post.call_count == 1
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.requests.post")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.requests.post", autospec=True)
     def test_get_oauth_token_fails_after_max_retries(self, requests_post):
 
         # Always fail with retryable error.
@@ -1494,7 +1759,9 @@ class TestPytestSnowflakeHook:
         azure_conn_id = "azure_test_conn"
         mock_azure_token = "azure_test_token"
 
-        mock_connection_class = mocker.patch("airflow.providers.snowflake.hooks.snowflake.Connection")
+        mock_connection_class = mocker.patch(
+            "airflow.providers.snowflake.hooks.snowflake.Connection", spec=["get"]
+        )
         mock_azure_base_hook = mock_connection_class.get.return_value.get_hook.return_value
         mock_azure_base_hook.get_token.return_value.token = mock_azure_token
 
@@ -1514,7 +1781,9 @@ class TestPytestSnowflakeHook:
                 pass
 
         azure_conn_id = "azure_test_conn"
-        mock_connection_class = mocker.patch("airflow.providers.snowflake.hooks.snowflake.Connection")
+        mock_connection_class = mocker.patch(
+            "airflow.providers.snowflake.hooks.snowflake.Connection", spec=["get"]
+        )
         mock_connection_class.get.return_value.get_hook = MockAzureBaseHookOldVersion
 
         hook = SnowflakeHook(snowflake_conn_id="mock_conn_id")
@@ -1530,17 +1799,14 @@ class TestPytestSnowflakeHook:
         # Check AzureBaseHook initialization
         mock_connection_class.get.assert_called_once_with(azure_conn_id)
 
-    @mock.patch("requests.post")
+    @mock.patch("requests.post", autospec=True)
     def test_get_oauth_token_with_scope(self, mock_requests_post):
         """
         Verify that `get_oauth_token` returns an access token and includes the
         provided scope in the outgoing OAuth request payload.
         """
 
-        mock_requests_post.return_value = Mock(
-            status_code=200,
-            json=lambda: {"access_token": "dummy_token", "expires_in": 600},
-        )
+        mock_requests_post.return_value = _create_response({"access_token": "dummy_token", "expires_in": 600})
 
         connection_kwargs = {
             **BASE_CONNECTION_KWARGS,
@@ -1568,18 +1834,14 @@ class TestPytestSnowflakeHook:
         assert called_data["scope"] == "default"
         assert called_data["grant_type"] == "client_credentials"
 
-    @mock.patch("requests.post")
+    @mock.patch("requests.post", autospec=True)
     def test_get_oauth_token_with_password_grant_type(self, mock_requests_post):
         """
         Verify that `get_oauth_token` returns an access token and includes the
         provided required parameters for password type of grant in the outgoing OAuth request payload.
         """
 
-        mock_requests_post.return_value = Mock(
-            spec=requests.Response,
-            status_code=200,
-            json=lambda: {"access_token": "dummy_token", "expires_in": 600},
-        )
+        mock_requests_post.return_value = _create_response({"access_token": "dummy_token", "expires_in": 600})
 
         connection_kwargs = {
             **BASE_CONNECTION_KWARGS,
@@ -1610,17 +1872,13 @@ class TestPytestSnowflakeHook:
         assert called_data["username"] == "user1"
         assert called_data["password"] == "password1"
 
-    @mock.patch("requests.post")
+    @mock.patch("requests.post", autospec=True)
     def test_get_conn_params_removes_oauth_credentials_for_password_grant(self, mock_requests_post):
         """
         Verify that `_get_conn_params` strips oauth_username and oauth_password
         after obtaining the OAuth token (they must not leak into the connector params).
         """
-        mock_requests_post.return_value = Mock(
-            spec=requests.Response,
-            status_code=200,
-            json=lambda: {"access_token": "dummy_token", "expires_in": 600},
-        )
+        mock_requests_post.return_value = _create_response({"access_token": "dummy_token", "expires_in": 600})
 
         connection_kwargs = {
             **BASE_CONNECTION_KWARGS,
@@ -1693,16 +1951,13 @@ class TestPytestSnowflakeHook:
         ):
             SnowflakeHook(snowflake_conn_id="test_conn").get_conn()
 
-    @mock.patch("requests.post")
+    @mock.patch("requests.post", autospec=True)
     def test_get_oauth_token_without_scope(self, mock_requests_post):
         """
         Verify that `get_oauth_token` returns an access token`
         when no scope is defined in the connection extras.
         """
-        mock_requests_post.return_value = Mock(
-            status_code=200,
-            json=lambda: {"access_token": "dummy_token", "expires_in": 600},
-        )
+        mock_requests_post.return_value = _create_response({"access_token": "dummy_token", "expires_in": 600})
 
         connection_kwargs = {
             **BASE_CONNECTION_KWARGS,
@@ -1725,8 +1980,8 @@ class TestPytestSnowflakeHook:
         assert "scope" not in called_data
         assert called_data["grant_type"] == "client_credentials"
 
-    @mock.patch("requests.post")
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.timezone.utcnow")
+    @mock.patch("requests.post", autospec=True)
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.timezone.utcnow", autospec=True)
     def test_oauth_token_refresh_after_expiry(self, mock_timezone_utcnow, mock_requests_post):
         """
         Ensure OAuth tokens are refreshed after expiry for a reused SnowflakeHook,
@@ -1746,16 +2001,8 @@ class TestPytestSnowflakeHook:
         ]
 
         mock_requests_post.side_effect = [
-            Mock(
-                status_code=200,
-                json=lambda: {"access_token": "token1", "expires_in": 600},
-                raise_for_status=lambda: None,
-            ),
-            Mock(
-                status_code=200,
-                json=lambda: {"access_token": "token2", "expires_in": 600},
-                raise_for_status=lambda: None,
-            ),
+            _create_response({"access_token": "token1", "expires_in": 600}),
+            _create_response({"access_token": "token2", "expires_in": 600}),
         ]
 
         connection_kwargs = {
@@ -1880,7 +2127,7 @@ class TestPytestSnowflakeHook:
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("snowflake.connector.connect") as mock_connect,
+            _patch_connect() as mock_connect,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             hook.get_conn()
@@ -1915,7 +2162,9 @@ class TestPytestSnowflakeHook:
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             hook.get_sqlalchemy_engine()
@@ -1960,19 +2209,19 @@ class TestPytestSnowflakeHook:
 
     @pytest.mark.parametrize("provider", ["AWS", "AZURE", "GCP", "OIDC"])
     def test_get_conn_params_forwards_workload_identity_provider(self, provider):
-        """When authenticator is WORKLOAD_IDENTITY, workload_identity_provider must reach the connector.
+        """When authenticator is workload_identity, workload_identity_provider must reach the connector.
 
         The connector raises ``251017: workload_identity_provider must be set ...`` if the param is
         dropped, so the hook has to forward it for keyless Workload Identity Federation to work.
         """
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["workload_identity_provider"] = provider
 
         with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
             conn_params = SnowflakeHook(snowflake_conn_id="test_conn")._get_conn_params()
 
-        assert conn_params["authenticator"] == "WORKLOAD_IDENTITY"
+        assert conn_params["authenticator"] == "workload_identity"
         assert conn_params["workload_identity_provider"] == provider
 
     def test_get_conn_params_omits_workload_identity_provider_when_unset(self):
@@ -1987,7 +2236,7 @@ class TestPytestSnowflakeHook:
     def test_get_conn_params_workload_identity_provider_backcompat_prefix(self):
         """The backcompat ``extra__snowflake__`` prefix is honored for workload_identity_provider."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["extra__snowflake__workload_identity_provider"] = "GCP"
 
         with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
@@ -1998,17 +2247,17 @@ class TestPytestSnowflakeHook:
     def test_get_conn_passes_workload_identity_provider_to_connect(self):
         """The forwarded param has to land in the actual ``snowflake.connector.connect()`` call."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["workload_identity_provider"] = "GCP"
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("snowflake.connector.connect") as mock_connect,
+            _patch_connect() as mock_connect,
         ):
             SnowflakeHook(snowflake_conn_id="test_conn").get_conn()
 
         call_kwargs = mock_connect.call_args[1]
-        assert call_kwargs["authenticator"] == "WORKLOAD_IDENTITY"
+        assert call_kwargs["authenticator"] == "workload_identity"
         assert call_kwargs["workload_identity_provider"] == "GCP"
 
     def test_get_connection_form_widgets_exposes_workload_identity_provider(self):
@@ -2021,6 +2270,60 @@ class TestPytestSnowflakeHook:
         assert "workload_identity_provider" in widgets
 
     @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            pytest.param({"authenticator": ""}, "snowflake", id="blank-form-field-uses-default"),
+            pytest.param(
+                {"extra__snowflake__authenticator": "programmatic_access_token"},
+                "programmatic_access_token",
+                id="backcompat-prefix",
+            ),
+            pytest.param({"authenticator": "OAUTH"}, "oauth", id="oauth-uppercase"),
+            pytest.param(
+                {"authenticator": " Programmatic_Access_Token "},
+                "programmatic_access_token",
+                id="pat-mixed-case-whitespace",
+            ),
+            pytest.param({"authenticator": "WORKLOAD_IDENTITY"}, "workload_identity", id="wif-uppercase"),
+            pytest.param({"authenticator": "   "}, "snowflake", id="whitespace-uses-default"),
+        ],
+    )
+    def test_get_conn_params_authenticator_from_extra(self, extra, expected):
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"].update(extra)
+
+        with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
+            conn_params = SnowflakeHook(snowflake_conn_id="test_conn")._get_static_conn_params
+
+        assert conn_params["authenticator"] == expected
+
+    @pytest.mark.parametrize(
+        ("argument", "extra", "expected"),
+        [
+            pytest.param("OAUTH", {}, "oauth", id="oauth-uppercase"),
+            pytest.param(
+                " Programmatic_Access_Token ", {}, "programmatic_access_token", id="pat-mixed-case-whitespace"
+            ),
+            pytest.param(
+                "WORKLOAD_IDENTITY",
+                {"authenticator": "OAuth"},
+                "workload_identity",
+                id="overrides-extra-with-different-casing",
+            ),
+        ],
+    )
+    def test_get_conn_params_authenticator_from_argument(self, argument, extra, expected):
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"].update(extra)
+
+        with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
+            conn_params = SnowflakeHook(
+                snowflake_conn_id="test_conn", authenticator=argument
+            )._get_static_conn_params
+
+        assert conn_params["authenticator"] == expected
+
+    @pytest.mark.parametrize(
         ("field", "value"),
         [("token", "an-oidc-jwt"), ("token_file_path", "/var/run/secrets/oidc/token")],
     )
@@ -2031,7 +2334,7 @@ class TestPytestSnowflakeHook:
         ``token`` or ``token_file_path`` to be forwarded.
         """
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["workload_identity_provider"] = "OIDC"
         connection_kwargs["extra"][field] = value
 
@@ -2044,7 +2347,7 @@ class TestPytestSnowflakeHook:
     def test_get_conn_params_omits_oidc_token_when_unset(self):
         """token/token_file_path must not appear unless explicitly configured."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["workload_identity_provider"] = "GCP"
 
         with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
@@ -2095,7 +2398,10 @@ class TestAccountIdentifierValidation:
     @staticmethod
     def _identifier(account: str, region: str = "") -> str:
         with mock.patch.object(
-            SnowflakeHook, "_get_conn_params", return_value={"account": account, "region": region}
+            SnowflakeHook,
+            "_get_conn_params",
+            return_value={"account": account, "region": region},
+            autospec=True,
         ):
             return SnowflakeHook(snowflake_conn_id="test_conn").account_identifier
 
@@ -2138,7 +2444,7 @@ class TestAccountIdentifierValidation:
         with pytest.raises(ValueError, match="Invalid Snowflake account"):
             self._identifier("")
 
-    @mock.patch("requests.post")
+    @mock.patch("requests.post", autospec=True)
     def test_oauth_token_url_rejects_account_outside_charset(self, requests_post):
         conn_config = CONN_PARAMS_OAUTH | {"account": "acct.example.com/x"}
         hook = SnowflakeHook(snowflake_conn_id="mock_conn_id")
@@ -2148,8 +2454,8 @@ class TestAccountIdentifierValidation:
 
         requests_post.assert_not_called()
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.HTTPBasicAuth")
-    @mock.patch("requests.post")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.HTTPBasicAuth", autospec=True)
+    @mock.patch("requests.post", autospec=True)
     def test_oauth_token_endpoint_bypasses_account_validation(self, requests_post, mock_auth):
         """An explicit ``token_endpoint`` replaces the account-derived URL entirely."""
         conn_config = CONN_PARAMS_OAUTH | {"account": "acct.example.com/x"}

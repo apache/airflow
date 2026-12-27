@@ -35,21 +35,37 @@ import { LimitedItemsList } from "src/components/LimitedItemsList";
 import { MarkRunAsButton } from "src/components/MarkAs";
 import { NeedsReviewButtonWithModal } from "src/components/NeedsReviewButton";
 import { NotePreview } from "src/components/NotePreview";
+import { PluginActions } from "src/components/PluginActions";
 import RenderedJsonField from "src/components/RenderedJsonField";
 import { RunTypeIcon } from "src/components/RunTypeIcon";
 import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
+import { useHasGridSelection } from "src/context/gridSelection";
+import { usePluginActions } from "src/hooks/usePluginActions";
 import { useShowTeam } from "src/hooks/useShowTeam";
 import { useDagRunNote } from "src/queries/useDagRunNote";
 import { hasDagRunConfig, useDurationFormat } from "src/utils";
 
 import { DeadlineStatus } from "./DeadlineStatus";
 
-export const Header = ({ dagRun }: { readonly dagRun: DAGRunResponse }) => {
+/**
+ * The card when the run itself could not be loaded.
+ *
+ * Nothing about the run is in hand, so the identity comes from the URL — the same fallback
+ * `pages/Dag/Header.tsx` uses for a Dag that has not loaded.
+ */
+export const HeaderError = ({ error, runId }: { readonly error?: unknown; readonly runId: string }) => (
+  <HeaderCard error={error} icon={<FiBarChart />} stats={[]} title={runId} type="dagRun" />
+);
+
+export const Header = ({ dagRun, error }: { readonly dagRun: DAGRunResponse; readonly error?: unknown }) => {
+  // The grid's bulk actions replace these while task instances are selected there.
+  const hasGridSelection = useHasGridSelection();
   const { t: translate } = useTranslation();
   const { formatElapsed } = useDurationFormat();
+  const pluginActions = usePluginActions("dag_run");
   const { isPending, note, onOpen, onSave, setNote } = useDagRunNote(dagRun);
   const showTeam = useShowTeam(dagRun.team_name);
   const navigate = useNavigate();
@@ -65,12 +81,23 @@ export const Header = ({ dagRun }: { readonly dagRun: DAGRunResponse }) => {
       <HeaderCard
         actions={
           <>
-            <NeedsReviewButtonWithModal dagId={dagId} runId={dagRunId} />
-            <ClearRunButton bg="bg" dagRun={dagRun} isHotkeyEnabled variant="outline" />
-            <MarkRunAsButton bg="bg" dagRun={dagRun} isHotkeyEnabled variant="outline" />
-            <DeleteRunButton bg="bg" dagRun={dagRun} variant="outline" />
+            <NeedsReviewButtonWithModal dagId={dagId} runId={dagRunId} variant="chip" />
+            {hasGridSelection ? undefined : (
+              <>
+                <ClearRunButton bg="bg" dagRun={dagRun} isHotkeyEnabled variant="outline" />
+                <MarkRunAsButton bg="bg" dagRun={dagRun} isHotkeyEnabled variant="outline" />
+                <DeleteRunButton bg="bg" dagRun={dagRun} variant="outline" />
+              </>
+            )}
+            <PluginActions
+              {...pluginActions}
+              buttonProps={{ bg: "bg", variant: "outline" }}
+              entity={{ dagRun, destination: "dag_run" }}
+            />
           </>
         }
+        error={error}
+        errorClosable
         icon={<FiBarChart />}
         state={dagRun.state}
         stats={[

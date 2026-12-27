@@ -18,12 +18,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
 import platform
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import time
@@ -32,16 +34,22 @@ from pathlib import Path
 from subprocess import DEVNULL, CompletedProcess
 from typing import TYPE_CHECKING
 
+from rich.markup import escape
+
 from airflow_breeze.params.build_prod_params import BuildProdParams
 from airflow_breeze.utils.cache import read_from_cache_file
 from airflow_breeze.utils.host_info_utils import get_host_group_id, get_host_os, get_host_user_id
 from airflow_breeze.utils.path_utils import (
     AIRFLOW_ROOT_PATH,
+    BUILD_CACHE_VOLUME,
     SCRIPTS_DOCKER_PATH,
     cleanup_python_generated_files,
     create_mypy_volume_if_needed,
     create_pycache_volume_if_needed,
+    get_host_id,
+    get_isolated_worktree_path,
     get_main_git_dir_for_worktree,
+    is_podman_enabled,
 )
 from airflow_breeze.utils.shared_options import get_dry_run, get_verbose
 from airflow_breeze.utils.visuals import ASCIIART, ASCIIART_STYLE, CHEATSHEET, CHEATSHEET_STYLE
@@ -53,6 +61,8 @@ except ImportError:
     version = None  # type: ignore[assignment]
 
 from airflow_breeze.global_constants import (
+    AIRFLOW_BUILD_IMAGE_LABEL,
+    AIRFLOW_CI_IMAGE_LABEL,
     ALLOWED_CELERY_BROKERS,
     ALLOWED_DEBIAN_VERSIONS,
     CI_IMAGE_SOURCES_HASH_LABEL,
@@ -64,8 +74,9 @@ from airflow_breeze.global_constants import (
     MIN_DOCKER_COMPOSE_VERSION,
     MIN_DOCKER_VERSION,
 )
+from airflow_breeze.utils import worktree_watcher
 from airflow_breeze.utils.console import Output, console_print, get_console
-from airflow_breeze.utils.environment_check import check_uv_version
+from airflow_breeze.utils.environment_check import check_uv_version, is_ci_environment
 from airflow_breeze.utils.md5_build_check import calculate_ci_sources_hash
 from airflow_breeze.utils.run_utils import (
     RunCommandResult,
@@ -139,6 +150,7 @@ def check_docker_resources(airflow_image_name: str) -> RunCommandResult:
         cmd=[
             "docker",
             "run",
+            "--rm",
             "-t",
             "--entrypoint",
             "/bin/bash",
@@ -628,15 +640,25 @@ def check_executable_entrypoint_permissions(quiet: bool = False):
 def perform_environment_checks(quiet: bool = False, *, cleanup_stale_worktrees: bool = True):
     check_docker_is_running()
     container_engine_is_docker = check_container_engine_is_docker(quiet)
-    if not container_engine_is_docker:
+    if container_engine_is_docker:
+        check_docker_version(quiet)
+    elif is_podman_enabled():
+        # Podman's Docker-compatible CLI reports the Podman version, which cannot be compared
+        # with MIN_DOCKER_VERSION.
+        console_print(
+            "[warning]Experimental Podman support is enabled. Docker version check is skipped.[/]\n"
+            "[warning]Report problems in https://github.com/apache/airflow/issues/54894[/]"
+        )
+    else:
         console_print("[error]Unsupported container engine detected.[/]")
         console_print("[error]Install and enable Docker to continue.[/]")
+        console_print(
+            "[info]To try experimental Podman support instead, run: breeze setup config --podman[/]"
+        )
         sys.exit(1)
-    else:
-        check_docker_version(quiet)
-        check_docker_compose_version(quiet)
-        check_windows_filesystem_mount(quiet)
-        check_executable_entrypoint_permissions(quiet)
+    check_docker_compose_version(quiet)
+    check_windows_filesystem_mount(quiet)
+    check_executable_entrypoint_permissions(quiet)
     check_uv_version(quiet)
     if not quiet:
         console_print(f"[success]Host python version is {sys.version}[/]")
@@ -645,6 +667,49 @@ def perform_environment_checks(quiet: bool = False, *, cleanup_stale_worktrees: 
         if projects:
             action = "Would clean up" if get_dry_run() else "Cleaned up"
             console_print(f"[info]{action} projects from deleted worktrees: {projects}[/]")
+        start_worktree_watcher_if_needed()
+
+
+WORKTREE_WATCHER_LOCK_FILE = "worktree-watcher.lock"
+
+
+def start_worktree_watcher_if_needed() -> None:
+    """
+    Start the detached watcher that removes this worktree's Docker resources once it is deleted.
+
+    It runs on the host rather than in CI, where checkouts are not removed while their containers run.
+    """
+    worktree = get_isolated_worktree_path()
+    if worktree is None or get_dry_run() or os.environ.get("CI") == "true":
+        return
+    lock_file = worktree / ".build" / WORKTREE_WATCHER_LOCK_FILE
+    try:
+        if worktree_watcher.is_watcher_running(lock_file):
+            return
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                worktree_watcher.__file__,
+                "--worktree",
+                str(worktree),
+                "--host",
+                get_host_id(),
+                "--lock-file",
+                str(lock_file),
+            ],
+            # Keep the watcher out of the worktree it watches, and detached from this terminal session.
+            cwd="/",
+            stdin=DEVNULL,
+            stdout=DEVNULL,
+            stderr=DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as error:
+        console_print(
+            f"[warning]Cannot start the worktree watcher: {error}. "
+            "Resources of this worktree will be removed by the next Breeze command after it is deleted.[/]"
+        )
 
 
 def get_docker_syntax_version() -> str:
@@ -707,7 +772,7 @@ def fix_ownership_using_docker(quiet: bool = True):
         f"{AIRFLOW_ROOT_PATH}:/opt/airflow/",
     ]
     main_git_directory = get_main_git_dir_for_worktree()
-    if main_git_directory:
+    if main_git_directory and not is_docker_restricted():
         cmd.extend(["-v", f"{main_git_directory}:{main_git_directory}:ro"])
     cmd.extend(
         [
@@ -817,7 +882,7 @@ def remove_stale_worktree_containers() -> None:
             "--filter",
             "label=org.apache.airflow.breeze=true",
             "--format",
-            '{{.ID}}\t{{.Label "org.apache.airflow.breeze.worktree"}}',
+            '{{.ID}}\t{{.Label "org.apache.airflow.breeze.worktree"}}\t{{.Label "org.apache.airflow.breeze.host"}}',
         ],
         capture_output=True,
         text=True,
@@ -827,10 +892,20 @@ def remove_stale_worktree_containers() -> None:
         console_print("[error]Unable to discover containers belonging to deleted worktrees.[/]")
         return
     for line in result.stdout.splitlines():
-        container_id, _, worktree = line.partition("\t")
-        if _worktree_is_missing(worktree):
+        container_id, worktree, host = (line.split("\t") + ["", ""])[:3]
+        # `docker ps` prints "<no value>" for containers created before the host label existed.
+        if _belongs_to_deleted_worktree(worktree, "" if host == "<no value>" else host):
             console_print(f"Removing container {container_id} for deleted worktree {worktree}")
             run_command(["docker", "rm", "--force", "--volumes", container_id], check=False)
+
+
+def _belongs_to_deleted_worktree(worktree: str, host: str) -> bool:
+    # Another host's paths cannot be checked here. Resources created before the host label existed
+    # have no host and keep the local-path check.
+    # Resources created when the host id could not be stored carry the host name instead.
+    if host and host not in (get_host_id(), socket.gethostname()):
+        return False
+    return _worktree_is_missing(worktree)
 
 
 def _worktree_is_missing(worktree: str) -> bool:
@@ -838,12 +913,13 @@ def _worktree_is_missing(worktree: str) -> bool:
     if not path.is_absolute():
         return False
     try:
-        path.stat()
-    except FileNotFoundError:
-        return True
+        return worktree_watcher.is_worktree_missing(path)
     except OSError as error:
         console_print(f"[warning]Cannot check worktree {worktree}: {error}. Keeping its resources.[/]")
     return False
+
+
+BREEZE_RESOURCE_LABELS = (worktree_watcher.OWNER_LABEL, "com.docker.compose.project=breeze")
 
 
 def remove_docker_networks(networks: list[str] | None = None) -> None:
@@ -856,7 +932,7 @@ def remove_docker_networks(networks: list[str] | None = None) -> None:
     :param networks: list of networks to remove
     """
     if networks is None:
-        for label in ("org.apache.airflow.breeze=true", "com.docker.compose.project=breeze"):
+        for label in BREEZE_RESOURCE_LABELS:
             run_command(
                 ["docker", "network", "prune", "-f", "--filter", f"label={label}"],
                 check=False,
@@ -883,7 +959,7 @@ def remove_docker_volumes(volumes: list[str] | None = None) -> None:
     :param volumes: list of volumes to remove
     """
     if volumes is None:
-        for label in ("org.apache.airflow.breeze=true", "com.docker.compose.project=breeze"):
+        for label in BREEZE_RESOURCE_LABELS:
             run_command(
                 ["docker", "volume", "prune", "-f", "-a", "--filter", f"label={label}"],
                 check=False,
@@ -896,6 +972,122 @@ def remove_docker_volumes(volumes: list[str] | None = None) -> None:
                 check=False,
                 stderr=DEVNULL,
             )
+
+
+def prune_breeze_containers_and_airflow_images() -> None:
+    """
+    Prunes stopped Breeze containers, then dangling Airflow images.
+
+    Containers go first because Docker keeps every image that a container uses, stopped ones included.
+    Breeze starts the CI and package build images with plain ``docker run``, which sets no Breeze label, so
+    those containers are matched by the label they inherit from the image.
+    """
+    for label in (*BREEZE_RESOURCE_LABELS, AIRFLOW_CI_IMAGE_LABEL, AIRFLOW_BUILD_IMAGE_LABEL):
+        run_command(["docker", "container", "prune", "-f", "--filter", f"label={label}"], check=False)
+    run_command(["docker", "image", "prune", "-f", "--filter", "label=org.apache.airflow.image"], check=False)
+
+
+DOCKER_SIZE_UNITS = {"B": 1, "kB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4}
+UNUSED_CI_IMAGES_REPORT_THRESHOLD_BYTES = 20 * DOCKER_SIZE_UNITS["GB"]
+
+
+def parse_docker_size(size: str) -> int:
+    """Convert a size printed by the Docker CLI, such as ``11.07GB``, to bytes."""
+    match = re.fullmatch(r"([\d.]+)([kMGT]?B)", size)
+    if not match:
+        raise ValueError(f"Unknown Docker size: {size}")
+    return round(float(match.group(1)) * DOCKER_SIZE_UNITS[match.group(2)])
+
+
+def report_unused_ci_images(airflow_image_name: str, docker_host: str | None = None) -> None:
+    """
+    Print the other tagged Airflow CI images that no container uses, when the layers that no other
+    image shares add up to more than ``UNUSED_CI_IMAGES_REPORT_THRESHOLD_BYTES``.
+
+    The names come from ``docker images``, because ``docker system df`` prints only the first tag of an image.
+    An image whose size Docker does not report is left out.
+    The report is best effort: when a Docker command fails or prints something unexpected, it is skipped.
+    It prints nothing in CI.
+
+    :param airflow_image_name: repository of the image that Breeze has just built or pulled
+    :param docker_host: Docker daemon to query instead of the default one
+    """
+    if is_ci_environment():
+        return
+    env = {"DOCKER_HOST": docker_host} if docker_host else None
+    images_result = run_command(
+        [
+            "docker",
+            "images",
+            "--no-trunc",
+            "--filter",
+            f"label={AIRFLOW_CI_IMAGE_LABEL}",
+            "--filter",
+            "dangling=false",
+            "--format",
+            "{{.ID}} {{.Repository}}:{{.Tag}}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        quiet=True,
+        env=env,
+    )
+    if images_result.returncode != 0:
+        return
+    names_by_id: dict[str, list[str]] = {}
+    for line in images_result.stdout.splitlines():
+        image_id, _, name = line.partition(" ")
+        if not name.endswith(":<none>"):
+            names_by_id.setdefault(image_id, []).append(name)
+    current_image = f"{airflow_image_name}:latest"
+    other_ids = {image_id for image_id, names in names_by_id.items() if current_image not in names}
+    if not other_ids:
+        return
+    disk_usage_result = run_command(
+        ["docker", "system", "df", "-v", "--format", "{{json .Images}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        quiet=True,
+        env=env,
+    )
+    if disk_usage_result.returncode != 0:
+        return
+    try:
+        size_text_by_id = {
+            image["ID"]: image["UniqueSize"]
+            for image in json.loads(disk_usage_result.stdout)
+            if image["ID"] in other_ids and image["Containers"] == "0"
+        }
+    except (ValueError, KeyError, TypeError):
+        return
+    size_by_id: dict[str, int] = {}
+    for image_id, size_text in size_text_by_id.items():
+        with contextlib.suppress(ValueError, TypeError):
+            size_by_id[image_id] = parse_docker_size(size_text)
+    total = sum(size_by_id.values())
+    if total <= UNUSED_CI_IMAGES_REPORT_THRESHOLD_BYTES:
+        return
+    gigabyte = DOCKER_SIZE_UNITS["GB"]
+    console_print(
+        "\n[warning]Other Airflow CI images that no container uses take at least "
+        f"{total / gigabyte:.1f}GB:[/]",
+        highlight=False,
+    )
+    for image_id, size in sorted(size_by_id.items(), key=lambda item: item[1], reverse=True):
+        names = " ".join(shlex.quote(name) for name in names_by_id[image_id])
+        console_print(
+            f"  {size / gigabyte:5.1f}GB  {escape(names)}",
+            highlight=False,
+            soft_wrap=True,
+        )
+    docker_rmi = f"docker --host {shlex.quote(docker_host)} rmi" if docker_host else "docker rmi"
+    console_print(
+        f"[info]To remove an image, pass every name on its line to `{escape(docker_rmi)}`.[/]\n",
+        highlight=False,
+        soft_wrap=True,
+    )
 
 
 # When you are using Docker Desktop (specifically on MacOS). the preferred context is "desktop-linux"
@@ -1021,9 +1213,26 @@ def _get_compose_resources(
     ], result.returncode != 0
 
 
+def _is_volume_removable(
+    labels: dict[str, str], *, preserve_volumes: bool, cleanup_build_cache: bool
+) -> bool:
+    if labels.get("com.docker.compose.volume") != BUILD_CACHE_VOLUME:
+        return not preserve_volumes
+    # The build cache holds no state, so it outlives the project until it is asked for explicitly.
+    # A deleted worktree will never use its cache again.
+    return cleanup_build_cache or (
+        not preserve_volumes
+        and _belongs_to_deleted_worktree(
+            labels.get("org.apache.airflow.breeze.worktree", ""),
+            labels.get("org.apache.airflow.breeze.host", ""),
+        )
+    )
+
+
 def bring_compose_projects_down(
     *,
     preserve_volumes: bool = False,
+    cleanup_build_cache: bool = False,
     all_worktrees: bool = False,
     only_project: str | None = None,
     current_worktree: str = "",
@@ -1033,8 +1242,6 @@ def bring_compose_projects_down(
     projects: set[str] = set()
     failed = False
     for kind in targets:
-        if kind == "volume" and preserve_volumes:
-            continue
         resources, discovery_failed = _get_compose_resources(kind, stale_only=stale_only)
         failed |= discovery_failed
         for identifier, labels in resources:
@@ -1055,10 +1262,17 @@ def bring_compose_projects_down(
             else:
                 worktree = labels.get("org.apache.airflow.breeze.worktree", "")
                 selected = breeze_owned and (
-                    (not stale_only and worktree in ("", current_worktree)) or _worktree_is_missing(worktree)
+                    (not stale_only and worktree in ("", current_worktree))
+                    or _belongs_to_deleted_worktree(
+                        worktree, labels.get("org.apache.airflow.breeze.host", "")
+                    )
                 )
                 if not stale_only and legacy:
                     selected = True
+            if selected and kind == "volume":
+                selected = _is_volume_removable(
+                    labels, preserve_volumes=preserve_volumes, cleanup_build_cache=cleanup_build_cache
+                )
             if selected:
                 targets[kind].append(identifier)
                 projects.add(project)
@@ -1098,6 +1312,24 @@ def bring_compose_projects_down(
         )
         return []
     return sorted(projects)
+
+
+def find_other_worktree_projects(current_worktree: str) -> dict[str, list[str]]:
+    """Map other existing worktrees to the Compose projects that still have containers or volumes."""
+    found: dict[str, set[str]] = {}
+    for kind in ("container", "volume"):
+        resources, _ = _get_compose_resources(kind, stale_only=True)
+        for _, labels in resources:
+            worktree = labels.get("org.apache.airflow.breeze.worktree", "")
+            if (
+                labels.get("org.apache.airflow.breeze") != "true"
+                or worktree in ("", current_worktree)
+                or labels.get("com.docker.compose.volume") == BUILD_CACHE_VOLUME
+                or _belongs_to_deleted_worktree(worktree, labels.get("org.apache.airflow.breeze.host", ""))
+            ):
+                continue
+            found.setdefault(worktree, set()).add(labels["com.docker.compose.project"])
+    return {worktree: sorted(projects) for worktree, projects in sorted(found.items())}
 
 
 def execute_command_in_shell(
@@ -1305,6 +1537,21 @@ def is_docker_rootless() -> bool:
         # we ignore if docker is missing
         pass
     return False
+
+
+def is_docker_restricted() -> bool:
+    """
+    Tell whether the Docker daemon is reached through a proxy that enforces a policy.
+
+    The Apache Magpie container gateway, which agent sandboxes put in front of the daemon, refuses
+    added capabilities, bind mounts from outside the checkout, the Docker socket itself, volumes
+    that it did not create and writable mounts of agent configuration. Breeze leaves those out
+    when it runs through such a proxy. ``BREEZE_RESTRICTED_DOCKER`` overrides the detection.
+    """
+    override = os.environ.get("BREEZE_RESTRICTED_DOCKER")
+    if override is not None:
+        return override.lower() == "true"
+    return ".apache-magpie-local" in Path(os.environ.get("DOCKER_HOST", "")).parts
 
 
 def check_airflow_cache_builder_configured():
