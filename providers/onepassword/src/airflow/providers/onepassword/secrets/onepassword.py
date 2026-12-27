@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -205,12 +206,18 @@ class _Helper:
         reply = self._read(deadline).get("ok")
         if not isinstance(reply, dict) or set(reply) != set(references):
             raise _HelperError("1Password helper process answered a different request", "HelperProtocol")
+        for result in reply.values():
+            if not isinstance(result, dict) or not isinstance(result.get("secret", ""), str):
+                raise _HelperError("1Password helper process sent an unreadable reply", "HelperProtocol")
         return reply
 
     def close(self) -> None:
         """Kill the helper: after a timeout or an error its pipe may hold a late reply."""
-        self._proc.kill()
-        self.abandon()
+        # Called while another error is being handled, which it must not replace.
+        with contextlib.suppress(OSError):
+            self._proc.kill()
+        with contextlib.suppress(OSError):
+            self.abandon()
         self._proc.wait()
 
     def abandon(self) -> None:
@@ -231,7 +238,6 @@ class _State:
         self.missing_vaults: dict[str, float] = {}
         self.failing_until = 0.0
         self.last_failure: str | None = None
-        self.authentication_failed = False
 
     def after_fork_in_child(self) -> None:
         # The lock may have been held by a thread that does not exist in the child, and the
@@ -432,6 +438,13 @@ class OnePasswordSecretsBackend(BaseSecretsBackend):
             if state.helper is not None and not in_step:
                 state.helper.close()
                 state.helper = None
+            if isinstance(e, Exception) and not isinstance(e, _HelperError):
+                # Running out of file descriptors, say. Whatever it was, it was not "the item
+                # does not exist", and left as it is Airflow would take it for exactly that.
+                detail = str(e) if isinstance(e, OSError) else "unexpected error"
+                raise _HelperError(
+                    f"{detail} while talking to the 1Password helper process", type(e).__name__
+                ) from e
             raise
 
         found: dict[str, str] = {}
@@ -482,15 +495,22 @@ class OnePasswordSecretsBackend(BaseSecretsBackend):
                     found = self._fetch(state, credential, vault, item, fields)
                 except _VaultNotFound as e:
                     # Remembered like any other answer; whether it matters is the caller's call.
+                    # Nothing cached from this vault may be used once it cannot be read.
+                    for unreadable in [k for k in state.cache if k[0] == key[0]]:
+                        del state.cache[unreadable]
                     if self.cache_ttl_seconds:
-                        state.missing_vaults[vault.lower()] = monotonic()
+                        state.missing_vaults[key[0]] = monotonic()
                     log.warning("%s", e)
                     raise
                 except OnePasswordLookupError as e:
+                    # 1Password's latest word on this item replaces what was cached for it.
+                    state.cache.pop(key, None)
                     log.error("%s", e)
                     raise
                 except _HelperError as e:
-                    state.authentication_failed = e.authentication or e.error_type == _AUTH_EXPIRED
+                    if e.authentication or e.error_type == _AUTH_EXPIRED:
+                        # A token 1Password rejects gives access to nothing, cached or not.
+                        state.cache.clear()
                     message = f"1Password lookup failed: {e.error_type}: {e}"
                     # Counted from now, not from before the call: a timeout takes longer than the window.
                     state.failing_until, state.last_failure = monotonic() + _FAIL_FAST_SECONDS, message
@@ -498,8 +518,7 @@ class OnePasswordSecretsBackend(BaseSecretsBackend):
                     error = OnePasswordUnavailableError(message)
                 else:
                     state.failing_until, state.last_failure = 0.0, None
-                    state.authentication_failed = False
-                    state.missing_vaults.pop(vault.lower(), None)
+                    state.missing_vaults.pop(key[0], None)
                     if self.cache_ttl_seconds:
                         keep = self.cache_ttl_seconds + self.max_stale_seconds
                         for old in [k for k, (stored, _) in state.cache.items() if now - stored >= keep]:
@@ -508,11 +527,8 @@ class OnePasswordSecretsBackend(BaseSecretsBackend):
                     return found
 
             cached = state.cache.get(key) if self.cache_ttl_seconds else None
-            if (
-                cached
-                and not state.authentication_failed
-                and now - cached[0] < self.cache_ttl_seconds + self.max_stale_seconds
-            ):
+            # Its age is taken now: a call that timed out began up to ``timeout`` seconds ago.
+            if cached and monotonic() - cached[0] < self.cache_ttl_seconds + self.max_stale_seconds:
                 # During a rate limit or an outage a recent answer beats failing every task.
                 # That includes "no such item", which lets Airflow ask its other backends.
                 log.warning("1Password is failing; using the expired cached answer for %r", item)
@@ -558,6 +574,12 @@ class OnePasswordSecretsBackend(BaseSecretsBackend):
             if self.fall_through_on_error:
                 raise OnePasswordFallThrough(str(e)) from e
             raise
+        except Exception as e:
+            # The last line of defence: Airflow reads any other exception as "not found here"
+            # and goes on to its other backends.
+            raise self._unusable(
+                f"1Password lookup failed: unexpected {type(e).__name__}", OnePasswordUnavailableError
+            ) from e
         return {}
 
     def get_conn_value(self, conn_id: str, team_name: str | None = None) -> str | None:
@@ -609,11 +631,11 @@ class OnePasswordSecretsBackend(BaseSecretsBackend):
             f"URI or JSON ({failure})"
         )
 
-    def _unusable(self, message: str) -> Exception:
+    def _unusable(self, message: str, error: type[OnePasswordError] = OnePasswordLookupError) -> Exception:
         log.error("%s", message)
         if self.fall_through_on_error:
             return OnePasswordFallThrough(message)
-        return OnePasswordLookupError(message)
+        return error(message)
 
     def get_variable(self, key: str, team_name: str | None = None) -> str | None:
         """Return the variable's value, or ``None`` if 1Password has no such item."""

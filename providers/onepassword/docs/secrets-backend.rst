@@ -79,7 +79,15 @@ workers, the Dag processor and the triggerer to a backend that needs no credenti
     export AIRFLOW__WORKERS__SECRETS_BACKEND="airflow.secrets.environment_variables.EnvironmentVariablesBackend"
 
 Tasks then get connections and variables through the API server, which reads 1Password on
-their behalf, and one cache serves all of them. ``_secret`` configuration options always use
+their behalf, and one cache serves all of them.
+
+In this layout a worker looks in its own environment variables before it asks the API server,
+as it does with every secrets backend. A connection or variable defined in a worker's
+environment (``AIRFLOW_CONN_...``, ``AIRFLOW_VAR_...``) is therefore used in place of the one in
+1Password, and nothing described in `When 1Password Cannot Answer`_ applies to it. Keep such
+variables out of the worker environment for anything that is meant to come from 1Password.
+
+``_secret`` configuration options always use
 ``[secrets] backend``; if you use them, consider a separate vault and service account for the
 ``airflow-config`` items, given to the server components only.
 
@@ -176,7 +184,7 @@ database is used instead, without notice. This backend separates the two cases:
   its other backends.
 * 1Password could not give a definite answer (missing or rejected token, timeout, rate limit,
   vault not accessible, two items with the same title, a connection item that cannot be
-  turned into a connection): the backend raises an error derived from
+  turned into a connection, or any failure of the lookup itself): the backend raises an error derived from
   ``AirflowSecretsBackendAccessDenied``, which Airflow re-raises when it looks up a
   connection or a variable, and the lookup fails.
 
@@ -201,9 +209,11 @@ included, is still used for up to ``max_stale_seconds`` beyond its normal lifeti
 the process never had is not available, so a process started during an outage fails its
 lookups.
 
-The cached answer is not used after an authentication failure, so that revoking the token
-takes effect. A process that has to log in again while 1Password is unreachable cannot tell
-that from a rejected token, and does not use its cached answers either.
+When 1Password rejects the token, the process drops everything it has cached, so a revoked
+token gives no further access once one lookup has been refused. A process that has to log in
+again while 1Password is unreachable cannot tell that from a rejected token, and drops its
+cached answers as well. A cached answer is also dropped when 1Password reports its item as
+ambiguous or its vault as unreadable: an outage afterwards does not bring the old value back.
 
 Changing or Revoking a Secret
 -----------------------------

@@ -70,6 +70,9 @@ for line in sys.stdin:
         if mode == "scalar":
             print("123", flush=True)
             continue
+        if mode == "badvalue":
+            print(json.dumps({"ok": {ref: None for ref in json.loads(line)}}), flush=True)
+            continue
         if mode == "wrong":
             print(json.dumps({"ok": {"op://other/item/field": {"secret": "x"}}}), flush=True)
             continue
@@ -111,6 +114,13 @@ class Vault:
     @property
     def requests(self) -> int:
         return len(self._log.read_text().splitlines()) if self._log.exists() else 0
+
+    def restart(self):
+        """Start the fake helper afresh: it reads the vault given to ``set`` once, at its start."""
+        for state in module._states.values():
+            if state.helper is not None:
+                state.helper.close()
+                state.helper = None
 
     def fail_with(self, error_type: str | None):
         if error_type is None:
@@ -282,6 +292,33 @@ class TestFailures:
     def test_airflow_uses_another_backend_when_the_item_is_absent(self, vault, monkeypatch):
         monkeypatch.setenv("AIRFLOW_VAR_ELSEWHERE", "from env")
         assert Variable.get("elsewhere") == "from env"
+
+    @conf_vars(AS_AIRFLOW_BACKEND)
+    def test_airflow_does_not_use_another_backend_when_the_helper_cannot_be_read(self, vault, monkeypatch):
+        def unreadable(self, deadline):
+            raise OSError(24, "Too many open files")
+
+        monkeypatch.setattr(module._Helper, "_read", unreadable)
+        monkeypatch.setenv("AIRFLOW_VAR_K", "stale copy")
+        with pytest.raises(OnePasswordUnavailableError, match="Too many open files"):
+            Variable.get("k")
+        (state,) = module._states.values()
+        assert state.helper is None
+
+    def test_unforeseen_error_fails_the_lookup(self, vault, monkeypatch):
+        def broken(self, *args):
+            raise ValueError("a bug")
+
+        monkeypatch.setattr(OnePasswordSecretsBackend, "_lookup", broken)
+        with pytest.raises(OnePasswordUnavailableError, match="unexpected ValueError"):
+            backend().get_variable("k")
+        with pytest.raises(OnePasswordFallThrough):
+            backend(fall_through_on_error=True).get_variable("k")
+
+    def test_reply_with_malformed_values_is_rejected(self, vault):
+        vault.fail_with("badvalue")
+        with pytest.raises(OnePasswordUnavailableError, match="HelperProtocol"):
+            backend().get_variable("k")
 
     @pytest.mark.parametrize("error_type", ["tooManyItems", "tooManyMatchingFields", "other"])
     def test_ambiguous_item(self, vault, error_type):
@@ -496,6 +533,73 @@ class TestCache:
         for _ in range(2):  # the second call is answered from the fail-fast window
             with pytest.raises(OnePasswordUnavailableError, match="AuthExpiredException"):
                 b.get_variable("k")
+
+    def test_rejected_token_empties_the_cache(self, vault):
+        vault.set({"airflow-variables-k": {"value": "v"}, "airflow-variables-other": {"value": "x"}})
+        b = backend(cache_ttl_seconds=60)
+        b.get_variable("k")
+        vault.fail_with("AuthExpiredException")
+        with pytest.raises(OnePasswordUnavailableError, match="AuthExpiredException"):
+            b.get_variable("other")
+        # Fetched a moment ago, but with a token that is no longer accepted.
+        with pytest.raises(OnePasswordUnavailableError):
+            b.get_variable("k")
+
+    def test_rejected_token_is_not_forgotten_when_the_next_call_fails_differently(self, vault, clock):
+        vault.set({"airflow-variables-k": {"value": "v"}})
+        b = backend(cache_ttl_seconds=60)
+        b.get_variable("k")
+        clock[0] += 61
+        vault.fail_with("AuthExpiredException")
+        with pytest.raises(OnePasswordUnavailableError, match="AuthExpiredException"):
+            b.get_variable("k")
+        clock[0] += module._FAIL_FAST_SECONDS
+        vault.fail_with("RateLimitExceededException")
+        with pytest.raises(OnePasswordUnavailableError, match="RateLimitExceededException"):
+            b.get_variable("k")
+
+    def test_cached_value_is_dropped_once_the_item_is_ambiguous(self, vault, clock):
+        vault.set({"airflow-variables-k": {"value": "v"}})
+        b = backend(cache_ttl_seconds=60)
+        b.get_variable("k")
+        clock[0] += 61
+        vault.set({"airflow-variables-k": "tooManyItems"})
+        vault.restart()
+        with pytest.raises(OnePasswordLookupError, match="tooManyItems"):
+            b.get_variable("k")
+        vault.fail_with("RateLimitExceededException")
+        with pytest.raises(OnePasswordUnavailableError):
+            b.get_variable("k")
+
+    def test_cached_values_are_dropped_once_their_vault_is_unreadable(self, vault, clock):
+        vault.set({"airflow-variables-k": {"value": "v"}, "airflow-variables-j": {"value": "w"}})
+        b = backend(cache_ttl_seconds=60)
+        b.get_variable("k")
+        b.get_variable("j")
+        clock[0] += 61
+        vault.set({}, vault="Elsewhere")
+        vault.restart()
+        with pytest.raises(OnePasswordLookupError, match="vault 'Airflow' was not found"):
+            b.get_variable("k")
+        clock[0] += 61
+        vault.fail_with("RateLimitExceededException")
+        for key in ("k", "j"):
+            with pytest.raises(OnePasswordUnavailableError):
+                b.get_variable(key)
+
+    def test_stale_limit_counts_the_time_the_failing_call_took(self, vault, clock, monkeypatch):
+        vault.set({"airflow-variables-k": {"value": "v"}})
+        b = backend(cache_ttl_seconds=60, max_stale_seconds=600)
+        b.get_variable("k")
+        clock[0] += 655  # five seconds short of the limit
+
+        def times_out(self, *args):
+            clock[0] += 30
+            raise module._HelperError("1Password did not answer in time", "Timeout")
+
+        monkeypatch.setattr(OnePasswordSecretsBackend, "_fetch", times_out)
+        with pytest.raises(OnePasswordUnavailableError, match="Timeout"):
+            b.get_variable("k")
 
     def test_expired_entries_are_evicted(self, vault, clock):
         b = backend(cache_ttl_seconds=60, max_stale_seconds=60)
