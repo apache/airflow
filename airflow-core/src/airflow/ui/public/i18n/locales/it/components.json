@@ -185,7 +185,7 @@
     "unpause": "Riprendi",
     "unpauseDescription": "Il Dag diventa attivo: i run non terminati continuano e la programmazione riprende. I backfill in pausa restano in pausa."
   },
-  "reparseDag": "Reparse Dag",
+  "reparseDag": "Rianalizza Dag",
   "slowestTaskInstances": {
     "empty": "Nessuna istanza di Task completata in questo intervallo",
     "title": "Istanze di Task più lente"
