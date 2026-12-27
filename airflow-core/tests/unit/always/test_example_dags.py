@@ -240,33 +240,32 @@ def test_should_not_run_hook_connections(example: str, patch_get_dagbag_import_t
     )
 
 
-WALKTHROUGH_EXAMPLES = sorted(
+TAILWIND_EXAMPLES = sorted(
     glob(f"{AIRFLOW_ROOT_PATH.as_posix()}/airflow-core/src/airflow/example_dags/tailwind/*.py")
 )
-WALKTHROUGH_REQUIRED_TAGS = {"example", "tutorial"}
-WALKTHROUGH_LEVEL_TAGS = {"basic", "scenario"}
-WALKTHROUGH_STORYLINE_TAGS = {"readings-pipeline", "city-reporting"}
-# Each walk-through step adds the feature tag it teaches.
-WALKTHROUGH_FEATURE_TAGS = {"scheduling"}
+TAILWIND_LEVEL_TAGS = {"basic", "scenario"}
+TAILWIND_STORYLINE_TAGS = {"readings-pipeline", "city-reporting"}
+# Each example adds the feature tag it teaches.
+TAILWIND_FEATURE_TAGS = {"scheduling"}
+# Only the walk-through steps get the ``tutorial`` tag; each step adds its dag_id here.
+WALKTHROUGH_DAG_IDS = {"example_readings_ingest"}
 
 
-def test_walkthrough_examples_found():
-    assert WALKTHROUGH_EXAMPLES
+def test_tailwind_examples_found():
+    assert TAILWIND_EXAMPLES
 
 
-@pytest.mark.parametrize("example", WALKTHROUGH_EXAMPLES, ids=relative_path)
-def test_walkthrough_example_tags(example: str):
+@pytest.mark.parametrize("example", TAILWIND_EXAMPLES, ids=relative_path)
+def test_tailwind_example_tags(example: str):
     dagbag = DagBag(dag_folder=example)
     assert dagbag.dags
     for dag in dagbag.dags.values():
         assert dag.doc_md
-        assert dag.tags >= WALKTHROUGH_REQUIRED_TAGS
-        assert len(dag.tags & WALKTHROUGH_LEVEL_TAGS) == 1
-        assert len(dag.tags & WALKTHROUGH_STORYLINE_TAGS) == 1
-        assert dag.tags & WALKTHROUGH_FEATURE_TAGS
+        assert "example" in dag.tags
+        assert ("tutorial" in dag.tags) == (dag.dag_id in WALKTHROUGH_DAG_IDS)
+        assert len(dag.tags & TAILWIND_LEVEL_TAGS) == 1
+        assert len(dag.tags & TAILWIND_STORYLINE_TAGS) == 1
+        assert dag.tags & TAILWIND_FEATURE_TAGS
         assert dag.tags <= (
-            WALKTHROUGH_REQUIRED_TAGS
-            | WALKTHROUGH_LEVEL_TAGS
-            | WALKTHROUGH_STORYLINE_TAGS
-            | WALKTHROUGH_FEATURE_TAGS
+            {"example", "tutorial"} | TAILWIND_LEVEL_TAGS | TAILWIND_STORYLINE_TAGS | TAILWIND_FEATURE_TAGS
         )

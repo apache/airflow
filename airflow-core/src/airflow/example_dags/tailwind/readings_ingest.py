@@ -43,6 +43,7 @@ DAG_DOC_MD = """
 - **Problem:** Fetch the new readings every hour.
 - **Level:** basic
 - **Concept:** scheduling
+- **Walk-through:** step 2
 
 **Storyline**
 

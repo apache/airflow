@@ -112,17 +112,20 @@ When introducing a new tutorial-style example, prefer copying the shape of
 these two files (module docstring, ``doc_md``, per-task docstrings, no
 external dependencies) rather than starting from scratch.
 
-Walk-through Examples
----------------------
+Tailwind Examples
+-----------------
 
-The Tailwind walk-through examples live in ``airflow-core/src/airflow/example_dags/tailwind/``.
-Each one adds one concept to the same readings, in the order tracked in
+The Tailwind examples live in ``airflow-core/src/airflow/example_dags/tailwind/`` and all use the
+same turbine readings. Some of them are steps of the walk-through, read in the order tracked in
 `#79138 <https://github.com/apache/airflow/issues/79138>`_. On top of the reference shape above:
 
 - [ ] ``doc_md`` starts with a ``###`` title and a list of ``Problem``, ``Level`` and ``Concept``.
-- [ ] Tags are lowercase: ``example``, ``tutorial``, one level (``basic`` or ``scenario``),
-  one storyline (``readings-pipeline`` or ``city-reporting``) and the features it shows.
-- [ ] A new feature tag is added to ``WALKTHROUGH_FEATURE_TAGS`` in
-  ``airflow-core/tests/unit/always/test_example_dags.py`` in the same PR.
-- [ ] The readings generator is copied unchanged, so every step sees the same data.
+  A walk-through step also has a ``Walk-through`` line with its step number.
+- [ ] Tags are lowercase: ``example``, one level (``basic`` or ``scenario``), one storyline
+  (``readings-pipeline`` or ``city-reporting``) and the features it shows. Only walk-through
+  steps add ``tutorial``.
+- [ ] A new feature tag is added to ``TAILWIND_FEATURE_TAGS``, and a new walk-through step's
+  ``dag_id`` to ``WALKTHROUGH_DAG_IDS``, in ``airflow-core/tests/unit/always/test_example_dags.py``
+  in the same PR.
+- [ ] The readings generator is copied unchanged, so every example sees the same data.
 - [ ] TaskFlow only, and it runs without connections, Variables or extra packages.
