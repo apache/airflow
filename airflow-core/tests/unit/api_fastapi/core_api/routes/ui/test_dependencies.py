@@ -429,16 +429,16 @@ class TestGetDependencies:
         }
 
     @pytest.mark.parametrize(
-        ("readable_assets", "can_read_assets", "shows_asset"),
+        ("readable_assets", "can_read_assets"),
         [
-            pytest.param(set(), True, False, id="unreadable-asset"),
-            # The FAB auth manager lists every asset id and leaves the asset read check to the route.
-            pytest.param(None, False, True, id="no-asset-read"),
+            pytest.param(set(), True, id="unreadable-asset"),
+            # The FAB auth manager before 3.12.0 lists every asset id and leaves the asset read check to the caller.
+            pytest.param(None, False, id="no-asset-read"),
         ],
     )
     @mock.patch(f"{SIMPLE_AUTH}.is_authorized_asset", autospec=True)
     @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
-    def test_watchers_show_only_where_the_caller_could_read_their_trigger(
+    def test_assets_and_watchers_are_hidden_when_the_caller_cannot_read_the_asset(
         self,
         mock_assets,
         mock_can_read_assets,
@@ -447,7 +447,6 @@ class TestGetDependencies:
         asset1_id,
         readable_assets,
         can_read_assets,
-        shows_asset,
     ):
         _watch(session, asset1_id, "secret_watcher", failures=1)
         mock_assets.return_value = {asset1_id} if readable_assets is None else readable_assets
@@ -457,7 +456,7 @@ class TestGetDependencies:
 
         assert response.status_code == 200
         result = response.json()
-        assert (f"asset:{asset1_id}" in {node["id"] for node in result["nodes"]}) is shows_asset
+        assert f"asset:{asset1_id}" not in {node["id"] for node in result["nodes"]}
         assert _watcher_graph(result) == ([], [])
 
     @pytest.mark.usefixtures("make_primary_connected_component", "make_secondary_connected_component")
