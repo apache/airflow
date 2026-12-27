@@ -45,10 +45,11 @@ JOB_NAME = "test"
 JOB = batch_v1.Job()
 JOB.name = JOB_NAME
 FULL_JOB_NAME = f"projects/{PROJECT_ID}/locations/{REGION}/jobs/{JOB_NAME}"
+NEW_FULL_JOB_NAME = f"projects/{PROJECT_ID}/locations/{REGION}/jobs/{JOB_NAME}-new"
 
 
-def _job_with_state(state: batch_v1.JobStatus.State | int) -> batch_v1.Job:
-    return batch_v1.Job(name=FULL_JOB_NAME, status=batch_v1.JobStatus(state=state))
+def _job_with_state(state: batch_v1.JobStatus.State | int, name: str = FULL_JOB_NAME) -> batch_v1.Job:
+    return batch_v1.Job(name=name, status=batch_v1.JobStatus(state=state))
 
 
 def _build_context(task_store):
@@ -92,6 +93,9 @@ class TestCloudBatchSubmitJobOperator:
             pytest.param(batch_v1.JobStatus.State.RUNNING, 0, 1, id="reconnect_running"),
             pytest.param(batch_v1.JobStatus.State.SUCCEEDED, 0, 0, id="already_succeeded"),
             pytest.param(batch_v1.JobStatus.State.FAILED, 1, 1, id="submit_again_failed"),
+            pytest.param(
+                batch_v1.JobStatus.State.CANCELLATION_IN_PROGRESS, 1, 1, id="submit_again_cancelling"
+            ),
             pytest.param(batch_v1.JobStatus.State.CANCELLED, 1, 1, id="submit_again_cancelled"),
             pytest.param(99, 1, 1, id="submit_again_unknown_state"),
             pytest.param(None, 1, 1, id="submit_again_not_found"),
@@ -100,12 +104,15 @@ class TestCloudBatchSubmitJobOperator:
     @mock.patch(CLOUD_BATCH_HOOK_PATH, autospec=True)
     def test_durable_retry(self, mock_hook, stored_state, submits, waits):
         hook = mock_hook.return_value
-        completed_job = _job_with_state(batch_v1.JobStatus.State.SUCCEEDED)
         stored_job = NotFound("Job not found") if stored_state is None else _job_with_state(stored_state)
         # The first read is the retry's status check; after wait_for_job the stored job is finished.
-        hook.get_job.side_effect = [stored_job, completed_job]
-        hook.submit_batch_job.return_value = _job_with_state(batch_v1.JobStatus.State.QUEUED)
-        hook.wait_for_job.return_value = completed_job
+        hook.get_job.side_effect = [stored_job, _job_with_state(batch_v1.JobStatus.State.SUCCEEDED)]
+        hook.submit_batch_job.return_value = _job_with_state(
+            batch_v1.JobStatus.State.QUEUED, name=NEW_FULL_JOB_NAME
+        )
+        hook.wait_for_job.side_effect = lambda job_name, **_: _job_with_state(
+            batch_v1.JobStatus.State.SUCCEEDED, name=job_name
+        )
         task_store = mock.MagicMock(spec_set=["get", "set"])
         task_store.get.return_value = FULL_JOB_NAME
         operator = CloudBatchSubmitJobOperator(
@@ -114,12 +121,16 @@ class TestCloudBatchSubmitJobOperator:
 
         result = operator.execute(context=_build_context(task_store))
 
-        assert result["name"] == FULL_JOB_NAME
+        expected_name = NEW_FULL_JOB_NAME if submits else FULL_JOB_NAME
+        assert result["name"] == expected_name
         assert result["status"]["state"] == batch_v1.JobStatus.State.SUCCEEDED
         assert hook.get_job.call_args_list[0] == mock.call(job_name=FULL_JOB_NAME)
         assert hook.submit_batch_job.call_count == submits
-        assert hook.wait_for_job.call_count == waits
-        expected_writes = [mock.call("cloud_batch_job_name", FULL_JOB_NAME)] if submits else []
+        assert (
+            hook.wait_for_job.call_args_list
+            == [mock.call(job_name=expected_name, polling_period_seconds=10, timeout=None)] * waits
+        )
+        expected_writes = [mock.call("cloud_batch_job_name", NEW_FULL_JOB_NAME)] if submits else []
         assert get_non_reserved_task_state_writes(task_store) == expected_writes
 
     @pytest.mark.skipif(
@@ -142,6 +153,7 @@ class TestCloudBatchSubmitJobOperator:
         hook.submit_batch_job.assert_called_once()
         hook.get_job.assert_not_called()
         task_store.get.assert_not_called()
+        task_store.set.assert_not_called()
 
     @mock.patch(CLOUD_BATCH_HOOK_PATH)
     def test_execute_deferrable(self, mock):

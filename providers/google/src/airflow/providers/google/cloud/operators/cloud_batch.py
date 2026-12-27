@@ -161,8 +161,8 @@ class CloudBatchSubmitJobOperator(ResumableJobMixin, GoogleCloudBaseOperator):
             timeout=self.timeout_seconds,
         )
 
-    def get_job_result(self, external_id: JsonValue, context: Context) -> dict:
-        return Job.to_dict(cast("Job", self._batch_job))
+    def get_job_result(self, external_id: JsonValue, context: Context) -> Job | None:
+        return self._batch_job
 
     def execute_complete(self, context: Context, event: dict):
         job_status = event["status"]
