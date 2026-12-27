@@ -106,7 +106,7 @@ def get_python_excluded_providers_folders() -> list[str]:
 def example_not_excluded_dags(xfail_db_exception: bool = False):
     example_dirs = [
         "airflow-core/**/example_dags/example_*.py",
-        "airflow-core/**/example_dags/tailwind/*.py",
+        "airflow-core/**/example_dags/tailwind/[!_]*.py",
         "tests/system/**/example_*.py",
         "providers/**/tests/system/**/example_*.py",
         "providers/**/example_dags/example_*.py",
@@ -241,7 +241,7 @@ def test_should_not_run_hook_connections(example: str, patch_get_dagbag_import_t
 
 
 TAILWIND_EXAMPLES = sorted(
-    glob(f"{AIRFLOW_ROOT_PATH.as_posix()}/airflow-core/src/airflow/example_dags/tailwind/*.py")
+    glob(f"{AIRFLOW_ROOT_PATH.as_posix()}/airflow-core/src/airflow/example_dags/tailwind/[!_]*.py")
 )
 TAILWIND_LEVEL_TAGS = {"basic", "scenario"}
 TAILWIND_STORYLINE_TAGS = {"readings-pipeline", "city-reporting"}
