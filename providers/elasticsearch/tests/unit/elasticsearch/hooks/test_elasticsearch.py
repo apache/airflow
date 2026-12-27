@@ -107,6 +107,15 @@ class TestElasticsearchSQLHookConn:
 
         assert self.db_hook.get_uri() == f"elasticsearch+http://{expected_credentials}@localhost:9200/"
 
+    @mock.patch("airflow.providers.elasticsearch.hooks.elasticsearch.mask_secret", autospec=True)
+    def test_get_uri_masks_percent_encoded_password(self, mock_mask_secret):
+        self.connection.conn_type = "elasticsearch"
+        self.connection.login = "user"
+        self.connection.password = "S3cret!pass"
+
+        assert "S3cret%21pass" in self.db_hook.get_uri()
+        mock_mask_secret.assert_called_once_with("S3cret%21pass")
+
 
 class TestElasticsearchSQLCursor:
     def setup_method(self):
