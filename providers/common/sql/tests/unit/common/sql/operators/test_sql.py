@@ -28,7 +28,7 @@ import pytest
 from airflow import DAG
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
-from airflow.providers.common.compat.sdk import AirflowException, timezone
+from airflow.providers.common.compat.sdk import AirflowException, AirflowFailException, timezone
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.common.sql.operators.sql import (
@@ -2600,6 +2600,29 @@ class TestBranchSQLOperatorBuildCheckResults:
             "follow_branch": ["branch_true"],
         }
         mock_skip.assert_called_once()
+
+    @pytest.mark.parametrize("record", [(None,), [None], [[None]]])
+    @pytest.mark.parametrize(
+        ("retry_on_failure", "expected_exception"),
+        [(True, AirflowException), (False, AirflowFailException)],
+    )
+    @mock.patch("airflow.providers.common.sql.operators.sql.SkipMixin.skip_all_except", autospec=True)
+    @mock.patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.get_db_hook", autospec=True)
+    def test_execute_null_result_fails_and_records_check_result(
+        self, mock_hook, mock_skip, retry_on_failure, expected_exception, record
+    ):
+        mock_hook.return_value.get_first.return_value = record
+        op = self._make_operator(retry_on_failure=retry_on_failure)
+
+        with pytest.raises(AirflowException, match="returned NULL.*SELECT 1") as exc_info:
+            op.execute({"ti": mock.sentinel.ti})
+
+        assert type(exc_info.value) is expected_exception
+        assert len(op.check_results) == 1
+        assert op.check_results[0].success is False
+        assert op.check_results[0].severity == "error"
+        assert op.check_results[0].actual == "None"
+        mock_skip.assert_not_called()
 
 
 class TestSqlBaseOperatorAttachCheckFacets:
