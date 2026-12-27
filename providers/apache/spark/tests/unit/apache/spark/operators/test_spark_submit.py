@@ -378,7 +378,18 @@ class TestSparkSubmitOperator:
             )
         )
 
-        mock_ti = MagicMock()
+        mock_ti = MagicMock(
+            spec=[
+                "dag_id",
+                "task_id",
+                "try_number",
+                "dag_run",
+                "logical_date",
+                "map_index",
+                "stats_tags",
+                "get_template_context",
+            ]
+        )
         mock_ti.dag_id = "test_dag_id"
         mock_ti.task_id = "spark_submit_job"
         mock_ti.try_number = 1
