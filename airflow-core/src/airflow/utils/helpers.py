@@ -41,7 +41,8 @@ if TYPE_CHECKING:
 
 KEY_REGEX = re.compile(r"^[\w.-]+$")
 GROUP_KEY_REGEX = re.compile(r"^[\w-]+$")
-CAMELCASE_TO_SNAKE_CASE_REGEX = re.compile(r"([A-Z]+)([A-Z][a-z])")
+# Do not split a trailing plural "s" off an acronym (usePublicIPs -> use_public_ips).
+CAMELCASE_TO_SNAKE_CASE_REGEX = re.compile(r"([A-Z]+)([A-Z](?!s(?![a-z]))[a-z])")
 CAMELCASE_TO_SNAKE_CASE_BOUNDARY_REGEX = re.compile(r"([a-z\d])([A-Z])")
 
 T = TypeVar("T")

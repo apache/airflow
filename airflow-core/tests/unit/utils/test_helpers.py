@@ -76,6 +76,13 @@ class TestHelpers:
     def test_convert_camel_to_snake(self):
         assert helpers.convert_camel_to_snake("LocalTaskJob") == "local_task_job"
         assert helpers.convert_camel_to_snake("somethingVeryRandom") == "something_very_random"
+        assert helpers.convert_camel_to_snake("HTTPServer") == "http_server"
+        assert helpers.convert_camel_to_snake("XMLHttpRequest") == "xml_http_request"
+        assert helpers.convert_camel_to_snake("usePublicIPs") == "use_public_ips"
+        assert helpers.convert_camel_to_snake("allowedURLs") == "allowed_urls"
+        assert helpers.convert_camel_to_snake("userIDs") == "user_ids"
+        assert helpers.convert_camel_to_snake("loadPublicURLs") == "load_public_urls"
+        assert helpers.convert_camel_to_snake("getUserIDs") == "get_user_ids"
 
     def test_merge_dicts(self):
         """
