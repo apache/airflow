@@ -1929,6 +1929,10 @@ class TestFastApiSecurity:
             ("GET", "/api/v2/dags/my_dag/dagRuns/~/taskInstances/~/xcomEntries"),
             ("GET", "/api/v2/dags/my_dag/dagRuns/~/hitlDetails"),
             ("GET", "/api/v2/dags/my_dag/dagVersions"),
+            ("GET", "/api/v2/dags/my_dag/assets/queuedEvents"),
+            ("GET", "/api/v2/dags/my_dag/assets/1/queuedEvents"),
+            ("DELETE", "/api/v2/dags/my_dag/assets/queuedEvents"),
+            ("DELETE", "/api/v2/dags/my_dag/assets/1/queuedEvents"),
             ("GET", "/ui/dags/my_dag/dagRuns/~/deadlines"),
         ],
     )

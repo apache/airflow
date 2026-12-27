@@ -83,6 +83,7 @@ from airflow.api_fastapi.core_api.security import (
     ReadableAssetEventsFilterDep,
     ReadableAssetsFilterDep,
     ReadableDagsFilterDep,
+    ReadablePathDagsFilterDep,
     requires_access_asset,
     requires_access_asset_alias,
     requires_access_dag,
@@ -792,7 +793,7 @@ def get_asset(
 )
 def get_dag_asset_queued_events(
     dag_id: str,
-    readable_dags_filter: ReadableDagsFilterDep,
+    readable_dags_filter: ReadablePathDagsFilterDep,
     session: SessionDep,
     before: OptionalDateTimeQuery = None,
 ) -> QueuedEventCollectionResponse:
@@ -829,7 +830,7 @@ def get_dag_asset_queued_events(
 def get_dag_asset_queued_event(
     dag_id: str,
     asset_id: int,
-    readable_dags_filter: ReadableDagsFilterDep,
+    readable_dags_filter: ReadablePathDagsFilterDep,
     session: SessionDep,
     before: OptionalDateTimeQuery = None,
 ) -> QueuedEventResponse:
@@ -912,7 +913,7 @@ def delete_asset_queued_events(
 )
 def delete_dag_asset_queued_events(
     dag_id: str,
-    readable_dags_filter: ReadableDagsFilterDep,
+    readable_dags_filter: ReadablePathDagsFilterDep,
     session: SessionDep,
     before: OptionalDateTimeQuery = None,
     partition_key: QueuedEventPartitionKeyQuery = None,
@@ -957,7 +958,7 @@ def delete_dag_asset_queued_events(
 def delete_dag_asset_queued_event(
     dag_id: str,
     asset_id: int,
-    readable_dags_filter: ReadableDagsFilterDep,
+    readable_dags_filter: ReadablePathDagsFilterDep,
     session: SessionDep,
     before: OptionalDateTimeQuery = None,
     partition_key: QueuedEventPartitionKeyQuery = None,
