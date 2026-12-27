@@ -21,6 +21,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import requests
 from pyiceberg.catalog import load_catalog
 
@@ -429,10 +430,12 @@ def _align_array(column: pa.ChunkedArray, dtype: pa.DataType) -> pa.Array:
                 children.append(pa.array([None] * len(array), type=field.type))
         return pa.StructArray.from_arrays(children, fields=list(dtype), mask=array.is_null()).cast(dtype)
     if _is_list_type(source) and (pa.types.is_list(dtype) or pa.types.is_large_list(dtype)):
+        if pa.types.is_fixed_size_list(source):
+            array = array.cast(pa.list_(source.value_field))
+            # Null rows keep their slots after the cast, which pyarrow 16 cannot write to Parquet.
+            array = pc.if_else(array.is_valid(), array, None)
         values = _align_array(pa.chunked_array([array.values]), dtype.value_type)
         offsets = array.offsets
-        if pa.types.is_fixed_size_list(source):
-            offsets = pa.array(range(0, (len(array) + 1) * source.list_size, source.list_size))
         if pa.types.is_large_list(dtype):
             return pa.LargeListArray.from_arrays(offsets.cast(pa.int64()), values, mask=array.is_null())
         return pa.ListArray.from_arrays(offsets.cast(pa.int32()), values, mask=array.is_null())

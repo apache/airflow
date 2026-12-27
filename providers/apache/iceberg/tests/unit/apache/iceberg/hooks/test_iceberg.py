@@ -919,6 +919,42 @@ class TestIcebergHookAppendRealCatalogNested:
         assert rows[0]["addr"] == {"city": None, "zip": 1}
         assert rows[1]["addr"] is None
 
+    @pytest.mark.parametrize("sliced", [False, True], ids=["whole", "sliced"])
+    def test_fixed_size_list_column(self, hook_and_catalog, sliced):
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import ListType, LongType, NestedField
+
+        hook, catalog = hook_and_catalog
+        catalog.create_table(
+            "demo.points",
+            Schema(
+                NestedField(1, "id", LongType(), required=True),
+                NestedField(2, "xy", ListType(3, LongType(), element_required=False), required=False),
+            ),
+        )
+        rows = [{"id": 1, "xy": [1, 2]}, {"id": 2, "xy": None}, {"id": 3, "xy": [3, None]}]
+        records = pa.Table.from_pylist(
+            rows, schema=pa.schema([("id", pa.int64()), ("xy", pa.list_(pa.int64(), 2))])
+        )
+        if sliced:
+            rows, records = rows[1:], records.slice(1)
+
+        hook.append("demo.points", records)
+
+        written = catalog.load_table("demo.points").scan().to_arrow().to_pylist()
+        assert sorted(written, key=lambda r: r["id"]) == rows
+
+    def test_fixed_size_list_of_structs_matched_by_name(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        stops = pa.list_(pa.struct([("zip", pa.int64()), ("city", pa.string())]), 1)
+        records = pa.Table.from_pylist(
+            [{"id": 1, "stops": [{"zip": 1, "city": "a"}]}],
+            schema=pa.schema([("id", pa.int64()), ("stops", stops)]),
+        )
+        hook.append("demo.places", records)
+        rows = self._table(catalog).scan().to_arrow().to_pylist()
+        assert rows[0]["stops"] == [{"city": "a", "zip": 1}]
+
 
 class TestPyicebergAPICompatibility:
     """Verify the pyiceberg APIs that IcebergHook depends on still exist.
