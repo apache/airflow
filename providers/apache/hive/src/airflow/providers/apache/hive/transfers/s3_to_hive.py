@@ -22,6 +22,7 @@ from __future__ import annotations
 import bz2
 import gzip
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Sequence
@@ -157,7 +158,7 @@ class S3ToHiveOperator(BaseOperator):
         if TYPE_CHECKING:
             assert s3_key_object
 
-        _, file_ext = os.path.splitext(s3_key_object.key)
+        file_ext = _get_file_extension(s3_key_object.key)
         if self.select_expression and self.input_compressed and file_ext.lower() != ".gz":
             raise AirflowException("GZIP is the only compression format Amazon S3 Select supports")
 
@@ -275,6 +276,17 @@ class S3ToHiveOperator(BaseOperator):
             for line in f_in:
                 f_out.write(line)
         return fn_output
+
+
+def _get_file_extension(key: str) -> str:
+    """
+    Return the extension of an S3 key, or an empty string if it is not a plain one like ``.gz``.
+
+    The extension names the local file, whose path goes into the ``LOAD DATA`` statement, while an S3 key
+    can hold any character.
+    """
+    _, file_ext = os.path.splitext(key)
+    return file_ext if re.fullmatch(r"\.[A-Za-z0-9_-]+", file_ext) else ""
 
 
 def uncompress_file(input_file_name, file_extension, dest_dir):

@@ -22,6 +22,7 @@ import errno
 import filecmp
 import itertools
 import logging
+import os
 import shutil
 from gzip import GzipFile
 from tempfile import NamedTemporaryFile, mkdtemp
@@ -29,7 +30,11 @@ from unittest import mock
 
 import pytest
 
-from airflow.providers.apache.hive.transfers.s3_to_hive import S3ToHiveOperator, uncompress_file
+from airflow.providers.apache.hive.transfers.s3_to_hive import (
+    S3ToHiveOperator,
+    _get_file_extension,
+    uncompress_file,
+)
 from airflow.providers.common.compat.sdk import AirflowException
 
 import tests_common.test_utils.file_loading
@@ -285,6 +290,41 @@ class TestS3ToHiveTransfer:
                     expression=select_expression,
                     input_serialization=input_serialization,
                 )
+
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            ("data/file.gz", ".gz"),
+            ("data/file.GZ", ".GZ"),
+            ("data/file.csv.bz2", ".bz2"),
+            ("data/file.lzo_deflate", ".lzo_deflate"),
+            ("data/file", ""),
+            ("data/file.", ""),
+            ("data/file.it's", ""),
+            ("data/file.csv copy", ""),
+            ("data/file.csv;x", ""),
+            ("data/file.csv\n", ""),
+            ("data/file.csv\\", ""),
+            ("data/file.\u00e7sv", ""),
+        ],
+    )
+    def test_get_file_extension(self, key, expected):
+        assert _get_file_extension(key) == expected
+
+    @pytest.mark.parametrize("headers", [True, False])
+    @mock.patch("airflow.providers.apache.hive.transfers.s3_to_hive.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.apache.hive.transfers.s3_to_hive.HiveCliHook", autospec=True)
+    def test_execute_leaves_unusual_extension_out_of_local_path(self, mock_hive_hook, mock_s3_hook, headers):
+        s3_object = mock_s3_hook.return_value.get_key.return_value
+        s3_object.key = "data/file.it's; x"
+        s3_object.download_fileobj.side_effect = lambda f: f.write(b"Sno\tSome,Text\n1\tAirflow Test\n")
+        self.kwargs.update(headers=headers, check_headers=headers)
+
+        S3ToHiveOperator(**self.kwargs).execute({})
+
+        (path, table), _ = mock_hive_hook.return_value.load_file.call_args
+        assert table == self.hive_table
+        assert os.path.splitext(path)[1] == ""
 
     def test_uncompress_file(self):
         # Testing txt file type
