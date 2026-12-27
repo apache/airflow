@@ -3,6 +3,23 @@
 
 # Task SDK — Agent Instructions
 
+## Metrics
+
+Do not add a counter or a timer that is emitted from the task process. The process exits when the
+attempt ends, so with OpenTelemetry the metric never accumulates: every attempt reports a value of
+its own under a new `service.instance.id`. A timer is exported as a histogram, which is cumulative
+like a counter. The supervisor has the same problem under the executors that start one per task,
+such as Kubernetes.
+
+Emit the metric from the API server instead, in the Execution API route that handles the matching
+call, as `ti.start` and `ti_successes` are in
+`airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py`. Gate it with a
+`VersionChangeWithSideEffects` if an older Task SDK already emits it, so that it is not counted twice.
+
+The existing `resumable_job.*`, `task_state_store.*`, `asset_state_store.*` and `connection_test.*`
+metrics, and the `serde.load_serializers` and `airflow.io.load_filesystems` timers, predate this
+rule and have the problem. Do not use them as a pattern.
+
 ## Runtime verification
 
 A user writes a Dag with `airflow.sdk`, saves it in the Dags folder, sees it parsed, triggers it and

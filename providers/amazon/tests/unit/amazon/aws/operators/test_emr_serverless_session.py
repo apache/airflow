@@ -33,6 +33,8 @@ from airflow.providers.amazon.aws.triggers.emr import (
     EmrServerlessStopSessionTrigger,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 APP_ID = "app-123"
 SESSION_ID = "sess-abc"
 ROLE = "arn:aws:iam::111122223333:role/emr-exec"
@@ -50,8 +52,8 @@ def supported_botocore():
         "airflow.providers.amazon.aws.hooks.emr.get_botocore_version",
         return_value=(1, 43, 0),
         autospec=True,
-    ):
-        yield
+    ) as m:
+        yield m
 
 
 class TestEmrServerlessStartSessionOperator:
@@ -168,7 +170,7 @@ class TestEmrServerlessGetSessionEndpointOperator:
         "authTokenExpiresAt": None,
     }
 
-    @mock.patch.object(EmrServerlessHook, "conn")
+    @mock.patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_returns_transformed_endpoint(self, mock_conn):
         mock_conn.get_session_endpoint.return_value = self.RAW_RESPONSE
         op = EmrServerlessGetSessionEndpointOperator(
@@ -183,7 +185,7 @@ class TestEmrServerlessGetSessionEndpointOperator:
         }
 
     @mock.patch("airflow.providers.amazon.aws.operators.emr.mask_secret", autospec=True)
-    @mock.patch.object(EmrServerlessHook, "conn")
+    @mock.patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_auth_token_is_masked(self, mock_conn, mask_secret_mock):
         mock_conn.get_session_endpoint.return_value = self.RAW_RESPONSE
         op = EmrServerlessGetSessionEndpointOperator(
@@ -192,17 +194,14 @@ class TestEmrServerlessGetSessionEndpointOperator:
         op.execute({})
         mask_secret_mock.assert_called_once_with("tok")
 
-    @mock.patch.object(EmrServerlessHook, "conn")
-    def test_gates_on_old_botocore(self, mock_conn):
+    @mock.patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
+    def test_gates_on_old_botocore(self, mock_conn, supported_botocore):
         op = EmrServerlessGetSessionEndpointOperator(
             task_id="ep", application_id=APP_ID, session_id=SESSION_ID
         )
-        with mock.patch(
-            "airflow.providers.amazon.aws.hooks.emr.get_botocore_version",
-            new=mock.Mock(return_value=(1, 41, 0)),
-        ):
-            with pytest.raises(RuntimeError, match="botocore >= 1.43.0"):
-                op.execute({})
+        supported_botocore.return_value = (1, 41, 0)
+        with pytest.raises(RuntimeError, match="botocore >= 1.43.0"):
+            op.execute({})
         mock_conn.get_session_endpoint.assert_not_called()
 
 
@@ -210,7 +209,7 @@ class TestEmrServerlessGetSessionEndpointOperator:
 class TestEmrServerlessStopSessionOperator:
     @mock.patch(WAIT, autospec=True)
     @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
-    @mock.patch.object(EmrServerlessHook, "conn")
+    @mock.patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_terminate_and_wait(self, mock_conn, get_waiter, wait_mock):
         op = EmrServerlessStopSessionOperator(task_id="stop", application_id=APP_ID, session_id=SESSION_ID)
         op.execute({})
@@ -221,7 +220,7 @@ class TestEmrServerlessStopSessionOperator:
 
     @mock.patch(WAIT, autospec=True)
     @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
-    @mock.patch.object(EmrServerlessHook, "conn")
+    @mock.patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_terminate_no_wait(self, mock_conn, get_waiter, wait_mock):
         op = EmrServerlessStopSessionOperator(
             task_id="stop",
@@ -234,7 +233,7 @@ class TestEmrServerlessStopSessionOperator:
 
     @mock.patch(WAIT, autospec=True)
     @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
-    @mock.patch.object(EmrServerlessHook, "conn")
+    @mock.patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_deferrable_defers(self, mock_conn, get_waiter, wait_mock):
         op = EmrServerlessStopSessionOperator(
             task_id="stop",
@@ -257,7 +256,7 @@ class TestEmrServerlessStopSessionOperator:
         wait_mock.assert_not_called()
 
     @mock.patch(WAIT, autospec=True)
-    @mock.patch.object(EmrServerlessHook, "conn")
+    @mock.patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_wait_for_completion_false_does_not_defer(self, mock_conn, wait_mock):
         op = EmrServerlessStopSessionOperator(
             task_id="stop",
@@ -272,15 +271,12 @@ class TestEmrServerlessStopSessionOperator:
         mock_conn.terminate_session.assert_called_once_with(applicationId=APP_ID, sessionId=SESSION_ID)
         wait_mock.assert_not_called()
 
-    @mock.patch.object(EmrServerlessHook, "conn")
-    def test_gates_on_old_botocore(self, mock_conn):
+    @mock.patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
+    def test_gates_on_old_botocore(self, mock_conn, supported_botocore):
         op = EmrServerlessStopSessionOperator(task_id="stop", application_id=APP_ID, session_id=SESSION_ID)
-        with mock.patch(
-            "airflow.providers.amazon.aws.hooks.emr.get_botocore_version",
-            new=mock.Mock(return_value=(1, 41, 0)),
-        ):
-            with pytest.raises(RuntimeError, match="botocore >= 1.43.0"):
-                op.execute({})
+        supported_botocore.return_value = (1, 41, 0)
+        with pytest.raises(RuntimeError, match="botocore >= 1.43.0"):
+            op.execute({})
         mock_conn.terminate_session.assert_not_called()
 
     def test_execute_complete_success(self):

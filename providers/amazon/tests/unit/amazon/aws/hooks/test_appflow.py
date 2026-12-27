@@ -26,6 +26,7 @@ import pytest
 from airflow.providers.amazon.aws.hooks.appflow import AppflowHook
 
 from tests_common.test_utils.compat import timezone
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 FLOW_NAME = "flow0"
 EXECUTION_ID = "ex_id"
@@ -36,7 +37,9 @@ AWS_CONN_ID = "aws_default"
 
 @pytest.fixture
 def hook():
-    with mock.patch("airflow.providers.amazon.aws.hooks.appflow.AppflowHook.conn") as mock_conn:
+    with mock.patch(
+        "airflow.providers.amazon.aws.hooks.appflow.AppflowHook.conn", spec=get_client_class("appflow")
+    ) as mock_conn:
         mock_conn.describe_flow.return_value = {
             "sourceFlowConfig": {"connectorType": CONNECTION_TYPE},
             "tasks": [],

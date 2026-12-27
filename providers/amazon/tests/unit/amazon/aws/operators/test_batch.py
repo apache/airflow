@@ -17,13 +17,15 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 from unittest import mock
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, patch
 
 import botocore.client
 import pytest
 
 from airflow.providers.amazon.aws.hooks.batch_client import BatchClientHook
+from airflow.providers.amazon.aws.hooks.batch_waiters import BatchWaitersHook
 from airflow.providers.amazon.aws.operators.batch import BatchCreateComputeEnvironmentOperator, BatchOperator
 
 # Use dummy AWS credentials
@@ -35,6 +37,7 @@ from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
 from tests_common.test_utils.task_state import get_non_reserved_task_state_writes
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -84,16 +87,16 @@ class TestBatchOperator:
         assert self.batch.hook.client == self.client_mock  # setup client property
 
         # don't pause in unit tests
-        self.mock_delay = mock.Mock(return_value=None)
-        self.batch.delay = self.mock_delay
-        self.mock_exponential_delay = mock.Mock(return_value=0)
-        self.batch.exponential_delay = self.mock_exponential_delay
+        self.batch.hook.delay = mock.create_autospec(BatchClientHook.delay, return_value=None)
+        self.batch.hook.exponential_delay = mock.create_autospec(
+            BatchClientHook.exponential_delay, return_value=0
+        )
 
         # Assign a job ID for most tests, so they don't depend on a job submission.
         assert self.batch.job_id is None
         self.batch.job_id = JOB_ID
 
-        self.mock_context = {"ti": mock.MagicMock()}
+        self.mock_context = {"ti": mock.MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})}
 
     def test_init(self):
         assert self.batch.job_id == JOB_ID
@@ -165,7 +168,7 @@ class TestBatchOperator:
         self.batch.waiters = None  # use default wait
         get_job_all_awslogs_info_mock.return_value = []
         # Use a real dict so "ti" in context works correctly for link persistence
-        context = {"ti": mock.MagicMock()}
+        context = {"ti": mock.MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})}
 
         self.batch.execute(context)
 
@@ -364,7 +367,7 @@ class TestBatchOperator:
 
     @mock.patch.object(BatchClientHook, "check_job_success", autospec=True)
     def test_wait_job_complete_using_waiters(self, check_mock):
-        mock_waiters = mock.Mock()
+        mock_waiters = mock.Mock(spec=BatchWaitersHook)
         self.batch.waiters = mock_waiters
 
         self.client_mock.submit_job.return_value = RESPONSE_WITHOUT_FAILURES
@@ -401,7 +404,7 @@ class TestBatchOperator:
     )
     @patch(
         "airflow.providers.amazon.aws.hooks.batch_client.BatchClientHook.client",
-        new_callable=mock.PropertyMock,
+        spec=get_client_class("batch"),
     )
     def test_override_not_sent_if_not_set(self, client_mock, override):
         """
@@ -439,7 +442,7 @@ class TestBatchOperator:
 
         expected_args[py2api[override]] = {"a": "a"}
 
-        client_mock().submit_job.assert_called_once_with(**expected_args)
+        client_mock.submit_job.assert_called_once_with(**expected_args)
 
     def test_cant_set_old_and_new_override_param(self):
         with pytest.raises((TypeError, AirflowException), match="Invalid arguments were passed"):
@@ -534,8 +537,8 @@ class TestBatchOperator:
     @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     @mock.patch.object(BatchClientHook, "wait_for_job", autospec=True)
     @mock.patch.object(BatchClientHook, "check_job_success", autospec=True)
-    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobQueueLink.persist")
-    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDefinitionLink.persist")
+    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobQueueLink.persist", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDefinitionLink.persist", autospec=True)
     def test_monitor_job_with_logs(
         self, job_definition_persist_mock, job_queue_persist_mock, check_mock, wait_mock, job_description_mock
     ):
@@ -557,7 +560,7 @@ class TestBatchOperator:
         wait_mock.assert_called_once()
         assert len(wait_mock.call_args) == 2
 
-    @patch.object(BatchOperator, "log", new_callable=MagicMock)
+    @patch.object(BatchOperator, "log", spec=logging.Logger)
     @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event", autospec=True)
     @patch.object(BatchClientHook, "check_job_success", autospec=True)
     @patch.object(BatchClientHook, "get_job_awslogs_info", autospec=True)
@@ -592,15 +595,14 @@ class TestBatchOperator:
             do_xcom_push=True,  # Enable xcom push so _persist_cloudwatch_link runs
         )
         # Add task instance to context
-        context = {"ti": mock.MagicMock()}
+        context = {"ti": mock.MagicMock(spec=["xcom_push"])}
 
         # Mock the log fetcher
         with patch(
             "airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher", autospec=True
         ) as mock_log_fetcher:
-            mock_fetcher_instance = mock.MagicMock()
+            mock_fetcher_instance = mock_log_fetcher.return_value
             mock_fetcher_instance.get_last_log_messages.return_value = ["log line 1", "log line 2"]
-            mock_log_fetcher.return_value = mock_fetcher_instance
 
             result = batch.execute_complete(context=context, event={"dummy": "event"})
 
@@ -614,7 +616,7 @@ class TestBatchOperator:
         mock_check_job_success.assert_called_once_with(ANY, "12345")
         mock_log.info.assert_called_with("Job completed successfully for job_id: %s", "12345")
 
-    @patch.object(BatchOperator, "log", new_callable=MagicMock)
+    @patch.object(BatchOperator, "log", spec=logging.Logger)
     @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event", autospec=True)
     @patch.object(BatchClientHook, "check_job_success", autospec=True)
     @patch.object(BatchClientHook, "get_job_awslogs_info", autospec=True)
@@ -642,7 +644,7 @@ class TestBatchOperator:
             do_xcom_push=True,  # Enable xcom push so _persist_cloudwatch_link runs
         )
         # Add task instance to context
-        context = {"ti": mock.MagicMock()}
+        context = {"ti": mock.MagicMock(spec=["xcom_push"])}
 
         # Mock the log fetcher to ensure it's not called
         with patch(
@@ -687,13 +689,12 @@ class TestBatchOperator:
         )
 
         # Assertions - even on failure, logs should be fetched before raising
-        context = {"ti": mock.MagicMock()}
+        context = {"ti": mock.MagicMock(spec=["xcom_push"])}
         with patch(
             "airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher", autospec=True
         ) as mock_log_fetcher:
-            mock_fetcher_instance = mock.MagicMock()
+            mock_fetcher_instance = mock_log_fetcher.return_value
             mock_fetcher_instance.get_last_log_messages.return_value = ["error log 1", "error log 2"]
-            mock_log_fetcher.return_value = mock_fetcher_instance
 
             with pytest.raises(AirflowException, match="Error while running job"):
                 batch.execute_complete(context=context, event={"dummy": "event"})
@@ -725,7 +726,7 @@ class TestBatchOperator:
         )
 
         # Assertions - CloudWatch links should still be persisted even on failure without logs
-        context = {"ti": mock.MagicMock()}
+        context = {"ti": mock.MagicMock(spec=["xcom_push"])}
         with patch(
             "airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher", autospec=True
         ) as mock_log_fetcher:
@@ -773,7 +774,7 @@ class TestBatchOperatorDurable:
     def _context(task_store):
         return {"ti": mock.MagicMock(spec_set=["stats_tags"], stats_tags={}), "task_state_store": task_store}
 
-    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDetailsLink.persist")
+    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDetailsLink.persist", autospec=True)
     @mock.patch.object(BatchOperator, "monitor_job", autospec=True)
     def test_fresh_submit_persists_job_id(self, monitor_mock, link_mock, client, task_store):
         result = self._make_operator().execute(self._context(task_store))
@@ -785,7 +786,7 @@ class TestBatchOperatorDurable:
         assert result == self.NEW_JOB_ID
 
     @pytest.mark.parametrize("status", ["SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING"])
-    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDetailsLink.persist")
+    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDetailsLink.persist", autospec=True)
     @mock.patch.object(BatchOperator, "monitor_job", autospec=True)
     def test_reconnects_to_active_job(self, monitor_mock, link_mock, client, task_store, status):
         task_store.get.return_value = JOB_ID
@@ -804,7 +805,7 @@ class TestBatchOperatorDurable:
 
     @mock.patch.object(BatchOperator, "_persist_cloudwatch_link", autospec=True)
     @mock.patch.object(BatchOperator, "_persist_links", autospec=True)
-    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDetailsLink.persist")
+    @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDetailsLink.persist", autospec=True)
     @mock.patch.object(BatchOperator, "monitor_job", autospec=True)
     def test_already_succeeded_skips_submit_and_wait(
         self, monitor_mock, link_mock, persist_links_mock, persist_cloudwatch_mock, client, task_store
@@ -887,7 +888,7 @@ class TestBatchCreateComputeEnvironmentOperator:
 
         validate_template_fields(operator)
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_execute(self, mock_conn):
         environment_name = "environment_name"
         environment_type = "environment_type"
@@ -911,7 +912,7 @@ class TestBatchCreateComputeEnvironmentOperator:
             tags=tags,
         )
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_defer(self, client_mock):
         client_mock.create_compute_environment.return_value = {"computeEnvironmentArn": "my_arn"}
 

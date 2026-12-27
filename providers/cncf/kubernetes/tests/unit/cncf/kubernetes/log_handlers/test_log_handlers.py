@@ -71,7 +71,8 @@ class TestFileTaskLogHandler:
         self.clean_up()
 
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor.get_streaming_task_log"
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor.get_streaming_task_log",
+        autospec=True,
     )
     @pytest.mark.parametrize("state", [TaskInstanceState.RUNNING, TaskInstanceState.SUCCESS])
     @pytest.mark.usefixtures("clean_executor_loader")
@@ -93,7 +94,9 @@ class TestFileTaskLogHandler:
             fth = FileTaskHandler("")
             fth._read(ti=ti, try_number=2)
         if state == TaskInstanceState.RUNNING:
-            mock_k8s_get_streaming_task_log.assert_called_once_with(ti, 2)
+            assert mock_k8s_get_streaming_task_log.call_count == 1
+            assert mock_k8s_get_streaming_task_log.call_args.args[1:] == (ti, 2)
+            assert mock_k8s_get_streaming_task_log.call_args.kwargs == {}
         else:
             mock_k8s_get_streaming_task_log.assert_not_called()
 
@@ -108,7 +111,7 @@ class TestFileTaskLogHandler:
         ],
     )
     @conf_vars({("core", "executor"): "KubernetesExecutor"})
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
     def test_read_from_k8s_under_multi_namespace_mode(
         self, mock_kube_client, pod_override, namespace_to_call, testing_dag_bundle
     ):

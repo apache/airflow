@@ -24,7 +24,7 @@ import sqlite3
 import traceback
 from contextlib import closing
 from typing import TypedDict
-from unittest.mock import MagicMock, PropertyMock, call, patch
+from unittest.mock import MagicMock, PropertyMock, call, create_autospec, patch
 
 import pytest
 from pydantic_ai._run_context import RunContext
@@ -42,6 +42,7 @@ from airflow.providers.common.ai.toolsets.sql import SQLToolset
 from airflow.providers.common.ai.utils.sql_search import KeywordTableSearchBackend
 from airflow.providers.common.ai.utils.sql_validation import SQLSafetyError, parse_sql
 from airflow.providers.common.ai.utils.tool_definition import _SUPPORTS_RETURN_SCHEMA
+from airflow.providers.common.compat.sdk import BaseHook
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 from unit.common.ai.sqlite_connection import SQLiteFileHook, create_orders_table, run_sql, sqlite_connection
@@ -72,6 +73,11 @@ def _get_view_names(schema: str | None = None, **kw) -> list[str]:
     raise NotImplementedError
 
 
+def _get_multi_table_comment(schema: str | None = None, filter_names: list[str] | None = None, **kw) -> dict:
+    """Spec for ``Inspector.get_multi_table_comment``, which SQLAlchemy 1.4 does not have."""
+    raise NotImplementedError
+
+
 def _make_mock_db_hook(
     table_names: list[str] | None = None,
     table_schema: list[dict[str, str]] | None = None,
@@ -83,7 +89,7 @@ def _make_mock_db_hook(
     mock = MagicMock(spec=DbApiHook)
     mock.inspector = MagicMock(spec=Inspector)
     # Assigned rather than taken from the spec: SQLAlchemy 1.4's Inspector has no such method.
-    mock.inspector.get_multi_table_comment = MagicMock(return_value={})
+    mock.inspector.get_multi_table_comment = create_autospec(_get_multi_table_comment, return_value={})
     mock.inspector.get_table_names.return_value = table_names or ["users", "orders"]
     mock.get_table_comment.return_value = None
     mock.get_table_columns_with_comments.return_value = table_schema or [
@@ -156,12 +162,12 @@ class TestSQLToolsetInit:
 class TestSQLToolsetGetTools:
     def test_returns_four_tools(self):
         ts = SQLToolset("pg_default")
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert set(tools.keys()) == {"list_tables", "get_schema", "query", "check_query"}
 
     def test_search_tables_is_registered_only_with_a_backend(self):
         ts = SQLToolset("pg_default", search_backend=KeywordTableSearchBackend())
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert set(tools.keys()) == {"list_tables", "get_schema", "query", "check_query", "search_tables"}
         validator = tools["search_tables"].args_validator
         assert validator.validate_python({"query": "orders"}) == {"query": "orders"}
@@ -170,7 +176,7 @@ class TestSQLToolsetGetTools:
 
     def test_tool_definitions_have_descriptions(self):
         ts = SQLToolset("pg_default")
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         for tool in tools.values():
             assert tool.tool_def.description
 
@@ -185,7 +191,7 @@ class TestSQLToolsetGetTools:
     )
     def test_args_validator_enforces_required_keys(self, name, valid_args):
         ts = SQLToolset("pg_default")
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         validator = tools[name].args_validator
 
         assert validator.validate_python(valid_args) == valid_args
@@ -198,7 +204,7 @@ class TestSQLToolsetGetTools:
     def test_tools_declare_string_return_schema(self):
         # Every tool returns a JSON-encoded string, so code mode should see `-> str`.
         ts = SQLToolset("pg_default")
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         for tool in tools.values():
             assert tool.tool_def.return_schema == {"type": "string"}
 
@@ -206,7 +212,7 @@ class TestSQLToolsetGetTools:
 class TestSQLToolsetToolPrefix:
     def test_prefix_is_joined_to_every_tool_name_with_an_underscore(self):
         ts = SQLToolset("pg_default", tool_prefix="pg")
-        tools = asyncio.run(ts.get_tools(ctx=MagicMock()))
+        tools = asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
         assert set(tools.keys()) == {"pg_list_tables", "pg_get_schema", "pg_query", "pg_check_query"}
         assert all(name == tool.tool_def.name for name, tool in tools.items())
 
@@ -256,16 +262,18 @@ class TestSQLToolsetToolPrefixModelFacingText:
     """Text shown to the model names this toolset's own tools, not the bare base names."""
 
     def test_get_schema_description_names_the_prefixed_tool(self):
-        tools = asyncio.run(SQLToolset("pg_default", tool_prefix="pg").get_tools(ctx=MagicMock()))
+        tools = asyncio.run(
+            SQLToolset("pg_default", tool_prefix="pg").get_tools(ctx=MagicMock(spec=RunContext))
+        )
         description = tools["pg_get_schema"].tool_def.description
         assert "Call pg_get_schema again" in description
 
     def test_get_schema_description_names_the_table_comment_key(self):
-        tools = asyncio.run(SQLToolset("pg_default").get_tools(ctx=MagicMock()))
+        tools = asyncio.run(SQLToolset("pg_default").get_tools(ctx=MagicMock(spec=RunContext)))
         assert "`table_comment`" in tools["get_schema"].tool_def.description
 
     def test_get_schema_description_without_prefix_is_unchanged(self):
-        tools = asyncio.run(SQLToolset("pg_default").get_tools(ctx=MagicMock()))
+        tools = asyncio.run(SQLToolset("pg_default").get_tools(ctx=MagicMock(spec=RunContext)))
         assert "Call get_schema again" in tools["get_schema"].tool_def.description
 
     def test_tool_failure_retry_names_the_prefixed_tools(self):
@@ -327,7 +335,9 @@ class TestSQLToolsetListTables:
         mock_hook = _make_mock_db_hook(table_names=["users", "orders", "products"])
         ts._hook = mock_hook
 
-        result = asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock()))
+        result = asyncio.run(
+            ts.call_tool("list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool))
+        )
         tables = json.loads(result)
         assert tables == ["users", "orders", "products"]
 
@@ -336,7 +346,9 @@ class TestSQLToolsetListTables:
         mock_hook = _make_mock_db_hook(table_names=["users", "orders", "products"])
         ts._hook = mock_hook
 
-        result = asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock()))
+        result = asyncio.run(
+            ts.call_tool("list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool))
+        )
         tables = json.loads(result)
         assert tables == ["orders"]
 
@@ -348,7 +360,12 @@ class TestSQLToolsetGetSchema:
         ts._hook = mock_hook
 
         result = asyncio.run(
-            ts.call_tool("get_schema", {"table_name": "users"}, ctx=MagicMock(), tool=MagicMock())
+            ts.call_tool(
+                "get_schema",
+                {"table_name": "users"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
         )
         data = json.loads(result)
         assert data == {
@@ -371,8 +388,8 @@ class TestSQLToolsetGetSchema:
             ts.call_tool(
                 "get_schema",
                 {"table_name": "users", "name_contains": "name"},
-                ctx=MagicMock(),
-                tool=MagicMock(),
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
             )
         )
         data = json.loads(result)
@@ -380,7 +397,7 @@ class TestSQLToolsetGetSchema:
         assert data["name_contains"] == "name"
         assert data["total_columns"] == 2
 
-    @patch("airflow.providers.common.ai.toolsets.sql.build_schema_result", return_value="{}")
+    @patch("airflow.providers.common.ai.toolsets.sql.build_schema_result", return_value="{}", autospec=True)
     def test_get_schema_forwards_the_toolsets_bounds(self, mock_build):
         """The toolset's own max_columns/max_result_bytes reach build_schema_result, not defaults."""
         ts = SQLToolset("pg_default", max_columns=7, max_result_bytes=123)
@@ -390,8 +407,8 @@ class TestSQLToolsetGetSchema:
             ts.call_tool(
                 "get_schema",
                 {"table_name": "users", "name_contains": "id"},
-                ctx=MagicMock(),
-                tool=MagicMock(),
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
             )
         )
         kwargs = mock_build.call_args.kwargs
@@ -408,8 +425,8 @@ class TestSQLToolsetGetSchema:
             ts.call_tool(
                 "get_schema",
                 {"table_name": "secrets", "name_contains": "pw"},
-                ctx=MagicMock(),
-                tool=MagicMock(),
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
             )
         )
         data = json.loads(result)
@@ -426,7 +443,12 @@ class TestSQLToolsetGetSchema:
 
         with pytest.raises(ModelRetry) as exc_info:
             asyncio.run(
-                ts.call_tool("get_schema", {"table_name": "users"}, ctx=MagicMock(), tool=MagicMock())
+                ts.call_tool(
+                    "get_schema",
+                    {"table_name": "users"},
+                    ctx=MagicMock(spec=RunContext),
+                    tool=MagicMock(spec=ToolsetTool),
+                )
             )
         assert "does not exist" in exc_info.value.message
 
@@ -623,7 +645,14 @@ class TestSQLToolsetQuery:
         ts._hook = _make_mock_db_hook()
 
         with pytest.raises(ModelRetry) as exc_info:
-            asyncio.run(ts.call_tool("query", {"sql": "DROP TABLE users"}, ctx=MagicMock(), tool=MagicMock()))
+            asyncio.run(
+                ts.call_tool(
+                    "query",
+                    {"sql": "DROP TABLE users"},
+                    ctx=MagicMock(spec=RunContext),
+                    tool=MagicMock(spec=ToolsetTool),
+                )
+            )
         assert "not allowed" in exc_info.value.message
 
     def test_allows_writes_when_enabled(self):
@@ -636,7 +665,10 @@ class TestSQLToolsetQuery:
         # Should not raise even with INSERT
         result = asyncio.run(
             ts.call_tool(
-                "query", {"sql": "INSERT INTO users VALUES (3, 'Eve')"}, ctx=MagicMock(), tool=MagicMock()
+                "query",
+                {"sql": "INSERT INTO users VALUES (3, 'Eve')"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
             )
         )
         # The mock doesn't actually execute, just returns mocked records
@@ -659,7 +691,12 @@ class TestSQLToolsetQuery:
 
         with pytest.raises(ModelRetry) as exc_info:
             asyncio.run(
-                ts.call_tool("query", {"sql": "SELECT foo FROM bar"}, ctx=MagicMock(), tool=MagicMock())
+                ts.call_tool(
+                    "query",
+                    {"sql": "SELECT foo FROM bar"},
+                    ctx=MagicMock(spec=RunContext),
+                    tool=MagicMock(spec=ToolsetTool),
+                )
             )
         message = exc_info.value.message
         assert str(error) in message
@@ -720,8 +757,8 @@ class TestSQLToolsetCheckQuery:
             ts.call_tool(
                 "check_query",
                 {"sql": "INSERT INTO users VALUES (3, 'Eve')"},
-                ctx=MagicMock(),
-                tool=MagicMock(),
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
             )
         )
         assert json.loads(result)["valid"] is expected_valid
@@ -764,8 +801,8 @@ class TestSQLToolsetCheckQuery:
             ts.call_tool(
                 "check_query",
                 {"sql": "INSERT INTO users VALUES (1, 'a'); DELETE FROM users"},
-                ctx=MagicMock(),
-                tool=MagicMock(),
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
             )
         )
         assert json.loads(result)["valid"] is expected_valid
@@ -775,7 +812,12 @@ class TestSQLToolsetCheckQuery:
         ts._hook = _make_mock_db_hook()
 
         result = asyncio.run(
-            ts.call_tool("check_query", {"sql": "SELECT 1"}, ctx=MagicMock(), tool=MagicMock())
+            ts.call_tool(
+                "check_query",
+                {"sql": "SELECT 1"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
         )
         data = json.loads(result)
         assert data["valid"] is True
@@ -785,7 +827,12 @@ class TestSQLToolsetCheckQuery:
         ts._hook = _make_mock_db_hook()
 
         result = asyncio.run(
-            ts.call_tool("check_query", {"sql": "DROP TABLE users"}, ctx=MagicMock(), tool=MagicMock())
+            ts.call_tool(
+                "check_query",
+                {"sql": "DROP TABLE users"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
         )
         data = json.loads(result)
         assert data["valid"] is False
@@ -798,7 +845,12 @@ class TestSQLToolsetCheckQuery:
         ts._hook = _make_mock_db_hook()
 
         result = asyncio.run(
-            ts.call_tool("check_query", {"sql": f"SELECT '{secret}' FROM"}, ctx=MagicMock(), tool=MagicMock())
+            ts.call_tool(
+                "check_query",
+                {"sql": f"SELECT '{secret}' FROM"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
         )
 
         data = json.loads(result)
@@ -823,7 +875,7 @@ class TestSQLToolsetHookResolution:
     @patch("airflow.providers.common.ai.toolsets.sql.BaseHook", autospec=True)
     def test_raises_for_non_dbapi_hook(self, mock_base_hook):
         mock_conn = MagicMock(spec=["get_hook"])
-        mock_conn.get_hook.return_value = MagicMock()  # Not a DbApiHook
+        mock_conn.get_hook.return_value = MagicMock(spec=BaseHook)
         mock_base_hook.get_connection.return_value = mock_conn
 
         ts = SQLToolset("bad_conn")
@@ -1022,11 +1074,23 @@ class TestSQLToolsetComments:
     @staticmethod
     def _get_schema(ts: SQLToolset, **args) -> dict:
         args = {"table_name": "users", **args}
-        return json.loads(asyncio.run(ts.call_tool("get_schema", args, ctx=MagicMock(), tool=MagicMock())))
+        return json.loads(
+            asyncio.run(
+                ts.call_tool(
+                    "get_schema", args, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
+        )
 
     @staticmethod
     def _list_tables(ts: SQLToolset):
-        return json.loads(asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock())))
+        return json.loads(
+            asyncio.run(
+                ts.call_tool(
+                    "list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
+        )
 
     def test_get_schema_returns_table_and_column_comments(self):
         ts = SQLToolset("pg_default")
@@ -1079,7 +1143,12 @@ class TestSQLToolsetComments:
         else:
             result = json.loads(
                 asyncio.run(
-                    ts.call_tool("search_tables", {"query": "users"}, ctx=MagicMock(), tool=MagicMock())
+                    ts.call_tool(
+                        "search_tables",
+                        {"query": "users"},
+                        ctx=MagicMock(spec=RunContext),
+                        tool=MagicMock(spec=ToolsetTool),
+                    )
                 )
             )
             actual = result["tables"][0]["comment"]
@@ -1256,7 +1325,13 @@ class _CatalogRecordingBackend:
 class TestSQLToolsetSearchTables:
     @staticmethod
     def _call(ts: SQLToolset, name: str, args: dict | None = None):
-        return json.loads(asyncio.run(ts.call_tool(name, args or {}, ctx=MagicMock(), tool=MagicMock())))
+        return json.loads(
+            asyncio.run(
+                ts.call_tool(
+                    name, args or {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
+        )
 
     @pytest.mark.enable_redact
     def test_backend_receives_full_masked_comments(self, registered_secret):
@@ -1388,7 +1463,14 @@ class TestSQLToolsetSearchTables:
         ts._hook = _make_mock_db_hook()
 
         with pytest.raises(ValueError, match="Unknown tool: 'search_tables'"):
-            asyncio.run(ts.execute_tool("search_tables", {"query": "x"}, ctx=MagicMock(), tool=MagicMock()))
+            asyncio.run(
+                ts.execute_tool(
+                    "search_tables",
+                    {"query": "x"},
+                    ctx=MagicMock(spec=RunContext),
+                    tool=MagicMock(spec=ToolsetTool),
+                )
+            )
 
     @pytest.mark.parametrize(
         ("backend", "mentioned"),
@@ -1403,7 +1485,11 @@ class TestSQLToolsetSearchTables:
         ts._hook.inspector.get_table_names.side_effect = Exception("boom")
 
         with pytest.raises(ModelRetry) as exc_info:
-            asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock()))
+            asyncio.run(
+                ts.call_tool(
+                    "list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
 
         assert ("search_tables" in exc_info.value.message) is mentioned
 
@@ -1438,7 +1524,7 @@ class TestSQLToolsetMultiSchema:
     @staticmethod
     def _schema_aware_hook(tables_by_schema: dict[str | None, list[str]]):
         hook = MagicMock(spec=DbApiHook)
-        hook.inspector = MagicMock()
+        hook.inspector = MagicMock(spec=Inspector)
         hook.inspector.get_table_names.side_effect = lambda schema=None: tables_by_schema.get(schema, [])
         hook.get_table_columns_with_comments.return_value = [{"name": "id", "type": "INTEGER"}]
         hook.get_table_comment.return_value = None
@@ -1456,7 +1542,13 @@ class TestSQLToolsetMultiSchema:
             }
         )
 
-        result = json.loads(asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock())))
+        result = json.loads(
+            asyncio.run(
+                ts.call_tool(
+                    "list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
+        )
         assert result == ["MODEL_ASTRO.DEPLOYMENT_IMAGE_DETAILS", "MODEL_CRM.SF_ASTRO_ORGS"]
 
     def test_list_tables_never_introspects_none_schema_when_all_qualified(self):
@@ -1464,7 +1556,9 @@ class TestSQLToolsetMultiSchema:
         ts = SQLToolset("sf", allowed_tables=["MODEL_ASTRO.X", "MODEL_CRM.Y"])
         ts._hook = self._schema_aware_hook({"MODEL_ASTRO": ["X"], "MODEL_CRM": ["Y"]})
 
-        asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock()))
+        asyncio.run(
+            ts.call_tool("list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool))
+        )
 
         called_schemas = {c.kwargs.get("schema") for c in ts._hook.inspector.get_table_names.call_args_list}
         assert called_schemas == {"MODEL_ASTRO", "MODEL_CRM"}
@@ -1474,7 +1568,13 @@ class TestSQLToolsetMultiSchema:
         ts = SQLToolset("pg", allowed_tables=["users", "MODEL_ASTRO.X"], schema="public")
         ts._hook = self._schema_aware_hook({"public": ["users", "orders"], "MODEL_ASTRO": ["X", "Z"]})
 
-        result = json.loads(asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock())))
+        result = json.loads(
+            asyncio.run(
+                ts.call_tool(
+                    "list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
+        )
         # Qualified schemas listed first (sorted), then the default schema.
         assert result == ["MODEL_ASTRO.X", "users"]
 
@@ -1487,8 +1587,8 @@ class TestSQLToolsetMultiSchema:
                 ts.call_tool(
                     "get_schema",
                     {"table_name": "MODEL_ASTRO.DEPLOYMENT_IMAGE_DETAILS"},
-                    ctx=MagicMock(),
-                    tool=MagicMock(),
+                    ctx=MagicMock(spec=RunContext),
+                    tool=MagicMock(spec=ToolsetTool),
                 )
             )
         )
@@ -1504,7 +1604,10 @@ class TestSQLToolsetMultiSchema:
         result = json.loads(
             asyncio.run(
                 ts.call_tool(
-                    "get_schema", {"table_name": "SECRETS.PASSWORDS"}, ctx=MagicMock(), tool=MagicMock()
+                    "get_schema",
+                    {"table_name": "SECRETS.PASSWORDS"},
+                    ctx=MagicMock(spec=RunContext),
+                    tool=MagicMock(spec=ToolsetTool),
                 )
             )
         )
@@ -1515,7 +1618,14 @@ class TestSQLToolsetMultiSchema:
         ts = SQLToolset("pg", schema="public")
         ts._hook = self._schema_aware_hook({"public": ["users"]})
 
-        asyncio.run(ts.call_tool("get_schema", {"table_name": "users"}, ctx=MagicMock(), tool=MagicMock()))
+        asyncio.run(
+            ts.call_tool(
+                "get_schema",
+                {"table_name": "users"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
+        )
         ts._hook.get_table_columns_with_comments.assert_called_once_with("users", schema="public")
 
     def test_list_tables_matches_case_insensitively(self):
@@ -1531,7 +1641,13 @@ class TestSQLToolsetMultiSchema:
             }
         )
 
-        result = json.loads(asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock())))
+        result = json.loads(
+            asyncio.run(
+                ts.call_tool(
+                    "list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
+        )
         assert result == ["MODEL_ASTRO.deployment_image_details", "MODEL_CRM.sf_astro_orgs"]
 
     def test_get_schema_matches_case_insensitively(self):
@@ -1543,8 +1659,8 @@ class TestSQLToolsetMultiSchema:
                 ts.call_tool(
                     "get_schema",
                     {"table_name": "MODEL_ASTRO.deployment_image_details"},
-                    ctx=MagicMock(),
-                    tool=MagicMock(),
+                    ctx=MagicMock(spec=RunContext),
+                    tool=MagicMock(spec=ToolsetTool),
                 )
             )
         )
@@ -1558,7 +1674,13 @@ class TestSQLToolsetMultiSchema:
         ts = SQLToolset("pg", allowed_tables=["public.users", "users"], schema="public")
         ts._hook = self._schema_aware_hook({"public": ["users"]})
 
-        result = json.loads(asyncio.run(ts.call_tool("list_tables", {}, ctx=MagicMock(), tool=MagicMock())))
+        result = json.loads(
+            asyncio.run(
+                ts.call_tool(
+                    "list_tables", {}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
+        )
         assert result == ["public.users"]
 
 
@@ -1574,7 +1696,12 @@ class TestSQLToolsetMetadataStatements:
         )
 
         result = asyncio.run(
-            ts.call_tool("query", {"sql": "DESCRIBE TABLE users"}, ctx=MagicMock(), tool=MagicMock())
+            ts.call_tool(
+                "query",
+                {"sql": "DESCRIBE TABLE users"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
         )
         data = json.loads(result)
         assert "rows" in data
@@ -1586,7 +1713,14 @@ class TestSQLToolsetMetadataStatements:
         ts._hook = _make_mock_db_hook(records=[("USERS",)], last_description=[("name",)])
         ts._hook.dialect_name = "snowflake"
 
-        result = asyncio.run(ts.call_tool("query", {"sql": "SHOW TABLES"}, ctx=MagicMock(), tool=MagicMock()))
+        result = asyncio.run(
+            ts.call_tool(
+                "query",
+                {"sql": "SHOW TABLES"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
+        )
         data = json.loads(result)
         assert "rows" in data
         _assert_executed(ts._hook, "SHOW TABLES")
@@ -1605,7 +1739,11 @@ class TestSQLToolsetMetadataStatements:
         # The statement is rejected before execution and surfaced to the agent as a
         # retry; get_records is never reached, so the guardrail still holds.
         with pytest.raises(ModelRetry) as exc_info:
-            asyncio.run(ts.call_tool("query", {"sql": sql}, ctx=MagicMock(), tool=MagicMock()))
+            asyncio.run(
+                ts.call_tool(
+                    "query", {"sql": sql}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+                )
+            )
         assert "not allowed" in exc_info.value.message
         ts._hook.run.assert_not_called()
 
@@ -1614,27 +1752,43 @@ class TestSQLToolsetMetadataStatements:
         ts._hook = _make_mock_db_hook()
 
         result = asyncio.run(
-            ts.call_tool("check_query", {"sql": "DESCRIBE TABLE users"}, ctx=MagicMock(), tool=MagicMock())
+            ts.call_tool(
+                "check_query",
+                {"sql": "DESCRIBE TABLE users"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
         )
         assert json.loads(result)["valid"] is True
 
     def test_check_query_handles_unresolvable_connection(self):
         """check_query stays usable (dialect-agnostic) when the connection can't be resolved."""
         ts = SQLToolset("missing_conn")
-        with patch.object(ts, "_get_db_hook", side_effect=RuntimeError("no such connection")):
+        with patch.object(ts, "_get_db_hook", side_effect=RuntimeError("no such connection"), autospec=True):
             result = asyncio.run(
-                ts.call_tool("check_query", {"sql": "SELECT 1"}, ctx=MagicMock(), tool=MagicMock())
+                ts.call_tool(
+                    "check_query",
+                    {"sql": "SELECT 1"},
+                    ctx=MagicMock(spec=RunContext),
+                    tool=MagicMock(spec=ToolsetTool),
+                )
             )
         assert json.loads(result)["valid"] is True
 
 
 def _run_query(ts: SQLToolset, sql: str):
-    return asyncio.run(ts.call_tool("query", {"sql": sql}, ctx=MagicMock(), tool=MagicMock()))
+    return asyncio.run(
+        ts.call_tool("query", {"sql": sql}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool))
+    )
 
 
 def _run_check(ts: SQLToolset, sql: str):
     return json.loads(
-        asyncio.run(ts.call_tool("check_query", {"sql": sql}, ctx=MagicMock(), tool=MagicMock()))
+        asyncio.run(
+            ts.call_tool(
+                "check_query", {"sql": sql}, ctx=MagicMock(spec=RunContext), tool=MagicMock(spec=ToolsetTool)
+            )
+        )
     )
 
 

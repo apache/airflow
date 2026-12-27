@@ -35,6 +35,7 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
 from airflow.providers.common.ai.sandbox.output import format_size
+from airflow.providers.common.ai.utils.attempt_failure import mark_attempt_failing
 from airflow.providers.common.ai.utils.masking import dumps_masked, mask_secrets
 from airflow.providers.common.ai.utils.tool_prefix import ToolPrefixMixin
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
@@ -249,7 +250,13 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
     ) -> Any:
         if self._find_base_tool_name(name) != self._name:
             raise ValueError(f"Unknown tool: {name!r}")
-        return await self.run_blocking(self._get, tool_args or None)
+        try:
+            return await self.run_blocking(self._get, tool_args or None)
+        except ModelRetry:
+            raise
+        except Exception as e:
+            # Called directly, the error fails the attempt; this keeps it doing so from CodeMode's run_code.
+            raise mark_attempt_failing(e)
 
     def _get(self, params: dict[str, Any] | None) -> Any:
         # Built on use, not in __init__, so AgentOperator's rendering of _http_conn_id applies.

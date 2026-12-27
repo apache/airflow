@@ -23,7 +23,9 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.transfers.ftp_to_s3 import FTPToS3Operator
+from airflow.providers.ftp.hooks.ftp import FTPHook
 
 TASK_ID = "test_ftp_to_s3"
 BUCKET = "test-s3-bucket"
@@ -255,8 +257,8 @@ class TestFTPToS3OperatorInit:
             ftp_path=FTP_PATH,
             fail_on_file_not_exist=fail_on_file_not_exist,
         )
-        op.ftp_hook = MagicMock()
-        op.s3_hook = MagicMock()
+        op.ftp_hook = MagicMock(spec=FTPHook)
+        op.s3_hook = MagicMock(spec=S3Hook)
         op.ftp_hook.retrieve_file.side_effect = ftplib.error_perm("550 No such file or directory")
 
         if fail_on_file_not_exist:

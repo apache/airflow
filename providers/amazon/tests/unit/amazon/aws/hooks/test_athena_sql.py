@@ -49,8 +49,7 @@ class TestAthenaSQLHookConn:
 
         self.db_hook = AthenaSQLHook()
 
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = conn
+        self.db_hook.get_connection = mock.create_autospec(self.db_hook.get_connection, return_value=conn)
 
     @pytest.mark.parametrize(
         ("token", "expected_query"),
@@ -65,7 +64,7 @@ class TestAthenaSQLHookConn:
     )
     @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.get_credentials", autospec=True)
     def test_get_uri(self, mock_get_credentials, token, expected_query):
-        mock_get_credentials.return_value = mock.Mock(
+        mock_get_credentials.return_value = ReadOnlyCredentials(
             access_key=AWS_ACCESS_KEY_ID, secret_key=AWS_SECRET_ACCESS_KEY, token=token
         )
 
@@ -222,12 +221,13 @@ class TestAthenaSQLHookConn:
                 return change_uri(super().get_uri())
 
         hook = AthenaSQLHookWithCustomUri()
-        hook.get_connection = mock.Mock(  # type: ignore[method-assign]
+        hook.get_connection = mock.create_autospec(  # type: ignore[method-assign]
+            hook.get_connection,
             return_value=Connection(
                 conn_type="athena",
                 schema=SCHEMA_NAME,
                 extra={"work_group": WORK_GROUP, "region_name": REGION_NAME, "s3_staging_dir": ""},
-            )
+            ),
         )
 
         hook.get_sqlalchemy_engine()
@@ -322,7 +322,9 @@ class TestAthenaSQLHookOpenLineage:
     @staticmethod
     def _make_hook(connection: Connection, hook_region: str | None = None) -> AthenaSQLHook:
         hook = AthenaSQLHook(region_name=hook_region) if hook_region else AthenaSQLHook()
-        hook.get_connection = mock.Mock(return_value=connection)  # type: ignore[method-assign]
+        hook.get_connection = mock.create_autospec(  # type: ignore[method-assign]
+            hook.get_connection, return_value=connection
+        )
         return hook
 
     @pytest.mark.parametrize(
