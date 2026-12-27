@@ -51,10 +51,20 @@ from airflow.models.pool import Pool, PoolStats
 pools_router = AirflowRouter(tags=["Pool"], prefix="/pools")
 
 
-def _build_pool_response(pool: Pool, stats: PoolStats) -> PoolResponse:
+def _build_pool_response(
+    pool: Pool, stats: PoolStats, *, resuming_scheduled: int | None = None
+) -> PoolResponse:
     occupied_slots = stats["running"] + stats["queued"]
     if pool.include_deferred:
-        occupied_slots += stats["deferred"]
+        if resuming_scheduled is not None:
+            occupied_slots += stats["deferred"] + resuming_scheduled
+        elif stats["total"] != float("inf"):
+            occupied_slots = max(
+                occupied_slots + stats["deferred"],
+                int(stats["total"] - stats["open"]),
+            )
+        else:
+            occupied_slots += stats["deferred"]
     open_slots = -1 if pool.slots == -1 else pool.slots - occupied_slots
     return PoolResponse.model_validate(
         {
@@ -150,9 +160,30 @@ def get_pools(
         session=session,
     )
 
+    # Unlimited include_deferred pools have open=inf so resuming SCHEDULED slots cannot be
+    # derived from total - open; fetch them in a single batched query when any exist on the page.
+    unlimited_deferred_pools = [
+        cast("str", pool.pool)
+        for pool in pools
+        if pool.pool in pool_stats
+        and pool.include_deferred
+        and pool_stats[pool.pool]["total"] == float("inf")
+    ]
+    resuming_scheduled_by_pool = (
+        Pool.get_resuming_scheduled_slots(unlimited_deferred_pools, session=session)
+        if unlimited_deferred_pools
+        else {}
+    )
+
     return PoolCollectionResponse(
         pools=[
-            _build_pool_response(pool, pool_stats[pool.pool])
+            _build_pool_response(
+                pool,
+                pool_stats[pool.pool],
+                resuming_scheduled=resuming_scheduled_by_pool.get(pool.pool)
+                if pool.pool in resuming_scheduled_by_pool
+                else None,
+            )
             for pool in pools
             # Skip a pool deleted between the two reads.
             if pool.pool in pool_stats

@@ -19,10 +19,24 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict
+from uuid import UUID
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, func, select
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import (
+    Boolean,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    and_,
+    case,
+    exists,
+    func,
+    inspect,
+    or_,
+    select,
+)
+from sqlalchemy.orm import InstanceState, Mapped, mapped_column
 
 from airflow._shared.observability.metrics.stats import normalize_name_for_stats
 from airflow.exceptions import AirflowException, PoolNotFound
@@ -34,8 +48,10 @@ from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm.session import Session
+    from sqlalchemy.sql import Select
+    from sqlalchemy.sql.elements import ColumnElement
 
-    from airflow.utils.sqlalchemy import Select
+    from airflow.models.taskinstance import TaskInstance
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +76,24 @@ def normalize_pool_name_for_stats(name: str) -> str:
             normalized,
         )
     return normalized
+
+
+def _has_hitl_detail(ti: TaskInstance, *, session: Session) -> bool:
+    """Return whether ``ti`` has a ``hitl_detail`` row without triggering ``lazy='raise'``."""
+    from airflow.models.hitl import HITLDetail
+
+    insp: Any = inspect(ti, raiseerr=False)
+    if isinstance(insp, InstanceState):
+        if "hitl_detail" not in insp.unloaded:
+            return ti.hitl_detail is not None
+        if ti.id is None:
+            return False
+        return bool(session.scalar(select(exists().where(HITLDetail.ti_id == ti.id))))
+
+    ti_id = getattr(ti, "id", None)
+    if isinstance(ti_id, UUID):
+        return bool(session.scalar(select(exists().where(HITLDetail.ti_id == ti_id))))
+    return False
 
 
 class PoolStats(TypedDict):
@@ -199,11 +233,13 @@ class Pool(Base):
 
         :param lock_rows: Should we attempt to obtain a row-level lock on all the Pool rows returns
         :param pool_names: Pool names to include. If ``None``, include all pools.
-        :param include_scheduled: Whether to count the SCHEDULED task instances. They take no slot, so a
-            caller that only needs the open slots can skip reading the SCHEDULED backlog; ``scheduled``
-            is then 0.
+        :param include_scheduled: Whether to count all SCHEDULED task instances in ``scheduled``.
+            When ``False``, ``scheduled`` is 0 and only post-deferral resuming SCHEDULED task instances
+            in ``include_deferred`` pools are queried so ``open`` remains accurate without scanning the
+            SCHEDULED backlog of other pools.
         :param session: SQLAlchemy ORM Session
         """
+        from airflow.models.hitl import HITLDetail  # Avoid circular import
         from airflow.models.taskinstance import TaskInstance  # Avoid circular import
 
         pools: dict[str, PoolStats] = {}
@@ -226,25 +262,103 @@ class Pool(Base):
             )
             pool_includes_deferred[pool_name] = include_deferred
 
+        include_deferred_pools = [
+            pool_name for pool_name, include_deferred in pool_includes_deferred.items() if include_deferred
+        ]
         allowed_execution_states = EXECUTION_STATES | {TaskInstanceState.DEFERRED}
         if include_scheduled:
             allowed_execution_states |= {TaskInstanceState.SCHEDULED}
+
+        use_pool_join = pool_names is not None or get_dialect_name(session) == "mysql"
+        count_resuming_separately = include_scheduled and bool(include_deferred_pools)
+        deferred_pool_filter = (
+            Pool.include_deferred.is_(True)
+            if use_pool_join
+            else TaskInstance.pool.in_(include_deferred_pools)
+        )
+
+        if include_scheduled or not include_deferred_pools:
+            state_filter: ColumnElement[bool] = TaskInstance.state.in_(allowed_execution_states)
+        else:
+            state_filter = or_(
+                TaskInstance.state.in_(allowed_execution_states),
+                and_(deferred_pool_filter, Pool.get_resuming_scheduled_filter()),
+            )
+
+        resuming_scheduled_sum = func.sum(
+            case(
+                (
+                    and_(
+                        deferred_pool_filter,
+                        TaskInstance.state == TaskInstanceState.SCHEDULED,
+                        TaskInstance.next_method.is_not(None),
+                        HITLDetail.ti_id.is_(None),
+                    ),
+                    TaskInstance.pool_slots,
+                ),
+                else_=0,
+            )
+        )
+
         # MySQL plans the pool-first join more efficiently for unfiltered statistics. On other
         # databases it adds work to the scheduler critical section without reducing query count.
-        if pool_names is None and get_dialect_name(session) != "mysql":
-            state_count_query = (
-                select(TaskInstance.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
-                .filter(TaskInstance.state.in_(allowed_execution_states))
-                .group_by(TaskInstance.pool, TaskInstance.state)
-            )
+        state_count_query: Select[Any]
+        if not use_pool_join:
+            if count_resuming_separately:
+                state_count_query = (
+                    select(
+                        TaskInstance.pool,
+                        TaskInstance.state,
+                        func.sum(TaskInstance.pool_slots),
+                        resuming_scheduled_sum,
+                    )
+                    .select_from(TaskInstance)
+                    .outerjoin(
+                        HITLDetail,
+                        and_(
+                            HITLDetail.ti_id == TaskInstance.id,
+                            TaskInstance.state == TaskInstanceState.SCHEDULED,
+                            TaskInstance.next_method.is_not(None),
+                        ),
+                    )
+                    .filter(state_filter)
+                    .group_by(TaskInstance.pool, TaskInstance.state)
+                )
+            else:
+                state_count_query = (
+                    select(TaskInstance.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
+                    .filter(state_filter)
+                    .group_by(TaskInstance.pool, TaskInstance.state)
+                )
         else:
-            state_count_query = cast(
-                "Select[str, str | None, int]",
-                select(Pool.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
-                .join(TaskInstance, TaskInstance.pool == Pool.pool)
-                .filter(TaskInstance.state.in_(allowed_execution_states))
-                .group_by(Pool.pool, TaskInstance.state),
-            )
+            if count_resuming_separately:
+                state_count_query = (
+                    select(
+                        Pool.pool,
+                        TaskInstance.state,
+                        func.sum(TaskInstance.pool_slots),
+                        resuming_scheduled_sum,
+                    )
+                    .select_from(Pool)
+                    .join(TaskInstance, TaskInstance.pool == Pool.pool)
+                    .outerjoin(
+                        HITLDetail,
+                        and_(
+                            HITLDetail.ti_id == TaskInstance.id,
+                            TaskInstance.state == TaskInstanceState.SCHEDULED,
+                            TaskInstance.next_method.is_not(None),
+                        ),
+                    )
+                    .filter(state_filter)
+                    .group_by(Pool.pool, TaskInstance.state)
+                )
+            else:
+                state_count_query = (
+                    select(Pool.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
+                    .join(TaskInstance, TaskInstance.pool == Pool.pool)
+                    .filter(state_filter)
+                    .group_by(Pool.pool, TaskInstance.state)
+                )
             if pool_names is not None:
                 state_count_query = state_count_query.filter(
                     Pool.pool.in_(pool_names),
@@ -252,8 +366,11 @@ class Pool(Base):
                 )
         state_count_by_pool = session.execute(state_count_query)
 
+        resuming_scheduled_by_pool: dict[str, int] = {}
+
         # calculate queued and running metrics
-        for pool_name, state, decimal_count in state_count_by_pool:
+        for row in state_count_by_pool:
+            pool_name, state, decimal_count = row[0], row[1], row[2]
             # Some databases return decimal.Decimal here.
             count = int(decimal_count)
 
@@ -268,7 +385,14 @@ class Pool(Base):
             elif state == TaskInstanceState.DEFERRED:
                 stats_dict["deferred"] = count
             elif state == TaskInstanceState.SCHEDULED:
-                stats_dict["scheduled"] = count
+                if include_scheduled:
+                    stats_dict["scheduled"] = count
+                    if count_resuming_separately:
+                        resuming_scheduled_by_pool[pool_name] = int(row[3] or 0)
+                else:
+                    # When include_scheduled is False, only post-deferral resuming SCHEDULED TIs
+                    # in include_deferred pools are queried so open reflects their held slots.
+                    resuming_scheduled_by_pool[pool_name] = count
             else:
                 raise AirflowException(f"Unexpected state. Expected values: {allowed_execution_states}.")
 
@@ -276,7 +400,7 @@ class Pool(Base):
         for pool_name, stats_dict in pools.items():
             stats_dict["open"] = stats_dict["total"] - stats_dict["running"] - stats_dict["queued"]
             if pool_includes_deferred[pool_name]:
-                stats_dict["open"] -= stats_dict["deferred"]
+                stats_dict["open"] -= stats_dict["deferred"] + resuming_scheduled_by_pool.get(pool_name, 0)
 
         return pools
 
@@ -295,6 +419,33 @@ class Pool(Base):
             "team": self.team_name,
         }
 
+    @staticmethod
+    def get_resuming_scheduled_filter() -> ColumnElement[bool]:
+        """
+        Return SQL predicate for post-deferral SCHEDULED task instances.
+
+        Excludes HITL tasks (identified by a ``hitl_detail`` row): ``AWAITING_INPUT`` tasks never hold
+        a pool slot while waiting for human input, so resuming from HITL must not be treated as
+        already occupying a slot.
+        """
+        from airflow.models.hitl import HITLDetail  # Avoid circular import
+        from airflow.models.taskinstance import TaskInstance  # Avoid circular import
+
+        return and_(
+            TaskInstance.state == TaskInstanceState.SCHEDULED,
+            TaskInstance.next_method.is_not(None),
+            ~exists().where(HITLDetail.ti_id == TaskInstance.id),
+        )
+
+    @provide_session
+    def is_ti_occupying_slot(self, ti: TaskInstance, *, session: Session = NEW_SESSION) -> bool:
+        """Return whether ``ti`` currently holds a slot in this pool."""
+        if ti.state in self.get_occupied_states():
+            return True
+        if not self.include_deferred or ti.state != TaskInstanceState.SCHEDULED or ti.next_method is None:
+            return False
+        return not _has_hitl_detail(ti, session=session)
+
     @provide_session
     def occupied_slots(self, *, session: Session = NEW_SESSION) -> int:
         """
@@ -306,12 +457,15 @@ class Pool(Base):
         from airflow.models.taskinstance import TaskInstance  # Avoid circular import
 
         occupied_states = self.get_occupied_states()
+        state_filter: ColumnElement[bool] = TaskInstance.state.in_(occupied_states)
+        if self.include_deferred:
+            state_filter = or_(state_filter, Pool.get_resuming_scheduled_filter())
 
         return int(
             session.scalar(
                 select(func.sum(TaskInstance.pool_slots))
                 .filter(TaskInstance.pool == self.pool)
-                .filter(TaskInstance.state.in_(occupied_states))
+                .filter(state_filter)
             )
             or 0
         )
@@ -419,3 +573,40 @@ class Pool(Base):
     ) -> dict[str, str | None]:
         stmt = select(Pool.pool, Pool.team_name).where(Pool.pool.in_(pool_names))
         return {pool: team_name for pool, team_name in session.execute(stmt) if pool is not None}
+
+    @staticmethod
+    @provide_session
+    def get_include_deferred_pool_names(
+        pool_names: Sequence[str], *, session: Session = NEW_SESSION
+    ) -> set[str]:
+        """Return the subset of ``pool_names`` configured with ``include_deferred=True``."""
+        if not pool_names:
+            return set()
+        stmt = select(Pool.pool).where(Pool.pool.in_(pool_names), Pool.include_deferred.is_(True))
+        return {pool for pool in session.scalars(stmt) if pool is not None}
+
+    @staticmethod
+    @provide_session
+    def get_resuming_scheduled_slots(
+        pool_names: Sequence[str], *, session: Session = NEW_SESSION
+    ) -> dict[str, int]:
+        """Return summed ``pool_slots`` of post-deferral resuming SCHEDULED TIs per pool."""
+        from airflow.models.taskinstance import TaskInstance  # Avoid circular import
+
+        if not pool_names:
+            return {}
+        stmt = (
+            select(Pool.pool, func.sum(TaskInstance.pool_slots))
+            .join(TaskInstance, TaskInstance.pool == Pool.pool)
+            .where(
+                Pool.pool.in_(pool_names),
+                TaskInstance.pool.in_(pool_names),
+                Pool.get_resuming_scheduled_filter(),
+            )
+            .group_by(Pool.pool)
+        )
+        return {
+            pool_name: int(slot_sum or 0)
+            for pool_name, slot_sum in session.execute(stmt)
+            if pool_name is not None
+        }

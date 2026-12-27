@@ -22,6 +22,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from airflow.models.hitl import HITLDetail
 from airflow.models.pool import Pool
 from airflow.models.team import Team
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -351,6 +352,66 @@ class TestGetPools(TestPoolsEndpoint):
             "slots": -1,
             "team_name": None,
         }
+
+    def test_get_pools_and_get_pool_consistent_with_post_deferral_scheduled_tis(
+        self, test_client, dag_maker, session
+    ):
+        session.add_all(
+            [
+                Pool(pool="deferred_pool", slots=10, include_deferred=True),
+                Pool(pool="non_deferred_pool", slots=10, include_deferred=False),
+                Pool(pool="unlimited_deferred_pool", slots=-1, include_deferred=True),
+            ]
+        )
+        pool_names = ("deferred_pool", "non_deferred_pool", "unlimited_deferred_pool")
+        with dag_maker(dag_id="test_pool_post_deferral_api_consistency", session=session):
+            for pool_name in pool_names:
+                EmptyOperator(task_id=f"{pool_name}_running", pool=pool_name, pool_slots=1)
+                EmptyOperator(task_id=f"{pool_name}_deferred", pool=pool_name, pool_slots=2)
+                EmptyOperator(task_id=f"{pool_name}_resuming", pool=pool_name, pool_slots=3)
+                EmptyOperator(task_id=f"{pool_name}_first_scheduled", pool=pool_name, pool_slots=2)
+                EmptyOperator(task_id=f"{pool_name}_hitl_resuming", pool=pool_name, pool_slots=1)
+
+        dr = dag_maker.create_dagrun(session=session)
+        tis = {ti.task_id: ti for ti in dr.get_task_instances(session=session)}
+        for pool_name in pool_names:
+            tis[f"{pool_name}_running"].state = TaskInstanceState.RUNNING
+            tis[f"{pool_name}_deferred"].state = TaskInstanceState.DEFERRED
+            resuming_ti = tis[f"{pool_name}_resuming"]
+            resuming_ti.state = TaskInstanceState.SCHEDULED
+            resuming_ti.next_method = "execute_complete"
+            tis[f"{pool_name}_first_scheduled"].state = TaskInstanceState.SCHEDULED
+            hitl_ti = tis[f"{pool_name}_hitl_resuming"]
+            hitl_ti.state = TaskInstanceState.SCHEDULED
+            hitl_ti.next_method = "execute_complete"
+            session.add(
+                HITLDetail(
+                    ti_id=hitl_ti.id,
+                    options=["Approve", "Reject"],
+                    subject="approve?",
+                    defaults=["Approve"],
+                    multiple=False,
+                    params={},
+                )
+            )
+        session.commit()
+
+        list_response = test_client.get("/pools")
+        assert list_response.status_code == 200
+        listed_pools = {pool["name"]: pool for pool in list_response.json()["pools"]}
+
+        expected = {
+            "deferred_pool": {"occupied_slots": 6, "open_slots": 4, "scheduled_slots": 6},
+            "non_deferred_pool": {"occupied_slots": 1, "open_slots": 9, "scheduled_slots": 6},
+            "unlimited_deferred_pool": {"occupied_slots": 6, "open_slots": -1, "scheduled_slots": 6},
+        }
+        for pool_name, expected_counts in expected.items():
+            single_response = test_client.get(f"/pools/{pool_name}")
+            assert single_response.status_code == 200
+            single_pool = single_response.json()
+            assert listed_pools[pool_name] == single_pool
+            for key, value in expected_counts.items():
+                assert single_pool[key] == value
 
     @mock.patch.object(Pool, "slots_stats", autospec=True)
     def test_open_slots_use_pool_configuration_from_response_query(
