@@ -26,7 +26,6 @@ import type { TaskInstanceHistoryResponse, TaskInstanceResponse } from "openapi/
 
 import { Tooltip } from "src/system-components";
 
-import { taskInstanceKey } from "src/components/ActionAccordion/columns";
 import { ClearTaskInstanceButton } from "src/components/Clear";
 import ClearTaskInstanceDialog from "src/components/Clear/TaskInstance/ClearTaskInstanceDialog";
 import { DagVersion } from "src/components/DagVersion";
@@ -87,13 +86,6 @@ export const HistoryHeader = ({
   );
 };
 
-const TaskInstanceNote = ({ taskInstance }: { readonly taskInstance: TaskInstanceResponse }) => {
-  const { t: translate } = useTranslation();
-  const editor = useTaskInstanceNote(taskInstance);
-
-  return <NotePreview header={translate("note.taskInstance")} {...editor} />;
-};
-
 export const Header = ({
   error,
   taskInstance,
@@ -106,6 +98,7 @@ export const Header = ({
   const { t: translate } = useTranslation();
   const { formatElapsed, renderDuration } = useDurationFormat();
   const pluginActions = usePluginActions("task_instance");
+  const { isPending, note, onOpen, onSave, setNote } = useTaskInstanceNote(taskInstance);
   const showTeam = useShowTeam(taskInstance.team_name);
   const loopIteration = taskInstance.loop_iteration;
   const { data: loopSummary } = useLoopSummary({
@@ -236,7 +229,14 @@ export const Header = ({
         title={`${taskInstance.task_display_name}${taskInstance.map_index > -1 ? ` [${taskInstance.rendered_map_index ?? taskInstance.map_index}]` : ""}`}
         type="taskInstance"
       />
-      <TaskInstanceNote key={taskInstanceKey(taskInstance)} taskInstance={taskInstance} />
+      <NotePreview
+        header={translate("note.taskInstance")}
+        isPending={isPending}
+        note={note}
+        onOpen={onOpen}
+        onSave={onSave}
+        setNote={setNote}
+      />
       <ClearTaskInstanceDialog
         onClose={() => setClearOpen(false)}
         open={clearOpen}
