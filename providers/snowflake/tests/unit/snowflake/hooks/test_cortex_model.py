@@ -373,7 +373,7 @@ class TestCommonAiVersionGuard:
     def test_import_succeeds_with_supported_pydantic_ai_hook(self):
         """Positive control: re-importing without the stub must not raise."""
         # patch.dict restores sys.modules only; patch.object restores the parent package attribute.
-        with mock.patch.dict(sys.modules), mock.patch.object(snowflake_hooks, "cortex_model"):
+        with mock.patch.dict(sys.modules), mock.patch.object(snowflake_hooks, "cortex_model", autospec=True):
             sys.modules.pop(MODULE_PATH, None)
             importlib.import_module(MODULE_PATH)
 
@@ -385,7 +385,7 @@ class TestCommonAiVersionGuard:
 
         with (
             mock.patch.dict(sys.modules),
-            mock.patch.object(snowflake_hooks, "cortex_model"),
+            mock.patch.object(snowflake_hooks, "cortex_model", autospec=True),
             mock.patch("airflow.providers.common.ai.hooks.pydantic_ai.PydanticAIHook", _OldPydanticAIHook),
         ):
             sys.modules.pop(MODULE_PATH, None)

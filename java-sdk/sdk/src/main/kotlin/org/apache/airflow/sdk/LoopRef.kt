@@ -43,9 +43,9 @@ package org.apache.airflow.sdk
  * [Context.loop]. A task outside the loop reads every iteration of a body task
  * with [Client.getXComSequence].
  *
- * Bundle registration checks the loop: its body ends in exactly one task, it is
- * not inside another loop, and no edge that only orders leads from a task of its
- * body to a task outside the loop. Order the whole loop with [before] instead.
+ * Bundle registration checks the loop: its body ends in exactly one task, holds
+ * no setup or teardown task, is not inside another loop, and no edge that only
+ * orders leads from a task of its body to a task outside the loop. Order the whole loop with [before] instead.
  *
  * @property maxIterations The most iterations the loop runs.
  */
@@ -205,6 +205,15 @@ private fun settle(
   loops: List<LoopRef>,
   gateless: List<LoopRef>,
 ) {
+  // First, since such a body can also fail the check on how it ends, which would hide the reason.
+  for (loop in loops) {
+    loop.nodes().firstOrNull { it.isSetup || it.isTeardown }?.let { task ->
+      throw IllegalArgumentException(
+        "The body of loop '${loop.id}' of Dag '${dag.id}' holds ${if (task.isSetup) "setup" else "teardown"} task " +
+          "'${task.id}'; a loop body cannot hold a setup or teardown task",
+      )
+    }
+  }
   for (loop in gateless) {
     loop.addGate(TaskDef(dag.findUniqueTaskId(loop.qualify(FIXED_COUNT_GATE_ID)), FixedCountGate::class.java))
   }

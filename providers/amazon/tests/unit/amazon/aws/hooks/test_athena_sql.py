@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.credentials import ReadOnlyCredentials
@@ -48,8 +49,7 @@ class TestAthenaSQLHookConn:
 
         self.db_hook = AthenaSQLHook()
 
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = conn
+        self.db_hook.get_connection = mock.create_autospec(self.db_hook.get_connection, return_value=conn)
 
     @pytest.mark.parametrize(
         ("token", "expected_query"),
@@ -62,9 +62,9 @@ class TestAthenaSQLHookConn:
             pytest.param(None, "region_name=us-east-1&work_group=test-work-group", id="no-session-token"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.get_credentials")
+    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.get_credentials", autospec=True)
     def test_get_uri(self, mock_get_credentials, token, expected_query):
-        mock_get_credentials.return_value = mock.Mock(
+        mock_get_credentials.return_value = ReadOnlyCredentials(
             access_key=AWS_ACCESS_KEY_ID, secret_key=AWS_SECRET_ACCESS_KEY, token=token
         )
 
@@ -72,11 +72,11 @@ class TestAthenaSQLHookConn:
 
         athena_uri = self.db_hook.get_uri()
 
-        mock_get_credentials.assert_called_once_with(region_name=REGION_NAME)
+        mock_get_credentials.assert_called_once_with(ANY, region_name=REGION_NAME)
 
         assert athena_uri == expected_athena_uri
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook._get_conn_params")
+    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook._get_conn_params", autospec=True)
     def test_get_uri_change_driver(self, mock_get_conn_params):
         mock_get_conn_params.return_value = dict(
             driver="arrow", schema_name=SCHEMA_NAME, region_name=REGION_NAME, aws_domain="amazonaws.com"
@@ -86,12 +86,12 @@ class TestAthenaSQLHookConn:
 
         assert athena_uri.startswith("awsathena+arrow://")
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.pyathena.connect")
-    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.get_session")
+    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.pyathena.connect", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.get_session", autospec=True)
     def test_get_conn(self, mock_get_session, mock_connect):
         self.db_hook.get_conn()
 
-        mock_get_session.assert_called_once_with(region_name=REGION_NAME)
+        mock_get_session.assert_called_once_with(ANY, region_name=REGION_NAME)
 
         mock_connect.assert_called_once_with(
             schema_name=SCHEMA_NAME,
@@ -100,12 +100,12 @@ class TestAthenaSQLHookConn:
             work_group=WORK_GROUP,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.pyathena.connect")
-    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.get_session")
+    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.pyathena.connect", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.get_session", autospec=True)
     def test_get_conn_with_aws_conn(self, mock_get_session, mock_connect):
         self.db_hook.get_conn()
 
-        mock_get_session.assert_called_once_with(region_name=REGION_NAME)
+        mock_get_session.assert_called_once_with(ANY, region_name=REGION_NAME)
 
         mock_connect.assert_called_once_with(
             schema_name=SCHEMA_NAME,
@@ -144,7 +144,7 @@ class TestAthenaSQLHookConn:
             ),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.pyathena.connect")
+    @mock.patch("airflow.providers.amazon.aws.hooks.athena_sql.pyathena.connect", autospec=True)
     def test_get_conn_passing_args(self, mock_connect, conn_params, conn_extra, expected_call_args):
         with mock.patch(
             "airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.conn",
@@ -221,12 +221,13 @@ class TestAthenaSQLHookConn:
                 return change_uri(super().get_uri())
 
         hook = AthenaSQLHookWithCustomUri()
-        hook.get_connection = mock.Mock(  # type: ignore[method-assign]
+        hook.get_connection = mock.create_autospec(  # type: ignore[method-assign]
+            hook.get_connection,
             return_value=Connection(
                 conn_type="athena",
                 schema=SCHEMA_NAME,
                 extra={"work_group": WORK_GROUP, "region_name": REGION_NAME, "s3_staging_dir": ""},
-            )
+            ),
         )
 
         hook.get_sqlalchemy_engine()
@@ -280,8 +281,8 @@ class TestAthenaSQLHookConn:
 
     @pytest.mark.parametrize("aws_conn_id", [None, ""])
     @mock.patch(
-        "airflow.providers.amazon.aws.hooks.athena_sql.AthenaSQLHook.get_connection",
-        spec=True,
+        "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+        autospec=True,
     )
     def test_conn_config_without_aws_connection(self, mock_get_connection, aws_conn_id):
         hook = AthenaSQLHook(
@@ -321,7 +322,9 @@ class TestAthenaSQLHookOpenLineage:
     @staticmethod
     def _make_hook(connection: Connection, hook_region: str | None = None) -> AthenaSQLHook:
         hook = AthenaSQLHook(region_name=hook_region) if hook_region else AthenaSQLHook()
-        hook.get_connection = mock.Mock(return_value=connection)  # type: ignore[method-assign]
+        hook.get_connection = mock.create_autospec(  # type: ignore[method-assign]
+            hook.get_connection, return_value=connection
+        )
         return hook
 
     @pytest.mark.parametrize(

@@ -20,12 +20,12 @@ import subprocess
 import sys
 from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import ANY, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import UsageLimits
@@ -37,7 +37,7 @@ from airflow.providers.common.ai.operators.llm import DecisionPolicy
 from airflow.providers.common.ai.operators.llm_sql import LLMSQLQueryOperator
 from airflow.providers.common.ai.utils.sql_validation import DATAFUSION_DIALECT_READINGS, SQLSafetyError
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
-from airflow.providers.common.compat.sdk import DAG, TaskDeferred
+from airflow.providers.common.compat.sdk import DAG, BaseHook, TaskDeferred
 from airflow.providers.common.sql.config import DataSourceConfig
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
@@ -53,7 +53,7 @@ else:
 
 def _make_mock_agent(output: str, make_mock_run_result):
     """Create a mock agent that returns the given output string."""
-    mock_agent = MagicMock(spec=["run_sync", "instrument"])
+    mock_agent = MagicMock(spec=["run_sync", "instrument", "output_validator"])
     mock_agent.run_sync.return_value = make_mock_run_result(output)
     return mock_agent
 
@@ -335,7 +335,7 @@ class TestLLMSQLQueryOperator:
             schema_context="Table: users\nColumns: id INT",
             fallback_conn_ids=["conn_a", "conn_b"],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": None, "fallback_conn_ids": ["conn_a", "conn_b"]}
@@ -353,7 +353,7 @@ class TestLLMSQLQueryOperator:
             llm_conn_id="my_llm",
             schema_context="Table: users\nColumns: id INT, name TEXT, active BOOLEAN",
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == "SELECT id, name FROM users WHERE active = true"
         mock_agent.run_sync.assert_called_once_with(
@@ -425,7 +425,7 @@ class TestLLMSQLQueryOperator:
         op = LLMSQLQueryOperator(task_id="test", prompt="Delete everything", llm_conn_id="my_llm")
 
         with pytest.raises(SQLSafetyError, match="not allowed"):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
 
     @pytest.mark.parametrize(
         ("allowed_functions", "passes"),
@@ -453,12 +453,12 @@ class TestLLMSQLQueryOperator:
         )
 
         if passes:
-            assert op.execute(context=MagicMock()) == sql
+            assert op.execute(context=_make_context()) == sql
         else:
             with pytest.raises(
                 SQLSafetyError, match="READ_PARQUET.* is not allowed in read-only mode on duckdb"
             ):
-                op.execute(context=MagicMock())
+                op.execute(context=_make_context())
 
     @pytest.mark.parametrize(
         ("allowed_functions", "passes"),
@@ -543,7 +543,7 @@ class TestLLMSQLQueryOperator:
         )
 
         op = LLMSQLQueryOperator(task_id="test", prompt="Drop it", llm_conn_id="my_llm", validate_sql=False)
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == "DROP TABLE users"
 
@@ -561,7 +561,7 @@ class TestLLMSQLQueryOperator:
             model_settings={"temperature": 0},
             output_retries=3,
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         create_agent_call = mock_hook_cls.get_hook.return_value.create_agent.call_args
         assert create_agent_call.kwargs["retries"] == 3
@@ -580,7 +580,7 @@ class TestLLMSQLQueryOperator:
             llm_conn_id="my_llm",
             system_prompt="Always use LEFT JOINs.",
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         instructions = mock_hook_cls.get_hook.return_value.create_agent.call_args[1]["instructions"]
         assert "Always use LEFT JOINs." in instructions
@@ -721,8 +721,8 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             table_names=["users"],
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
-            result = op.execute(context=MagicMock())
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
+            result = op.execute(context=_make_context())
 
         assert result == "SELECT id FROM users"
         mock_db_hook.get_table_schema.assert_called_once_with("users")
@@ -745,7 +745,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             table_names=["nonexistent_table"],
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
             with pytest.raises(ValueError, match="None of the requested tables"):
                 op._introspect_schemas()
 
@@ -823,7 +823,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             datasource_config=ds_config,
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
             result = op._introspect_schemas()
 
         assert "Table: local_table" in result
@@ -872,7 +872,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             table_names=["missing_table"],
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
             with pytest.raises(ValueError, match="None of the requested tables"):
                 op._introspect_schemas()
 
@@ -916,8 +916,8 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             datasource_config=ds_config,
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
-            result = op.execute(context=MagicMock())
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
+            result = op.execute(context=_make_context())
 
         assert "SELECT" in result
         instructions = mock_hook_cls.get_hook.return_value.create_agent.call_args[1]["instructions"]
@@ -937,7 +937,7 @@ class TestLLMSQLQueryOperatorDialect:
         mock_db_hook.dialect_name = "postgresql"
 
         op = LLMSQLQueryOperator(task_id="test", prompt="test", llm_conn_id="my_llm", db_conn_id="pg_default")
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
             assert op._resolved_dialect == "postgres"
 
     def test_resolved_dialect_none_when_nothing_set(self):
@@ -955,7 +955,7 @@ class TestLLMSQLQueryOperatorDbHook:
     @patch("airflow.providers.common.ai.operators.llm_sql.BaseHook", autospec=True)
     def test_db_hook_raises_for_non_dbapi_hook(self, mock_base_hook):
         mock_conn = MagicMock(spec=["get_hook"])
-        mock_conn.get_hook.return_value = MagicMock()  # Not a DbApiHook
+        mock_conn.get_hook.return_value = MagicMock(spec=BaseHook)
         mock_base_hook.get_connection.return_value = mock_conn
 
         op = LLMSQLQueryOperator(task_id="test", prompt="test", llm_conn_id="my_llm", db_conn_id="bad_conn")
@@ -966,9 +966,313 @@ class TestLLMSQLQueryOperatorDbHook:
 
 def _make_context(ti_id=None):
     ti_id = ti_id or uuid4()
-    ti = MagicMock()
-    ti.id = ti_id
-    return MagicMock(**{"__getitem__": lambda self, key: {"task_instance": ti}[key]})
+    ti = MagicMock(
+        spec=["id", "dag_id", "task_id", "run_id", "map_index", "try_number", "xcom_push"],
+        id=ti_id,
+        dag_id="dag",
+        task_id="task",
+        run_id="run",
+        map_index=-1,
+        try_number=1,
+    )
+    return {"task_instance": ti}
+
+
+def _make_allowed_tables_operator(**overrides):
+    """Build an operator with an allow-list and the SQL dialect the allow-list requires."""
+    kwargs = {
+        "task_id": "t",
+        "prompt": "p",
+        "llm_conn_id": "c",
+        "schema_context": "Table: orders",
+        "allowed_tables": ["orders"],
+        "dialect": "postgres",
+        **overrides,
+    }
+    return LLMSQLQueryOperator(**kwargs)
+
+
+class TestLLMSQLQueryOperatorAllowedTables:
+    @staticmethod
+    def _execute(mock_hook_cls, make_mock_run_result, sql, allowed_tables, **kwargs):
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
+            sql, make_mock_run_result
+        )
+        op = _make_allowed_tables_operator(allowed_tables=allowed_tables, **kwargs)
+        return op.execute(context=_make_context())
+
+    @staticmethod
+    def _execute_with_model(mock_hook_cls, respond):
+        mock_hook_cls.get_hook.return_value.create_agent.side_effect = lambda **kw: Agent(
+            FunctionModel(respond), **kw
+        )
+        return _make_allowed_tables_operator().execute(context=_make_context())
+
+    @pytest.mark.parametrize(
+        ("sql", "allowed_tables"),
+        [
+            pytest.param("SELECT customer_id, SUM(amount) FROM orders GROUP BY 1", ["orders"], id="allowed"),
+            pytest.param("SELECT * FROM ORDERS", ["orders"], id="case-insensitive"),
+            pytest.param("SELECT * FROM sales.orders", ["sales.orders"], id="schema-qualified"),
+            pytest.param(
+                "WITH salaries AS (SELECT * FROM orders) SELECT * FROM salaries",
+                ["orders"],
+                id="cte-named-like-another-table",
+            ),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_sql_within_allowed_tables_is_returned(
+        self, mock_hook_cls, make_mock_run_result, sql, allowed_tables
+    ):
+        assert self._execute(mock_hook_cls, make_mock_run_result, sql, allowed_tables) == sql
+
+    @pytest.mark.parametrize(
+        ("sql", "disallowed"),
+        [
+            pytest.param("SELECT name, salary FROM salaries", "salaries", id="other-table"),
+            pytest.param(
+                "SELECT * FROM orders WHERE customer_id IN (SELECT id FROM customers)",
+                "customers",
+                id="subquery",
+            ),
+            pytest.param(
+                "SELECT * FROM orders o JOIN salaries s ON o.customer_id = s.id", "salaries", id="join"
+            ),
+            pytest.param("SELECT * FROM otherdb.public.orders", "otherdb.public.orders", id="catalog"),
+            pytest.param("SELECT * FROM sales.orders", "sales.orders", id="qualified-vs-unqualified-entry"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_sql_outside_allowed_tables_is_rejected(
+        self, mock_hook_cls, make_mock_run_result, sql, disallowed
+    ):
+        with pytest.raises(SQLSafetyError, match=f"not in allowed_tables: {disallowed}\\."):
+            self._execute(mock_hook_cls, make_mock_run_result, sql, ["orders"])
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param("SELECT * FROM orders -- per customer", "postgres", id="comment"),
+            # MySQL's backslash escape exposes a subquery on secret that no dialect would hide;
+            # the inline comment it leaves behind is what gets refused.
+            pytest.param(
+                "SELECT 'a\\' AS x, ' , (SELECT pw FROM secret) AS b -- '\nFROM orders",
+                "mysql",
+                id="mysql-backslash-escape",
+            ),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_comment_is_rejected(self, mock_hook_cls, make_mock_run_result, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="SQL comments .* are not allowed"):
+            self._execute(mock_hook_cls, make_mock_run_result, sql, ["orders"], dialect=dialect)
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param("SELECT * FROM my_udf('a') AS t(x int)", "postgres", id="table-valued-function"),
+            pytest.param('SELECT * FROM "orders"', "postgres", id="quoted-identifier"),
+            pytest.param("SELECT age(created_at) FROM orders", "postgres", id="unrecognized-function"),
+            pytest.param("SELECT * FROM orders WHERE id IN secret", "sqlite", id="in-bare-name"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_unverifiable_source_is_rejected(self, mock_hook_cls, make_mock_run_result, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="cannot be checked against allowed_tables"):
+            self._execute(mock_hook_cls, make_mock_run_result, sql, ["orders"], dialect=dialect)
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_execute_runs_the_agent_once_with_the_retry_validator(self, mock_hook_cls, make_mock_run_result):
+        mock_agent = _make_mock_agent("SELECT id FROM orders", make_mock_run_result)
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = _make_allowed_tables_operator(allowed_tables=["orders"])
+
+        assert op.execute(context=_make_context()) == "SELECT id FROM orders"
+        mock_agent.run_sync.assert_called_once()
+        mock_agent.output_validator.assert_called_once_with(op._retry_unsafe_sql)
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_allowed_functions_permits_unrecognized_functions(self, mock_hook_cls, make_mock_run_result):
+        sql = "SELECT json_build_object('id', id), age(created_at) FROM orders"
+
+        result = self._execute(
+            mock_hook_cls,
+            make_mock_run_result,
+            sql,
+            ["orders"],
+            allowed_functions=["JSON_BUILD_OBJECT", "age"],
+            dialect="postgres",
+        )
+
+        assert result == sql
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_allowed_function_is_still_refused_as_a_table_source(self, mock_hook_cls, make_mock_run_result):
+        with pytest.raises(SQLSafetyError, match="cannot be checked against allowed_tables"):
+            self._execute(
+                mock_hook_cls,
+                make_mock_run_result,
+                "SELECT * FROM read_parquet('x.parquet')",
+                ["orders"],
+                allowed_functions=["read_parquet"],
+                dialect="duckdb",
+            )
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_refused_sql_is_sent_back_to_the_model(self, mock_hook_cls):
+        answers = iter(["SELECT * FROM salaries", "SELECT * FROM orders"])
+        follow_ups = []
+
+        def respond(messages, info):
+            if len(messages) > 1:
+                follow_ups.append(" ".join(str(part.content) for part in messages[-1].parts))
+            return ModelResponse(parts=[TextPart(content=next(answers))])
+
+        assert self._execute_with_model(mock_hook_cls, respond) == "SELECT * FROM orders"
+        assert len(follow_ups) == 1
+        assert "not in allowed_tables: salaries. Allowed tables: orders." in follow_ups[0]
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_fenced_allowed_answer_is_accepted_on_first_call(self, mock_hook_cls):
+        calls = []
+
+        def respond(messages, info):
+            calls.append(messages)
+            return ModelResponse(parts=[TextPart(content="```sql\nSELECT * FROM orders\n```")])
+
+        assert self._execute_with_model(mock_hook_cls, respond) == "SELECT * FROM orders"
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize(
+        ("answer", "match"),
+        [
+            pytest.param("SELECT * FROM salaries", "not in allowed_tables: salaries\\.", id="table"),
+            pytest.param("DROP TABLE orders", "Statement type 'Drop' is not allowed", id="statement-type"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_model_that_never_complies_raises_sql_safety_error(self, mock_hook_cls, answer, match):
+        def respond(messages, info):
+            return ModelResponse(parts=[TextPart(content=answer)])
+
+        with pytest.raises(SQLSafetyError, match=match) as error:
+            self._execute_with_model(mock_hook_cls, respond)
+
+        assert isinstance(error.value.__cause__, UnexpectedModelBehavior)
+
+    @patch.object(
+        LLMSQLQueryOperator,
+        "_run_llm",
+        autospec=True,
+        side_effect=UnexpectedModelBehavior("Empty model response"),
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_unrelated_model_failure_is_raised_unchanged(self, mock_hook_cls, mock_run_llm):
+        op = _make_allowed_tables_operator()
+
+        with pytest.raises(UnexpectedModelBehavior, match="Empty model response"):
+            op.execute(context=_make_context())
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_unresolvable_dialect_is_rejected_before_calling_the_model(self, mock_hook_cls):
+        op = _make_allowed_tables_operator(dialect=None, db_conn_id="db")
+        db_hook = MagicMock(spec=["dialect_name"], dialect_name="not-a-dialect")
+
+        with patch.object(type(op), "db_hook", new=property(lambda _: db_hook)):
+            with pytest.raises(ValueError, match="none could be resolved"):
+                op.execute(context=_make_context())
+
+        mock_hook_cls.get_hook.return_value.create_agent.assert_not_called()
+
+    def test_allow_list_set_after_construction_is_enforced(self):
+        """A subclass or cluster policy may set allowed_tables later; the prompt and check must agree."""
+        op = LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="c", dialect="postgres")
+        op.allowed_tables = ["orders"]
+
+        with pytest.raises(SQLSafetyError, match="not in allowed_tables: salaries\\."):
+            op._check_sql("SELECT * FROM salaries")
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
+    )
+    def test_unresolvable_dialect_is_rejected_when_review_resumes(self):
+        """Reviewer-edited SQL is checked on resume, possibly on a worker that cannot resolve the dialect."""
+        op = _make_allowed_tables_operator(dialect=None, db_conn_id="db", allow_modifications=True)
+        db_hook = MagicMock(spec=["dialect_name"], dialect_name="not-a-dialect")
+        event = {
+            "chosen_options": ["Approve"],
+            "responded_by_user": {"id": "u1", "name": "john"},
+            "params_input": {"output": "SELECT id FROM orders"},
+        }
+
+        with patch.object(type(op), "db_hook", new=property(lambda _: db_hook)):
+            with pytest.raises(ValueError, match="none could be resolved"):
+                op.execute_complete({}, generated_output="SELECT * FROM orders", event=event)
+
+    def test_system_prompt_lists_allowed_tables_and_rules(self):
+        op = _make_allowed_tables_operator(allowed_tables=["orders", "sales.items"])
+
+        prompt = op._build_system_prompt("")
+
+        assert "- Only reference these tables: orders, sales.items\n" in prompt
+        assert "- Write table names unquoted and exactly as listed\n" in prompt
+
+    def test_system_prompt_without_allowed_tables_has_no_table_rules(self):
+        op = LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="c")
+
+        assert "Only reference these tables" not in op._build_system_prompt("")
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
+    )
+    def test_reviewer_modified_sql_is_checked(self):
+        op = _make_allowed_tables_operator(allow_modifications=True)
+        event = {
+            "chosen_options": ["Approve"],
+            "responded_by_user": {"id": "u1", "name": "john"},
+            "params_input": {"output": "SELECT * FROM salaries"},
+        }
+
+        with pytest.raises(SQLSafetyError, match="not in allowed_tables: salaries\\."):
+            op.execute_complete({}, generated_output="SELECT * FROM orders", event=event)
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error", "match"),
+        [
+            pytest.param({"allowed_tables": []}, ValueError, "must name at least one table", id="empty"),
+            # e.g. Variable.get(..., default=None) when the Variable is missing.
+            pytest.param({"allowed_tables": None}, ValueError, "must name at least one table", id="none"),
+            pytest.param(
+                {"allowed_tables": ["orders"], "validate_sql": False},
+                ValueError,
+                "requires validate_sql=True",
+                id="unvalidated",
+            ),
+            pytest.param(
+                {"allowed_tables": ["orders"]}, ValueError, "requires a SQL dialect", id="no-dialect"
+            ),
+            pytest.param(
+                {"allowed_tables": ["orders"], "dialect": ""},
+                ValueError,
+                "requires a SQL dialect",
+                id="empty-dialect",
+            ),
+            pytest.param(
+                {"allowed_tables": "orders", "dialect": "postgres"}, TypeError, "not a string", id="string"
+            ),
+            pytest.param(
+                {"allowed_tables": ["db.sales.orders"], "dialect": "postgres"},
+                ValueError,
+                "'table' or 'schema.table'",
+                id="three-part-entry",
+            ),
+            pytest.param({"allowed_functions": "age"}, TypeError, "not a string", id="functions-string"),
+        ],
+    )
+    def test_invalid_configuration_is_rejected_at_construction(self, kwargs, error, match):
+        with pytest.raises(error, match=match):
+            LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="c", **kwargs)
 
 
 @pytest.mark.skipif(
@@ -989,7 +1293,7 @@ class TestLLMSQLQueryOperatorApproval:
         assert op.approval_timeout is None
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_defers(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1017,7 +1321,7 @@ class TestLLMSQLQueryOperatorApproval:
         mock_upsert.assert_called_once()
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_validates_before_deferring(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1041,7 +1345,7 @@ class TestLLMSQLQueryOperatorApproval:
         mock_upsert.assert_not_called()
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_and_modifications(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1068,7 +1372,7 @@ class TestLLMSQLQueryOperatorApproval:
         assert "output" in upsert_kwargs["params"]
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_and_timeout(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1110,12 +1414,12 @@ class TestLLMSQLQueryOperatorApproval:
             llm_conn_id="my_llm",
             require_approval=False,
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == "SELECT 1"
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_strips_code_fences_before_deferring(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result

@@ -25,6 +25,8 @@ import pytest
 
 from airflow.providers.amazon.aws.hooks.lambda_function import LambdaHook
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 FUNCTION_NAME = "test_function"
 PAYLOAD = '{"hello": "airflow"}'
 BYTES_PAYLOAD = b'{"hello": "airflow"}'
@@ -37,7 +39,7 @@ BAD_LOG_RESPONSE = LOG_RESPONSE[:-3]
 
 
 class LambdaHookForTests(LambdaHook):
-    conn = MagicMock(name="conn")
+    conn = MagicMock(spec=get_client_class("lambda"), name="conn")
 
 
 @pytest.fixture
@@ -50,7 +52,7 @@ class TestLambdaHook:
         assert hook.conn is not None
 
     @mock.patch(
-        "airflow.providers.amazon.aws.hooks.lambda_function.LambdaHook.conn", new_callable=mock.PropertyMock
+        "airflow.providers.amazon.aws.hooks.lambda_function.LambdaHook.conn", spec=get_client_class("lambda")
     )
     @pytest.mark.parametrize(
         ("payload", "invoke_payload"),
@@ -60,7 +62,7 @@ class TestLambdaHook:
         hook = LambdaHook()
         hook.invoke_lambda(function_name=FUNCTION_NAME, payload=payload)
 
-        mock_conn().invoke.assert_called_once_with(
+        mock_conn.invoke.assert_called_once_with(
             FunctionName=FUNCTION_NAME,
             Payload=invoke_payload,
         )

@@ -30,6 +30,7 @@ from airflow.providers.amazon.aws.operators.s3_vectors import (
     S3VectorsQueryVectorsOperator,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 BUCKET_NAME = "test-vector-bucket"
@@ -42,7 +43,7 @@ class TestS3VectorsCreateVectorBucketOperator:
             task_id="create_vector_bucket",
             vector_bucket_name=BUCKET_NAME,
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.create_vector_bucket.return_value = {"vectorBucketArn": BUCKET_ARN}
         op.hook.conn = mock_conn
 
@@ -59,7 +60,7 @@ class TestS3VectorsCreateVectorBucketOperator:
             encryption_configuration=encryption,
             tags={"env": "test"},
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.create_vector_bucket.return_value = {"vectorBucketArn": BUCKET_ARN}
         op.hook.conn = mock_conn
 
@@ -78,7 +79,7 @@ class TestS3VectorsCreateVectorBucketOperator:
             vector_bucket_name=BUCKET_NAME,
             if_exists="skip",
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.create_vector_bucket.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateVectorBucket",
@@ -104,7 +105,7 @@ class TestS3VectorsDeleteVectorBucketOperator:
             task_id="delete_vector_bucket",
             vector_bucket_name=BUCKET_NAME,
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         op.hook.conn = mock_conn
 
         op.execute({})
@@ -134,7 +135,7 @@ class TestS3VectorsCreateIndexOperator:
         )
 
     def test_execute(self):
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.create_index.return_value = {"indexArn": INDEX_ARN}
         self.operator.hook.conn = mock_conn
 
@@ -160,7 +161,7 @@ class TestS3VectorsCreateIndexOperator:
             distance_metric="euclidean",
             metadata_configuration=meta_config,
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.create_index.return_value = {"indexArn": INDEX_ARN}
         op.hook.conn = mock_conn
 
@@ -172,7 +173,7 @@ class TestS3VectorsCreateIndexOperator:
         assert result == INDEX_ARN
 
     def test_execute_skip_existing(self):
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.create_index.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateIndex",
@@ -192,7 +193,7 @@ class TestS3VectorsCreateIndexOperator:
             dimension=128,
             if_exists="fail",
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.create_index.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateIndex",
@@ -215,7 +216,7 @@ class TestS3VectorsDeleteIndexOperator:
         )
 
     def test_execute(self):
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         self.operator.hook.conn = mock_conn
 
         self.operator.execute({})
@@ -238,7 +239,7 @@ class TestS3VectorsPutVectorsOperator:
         )
 
     def test_execute(self):
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         self.operator.hook.conn = mock_conn
 
         self.operator.execute({})
@@ -268,7 +269,7 @@ class TestS3VectorsQueryVectorsOperator:
         )
 
     def test_execute(self):
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.query_vectors.return_value = {"vectors": QUERY_RESULTS, "distanceMetric": "cosine"}
         self.operator.hook.conn = mock_conn
 
@@ -285,7 +286,7 @@ class TestS3VectorsQueryVectorsOperator:
         assert result == QUERY_RESULTS
 
     def test_execute_with_filter(self):
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("s3vectors"))
         mock_conn.query_vectors.return_value = {"vectors": []}
         self.operator.hook.conn = mock_conn
         self.operator.filter = {"equals": {"key": "label", "value": "test"}}

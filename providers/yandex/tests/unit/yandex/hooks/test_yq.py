@@ -39,7 +39,7 @@ SERVICE_ACCOUNT_AUTH_KEY_JSON = """{"id":"my_id", "service_account_id":"my_sa1",
 
 class TestYandexCloudYqHook:
     def _init_hook(self):
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection") as mock_get_connection:
+        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True) as mock_get_connection:
             mock_get_connection.return_value = self.connection
             self.hook = YQHook(default_folder_id="my_folder_id")
 
@@ -65,13 +65,13 @@ class TestYandexCloudYqHook:
         query_id = self.hook.create_query(query_text="select 777", name="my query")
         assert query_id == "query1"
 
-        with mock.patch("yandex_query_client.YQHttpClient.compose_query_web_link") as m:
+        with mock.patch("yandex_query_client.YQHttpClient.compose_query_web_link", autospec=True) as m:
             m.return_value = "http://gg.zz"
             assert self.hook.compose_query_web_link("query1") == "http://gg.zz"
-            m.assert_called_once_with("query1")
+            m.assert_called_once_with(mock.ANY, "query1")
 
     @responses.activate()
-    @mock.patch("yandexcloud.auth.get_auth_token", return_value=IAM_TOKEN)
+    @mock.patch("yandexcloud.auth.get_auth_token", return_value=IAM_TOKEN, autospec=True)
     def test_metadata_token_usage(self, mock_get_auth_token):
         responses.post(
             "https://api.yandex-query.cloud.yandex.net/api/fq/v1/queries",
@@ -90,8 +90,8 @@ class TestYandexCloudYqHook:
         query_id = self.hook.create_query(query_text="select 777", name="my query")
         assert query_id == "query1"
 
-    @mock.patch("yandexcloud._auth_fabric.__validate_service_account_key")
-    @mock.patch("yandexcloud.auth.get_auth_token", return_value=IAM_TOKEN)
+    @mock.patch("yandexcloud._auth_fabric.__validate_service_account_key", autospec=True)
+    @mock.patch("yandexcloud.auth.get_auth_token", return_value=IAM_TOKEN, autospec=True)
     def test_select_results(self, mock_get_auth_token, mock_validate):
         with mock.patch.multiple(
             "yandex_query_client.YQHttpClient",

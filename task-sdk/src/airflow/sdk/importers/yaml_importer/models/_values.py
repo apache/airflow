@@ -31,6 +31,8 @@ from pydantic import (
     Field,
     PrivateAttr,
     RootModel,
+    StrictInt,
+    StrictStr,
     Tag,
     field_validator,
     model_validator,
@@ -63,6 +65,7 @@ EXPAND_KEY = "$expand"
 ZIP_KEY = "$zip"
 CONCAT_KEY = "$concat"
 MAP_KEY = "$map"
+ARG_KEY = "$arg"
 IMPORT_KEY = "$import"
 KEYWORD_KEY = "$"
 EXPAND_KEYWORD = "expand"
@@ -75,6 +78,7 @@ _MISPLACED_MARKER_ERRORS = {
     CONCAT_KEY: "$concat is only valid inside $expand",
     MAP_KEY: "$map is not supported yet; return the values you need from an upstream task, and expand over its $x",
     IMPORT_KEY: "$import cannot be expanded over or passed to a 'run:' task",
+    ARG_KEY: "$arg is only valid as an argument's whole value in 'with:' or 'run:'",
     **{key: f"{key} is not supported in a 'run:' task" for key in TEMPLATE_KEYS},
 }
 
@@ -517,6 +521,61 @@ class _MisplacedInImport(BaseModel):
         raise ValueError(_IMPORT_ARGUMENT_ERRORS.get(key, f"{key} cannot be passed to $import"))
 
 
+class ArgRef(_BuildsOwnFieldValue, _MarkerRef):
+    """
+    An argument of an enclosing group, as its ``with:`` binds it.
+
+    This is replaced by the bound value once the document's structure is
+    resolved, so it is never built.
+    """
+
+    _marker_keys = (ARG_KEY,)
+    _operand_field = "name"
+    _unset_options = ("at",)
+
+    name: str = Field(
+        serialization_alias=ARG_KEY,
+        validation_alias=AliasChoices(ARG_KEY),
+        min_length=1,
+        title="Group argument name",
+    )
+    at: list[StrictStr | StrictInt] = Field(default_factory=list, title="Where to read in the argument")
+    """Keys and indexes into the bound value, outermost first; empty reads the whole value."""
+
+    @field_validator("at", mode="before")
+    @classmethod
+    def _normalize_at(cls, v: Any) -> Any:
+        if isinstance(v, (str, int)) and not isinstance(v, bool):
+            return [v]
+        if v == []:
+            raise ValueError("'at' needs at least one key or index")
+        return v
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        schema = super().__get_pydantic_json_schema__(core_schema, handler)
+        step = {"type": ["string", "integer"]}
+        schema["properties"]["at"] = {
+            "title": schema["properties"]["at"]["title"],
+            "oneOf": [step, {"type": "array", "items": step, "minItems": 1}],
+        }
+        return schema
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        return None  # Checked on the bound value instead.
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        raise TypeError(f"$arg {self.name!r} was not replaced by its bound value")
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> Never:
+        raise TypeError(f"$arg {self.name!r} was not replaced by its bound value")
+
+
 def _is_reserved_key(key: Any) -> bool:
     return isinstance(key, str) and key.startswith("$")
 
@@ -751,6 +810,7 @@ ImportArgumentValue = Annotated[
 ]
 """A value in the ``args`` or ``kwargs`` of an ``$import``, at any depth."""
 
+ArgRef.model_rebuild()
 FileRef.model_rebuild()
 ImportArgumentLiteral.model_rebuild()
 ImportRef.model_rebuild()

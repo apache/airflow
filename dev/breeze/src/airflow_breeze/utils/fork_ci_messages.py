@@ -64,8 +64,8 @@ CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
     CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
 )
 # Posted by the monitor over project CI's own `CI passed` check of an approved pull request whose latest
-# green project CI run tested a base branch commit that is too old to merge on: 200 or more commits
-# behind, or older than the newest commit that changed the files in REBASE_FLOOR_PATHS. GitHub requires
+# green project CI run tested a base branch commit that is too old to merge on: 300 or more commits
+# behind, or older than the merge of the newest pull request labelled `must rebase`. GitHub requires
 # both a check run and a status of one required name to pass, so the failing status blocks the merge.
 CI_PASSED_STALE_PREFIX = "Author's turn: rebase onto main and push - "
 CI_PASSED_STALE_DOCS_URL = (
@@ -83,7 +83,9 @@ CI_RUN_STARTED_PROJECT_DESCRIPTION = "Project CI runs in apache/airflow - detail
 # From this many commits behind the base branch commit a fork run tested with, `CI passed` is withheld
 # until the branch is rebased. A run that tested the head commit as it is, not merged with the base
 # branch, also gets none when the base branch has since changed a file the pull request changes.
-MAX_BEHIND_COMMITS = 200
+# 300 commits of main span a median of about nine days, so a green pull request is rarely asked to
+# rebase while it waits a week for review.
+MAX_BEHIND_COMMITS = 300
 # Overlapping files named in the state comment; the marker keeps them all.
 OVERLAP_LISTED = 10
 MARKER_PREFIX = "<!-- fork-ci-gate: "
@@ -130,17 +132,20 @@ class BaseCheck:
         None when GitHub listed too many changed files on either side to tell. Not checked for a
         merged run, which tested the base branch's changes until ``sha`` with the pull request.
     :param merged: whether the run tested the head commit merged with ``sha``, as project CI does.
+    :param stale: why ``sha`` is now too old to merge on, judged again on every run as ``main`` moves;
+        None while it is not. Not kept in the marker.
     """
 
     sha: str
     behind: int
     overlap: tuple[str, ...] | None = ()
     merged: bool = False
+    stale: str | None = None
 
     @property
     def is_current(self) -> bool:
         """Whether the run tested close enough to the merged result for `CI passed`."""
-        return self.behind < MAX_BEHIND_COMMITS and (self.merged or self.overlap == ())
+        return self.stale is None and self.behind < MAX_BEHIND_COMMITS and (self.merged or self.overlap == ())
 
 
 @dataclass(frozen=True)
@@ -281,8 +286,9 @@ _AUDIT = "`breeze ci audit` checks the rest of your local and fork setup."
 # a gated pull request to another base.
 _PROJECT_CI_REASONS = {
     True: "This pull request changes CI files, the files that decide which CI jobs run and where: "
-    "`.github/`, the breeze sources, the breeze installation and `scripts/ci/prek/`. A run in your fork "
-    "would use those changed files, so its result cannot verify them.",
+    "`.github/` (except files such as templates and `CODEOWNERS`), the breeze sources, the breeze "
+    "installation and `scripts/ci/prek/`. A run in your fork would use those changed files, so its "
+    "result cannot verify them.",
     False: "Another pull request to a different base branch has the same head commit, and the commit can "
     "hold only one fork CI result, so fork CI cannot verify either of them.",
 }
@@ -398,8 +404,8 @@ TURNS = {
         "review and add `use project ci`",
         author="{project_ci_reason} Nothing to do: a maintainer reviews this pull request and moves it to "
         f"project CI with the `use project ci` label. {_FORK_JOB_CHECKS_FOR_INFORMATION}",
-        maintainers="Review this pull request. If it is fine, add the `use project ci` label, then close and "
-        "reopen it: the label alone starts nothing.",
+        maintainers="Review this pull request. If it is fine, add the `use project ci` label. "
+        "The monitor checks authorization and starts eligible project CI on its next run.",
     ),
     TurnCase("needs_project_ci", author_draft=True): Turn(
         Owner.AUTHOR,
@@ -414,9 +420,9 @@ TURNS = {
         Owner.NOBODY,
         "moved to project CI",
         author="A maintainer moved this pull request to project CI with the `use project ci` label, so its "
-        "CI runs in apache/airflow. Your next push starts it.",
-        maintainers="If project CI has not started for `{sha}`, close and reopen this pull request: the "
-        "label alone starts nothing.",
+        "CI runs in apache/airflow. The monitor starts eligible project CI without another push.",
+        maintainers="The monitor starts eligible project CI. If the original run is unavailable, "
+        "a new push or closing and reopening the pull request can start it.",
         runs_in_fork=False,
     ),
     TurnCase("ungated"): Turn(
@@ -536,6 +542,8 @@ def tested_base_text(base: BaseCheck, *, base_ref: str) -> str:
 
 def _build_rebase_reason(base: BaseCheck) -> str:
     """Why a green run's base is not current; plain text, as it is also a status description."""
+    if base.stale is not None:
+        return base.stale
     if base.behind >= MAX_BEHIND_COMMITS:
         return f"the tested base is {base.behind} commits behind"
     if base.overlap is None:
@@ -561,6 +569,13 @@ def ci_passed_description(base: BaseCheck, *, base_ref: str) -> str:
 
 def rebase_needed_description(base: BaseCheck) -> str:
     return f"{_REBASE_NEEDED_PREFIX}{_build_rebase_reason(base)}"
+
+
+def find_rebase_reason(description: str | None) -> str | None:
+    """The reason in a `CI passed` description that asks a green fork run to rebase, None for others."""
+    if description and description.startswith(_REBASE_NEEDED_PREFIX):
+        return description[len(_REBASE_NEEDED_PREFIX) :]
+    return None
 
 
 def stale_ci_passed_description(reason: str) -> str:
@@ -753,15 +768,17 @@ def build_ci_file_list(ci_files: list[str]) -> str:
 def ci_change_approval_comment(*, ci_files: list[str]) -> str:
     return (
         f"{CI_CHANGE_MARKER}\n\n"
-        f"**{Owner.MAINTAINERS.value}: review the CI change before approving its workflow runs**\n\n"
+        f"**{Owner.MAINTAINERS.value}: review the CI change before authorizing project CI**\n\n"
         "CI for this pull request runs in your fork, and the workflow runs it starts in apache/airflow are "
         "approved automatically while they only run the fork CI gate. This pull request changes files that "
         "define what CI runs:\n\n"
         + build_ci_file_list(ci_files)
         + "\n\nSuch a change can make project CI run on the project's runners, so its workflow runs in "
-        "apache/airflow wait for a maintainer to review the change and approve them. CI in your fork "
+        "apache/airflow wait for a maintainer to review the change and authorize project CI. CI in your fork "
         "cannot verify this change, so a maintainer moves this pull request to project CI with the "
-        "`use project ci` label after reviewing it. " + WHY_FORK_CI + FOOTER
+        "`use project ci` label after reviewing it. The monitor checks that the label was "
+        "applied by a user with write permission or higher and starts eligible project CI "
+        "on its next run. " + WHY_FORK_CI + FOOTER
     )
 
 
@@ -890,3 +907,12 @@ def split_job_counts(description: str) -> tuple[str, JobCounts | None]:
     if match is None:
         return description, None
     return description[: match.start()], JobCounts(int(match[1]), int(match[2] or 0))
+
+
+def unauthorized_project_ci_label_comment() -> str:
+    return (
+        f"**{Owner.MAINTAINERS.value}: authorize project CI**\n\n"
+        "The `use project ci` label was removed because its latest actor does not "
+        "have write permission or higher. A project committer must apply the label "
+        "to authorize project CI." + FOOTER
+    )

@@ -100,8 +100,10 @@ files on DuckDB with every other check still on. On DuckDB, ``FROM data.csv`` wi
 quotes also reads the file and looks like an ordinary table to the parser; set
 ``enable_external_access=false`` in the hook's ``settings`` when the agent should only
 read tables. Setting ``allowed_tables`` adds a second function check: every function
-sqlglot cannot type is rejected unless it is listed in ``allowed_functions``. It
-rejects only functions sqlglot cannot type; typed syntax such as T-SQL
+sqlglot cannot type is rejected unless it is listed in ``allowed_functions``, and a
+listed function is still rejected when it is used as a table source, in ``FROM`` or
+under ``LATERAL``, so ``read_parquet`` cannot be combined with ``allowed_tables``. That
+check rejects only functions sqlglot cannot type; typed syntax such as T-SQL
 ``NEXT VALUE FOR seq`` or Snowflake ``seq.nextval`` still passes, so neither check is
 a guarantee against side-effecting functions. Either way,
 point the connection at a least-privilege role and, where the database supports it,
@@ -466,8 +468,8 @@ boundary. For tables in two databases, give the agent two toolsets with differen
     Most hooks ignore a keyword argument they do not know, so a key the hook does not take
     (``dbname`` for ``database``) leaves the agent on the connection's default database without an
     error. A hook that does reject one fails the attempt with a
-    ``SQLToolsetConnectionError`` carrying the hook's own message (inside
-    :doc:`../code_mode` the model gets the error instead).
+    ``SQLToolsetConnectionError`` carrying the hook's own message, inside
+    :doc:`../code_mode` too.
 
 With ``hook_params`` set, the toolset's id ends in a digest of them
 (``sql-snowflake_default-4ed37b2e``). :doc:`../durable_execution` and
@@ -585,17 +587,21 @@ Parameters
   allow-all: ``None`` and an empty list both raise ``ValueError``, so an allow-list
   built at runtime that resolves to nothing fails at import instead of silently
   exposing every table. Entries may be schema-qualified
-  (``"SCHEMA.TABLE"``) to span multiple schemas; see above. Matching ignores
+  (``"SCHEMA.TABLE"``) to span multiple schemas; see above. Any other entry shape,
+  such as the three-part ``"db.public.orders"``, raises ``ValueError``, and a single
+  string instead of a list raises ``TypeError``. Matching ignores
   ASCII case. When set, the list is enforced on ``query`` and
   ``check_query`` as well as discovery -- every table a query references must be
   on it. See :ref:`allowed-tables-enforcement` for what this does and does not
   guarantee.
 - ``allowed_functions``: Names of functions that are safe to run (e.g.
   ``["json_build_object"]``, a project UDF, or ``["read_parquet"]`` on DuckDB).
-  Matching is case-insensitive. In read-only mode a listed function is let through
+  Matching ignores ASCII case. In read-only mode a listed function is let through
   the per-engine list of functions that read files, change state, take locks or wait;
   with ``allowed_tables`` set it is also let through the check that rejects functions
-  sqlglot does not recognize. ``None`` (default) lets nothing through either check.
+  sqlglot does not recognize, but it is still rejected when it is used as a table
+  source, in ``FROM`` or under ``LATERAL``. ``None`` (default) lets nothing through
+  either check.
 - ``schema``: Default schema/namespace for unqualified table listing and
   introspection. Schema-qualified ``allowed_tables`` entries override it per table.
 - ``allow_writes``: Allow data-modifying SQL (INSERT, UPDATE, DELETE, etc.).
@@ -975,9 +981,8 @@ subqueries and joins.
   schedule from other failures. When the driver's message carries a secret the
   masker cannot remove from the exception, the task fails with a ``RuntimeError``
   holding the masked message instead, and a rule on the class does not match it.
-  Inside :doc:`../code_mode` the split does not hold: a
-  tool the model's code calls hands any exception back to the model as a
-  retry, this one included.
+  This holds inside :doc:`../code_mode` too: a ``SQLToolsetConnectionError``
+  from a tool the model's code calls fails the task, even if the code catches it.
   Once connected, an error from the statement becomes a ``ModelRetry`` so the
   model can correct it, bounded by the retry budget
   (:ref:`toolset-retry-budget`). A connection that drops while a ``query``

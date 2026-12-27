@@ -27,9 +27,9 @@ from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
 
 class TestGlueJobSensor:
-    @mock.patch.object(GlueJobHook, "print_job_logs")
-    @mock.patch.object(GlueJobHook, "get_conn")
-    @mock.patch.object(GlueJobHook, "get_job_state")
+    @mock.patch.object(GlueJobHook, "print_job_logs", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     def test_poke(self, mock_get_job_state, mock_conn, mock_print_job_logs):
         mock_conn.return_value.get_job_run()
         mock_get_job_state.return_value = "SUCCEEDED"
@@ -44,9 +44,9 @@ class TestGlueJobSensor:
         assert op.poke({})
         mock_print_job_logs.assert_not_called()
 
-    @mock.patch.object(GlueJobHook, "print_job_logs")
-    @mock.patch.object(GlueJobHook, "get_conn")
-    @mock.patch.object(GlueJobHook, "get_job_state")
+    @mock.patch.object(GlueJobHook, "print_job_logs", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     def test_poke_with_verbose_logging(self, mock_get_job_state, mock_conn, mock_print_job_logs):
         mock_conn.return_value.get_job_run()
         mock_get_job_state.return_value = "SUCCEEDED"
@@ -63,14 +63,15 @@ class TestGlueJobSensor:
 
         assert op.poke({})
         mock_print_job_logs.assert_called_once_with(
+            ANY,
             job_name=job_name,
             run_id=job_run_id,
             continuation_tokens=ANY,
         )
 
-    @mock.patch.object(GlueJobHook, "print_job_logs")
-    @mock.patch.object(GlueJobHook, "get_conn")
-    @mock.patch.object(GlueJobHook, "get_job_state")
+    @mock.patch.object(GlueJobHook, "print_job_logs", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     def test_poke_false(self, mock_get_job_state, mock_conn, mock_print_job_logs):
         mock_conn.return_value.get_job_run()
         mock_get_job_state.return_value = "RUNNING"
@@ -85,9 +86,9 @@ class TestGlueJobSensor:
         assert not op.poke({})
         mock_print_job_logs.assert_not_called()
 
-    @mock.patch.object(GlueJobHook, "print_job_logs")
-    @mock.patch.object(GlueJobHook, "get_conn")
-    @mock.patch.object(GlueJobHook, "get_job_state")
+    @mock.patch.object(GlueJobHook, "print_job_logs", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     def test_poke_false_with_verbose_logging(self, mock_get_job_state, mock_conn, mock_print_job_logs):
         mock_conn.return_value.get_job_run()
         mock_get_job_state.return_value = "RUNNING"
@@ -104,14 +105,15 @@ class TestGlueJobSensor:
 
         assert not op.poke({})
         mock_print_job_logs.assert_called_once_with(
+            ANY,
             job_name=job_name,
             run_id=job_run_id,
             continuation_tokens=ANY,
         )
 
-    @mock.patch.object(GlueJobHook, "print_job_logs")
-    @mock.patch.object(GlueJobHook, "get_conn")
-    @mock.patch.object(GlueJobHook, "get_job_state")
+    @mock.patch.object(GlueJobHook, "print_job_logs", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_conn", autospec=True)
+    @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     def test_poke_failed_job_with_verbose_logging(self, mock_get_job_state, mock_conn, mock_print_job_logs):
         mock_conn.return_value.get_job_run()
         mock_get_job_state.return_value = "FAILED"
@@ -129,13 +131,15 @@ class TestGlueJobSensor:
         with pytest.raises(AirflowException):
             assert not op.poke({})
         mock_print_job_logs.assert_called_once_with(
+            ANY,
             job_name=job_name,
             run_id=job_run_id,
             continuation_tokens=ANY,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.glue.GlueJobHook.get_job_state")
-    def test_fail_poke(self, get_job_state):
+    @pytest.mark.parametrize("job_state", ["FAILED", "STOPPED", "TIMEOUT", "ERROR", "EXPIRED"])
+    @mock.patch("airflow.providers.amazon.aws.hooks.glue.GlueJobHook.get_job_state", autospec=True)
+    def test_fail_poke(self, get_job_state, job_state):
         job_name = "job_name"
         job_run_id = "job_run_id"
         op = GlueJobSensor(
@@ -147,7 +151,6 @@ class TestGlueJobSensor:
             verbose=True,
         )
         op.verbose = False
-        job_state = "FAILED"
         get_job_state.return_value = job_state
         job_error_message = "Exiting Job"
         with pytest.raises(AirflowException, match=job_error_message):
@@ -192,9 +195,9 @@ class TestGlueJobSensor:
         assert serialized["verify"] is False
         assert serialized["botocore_config"] == botocore_config
 
-    @mock.patch.object(GlueJobSensor, "defer")
+    @mock.patch.object(GlueJobSensor, "defer", autospec=True)
     def test_default_timeout(self, mock_defer):
-        mock_defer.side_effect = TaskDeferred(trigger=mock.Mock(), method_name="execute_complete")
+        mock_defer.side_effect = TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute_complete")
         sensor = GlueJobSensor(
             task_id="test_glue_job_sensor",
             job_name="job_name",
