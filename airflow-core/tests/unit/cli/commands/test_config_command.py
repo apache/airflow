@@ -800,3 +800,43 @@ class TestCliConfigUpdate:
         written_cfg = cfg_file.read_text()
         assert "S3cr3tPassword" in written_cfg, "--fix must write real values to airflow.cfg."
         assert "< hidden >" not in written_cfg
+    @conf_vars({("core", "executor"): "SequentialExecutor"})
+    def test_update_config_fix_writes_multiline_values_readably(self, tmp_path, monkeypatch, capsys):
+        # regression test for https://github.com/apache/airflow/issues/79344:
+        # airflow config update --fix must write multi-line values with indented
+        # continuation lines so configparser can read the file back.
+        import configparser
+
+        cfg_file = tmp_path / "airflow.cfg"
+        initial_config = (
+            "[dag_processor]\n"
+            "dag_bundle_config_list = [\n"
+            "    {\n"
+            '        "name": "dags-folder"\n'
+            "    }\n"
+            "]\n"
+        )
+        cfg_file.write_text(initial_config)
+        monkeypatch.setattr(config_command, "AIRFLOW_CONFIG", str(cfg_file))
+        monkeypatch.setattr(shutil, "copy2", lambda src, dst: None)
+
+        parser = cli_parser.get_parser()
+        args = parser.parse_args(["config", "update", "--fix"])
+        config_command.update_config(args)
+
+        written_cfg = cfg_file.read_text()
+        assert "[dag_processor]" in written_cfg
+        assert "dag_bundle_config_list = [" in written_cfg
+        # Continuation lines must be indented so configparser can re-read them.
+        assert any(line.startswith("    {") for line in written_cfg.splitlines())
+
+        # The file written by --fix must be readable by configparser back to the same value.
+        # The original bug wrote continuation lines at column 0, which configparser rejects.
+        expected = configparser.ConfigParser()
+        expected.read_string(initial_config)
+        reparsed = configparser.ConfigParser()
+        reparsed.read_string(written_cfg)
+        assert reparsed.get("dag_processor", "dag_bundle_config_list") == expected.get(
+            "dag_processor", "dag_bundle_config_list"
+        )
+
