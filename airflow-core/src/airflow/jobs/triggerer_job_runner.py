@@ -625,9 +625,8 @@ class TriggerLoggingFactory:
         if not hasattr(self, "bound_logger"):
             from airflow.sdk.log import init_log_file
 
-            # A task can defer again in the same try, reusing this triggerer's log file.
-            mode: Literal["ab", "wb"] = "ab" if self.ti is not None else "wb"
-            self._filehandle = init_log_file(self.log_path).open(mode)
+            # A trigger can return to this triggerer and reuse its log file.
+            self._filehandle = init_log_file(self.log_path).open("ab")
             underlying_logger = structlog.BytesLogger(self._filehandle)
             self.bound_logger = structlog.wrap_logger(underlying_logger, processors=processors).bind()
 
