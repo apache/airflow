@@ -2942,9 +2942,10 @@ class TestDataprocInstantiateWorkflowTemplateOperator:
             metadata=METADATA,
         )
 
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
     @mock.patch(DATAPROC_PATH.format("DataprocHook"))
     @mock.patch(DATAPROC_TRIGGERS_PATH.format("DataprocAsyncHook"))
-    def test_execute_call_defer_method(self, mock_trigger_hook, mock_hook):
+    def test_execute_call_defer_method(self, mock_trigger_hook, mock_hook, cancel_on_kill):
         operator = DataprocInstantiateWorkflowTemplateOperator(
             task_id=TASK_ID,
             template_id=TEMPLATE_ID,
@@ -2959,6 +2960,7 @@ class TestDataprocInstantiateWorkflowTemplateOperator:
             gcp_conn_id=GCP_CONN_ID,
             impersonation_chain=IMPERSONATION_CHAIN,
             deferrable=True,
+            cancel_on_kill=cancel_on_kill,
         )
 
         with pytest.raises(TaskDeferred) as exc:
@@ -2970,6 +2972,7 @@ class TestDataprocInstantiateWorkflowTemplateOperator:
 
         mock_hook.return_value.wait_for_operation.assert_not_called()
         assert isinstance(exc.value.trigger, DataprocOperationTrigger)
+        assert exc.value.trigger.serialize()[1]["cancel_on_kill"] is cancel_on_kill
         assert exc.value.method_name == GOOGLE_DEFAULT_DEFERRABLE_METHOD_NAME
 
     @mock.patch(DATAPROC_PATH.format("DataprocHook"))
@@ -3077,9 +3080,10 @@ class TestDataprocWorkflowTemplateInstantiateInlineOperator:
             metadata=METADATA,
         )
 
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
     @mock.patch(DATAPROC_PATH.format("DataprocHook"))
     @mock.patch(DATAPROC_TRIGGERS_PATH.format("DataprocAsyncHook"))
-    def test_execute_call_defer_method(self, mock_trigger_hook, mock_hook):
+    def test_execute_call_defer_method(self, mock_trigger_hook, mock_hook, cancel_on_kill):
         operator = DataprocInstantiateInlineWorkflowTemplateOperator(
             task_id=TASK_ID,
             template={},
@@ -3092,6 +3096,7 @@ class TestDataprocWorkflowTemplateInstantiateInlineOperator:
             gcp_conn_id=GCP_CONN_ID,
             impersonation_chain=IMPERSONATION_CHAIN,
             deferrable=True,
+            cancel_on_kill=cancel_on_kill,
         )
 
         with pytest.raises(TaskDeferred) as exc:
@@ -3103,6 +3108,7 @@ class TestDataprocWorkflowTemplateInstantiateInlineOperator:
 
         mock_hook.return_value.wait_for_operation.assert_not_called()
         assert isinstance(exc.value.trigger, DataprocOperationTrigger)
+        assert exc.value.trigger.serialize()[1]["cancel_on_kill"] is cancel_on_kill
         assert exc.value.method_name == GOOGLE_DEFAULT_DEFERRABLE_METHOD_NAME
 
     @mock.patch(DATAPROC_PATH.format("DataprocHook"))
