@@ -116,7 +116,8 @@ class OSSHook(BaseHook):
             raise AirflowException(f'Please provide a bucket_name instead of "{ossurl}"')
 
         bucket_name = parsed_url.netloc
-        key = parsed_url.path.lstrip("/")
+        # Cut the key out of the string: "#" and "?" are part of it, not URL syntax.
+        key = ossurl.split("//", 1)[1].partition("/")[2].lstrip("/")
 
         return bucket_name, key
 

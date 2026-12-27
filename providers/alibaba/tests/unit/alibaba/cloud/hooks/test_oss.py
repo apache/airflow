@@ -21,6 +21,7 @@ import json
 from unittest import mock
 
 import alibabacloud_oss_v2 as oss
+import pytest
 
 from airflow.providers.alibaba.cloud.hooks.oss import OSSHook
 from airflow.providers.common.compat.sdk import Connection
@@ -54,6 +55,11 @@ class TestOSSHook:
             MOCK_BUCKET_NAME,
             "this/is/not/a-real-oss-directory/",
         ), "Incorrect parsing of the oss url"
+
+    @pytest.mark.parametrize("key", ["reports/report#1.csv", "reports/what?.csv", "a#b?c=1"])
+    def test_parse_oss_url_keeps_hash_and_question_mark(self, key):
+        parsed = self.hook.parse_oss_url(f"oss://{MOCK_BUCKET_NAME}/{key}")
+        assert parsed == (MOCK_BUCKET_NAME, key)
 
     @mock.patch(OSS_STRING.format("oss.credentials.StaticCredentialsProvider"), autospec=True)
     def test_get_credential(self, mock_provider):
