@@ -2018,12 +2018,8 @@ class TestBackfillPasswordParamMasking(TestBackfillEndpoint):
         assert response.status_code == 200
         assert response.json()["dag_run_conf"] == {"one_time_code": "***", "visible": "not-a-secret"}
 
-    def test_backfill_response_masks_all_conf_values_when_dag_missing(
-        self, session, dag_maker, test_client
-    ):
+    def test_backfill_response_masks_all_conf_values_when_dag_missing(self, session, dag_maker, test_client):
         from unittest import mock
-
-        from fastapi import HTTPException, status
 
         from airflow.sdk import Param
 
@@ -2050,12 +2046,10 @@ class TestBackfillPasswordParamMasking(TestBackfillEndpoint):
         backfill_id = response.json()["id"]
 
         expected_conf = {"secret": "***", "other": "***", "empty": "", "nothing": None}
-        not_found = HTTPException(
-            status.HTTP_404_NOT_FOUND, f"The Dag with ID: {dag_id} was not found"
-        )
         with mock.patch(
-            "airflow.api_fastapi.core_api.routes.public.backfills.get_latest_version_of_dag",
-            side_effect=not_found,
+            "airflow.models.dagbag.DBDagBag.get_latest_version_of_dag",
+            autospec=True,
+            return_value=None,
         ):
             response = test_client.get(url="/backfills", params={"dag_id": dag_id})
             assert response.status_code == 200
