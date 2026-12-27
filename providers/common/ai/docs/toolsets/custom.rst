@@ -153,7 +153,9 @@ What ``execute_tool`` raises decides who deals with it:
 - Any other exception fails the agent run, so the task fails and its Airflow
   ``retries`` apply. The full exception, with its cause, is logged to the task log.
   What leaves the toolset usually keeps its type, but its message is masked and its
-  cause is dropped.
+  cause is dropped. Under :doc:`../code_mode`, a tool the model's code calls hands most of
+  these exceptions back to the model instead; raise ``AirflowFailException`` or a subclass
+  of ``AttemptFailingError`` to fail the task from there too.
 
 Blocking calls
 --------------

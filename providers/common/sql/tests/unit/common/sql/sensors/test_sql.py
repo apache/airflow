@@ -101,7 +101,7 @@ class TestSqlSensor:
         )
         op2.execute({})
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_postgres_poke(self, mock_hook):
         op = SqlSensor(
             task_id="sql_sensor_check",
@@ -133,7 +133,7 @@ class TestSqlSensor:
         mock_get_records.return_value = [["1"]]
         assert op.poke({})
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_postgres_poke_fail_on_empty(self, mock_hook):
         op = SqlSensor(
             task_id="sql_sensor_check",
@@ -149,7 +149,7 @@ class TestSqlSensor:
         with pytest.raises(AirflowException):
             op.poke({})
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_postgres_poke_success(self, mock_hook):
         op = SqlSensor(
             task_id="sql_sensor_check", conn_id="postgres_default", sql="SELECT 1", success=lambda x: x in [1]
@@ -167,7 +167,7 @@ class TestSqlSensor:
         mock_get_records.return_value = [["1"]]
         assert not op.poke({})
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_postgres_poke_failure(
         self,
         mock_hook,
@@ -189,7 +189,7 @@ class TestSqlSensor:
         with pytest.raises(AirflowException):
             op.poke({})
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_postgres_poke_failure_success(
         self,
         mock_hook,
@@ -215,7 +215,7 @@ class TestSqlSensor:
         mock_get_records.return_value = [[2]]
         assert op.poke({})
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_postgres_poke_failure_success_same(self, mock_hook):
         op = SqlSensor(
             task_id="sql_sensor_check",
@@ -235,7 +235,7 @@ class TestSqlSensor:
         with pytest.raises(AirflowException):
             op.poke({})
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_postgres_poke_invalid_failure(self, mock_hook):
         op = SqlSensor(
             task_id="sql_sensor_check",
@@ -252,7 +252,7 @@ class TestSqlSensor:
             op.poke({})
         assert str(ctx.value) == "self.failure is present, but not callable -> [1]"
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_postgres_poke_invalid_success(
         self,
         mock_hook,
@@ -310,7 +310,7 @@ class TestSqlSensor:
         hook = op._get_hook()
         assert hook.log_sql == op.hook_params["log_sql"]
 
-    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook")
+    @mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True)
     def test_sql_sensor_templated_parameters(self, mock_base_hook):
         op = SqlSensor(
             task_id="sql_sensor_templated_parameters",
@@ -321,14 +321,14 @@ class TestSqlSensor:
         op.render_template_fields(context={"logical_date": "1970-01-01"})
         mock_base_hook.get_connection.return_value.get_hook.return_value = mock.MagicMock(spec=DbApiHook)
         mock_get_records = mock_base_hook.get_connection.return_value.get_hook.return_value.get_records
-        op.execute(context=mock.MagicMock())
+        op.execute(context={})
 
         mock_get_records.assert_called_once_with("SELECT %(something)s", {"something": "1970-01-01"})
 
 
 @pytest.fixture
 def mock_get_records():
-    with mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook") as mock_base_hook:
+    with mock.patch("airflow.providers.common.sql.sensors.sql.BaseHook", autospec=True) as mock_base_hook:
         hook = mock.MagicMock(spec=DbApiHook)
         mock_base_hook.get_connection.return_value.get_hook.return_value = hook
         yield hook.get_records

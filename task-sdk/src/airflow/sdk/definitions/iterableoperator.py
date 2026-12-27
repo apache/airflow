@@ -1673,6 +1673,7 @@ class IndexedTaskUnmapper:
     def unmap(self, index: int, mapped_kwargs: Mapping[str, Any]) -> IndexedTaskInstance:
         """Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted."""
         context = self._context
+        mapped_kwargs, resolved_kwargs = self._expand_input.unwrap_item_kwargs(mapped_kwargs)
         unmapped_task = self._mapped_operator.unmap(self._with_own_params(mapped_kwargs))
         self._partial_object_copies.copy_into(unmapped_task, mapped_kwargs)
         self.do_xcom_push = unmapped_task.do_xcom_push
@@ -1698,13 +1699,11 @@ class IndexedTaskUnmapper:
 
         # Rendered against the context the indexed task will execute with (its own ti, task, params
         # and store view), not the parent's: a template must read the same values as execute() does.
-        unmapped_task._do_render_template_fields(
-            parent=unmapped_task,
-            template_fields=self._mapped_operator.template_fields,
+        self._mapped_operator._render_unmapped_template_fields(
+            unmapped_task,
+            resolved_kwargs=resolved_kwargs,
             context=indexed_ti.context_for(context),
             jinja_env=self._jinja_env,
-            # The values an upstream returned are data, not templates, as for a mapped task instance.
-            seen_oids=self._expand_input.get_resolved_oids(mapped_kwargs),
         )
         # Taken once rendered, so the partial kwargs an upstream provides are in it with their value.
         indexed_ti.input_fingerprint = self._input_fingerprint.compute(mapped_kwargs, unmapped_task)

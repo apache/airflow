@@ -777,6 +777,14 @@ references it, leaving the cleanup of the test's own dags to whichever fixture o
 ``testing_team`` deletes its row directly, because every foreign key to ``team.name`` is
 ``ON DELETE CASCADE`` or ``ON DELETE SET NULL``.
 
+``clear_asset_partition_rows`` and ``clear_audit_log_rows``
+...........................................................
+
+Use these for tests that leave committed rows behind without a fixture that owns them. Both delete
+every row in their tables before and after the test. ``clear_asset_partition_rows`` empties the
+``AssetPartitionDagRun`` and ``PartitionedAssetKeyLog`` tables, and ``clear_audit_log_rows`` empties
+the ``Log`` table, for tests that assert on audit entries.
+
 If you find yourself adding ``clear_db_*`` calls at the start of a test to work around rows left
 by another test, that is a sign the other test's fixture is not cleaning up after itself. Fix the
 fixture rather than spreading defensive cleanup across tests.
