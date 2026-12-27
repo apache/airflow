@@ -70,6 +70,8 @@ if TYPE_CHECKING:
     from airflow.providers.edge3.models.types import ExecuteTypeBody
     from airflow.providers.edge3.worker_api.datamodels import EdgeJobFetched
 
+ERR_UNABLE_TO_HANDLE_WORKLOAD = "Unable to handle workload of type %s"
+
 logger = logging.getLogger(__name__)
 
 if sys.platform == "darwin":
@@ -447,7 +449,7 @@ class EdgeWorker:
                 # ExecuteCallback or TestConnection should not show-up here...
                 # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
                 if not hasattr(workload, "ti"):
-                    logger.error("Unable to handle workload of type %s", type(workload))
+                    logger.error(ERR_UNABLE_TO_HANDLE_WORKLOAD, type(workload))
                     exit_code = 1
                     sys.exit(exit_code)
 
@@ -462,7 +464,7 @@ class EdgeWorker:
                     or not hasattr(ti, "map_index")
                     or not hasattr(ti, "try_number")
                 ):
-                    logger.error("Unable to handle workload of type %s", type(workload))
+                    logger.error(ERR_UNABLE_TO_HANDLE_WORKLOAD, type(workload))
                     exit_code = 1
                     sys.exit(exit_code)
 
@@ -531,7 +533,7 @@ class EdgeWorker:
         if AIRFLOW_V_3_3_PLUS:
             display_name = workload.display_name
         elif not hasattr(workload, "ti") or not hasattr(workload.ti, "id"):
-            logger.error("Unable to handle workload of type %s", type(workload))
+            logger.error(ERR_UNABLE_TO_HANDLE_WORKLOAD, type(workload))
             exit_code = 1
             sys.exit(exit_code)
         else:
@@ -563,7 +565,7 @@ class EdgeWorker:
         elif hasattr(workload, "ti") and hasattr(workload.ti, "id"):
             display_name = str(workload.ti.id)
         else:
-            logger.error("Unable to handle workload of type %s", type(workload))
+            logger.error(ERR_UNABLE_TO_HANDLE_WORKLOAD, type(workload))
             exit_code = 1
             sys.exit(exit_code)
 
