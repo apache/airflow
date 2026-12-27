@@ -102,9 +102,7 @@ class BackfillResponse(BaseModel):
             return response
         dag = data.get("dag") if isinstance(data, dict) else getattr(data, "dag", None)
         # Fail closed when the Dag can't be loaded: mask every key in dag_run_conf.
-        response._password_keys = (
-            frozenset(response.dag_run_conf) if dag is None else password_conf_keys(dag)
-        )
+        response._password_keys = frozenset(response.dag_run_conf) if dag is None else password_conf_keys(dag)
         return response
 
     @field_serializer("dag_run_conf")
