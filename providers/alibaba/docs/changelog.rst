@@ -39,6 +39,11 @@ Features
 
 * ``Show a deferred task's trigger logs from OSS remote logs after the task finishes (#76631, #78055)``
 
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix GCS, HDFS, S3, WASB, and OSS delete_local_logs deleting shared attempt directory on retry (#78955)``
+
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
 

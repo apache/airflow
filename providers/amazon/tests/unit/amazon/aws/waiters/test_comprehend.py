@@ -48,7 +48,9 @@ class TestComprehendStartPiiEntitiesDetectionJobCompleteWaiter(TestComprehendCus
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "describe_pii_entities_detection_job") as mock_getter:
+        with mock.patch.object(
+            self.client, "describe_pii_entities_detection_job", autospec=True
+        ) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", ComprehendStartPiiEntitiesDetectionJobCompletedSensor.SUCCESS_STATES)
@@ -79,7 +81,7 @@ class TestComprehendDocumentClassifierCompleteWaiter(TestComprehendCustomWaiters
 
     @pytest.fixture
     def mock_describe_document_classifier(self):
-        with mock.patch.object(self.client, "describe_document_classifier") as mock_getter:
+        with mock.patch.object(self.client, "describe_document_classifier", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", ComprehendCreateDocumentClassifierCompletedSensor.SUCCESS_STATES)
@@ -110,7 +112,7 @@ class TestComprehendDocumentClassifierDeletableWaiter(TestComprehendCustomWaiter
 
     @pytest.fixture
     def mock_describe_document_classifier(self):
-        with mock.patch.object(self.client, "describe_document_classifier") as mock_getter:
+        with mock.patch.object(self.client, "describe_document_classifier", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", ["TRAINED", "TRAINED_WITH_WARNING", "IN_ERROR", "STOPPED"])

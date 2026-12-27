@@ -77,6 +77,7 @@ Bug Fixes
 * ``Guard and mask Google Cloud IdP extra request parameters (#72954)``
 * ``Use the Airflow connection credentials instead of Application Default Credentials in 'CloudMonitoringHook' (#77462)``
 * ``Stop Dataprep creating a resource again when the 200 body is invalid JSON (#78434)``
+* ``Fix GCS, HDFS, S3, WASB, and OSS delete_local_logs deleting shared attempt directory on retry (#78955)``
 
 Misc
 ~~~~
@@ -92,6 +93,7 @@ Doc-only
 ~~~~~~~~
 
 * ``Fix typos and grammar errors across documentation (#78438)``
+* ``Restore missing code examples in Google and MSSQL provider docs (#79423)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

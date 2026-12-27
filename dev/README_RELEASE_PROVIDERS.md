@@ -65,6 +65,7 @@
   - [Add release data to Apache Committee Report Helper](#add-release-data-to-apache-committee-report-helper)
   - [Remove Provider distributions scheduled for removal](#remove-provider-distributions-scheduled-for-removal)
 - [Misc / Post release Helpers](#misc--post-release-helpers)
+  - [Clean up dist/dev](#clean-up-distdev)
   - [Fixing released documentation](#fixing-released-documentation)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -1129,7 +1130,9 @@ it yet. Merge the fix, then:
 * Push the new RC tags at `${WAVE_SHA}` and republish the staging docs.
 
 Once the vote email is out, do not do this: cancel the vote and run a new wave, or remove the
-provider from it.
+provider from it. When you cancel, remove the cancelled wave's folder from `dist/dev` as described in
+[Clean up dist/dev](#clean-up-distdev). Keep its tags as the record of the cancelled candidate.
+The repository does not let you delete the wave tag.
 
 ## Prepare documentation in Staging
 
@@ -2028,6 +2031,12 @@ do
  svn mv "${file}" "${base_file//rc[0-9]/}"
 done
 
+# The svn mv loop empties the wave's folder in dist/dev but leaves the folder itself behind.
+# Remove it, so it goes away in the same commit as the release. The ls must print nothing:
+# a file left there was neither released nor removed above, so look at it before going on.
+ls -A "${SOURCE_DIR}"
+svn rm "${SOURCE_DIR}"
+
 # Check which old packages will be removed using dry run
 breeze release-management clean-old-provider-artifacts --directory $(pwd -P) --dry-run
 
@@ -2043,6 +2052,8 @@ svn commit -m "Release Airflow Providers on $(date "+%Y-%m-%d%n"): release prepa
 Verify that the packages appear in
 [providers](https://dist.apache.org/repos/dist/release/airflow/providers) and the (always first)
 `apache_airflow_providers-RELEASE_DATE-source.tar.gz` file should have the right RELEASE_DATE.
+The wave's folder should be gone from
+[dist/dev](https://dist.apache.org/repos/dist/dev/airflow/providers/).
 
 You are expected to see all latest versions of providers.
 The ones you are about to release (with new version) and the ones that are not part of the current release.
@@ -2529,6 +2540,37 @@ Update test_get_removed_providers in `/dev/breeze/tests/test_packages.py` by rem
 
 
 Those processes are related to the release of Airflow but should be run in exceptional situations.
+
+## Clean up dist/dev
+
+A wave's folder in `dist/dev/airflow/providers/<RELEASE_DATE>` is needed only while its vote is
+open. [Publish release to SVN](#publish-release-to-svn) removes it when the wave is released. Remove
+it yourself when a wave does not reach that step: its vote failed, it was cancelled, or it was
+replaced by a new wave. Its files were not released, and nobody needs them any more.
+
+Never remove the folder of a wave whose `[VOTE]` thread is still open.
+
+Check the whole area from time to time, for example after each release, and remove anything else
+that has been left behind. First list the dated folders, with the number of files in each:
+
+```shell script
+DEV_URL="https://dist.apache.org/repos/dist/dev/airflow/providers"
+svn ls "${DEV_URL}" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}/$' | while read -r folder; do
+  echo "${folder} $(svn ls "${DEV_URL}/${folder}" | wc -l | tr -d ' ') files"
+done
+```
+
+Every folder listed can go, except those of waves whose vote is still open. An empty folder is a
+released wave whose folder was not removed. A folder that still has files is a wave that was not
+released, or a provider dropped from a released wave; check in
+[dist/release](https://dist.apache.org/repos/dist/release/airflow/providers/) that none of its files
+is the only copy of a released version before you remove it. Then remove the folders in one
+commit, naming each one:
+
+```shell script
+svn rm -m "Remove the dist/dev folders of providers waves that are closed" \
+  "${DEV_URL}/2026-10-29" "${DEV_URL}/2026-10-31"
+```
 
 ## Fixing released documentation
 

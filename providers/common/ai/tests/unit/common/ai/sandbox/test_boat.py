@@ -188,7 +188,7 @@ def test_missing_sdk_error_is_actionable():
 
     backend = BoatSandboxBackend()
     with mock.patch.dict("os.environ", {"BOAT_API_KEY": "boat_key"}, clear=False):
-        with mock.patch("builtins.__import__", side_effect=blocked_import):
+        with mock.patch("builtins.__import__", side_effect=blocked_import, autospec=True):
             with pytest.raises(SandboxTerminalError, match=r"\[boat\]"):
                 backend._get_api()
 

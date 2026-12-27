@@ -9,9 +9,9 @@
     }
   },
   "requiredAction_one": "필수 작업",
-  "requiredAction_other": "필수 작업들",
+  "requiredAction_other": "필수 작업",
   "requiredActionCount_one": "필수 작업 ({{count, number}})",
-  "requiredActionCount_other": "필수 작업들 ({{count, number}})",
+  "requiredActionCount_other": "필수 작업 ({{count, number}})",
   "requiredActionState": "필수 작업 상태",
   "response": {
     "created": "응답 생성 시간: ",

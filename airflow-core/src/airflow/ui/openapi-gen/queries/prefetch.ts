@@ -337,74 +337,6 @@ export const prefetchUseBackfillServiceListBackfillDagRuns = (queryClient: Query
   orderBy?: string[] | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillDagRunsKeyFn({ backfillId, limit, offset, orderBy }), queryFn: () => BackfillService.listBackfillDagRuns({ backfillId, limit, offset, orderBy }) });
 /**
-* List Backfills Ui
-* @param data The data for the request.
-* @param data.limit
-* @param data.offset
-* @param data.fromDateGte
-* @param data.fromDateGt
-* @param data.fromDateLte
-* @param data.fromDateLt
-* @param data.toDateGte
-* @param data.toDateGt
-* @param data.toDateLte
-* @param data.toDateLt
-* @param data.createdAtGte
-* @param data.createdAtGt
-* @param data.createdAtLte
-* @param data.createdAtLt
-* @param data.completedAtGte
-* @param data.completedAtGt
-* @param data.completedAtLte
-* @param data.completedAtLt
-* @param data.maxActiveRunsGte
-* @param data.maxActiveRunsGt
-* @param data.maxActiveRunsLte
-* @param data.maxActiveRunsLt
-* @param data.durationGte
-* @param data.durationGt
-* @param data.durationLte
-* @param data.durationLt
-* @param data.reprocessBehavior
-* @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
-* @param data.dagId
-* @param data.active
-* @returns BackfillCollectionResponse Successful Response
-* @throws ApiError
-*/
-export const prefetchUseBackfillServiceListBackfillsUi = (queryClient: QueryClient, { active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }: {
-  active?: boolean | null | undefined;
-  completedAtGt?: string | null | undefined;
-  completedAtGte?: string | null | undefined;
-  completedAtLt?: string | null | undefined;
-  completedAtLte?: string | null | undefined;
-  createdAtGt?: string | null | undefined;
-  createdAtGte?: string | null | undefined;
-  createdAtLt?: string | null | undefined;
-  createdAtLte?: string | null | undefined;
-  dagId?: string | null | undefined;
-  durationGt?: number | null | undefined;
-  durationGte?: number | null | undefined;
-  durationLt?: number | null | undefined;
-  durationLte?: number | null | undefined;
-  fromDateGt?: string | null | undefined;
-  fromDateGte?: string | null | undefined;
-  fromDateLt?: string | null | undefined;
-  fromDateLte?: string | null | undefined;
-  limit?: number | undefined;
-  maxActiveRunsGt?: number | null | undefined;
-  maxActiveRunsGte?: number | null | undefined;
-  maxActiveRunsLt?: number | null | undefined;
-  maxActiveRunsLte?: number | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  reprocessBehavior?: ReprocessBehavior | null | undefined;
-  toDateGt?: string | null | undefined;
-  toDateGte?: string | null | undefined;
-  toDateLt?: string | null | undefined;
-  toDateLte?: string | null | undefined;
-} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillsUiKeyFn({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }), queryFn: () => BackfillService.listBackfillsUi({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }) });
-/**
 * Get Backfill Progress
 * Return Dag run progress counts for a backfill, excluding skipped slots.
 * @param data The data for the request.
@@ -2193,7 +2125,7 @@ export const prefetchUseTaskServiceGetTask = (queryClient: QueryClient, { dagId,
 * @param data.triggererHostname Return only the triggers assigned to the triggerer on this host.
 * @param data.dagId Return only the triggers of this Dag's task instances and callbacks.
 * @param data.assetId Return only the triggers of this asset's watchers.
-* @param data.scheduledDagId Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
+* @param data.scheduledDagId Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference. With a status filter that leaves out ``paused``, only the triggers of those watchers that are not paused.
 * @param data.teams Return only the triggers of these teams.
 * @returns TriggerCollectionResponse Successful Response
 * @throws ApiError

@@ -50,10 +50,9 @@ class TestAzureCosmosDbHook:
             )
         )
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.cosmos.CosmosClient")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.cosmos.CosmosClient", autospec=True)
     def test_insert_document(self, cosmos_mock):
         test_id = str(uuid.uuid4())
-        cosmos_mock.return_value.CreateItem.return_value = {"id": test_id}
         op = AzureCosmosInsertDocumentOperator(
             database_name=self.test_database_name,
             collection_name=self.test_collection_name,

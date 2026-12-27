@@ -34,6 +34,7 @@ Bug Fixes
 ~~~~~~~~~
 
 * ``Validate ssl and zoo_keeper_namespace extras in HiveCliHook JDBC URL (#78244)``
+* ``Fix Hive Metastore Kerberos connections with protected SASL (#78911)``
 
 Misc
 ~~~~

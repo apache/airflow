@@ -411,14 +411,15 @@ table that has an ``arr`` column but no ``revenue`` column:
 
     {"status": "error", "content": [{"text": "The query tool failed: Statement type 'Delete' is not allowed. Allowed types: Select, Union, Intersect, Except, Describe, Show\nUse the list_tables and get_schema tools to inspect the database, then fix the query and try again."}]}
 
-A toolset's tool may fail this way once in a row by default; pass ``max_retries`` to the
-toolset to allow more. Failures are counted per model turn, so two failing calls of one
-tool in the same turn use one correction. The count starts over after a call that
-succeeds and each time the agent is given a new prompt. A tool still failing after that
-ends the run: Strands raises ``EventLoopException`` out of the ``agent(...)`` call, with
-the masked :class:`~airflow.providers.common.ai.tools.ToolCallError` as its
-``original_exception``, so the task fails and Airflow's own retry takes over. For the
-same query sent on two turns in a row, the message is:
+A toolset's tool may fail this way once in a row by default, or twice for
+``SandboxToolset``; pass ``max_retries`` to the toolset to change the limit. Failures are
+counted per model turn, so two failing calls of one tool in the same turn use one
+correction. The count starts over after a call that succeeds and each time the agent is
+given a new prompt. A tool still failing after that ends the run: Strands raises
+``EventLoopException`` out of the ``agent(...)`` call, with the masked
+:class:`~airflow.providers.common.ai.tools.ToolCallError` as its ``original_exception``,
+so the task fails and Airflow's own retry takes over. For the same query sent on two turns
+in a row, the message is:
 
 .. code-block:: text
 

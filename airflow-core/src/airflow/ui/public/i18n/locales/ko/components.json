@@ -98,6 +98,7 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "ISO 8601 형식의 기간 입력",
+    "objectInputFormat": "{{name}} 입력 형식",
     "placeholder": "값 선택",
     "placeholderArray": "값을 입력하고 Enter 키 누르기",
     "placeholderExamples": "입력하여 옵션 보기",
@@ -107,7 +108,9 @@
     "validationErrorArrayNotNumbers": "배열의 모든 요소는 숫자여야 합니다.",
     "validationErrorArrayNotObject": "배열의 모든 요소는 객체여야 합니다.",
     "validationErrorDuration": "올바르지 않은 ISO 8601 기간 형식입니다.",
-    "validationErrorRequired": "이 필드는 필수입니다."
+    "validationErrorRequired": "이 필드는 필수입니다.",
+    "validationErrorYamlNumber": "실행 구성에는 유한한 숫자만 사용하세요.",
+    "validationErrorYamlObject": "이 객체 매개변수에는 YAML 매핑을 입력하세요."
   },
   "graph": {
     "directionDown": "위에서 아래로",
@@ -224,6 +227,7 @@
     "bundleName": "번들 이름",
     "bundleVersion": "번들 버전",
     "createdAt": "생성 시간",
+    "dagVersionIndicator": "버전 {{version}} 인디케이터",
     "versionId": "버전 ID"
   },
   "versionSelect": {

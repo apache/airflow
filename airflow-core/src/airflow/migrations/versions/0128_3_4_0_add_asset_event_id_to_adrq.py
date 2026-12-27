@@ -65,36 +65,49 @@ airflow_version = "3.4.0"
 
 _STAGING = "_adrq_migration_staging"
 
+# Each window is aggregated before asset_event is joined. Otherwise Postgres can repeat the
+# dag_run lookup for every candidate event, or read an asset's events from the beginning.
+# MAX must never see only missing values: MySQL can turn that NULL into a zero datetime and
+# reject it during CREATE TABLE AS SELECT. Hence the inner join and the COALESCE inside MAX.
 _STAGE_SQL = f"""
 CREATE TABLE {_STAGING} AS
-SELECT DISTINCT
-    adrq.target_dag_id AS target_dag_id,
-    adrq.asset_id      AS asset_id,
-    ae.id              AS asset_event_id
-FROM asset_dag_run_queue adrq
-JOIN (
-    SELECT t.target_dag_id,
-           t.triggered_date,
-           (
-               SELECT MAX(dr.run_after)
-               FROM dag_run dr
-               WHERE dr.dag_id = t.target_dag_id
-                 AND dr.run_type = 'asset_triggered'
-                 AND dr.run_after < t.triggered_date
-           ) AS floor_date
-    FROM (
-        SELECT target_dag_id, MAX(created_at) AS triggered_date
-        FROM asset_dag_run_queue
-        GROUP BY target_dag_id
-    ) t
-) td ON td.target_dag_id = adrq.target_dag_id
-LEFT JOIN dag_schedule_asset_reference dsar
-    ON dsar.dag_id = adrq.target_dag_id
-   AND dsar.asset_id = adrq.asset_id
+WITH trigger_dates AS (
+    SELECT target_dag_id, MAX(created_at) AS triggered_date
+    FROM asset_dag_run_queue
+    GROUP BY target_dag_id
+),
+run_floors AS (
+    SELECT td.target_dag_id, MAX(dr.run_after) AS floor_date
+    FROM trigger_dates td
+    JOIN dag_run dr
+        ON dr.dag_id = td.target_dag_id
+       AND dr.run_type = 'asset_triggered'
+       AND dr.run_after < td.triggered_date
+    GROUP BY td.target_dag_id
+),
+queue_windows AS (
+    SELECT
+        adrq.target_dag_id,
+        adrq.asset_id,
+        td.triggered_date,
+        MAX(COALESCE(rf.floor_date, dsar.created_at, :floor_min)) AS floor_date
+    FROM asset_dag_run_queue adrq
+    JOIN trigger_dates td ON td.target_dag_id = adrq.target_dag_id
+    LEFT JOIN run_floors rf ON rf.target_dag_id = adrq.target_dag_id
+    LEFT JOIN dag_schedule_asset_reference dsar
+        ON dsar.dag_id = adrq.target_dag_id
+       AND dsar.asset_id = adrq.asset_id
+    GROUP BY adrq.target_dag_id, adrq.asset_id, td.triggered_date
+)
+SELECT
+    qw.target_dag_id AS target_dag_id,
+    qw.asset_id      AS asset_id,
+    ae.id            AS asset_event_id
+FROM queue_windows qw
 JOIN asset_event ae
-    ON ae.asset_id = adrq.asset_id
-   AND ae.timestamp <= td.triggered_date
-   AND ae.timestamp > COALESCE(td.floor_date, dsar.created_at, :floor_min)
+    ON ae.asset_id = qw.asset_id
+   AND ae.timestamp > qw.floor_date
+   AND ae.timestamp <= qw.triggered_date
 """
 
 

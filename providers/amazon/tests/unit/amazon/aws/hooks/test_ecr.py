@@ -95,7 +95,7 @@ class TestEcrHook:
             pytest.param(["999888777666", "333366669999", "777"], id="multiple-account-ids"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.ecr.mask_secret")
+    @mock.patch("airflow.providers.amazon.aws.hooks.ecr.mask_secret", autospec=True)
     def test_get_temporary_credentials_mask_secrets(self, mock_masker, patch_hook, accounts_ids):
         """Test masking passwords."""
         result = EcrHook().get_temporary_credentials(registry_ids=accounts_ids)

@@ -26,6 +26,13 @@
 Changelog
 ---------
 
+.. note::
+  CloudWatch remote log stream names now percent-encode ``%``, ``:``, and ``*`` (for example, ``:`` becomes
+  ``%3A`` instead of ``_``) and hash paths over 460 characters so streams stay distinct and within CloudWatch's
+  512-character limit. Airflow falls back to reading pre-upgrade stream names, so existing logs remain readable
+  in the UI, but external CloudWatch Logs Insights queries and metric or subscription filters matching stream
+  names (such as ``manual__`` and ``scheduled__`` runs) will need to be updated.
+
 9.43.0
 ......
 
@@ -64,6 +71,7 @@ Features
 * ``Allow a per-query Athena engine version and Arrow result reads (#77934, #78680)``
 * ``Show a deferred task's trigger logs from CloudWatch remote logs after the task finishes (#76631, #78949)``
 * ``Add an operator to resync Aurora integrations with S3 Tables (#78155)``
+* ``Add log_level and write_to_cloudwatch options to the Cloudwatch remote log IO (#78960)``
 
 Bug Fixes
 ~~~~~~~~~
@@ -81,6 +89,7 @@ Bug Fixes
 * ``Fix exception messages that showed unformatted '%s' placeholders instead of the values (#73827)``
 * ``Fallback to wildcard entityId in AVP batch authorization requests (#78962)``
 * ``Fix some AWS sensors passing on unhandled resource states (#77576)``
+* ``Fix GCS, HDFS, S3, WASB, and OSS delete_local_logs deleting shared attempt directory on retry (#78955)``
 
 Misc
 ~~~~
