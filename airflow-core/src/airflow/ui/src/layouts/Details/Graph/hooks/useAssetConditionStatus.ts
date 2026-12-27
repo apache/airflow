@@ -105,17 +105,8 @@ export const useAssetConditionStatus = ({ dagId, dagRun, edges, nodes, runId }: 
     dag?.asset_expression !== null &&
     dag?.asset_expression !== undefined &&
     hasHiddenAsset(dag.asset_expression);
-  // next_run_assets only lists assets scheduled directly, not through an Asset.ref, so a queued
-  // event for a ref would show as unmet.
-  const hasRefInput =
-    isNextRun &&
-    edges.some(
-      (edge) =>
-        conditionIds.has(edge.target_id) &&
-        (edge.source_id.startsWith("asset-name-ref:") || edge.source_id.startsWith("asset-uri-ref:")),
-    );
 
-  if (!hasConditions || metAssets === undefined || dag === undefined || hasHiddenInput || hasRefInput) {
+  if (!hasConditions || metAssets === undefined || dag === undefined || hasHiddenInput) {
     return undefined;
   }
 
@@ -131,6 +122,16 @@ export const useAssetConditionStatus = ({ dagId, dagRun, edges, nodes, runId }: 
     return undefined;
   }
 
+  // next_run_assets only lists assets scheduled directly, not through an Asset.ref, so a queued
+  // event for a ref would show as unmet. Only this Dag's gates count: the graph holds other Dags' too.
+  const hasRefInput =
+    isNextRun &&
+    edges.some(
+      (edge) =>
+        status.conditions.has(edge.target_id) &&
+        (edge.source_id.startsWith("asset-name-ref:") || edge.source_id.startsWith("asset-uri-ref:")),
+    );
+
   // An asset-triggered run met its condition when it was created. Events that don't meet it now come
   // from a changed schedule or a producer the user can't read, not from an unmet input.
   const missesCurrentCondition =
@@ -139,7 +140,7 @@ export const useAssetConditionStatus = ({ dagId, dagRun, edges, nodes, runId }: 
       (edge) => edge.target_id === dagNodeId && status.conditions.get(edge.source_id)?.satisfied === false,
     );
 
-  if (missesCurrentCondition) {
+  if (hasRefInput || missesCurrentCondition) {
     return undefined;
   }
 

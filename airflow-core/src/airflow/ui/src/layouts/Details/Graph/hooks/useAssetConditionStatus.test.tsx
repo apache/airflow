@@ -58,6 +58,23 @@ const resolvedEdges = edges.map((edge) =>
   edge.source_id === "asset-name-ref:c" ? { ...edge, source_id: "asset:3" } : edge,
 );
 
+// Another Dag on `a & Asset.ref(name="x")` in the same dependency graph.
+const OTHER_GATE = "dag:other-and-gate-0";
+const withOtherDagRef = {
+  edges: [
+    ...resolvedEdges,
+    { source_id: OTHER_GATE, target_id: "dag:other" },
+    { source_id: "asset:1", target_id: OTHER_GATE },
+    { source_id: "asset-name-ref:x", target_id: OTHER_GATE },
+  ],
+  nodes: [
+    ...resolvedNodes,
+    { id: "dag:other", label: "other", type: "dag" },
+    { asset_condition_type: "and-gate", id: OTHER_GATE, label: OTHER_GATE, type: "asset-condition" },
+    { id: "asset-name-ref:x", label: "x", type: "asset-name-ref" },
+  ] satisfies Array<NodeResponse>,
+};
+
 const assetEvent = (assetId: number, name: string) => ({
   asset_id: assetId,
   created_dagruns: [],
@@ -186,6 +203,16 @@ describe("useAssetConditionStatus", () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
     expect(result.current).toBeUndefined();
+  });
+
+  it("ignores an Asset.ref that only another Dag's condition takes", async () => {
+    mockDagEndpoints(false);
+    const { result } = renderStatus("", undefined, withOtherDagRef);
+
+    await waitFor(() => expect(result.current).toBeDefined(), { timeout: 5000 });
+
+    expect(result.current?.conditions.get(AND_GATE)).toEqual({ met: 1, satisfied: false, total: 2 });
+    expect(result.current?.conditions.has(OTHER_GATE)).toBe(false);
   });
 
   it.each([
