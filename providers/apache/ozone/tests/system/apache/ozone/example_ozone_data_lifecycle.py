@@ -20,15 +20,11 @@
 Complete Data Lifecycle Management Example DAG
 
 This DAG demonstrates a complete data lifecycle workflow:
-1. Lists all files in a landing directory (OzoneListOperator)
+1. Seeds a landing file under incoming/ and lists it (OzoneListOperator)
 2. Runs a processing step over the discovered list of files
-3. Archives processed files to a new location (OzoneMoveOperator)
+3. Copies processed files to an archive bucket (OzoneCopyOperator)
 4. Creates a disaster-recovery snapshot (OzoneBackupOperator)
-5. Cleans up original files from the landing zone
-
-This example showcases:
-- Data archiving and lifecycle management
-- Backup and disaster recovery workflows
+5. Deletes keys under incoming/
 """
 
 from __future__ import annotations
@@ -38,12 +34,13 @@ from datetime import timedelta
 from pathlib import PurePosixPath
 
 from airflow.providers.apache.ozone.operators.ozone import (
+    OzoneCopyOperator,
     OzoneCreateBucketOperator,
     OzoneCreatePathOperator,
     OzoneCreateVolumeOperator,
     OzoneDeleteKeyOperator,
     OzoneListOperator,
-    OzoneMoveOperator,
+    OzoneUploadContentOperator,
 )
 from airflow.providers.apache.ozone.transfers.ozone_backup import OzoneBackupOperator
 
@@ -88,22 +85,25 @@ with DAG(
         ),
     },
     doc_md="""
-    ### Data Lifecycle Example (with Hive Registration)
+    ### Data Lifecycle Example
 
     This DAG demonstrates a complete data lifecycle management workflow:
-    1. **List**: Finds all files in a landing directory using `OzoneListOperator`.
+    1. **Seed / List**: Writes a demo file under ``incoming/`` and lists it.
     2. **Process**: Runs a processing step over the file list from XCom.
-    3. **Archive**: Moves the processed source files to an archive path using `OzoneMoveOperator`.
-    4. **Backup**: Creates a disaster-recovery snapshot of the bucket using `OzoneBackupOperator`.
-    5. **Cleanup**: Deletes the original files from the landing directory.
+    3. **Archive**: Copies files into a date-partitioned archive bucket
+       using `OzoneCopyOperator`.
+    4. **Backup**: Creates a disaster-recovery snapshot of the archive bucket.
+    5. **Cleanup**: Deletes keys under ``incoming/``.
 
     Runtime values can be overridden from the Trigger UI or via `dag_run.conf`.
     """,
 ) as dag:
-    LANDING_PATH = (
+    LANDING_BUCKET_PATH = (
         f"ofs://{{{{ params.om_host }}}}/"
         f"{PurePosixPath('{{ params.landing_volume }}', '{{ params.landing_bucket }}')}"
     )
+    LANDING_DATA_PATH = f"{LANDING_BUCKET_PATH}/incoming"
+    LANDING_FILE = f"{LANDING_DATA_PATH}/in.txt"
     ARCHIVE_BASE_PATH = (
         f"ofs://{{{{ params.om_host }}}}/"
         f"{PurePosixPath('{{ params.archive_volume }}', '{{ params.archive_bucket }}')}"
@@ -138,17 +138,33 @@ with DAG(
         execution_timeout=timedelta(minutes=1),
     )
 
-    # 1. List all files in the landing directory. The result is pushed to XComs.
+    # 1. Seed a demo file under incoming/ so list/archive/cleanup have data.
+    create_landing_dir = OzoneCreatePathOperator(
+        task_id="create_landing_dir",
+        path=LANDING_DATA_PATH,
+        ozone_conn_id="{{ params.lifecycle_conn_id }}",
+        execution_timeout=timedelta(minutes=1),
+    )
+    seed_landing_file = OzoneUploadContentOperator(
+        task_id="seed_landing_file",
+        content="lifecycle demo",
+        remote_path=LANDING_FILE,
+        ozone_conn_id="{{ params.lifecycle_conn_id }}",
+        if_exists="ignore",
+        execution_timeout=timedelta(minutes=5),
+    )
+
+    # 2. List all files in the landing directory. The result is pushed to XComs.
     list_files_in_landing_zone = OzoneListOperator(
         task_id="list_files_in_landing_zone",
-        path=LANDING_PATH,
+        path=LANDING_DATA_PATH,
         ozone_conn_id="{{ params.lifecycle_conn_id }}",
         execution_timeout=timedelta(minutes=1),
     )
 
-    # 2. This TaskGroup emulates file processing in a single task.
+    # 3. This TaskGroup emulates file processing in a single task.
     with TaskGroup(group_id="dynamic_file_processing") as processing_group:
-        process_files = BashOperator(
+        BashOperator(
             task_id="process_files",
             bash_command='echo "Processing files: $FILES"',
             env={"FILES": "{{ ti.xcom_pull(task_ids='list_files_in_landing_zone') }}"},
@@ -156,7 +172,7 @@ with DAG(
             execution_timeout=timedelta(minutes=1),
         )
 
-    # 3. Create archive directory for date-based partitioning
+    # 4. Create archive directory for date-based partitioning
     create_archive_dir = OzoneCreatePathOperator(
         task_id="create_archive_dir",
         path=ARCHIVE_BASE_PATH + "/ds={{ ds }}",
@@ -164,16 +180,17 @@ with DAG(
         execution_timeout=timedelta(minutes=1),
     )
 
-    # 4. After processing, move the original files to an archive directory.
-    archive_files = OzoneMoveOperator(
+    # Ozone cannot rename across buckets.
+    archive_files = OzoneCopyOperator(
         task_id="archive_landing_files",
-        source_path=f"{LANDING_PATH}/*",  # Move all files
+        source_path=f"{LANDING_DATA_PATH}/*",
         dest_path=ARCHIVE_BASE_PATH + "/ds={{ ds }}",
         ozone_conn_id="{{ params.lifecycle_conn_id }}",
+        if_exists="ignore",
         execution_timeout=timedelta(minutes=5),
     )
 
-    # 5. Create a snapshot of the entire archive volume for backup.
+    # 6. Create a snapshot of the archive bucket for backup.
     backup_archive = OzoneBackupOperator(
         task_id="backup_archive_via_snapshot",
         volume="{{ params.archive_volume }}",
@@ -183,24 +200,20 @@ with DAG(
         execution_timeout=timedelta(minutes=5),
     )
 
-    # 6. Cleanup original files from landing zone.
+    # 7. Cleanup original files from the landing data prefix, not bucket root.
     cleanup_landing_zone = OzoneDeleteKeyOperator(
         task_id="cleanup_landing_zone",
-        path=f"{LANDING_PATH}/*",
+        path=f"{LANDING_DATA_PATH}/*",
         ozone_conn_id="{{ params.lifecycle_conn_id }}",
         execution_timeout=timedelta(minutes=1),
     )
 
-    create_landing_volume >> create_landing_bucket
+    create_landing_volume >> create_landing_bucket >> create_landing_dir >> seed_landing_file
     create_archive_volume >> create_archive_bucket
-
-    create_landing_bucket >> list_files_in_landing_zone
-
-    list_files_in_landing_zone >> processing_group
+    seed_landing_file >> list_files_in_landing_zone >> processing_group
     create_archive_bucket >> create_archive_dir
     processing_group >> create_archive_dir >> archive_files
-    archive_files >> backup_archive
-    backup_archive >> cleanup_landing_zone
+    archive_files >> backup_archive >> cleanup_landing_zone
 
 from tests_common.test_utils.system_tests import get_test_run  # noqa: E402
 

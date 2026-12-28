@@ -68,11 +68,13 @@ What each example DAG does
 ``example_ozone_data_lifecycle.py`` (archive + backup + cleanup):
 
 * Ensures landing/archive volumes and buckets exist.
-* Lists files in landing zone with ``OzoneListOperator``.
+* Seeds a demo file under ``incoming/`` and lists it with ``OzoneListOperator``.
 * Simulates processing stage (``TaskGroup`` with a processing task).
-* Moves processed files into date-partitioned archive path.
-* Creates a snapshot backup and then cleans original landing files.
-* Demonstrates full lifecycle automation: discover -> process -> archive -> backup -> cleanup.
+* Copies processed files into a date-partitioned archive bucket
+  (``OzoneCopyOperator``).
+* Creates a snapshot of the archive bucket, then deletes keys under
+  ``incoming/``.
+* Demonstrates full lifecycle automation: seed -> discover -> process -> archive -> backup -> cleanup.
 
 How configuration is applied
 ----------------------------
