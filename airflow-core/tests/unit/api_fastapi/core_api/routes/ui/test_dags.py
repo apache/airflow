@@ -1197,6 +1197,17 @@ class TestGetRecentTaskInstanceStateCounts(TestPublicDagEndpoint):
         )
         assert response.status_code == 403
 
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.RUN
+        ),
+    )
+    def test_should_response_403_without_dag_run_access(self, _, test_client):
+        response = test_client.get(RECENT_TI_COUNTS_ENDPOINT, params={"dag_run_ids": [self.latest_run_id]})
+        assert response.status_code == 403
+
 
 # Maps dag_id -> (bundle_name, relative_fileloc). ``team_alpha`` proves a folder
 # name is never matched as a prefix of another (``team_a`` must not catch it),

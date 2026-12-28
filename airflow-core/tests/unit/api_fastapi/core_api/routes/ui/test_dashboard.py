@@ -25,6 +25,7 @@ import pendulum
 import pytest
 from sqlalchemy import select
 
+from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.core_api.routes.ui import dashboard
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DBDagBag
@@ -465,6 +466,17 @@ class TestDagStatsEndpoint:
 
     def test_should_response_403(self, unauthorized_test_client):
         response = unauthorized_test_client.get("/dashboard/dag_stats")
+        assert response.status_code == 403
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.RUN
+        ),
+    )
+    def test_should_response_403_without_dag_run_access(self, _, test_client):
+        response = test_client.get("/dashboard/dag_stats")
         assert response.status_code == 403
 
 
