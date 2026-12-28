@@ -74,6 +74,12 @@ def _last_sql_refusal(error: BaseException) -> SQLSafetyError | None:
     return None
 
 
+_CATALOG_NAME_HINT = (
+    "A name with a catalog, such as catalog.schema.table, never matches, and listing one in "
+    "table_names turns this check off."
+)
+
+
 class LLMSQLQueryOperator(LLMOperator):
     """
     Generate SQL queries from natural language using an LLM.
@@ -392,6 +398,8 @@ class LLMSQLQueryOperator(LLMOperator):
             )
         if violations.disallowed_tables:
             hint = _build_cte_case_hint(violations.near_miss_ctes, violations.disallowed_tables)
+            if any(name.count(".") > 1 for name in violations.disallowed_tables):
+                hint = f"{_CATALOG_NAME_HINT} {hint}".rstrip()
             self.log.warning(
                 "The generated SQL references tables that are not in table_names or datasource_config: %s. "
                 "The SQL is returned unchanged. Set default_schema if the names differ only because one has no "

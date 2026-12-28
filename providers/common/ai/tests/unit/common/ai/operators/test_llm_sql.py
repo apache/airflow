@@ -1061,6 +1061,21 @@ class TestLLMSQLQueryOperatorTableScope:
         assert named in message
         assert message.endswith(f"Set allowed_tables to reject such SQL.{hint}")
 
+    @pytest.mark.parametrize(
+        ("table", "is_catalog_qualified"),
+        [("proj.ds.salaries", True), ("ds.salaries", False)],
+    )
+    def test_catalog_qualified_name_is_not_suggested_for_table_names(
+        self, caplog, table, is_catalog_qualified
+    ):
+        op = _make_scoped_operator(table_names=["orders"], dialect="bigquery")
+
+        op._check_sql(f"SELECT * FROM {table}")
+
+        [message] = _get_scope_warnings(caplog)
+        assert f"{_OUTSIDE}{table}." in message
+        assert message.endswith("in table_names turns this check off.") is is_catalog_qualified
+
     def test_unprintable_table_name_is_escaped_in_the_warning(self, caplog):
         op = _make_scoped_operator(table_names=["orders"])
 

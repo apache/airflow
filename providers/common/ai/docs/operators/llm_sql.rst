@@ -230,6 +230,10 @@ failing the task. The comparison is skipped, with a warning saying why, when:
 A ``table_names`` that renders to nothing (``None``, an empty string or an empty list) is logged
 too. With ``datasource_config`` set, its table is still compared.
 
+A warning can name something that is not another table: the ``DUAL`` table, and, in dialects that
+write a recursive CTE without ``RECURSIVE``, such as T-SQL and Oracle, that CTE's reference to
+itself.
+
 With ``db_conn_id``, each ``table_names`` entry is passed unchanged to the hook to introspect its
 schema, and most databases do not accept ``schema.table`` there. Describe such tables with
 ``schema_context`` instead. Without ``db_conn_id``, adding a table that a warning names to

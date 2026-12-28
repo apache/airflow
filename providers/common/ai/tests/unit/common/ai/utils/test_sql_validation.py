@@ -1532,7 +1532,8 @@ class TestCollectTableReferences:
         assert scan.unverifiable_sources == [
             f"function(s) the parser cannot verify (j{_LONG_S}on_build_object); "
             "if these functions are trusted, permit them via allowed_functions, "
-            "which does not cover a function used as a table"
+            "which does not cover a function used as a table, except the dialect's own column "
+            "generators under LATERAL"
         ]
 
     def test_allowed_functions_does_not_permit_a_different_function(self):

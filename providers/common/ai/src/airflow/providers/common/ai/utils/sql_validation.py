@@ -861,7 +861,8 @@ def collect_table_references(
             unverifiable.append(
                 f"function(s) the parser cannot verify ({_escape_unprintable(', '.join(unknown))}); "
                 "if these functions are trusted, permit them via allowed_functions, "
-                "which does not cover a function used as a table"
+                "which does not cover a function used as a table, except the dialect's own column "
+                "generators under LATERAL"
             )
 
         # A comment is a parser-vs-engine differential vector: sqlglot drops it, but the
