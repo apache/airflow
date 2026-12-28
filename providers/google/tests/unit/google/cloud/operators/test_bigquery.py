@@ -2487,6 +2487,7 @@ class TestBigQueryInsertJobOperatorDurable:
         )
         job.result.side_effect = RuntimeError("worker failed")
         hook.insert_job.return_value = job
+        hook.get_job.return_value = job
         op = self._make_operator()
         op.location = None
 
@@ -2503,6 +2504,7 @@ class TestBigQueryInsertJobOperatorDurable:
         )
         hook.cancel_job.reset_mock()
         hook.insert_job.reset_mock()
+        hook.get_job.reset_mock()
         job.result.side_effect = lambda **_: setattr(job, "state", "DONE")
         job.state = "RUNNING" if status == "RUNNING" else "DONE"
         job.error_result = "failed" if status == "error" else None

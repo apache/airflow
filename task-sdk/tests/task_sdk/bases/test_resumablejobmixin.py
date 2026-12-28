@@ -368,15 +368,19 @@ class TestDurableRecord:
         task_state = FakeTaskState(stored)
 
         def poll(external_id, context):
+            traveller.shift(600)
             op._status_map["job-001"] = status_after_raise
             raise RuntimeError("poll stopped")
 
         op.poll_until_complete = poll
 
-        with pytest.raises(RuntimeError, match="poll stopped"):
-            op.execute_resumable(make_context(task_state))
+        with time_machine.travel("2026-11-10 10:00:00+00:00", tick=False) as traveller:
+            with pytest.raises(RuntimeError, match="poll stopped"):
+                op.execute_resumable(make_context(task_state))
 
-        assert task_state.get(DURABLE_RECORD_KEY)["tries"][-1]["status"] == expected_status
+        last_try = task_state.get(DURABLE_RECORD_KEY)["tries"][-1]
+        assert last_try["status"] == expected_status
+        assert last_try["submitted_at"] == "2026-11-10T10:00:00+00:00"
 
 
 class TestRetryWithDifferentJobStatuses:
