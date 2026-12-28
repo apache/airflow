@@ -48,6 +48,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import (
     KubernetesExecutor,
     PodReconciliationError,
     _PodLaunchAttempt,
+    _format_termination_reason,
 )
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
     ADOPTED,
@@ -6012,3 +6013,25 @@ class TestKubernetesConnectionTestPods:
         watcher._run(mocker.create_autospec(CoreV1Api), "0", "123", watcher.kube_config)
 
         assert watcher.watcher_queue.get_nowait().annotations == self.ANNOTATIONS
+
+
+
+@pytest.mark.parametrize(
+    ("failure_details", "expected"),
+    [
+        pytest.param(
+            {"pod_reason": None, "container_reason": "OOMKilled", "exit_code": 137},
+            "Pod failed because of OOMKilled (container_reason: OOMKilled, exit_code: 137)",
+            id="container-reason",
+        ),
+        pytest.param(
+            {"pod_reason": "Evicted", "pod_message": "low disk"},
+            "Pod failed because of Evicted (pod_message: low disk)",
+            id="pod-reason",
+        ),
+        pytest.param({}, "Pod failed because of an unknown reason", id="no-details"),
+    ],
+)
+def test_format_termination_reason(failure_details, expected):
+    assert _format_termination_reason(failure_details) == expected
+    
