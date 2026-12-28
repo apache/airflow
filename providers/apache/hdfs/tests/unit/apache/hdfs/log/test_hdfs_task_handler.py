@@ -290,7 +290,7 @@ class TestHdfsTaskHandler:
 
     @staticmethod
     def _chunk_reader(content: bytes, chunk_size: int | None = None):
-        reader = mock.MagicMock()
+        reader = mock.MagicMock(spec=["__enter__", "__exit__"])
         if chunk_size is None:
             chunks = [content] if content else []
         else:
@@ -420,7 +420,7 @@ class TestHdfsTaskHandler:
 
         def read(path, chunk_size):
             if os.path.basename(path) == "1.log":
-                reader = mock.MagicMock()
+                reader = mock.MagicMock(spec=["__enter__", "__exit__"])
                 reader.__enter__.return_value = failing_chunks()
                 reader.__exit__.return_value = False
                 return reader

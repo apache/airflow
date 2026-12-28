@@ -502,7 +502,7 @@ def _text_from_stream(lines: list[str], original: str) -> str:
 
 def _object_body(content: str | bytes, chunk_size: int | None = None):
     data = content.encode() if isinstance(content, str) else content
-    body = mock.Mock()
+    body = mock.Mock(spec=["iter_bytes", "close"])
     if chunk_size is None:
         chunks = [data] if data else []
     else:
@@ -530,10 +530,10 @@ class TestOSSRemoteLogIOStream:
             lambda bucket, prefix: [k for k in reversed(stored) if k.startswith(prefix)]
         )
         hook.read_key.side_effect = lambda bucket, key: stored[key]
-        client = mock.Mock()
+        client = mock.Mock(spec=["get_object"])
 
         def get_object(request):
-            result = mock.Mock()
+            result = mock.Mock(spec=["body"])
             result.body = _object_body(stored[request.key], chunk_size=chunk_size)
             return result
 
@@ -618,7 +618,7 @@ class TestOSSRemoteLogIOStream:
         def get_object(request):
             if request.key.endswith("1.log"):
                 raise RuntimeError("gone")
-            result = mock.Mock()
+            result = mock.Mock(spec=["body"])
             result.body = _object_body(stored[request.key])
             return result
 

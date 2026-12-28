@@ -263,7 +263,7 @@ class TestWasbTaskHandler:
     @staticmethod
     def _blob_downloader(content: str | bytes, chunk_size: int | None = None):
         data = content.encode() if isinstance(content, str) else content
-        downloader = mock.Mock()
+        downloader = mock.Mock(spec=["chunks"])
         if chunk_size is None:
             downloader.chunks.return_value = [data] if data else []
         else:
