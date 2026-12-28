@@ -588,11 +588,11 @@ Outside a task there is nothing to replay into, and the agent runs as ``Runner.r
 it.
 
 What was recorded is deleted when the task succeeds, so clearing the task later starts
-over. Until then a retry replays every agent run the task finished: a task that fails after
-the agent has answered, for example while writing the answer somewhere or in a second agent,
-gets the same answer back without calling the model or a tool again. To have an answer you do
-not accept asked again, check it with an output guardrail, not after ``run_durably`` returns;
-see :ref:`durable-plain-task`.
+over, except in the cases :ref:`durable-plain-task` lists. Until then a retry replays every
+agent run the task finished: a task that fails after the agent has answered, for example
+while writing the answer somewhere or in a second agent, gets the same answer back without
+calling the model or a tool again. To have an answer you do not accept asked again, check it
+with an output guardrail, not after ``run_durably`` returns.
 
 A tool call that needs approval pauses the task until a person answers; see
 :ref:`howto/frameworks:openai-agents-approval`.

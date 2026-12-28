@@ -169,7 +169,7 @@ async def run_durably(
     again. From the first call that differs, such as a model answer that changed, that call
     and every call after it run live. That holds for a task that fails after the agent has
     answered too: what was recorded is deleted when the task succeeds, so clearing it later
-    starts the agent over.
+    starts the agent over, except in the cases :ref:`durable-plain-task` lists.
 
     .. code-block:: python
 

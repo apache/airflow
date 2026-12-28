@@ -85,7 +85,7 @@ class TestRunAgentSync:
 
 class TestFallbackChainExhausted:
     @pytest.fixture
-    def task_context(self, monkeypatch):
+    def task_context(self, monkeypatch, unregister_journal_listener):
         monkeypatch.setattr(journal_module, "_task_journal", None)
         context = {"task_instance": SimpleNamespace(id="ti-1")}
         with (

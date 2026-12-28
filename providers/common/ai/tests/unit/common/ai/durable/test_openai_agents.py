@@ -390,11 +390,13 @@ def _attempt(
     model: Model,
     tool: _CountingTool | _ToolsetLookup,
     prompt: str = "go",
+    *,
+    clean_up_after_run: bool = True,
     **kwargs: Any,
 ):
     """Run one task attempt: a fresh journal over the storage the attempts share."""
     agent = Agent(name="analyst", model=model, tools=AirflowTools(tool.tool()))
-    journal = DurableJournal(storage, clean_up_after_run=True)
+    journal = DurableJournal(storage, clean_up_after_run=clean_up_after_run)
     with journal_scope(journal):
         return run_durably_sync(agent, prompt, run_config=NO_TRACING, **kwargs), journal
 
@@ -486,6 +488,24 @@ class TestRunDurably:
         assert result.final_output == "answer: k0=42"
         assert retry_model.calls == 1
         assert tool.calls == 2
+
+    def test_a_retry_after_a_run_that_recovered_replays_all_of_it(self):
+        """The failure the run got past must not make a later retry ask the model again."""
+        storage, tool = MemoryStorage(), _CountingTool()
+        with pytest.raises(MaxTurnsExceeded):
+            _attempt(storage, _ScriptedModel(lookups=3), tool, max_turns=2, clean_up_after_run=False)
+        recovered, _ = _attempt(
+            storage, _ScriptedModel(lookups=1), tool, max_turns=5, clean_up_after_run=False
+        )
+        tool_calls = tool.calls
+
+        # The task failed after the agent had answered.
+        retry_model = _ScriptedModel(lookups=1)
+        result, _ = _attempt(storage, retry_model, tool, max_turns=5, clean_up_after_run=False)
+
+        assert result.final_output == recovered.final_output
+        assert retry_model.calls == 0
+        assert tool.calls == tool_calls
 
     def test_a_model_resolved_by_name_is_recorded(self):
         storage, tool = MemoryStorage(), _CountingTool()

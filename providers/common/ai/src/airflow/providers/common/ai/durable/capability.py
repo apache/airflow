@@ -400,9 +400,9 @@ class AirflowDurability(BaseDurabilityCapability[AgentDepsT]):
 
     Outside a running Airflow task the capability does nothing, so the same agent runs
     normally in a test or a notebook. In a plain ``@task``, the steps are deleted when the
-    task succeeds, so that clearing it later starts it fresh. A task that fails after an agent
-    has answered replays that agent's steps too, and one that runs several agents replays each
-    of them.
+    task succeeds, so that clearing it later starts it fresh, except in the cases
+    :ref:`durable-plain-task` lists. A task that fails after an agent has answered replays that
+    agent's steps too, and one that runs several agents replays each of them.
 
     A tool that must run on every attempt, such as one that reads the current time or
     creates a temporary table, opts out with ``metadata={"airflow": False}``; for tools of

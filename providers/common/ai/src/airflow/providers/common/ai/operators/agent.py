@@ -62,7 +62,6 @@ from airflow.providers.common.ai.durable.journal import (
     DurableJournal,
     JournalStats,
     build_task_storage,
-    current_journal,
     journal_scope,
 )
 from airflow.providers.common.ai.exceptions import (
@@ -1680,12 +1679,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             self._is_durable_run = self.durable
             return
         if _contains_capability(self._declared_capabilities, AirflowDurability):
-            # Inside a running task the capability opens a journal of its own (current_journal).
+            # Inside a running task the capability opens a journal of its own (current_journal), which
+            # deletes each run's steps as soon as the run succeeds.
             self._is_durable_run = False
-            if (journal := current_journal()) is not None:
-                # Kept until the task succeeds, as in a plain ``@task``, it would replay an answer the
-                # reviewer turned down: the operator tells only a journal of its own about those.
-                journal.clean_up_after_run = True
             self.log.info(
                 "Durable execution is left to the AirflowDurability capability the agent was given, "
                 "which deletes each agent run's steps as soon as that run succeeds."

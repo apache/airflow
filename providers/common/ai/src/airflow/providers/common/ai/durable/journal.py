@@ -56,21 +56,22 @@ An adapter that stops the task to wait for input (``request_input()``) calls
 from __future__ import annotations
 
 import collections
+import threading
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from airflow.providers.common.ai.durable.base import RUN_ID_KEY, RUNS_KEY, build_run_meta_key, build_step_key
 from airflow.providers.common.ai.durable.listener import durable_journal_listener
-from airflow.providers.common.ai.durable.storage import SECTION, DurableStorage
+from airflow.providers.common.ai.durable.storage import DurableStorage
 from airflow.providers.common.ai.exceptions import DurableJournalError
 from airflow.providers.common.ai.observability import make_task_instance_run_key
 from airflow.providers.common.ai.utils.task_logger import get_task_logger
 from airflow.providers.common.compat.sdk import (
     AirflowException,
-    conf,
+    BaseSensorOperator,
     get_current_context,
     get_listener_manager,
 )
@@ -324,6 +325,8 @@ class DurableRun:
         # Read with the rest of the run's entry: whether ``_diverge_from`` is where the task paused
         # rather than where an attempt failed.
         self._paused = False
+        # Read with the rest of the run's entry: whether the last attempt to write it succeeded.
+        self._completed = False
         # Read with the rest of the run's entry: the position of the run's last model request, noted
         # by every completion that writes the entry and by a pause that trusts this attempt's steps,
         # and rewritten by a completion whose last model request is elsewhere, as ``ask_model_again``
@@ -351,6 +354,16 @@ class DurableRun:
         """
         return bool(self._written_positions or self._live_kinds - {"model"})
 
+    def is_completed(self) -> bool:
+        """
+        Whether an earlier process noted that this run succeeded.
+
+        A run without a note counts as not completed: its worker may have been killed, or it is from
+        a version that did not note completion, which deleted the runs of a plain task that succeeded.
+        """
+        self._load_meta()
+        return self._completed
+
     def _load_meta(self) -> None:
         if self._meta_loaded or not self._started_before:
             return
@@ -361,6 +374,7 @@ class DurableRun:
         self._high_water = high_water if isinstance(high_water, int) else 0
         self._model_at_fault = meta.get("model_at_fault") is True
         self._paused = meta.get("paused") is True
+        self._completed = meta.get("completed") is True
         tool_failure = meta.get("tool_failure")
         self._tool_failure = tool_failure if isinstance(tool_failure, dict) else {}
         last_model = meta.get("last_model")
@@ -643,15 +657,17 @@ class DurableRun:
         replay, this attempt has run live from there: what it recorded becomes trusted, and
         the earlier entries at positions it left empty (a call still waiting for approval, a
         tool that raised) are deleted. Positions from here on still run live after the pause.
-        Otherwise it only notes how far this attempt got, when that is further than any before.
+        Otherwise it only notes how far this attempt got, when that is further than any before, or
+        that a run an earlier attempt completed no longer is.
         """
         self._load_meta()
         start = min((p for p in (self._diverge_from, self._diverged_at) if p is not None), default=None)
         if start is None or self._position <= start:
             # This attempt has not run anything live past the untrusted entries yet. Past a step
             # it did not record (a tool set to run on every attempt), a later completion or
-            # cleanup cannot find how far it got, so note that and leave the rest as it was.
-            if self._position > self._high_water:
+            # cleanup cannot find how far it got, so note that and leave the rest as it was. A run
+            # noted as completed is written without that note, or the resume would skip it.
+            if self._position > self._high_water or self._completed:
                 self._save_meta(
                     self._diverge_from,
                     model_at_fault=self._model_at_fault,
@@ -688,12 +704,14 @@ class DurableRun:
         note and none went further. A retry that ran a step live always writes the note: an
         attempt that was killed leaves none, and may have recorded steps past where this run
         ended. Reads back each stale entry it deletes, so that one the storage failed to delete
-        is not trusted.
+        is not trusted. A journal with ``note_completed_runs`` has every top-level run noted, once.
         """
         self._load_meta()
         gap = len(self._saved | self._replayed) < self._position
+        is_note_due = self.journal.note_completed_runs and "." not in self.key and not self._completed
         if not (
-            gap
+            is_note_due
+            or gap
             or (self._started_before and len(self._replayed) < self._position)
             or self.diverged
             or self._diverge_from is not None
@@ -713,7 +731,10 @@ class DurableRun:
             self._high_water = self._position
         # Every entry left replays on a later attempt, unless one could not be deleted.
         self._save_meta(
-            survived[0] if survived else None, model_at_fault=False, last_model=self._last_model_position
+            survived[0] if survived else None,
+            model_at_fault=False,
+            last_model=self._last_model_position,
+            completed=True,
         )
 
     def _delete_unrecorded(self, positions: range) -> list[int]:
@@ -766,6 +787,7 @@ class DurableRun:
         paused: bool = False,
         tool_failure: Mapping[str, Any] | None = None,
         last_model: int | None = None,
+        completed: bool = False,
     ) -> None:
         meta = {
             "diverge_from": diverge_from,
@@ -774,10 +796,12 @@ class DurableRun:
             "paused": paused,
             "tool_failure": tool_failure,
             "last_model": last_model,
+            **({"completed": True} if completed else {}),
         }
         if self.journal._ensure_runs_listed():
             self._meta_written = True
             self.journal.storage.save_step(build_run_meta_key(self.key), meta)
+        self._completed = completed
 
     def _next_tool_failure(self, step: JournalStep | None) -> _ToolFailure | None:
         """
@@ -860,6 +884,8 @@ class DurableJournal:
     :param first_run: The number of the first top-level run this journal starts, for a task that
         starts later runs in a later process than the runs before them, such as a regeneration
         after a review round.
+    :param note_completed_runs: Always note that a top-level run succeeded, which takes one write,
+        so that :meth:`skip_earlier_runs` in a later process can tell it from one that was cut short.
     """
 
     def __init__(
@@ -869,9 +895,11 @@ class DurableJournal:
         clean_up_after_run: bool = False,
         fail_on_unrecordable: bool = True,
         first_run: int = 0,
+        note_completed_runs: bool = False,
     ) -> None:
         self.storage = storage
         self.clean_up_after_run = clean_up_after_run
+        self.note_completed_runs = note_completed_runs
         self.fail_on_unrecordable = fail_on_unrecordable
         self.stats = JournalStats()
         self._runs: list[DurableRun] = []
@@ -976,6 +1004,21 @@ class DurableJournal:
     def next_run_number(self) -> int:
         """The number the next top-level run started outside any step takes."""
         return self._top_level_runs
+
+    def skip_earlier_runs(self) -> None:
+        """
+        Start the next top-level run after the ones an earlier process finished.
+
+        For a task that goes on in another method after a deferral: its next run is a new one,
+        not a replay of the run that had the same number before the deferral. If the last run did
+        not succeed, such as one with a tool that deferred the task, the next run takes its number
+        instead and replays its steps, so that a tool call it had completed does not run again.
+        """
+        numbers = [int(key) for key in self._load_known_runs() if "." not in key]
+        if not numbers:
+            return
+        last = max(numbers)
+        self._top_level_runs = last + 1 if DurableRun(self, str(last)).is_completed() else last
 
     def holds_steps(self) -> bool:
         """
@@ -1103,6 +1146,8 @@ def get_executing_step() -> JournalStep | None:
 # a long-lived worker) never reuses the first attempt's runs.
 _task_journal: tuple[str, DurableJournal] | None = None
 
+_LISTENER_LOCK = threading.Lock()
+
 
 @contextmanager
 def journal_scope(journal: DurableJournal) -> Iterator[DurableJournal]:
@@ -1153,11 +1198,14 @@ def current_journal() -> DurableJournal | None:
     Return the active journal, or ``None`` outside an Airflow task.
 
     A journal set with :func:`journal_scope` wins. Otherwise, inside a running task,
-    this returns the task attempt's own journal, created on first use, which keeps its steps
-    until the task succeeds, or, where nothing would delete them then, deletes the steps of
-    each run as soon as it succeeds. Outside a task there is nothing to replay
-    into, so durable execution is off and the agent runs as it would without it. To read
-    the journal without creating it, use :func:`find_active_journal`.
+    this returns the task attempt's own journal, created on first use. It keeps its steps
+    until the task succeeds, and creating it registers the listener that deletes them then.
+    For a sensor, an iteration of ``.iterate()``, a capability given to ``AgentOperator``, and
+    ``airflow tasks test`` on Airflow 2, it deletes the steps of each run as soon as that run
+    succeeds instead. In a task that resumed in another method after a deferral, its runs come
+    after the ones that finished before it (:meth:`DurableJournal.skip_earlier_runs`). Outside
+    a task there is nothing to replay into, so durable execution is off and the agent runs as
+    it would without it. To read the journal without creating it, use :func:`find_active_journal`.
     """
     global _task_journal
 
@@ -1168,16 +1216,21 @@ def current_journal() -> DurableJournal | None:
     context, attempt = found
     if (journal := _find_attempt_journal(attempt)) is not None:
         return journal
+    ti = context["task_instance"]
+    is_kept = _should_keep_until_success(ti)
     journal = DurableJournal(
-        build_task_storage(context),
-        clean_up_after_run=not _is_journal_deleted_on_success(context["task_instance"]),
+        build_task_storage(context), clean_up_after_run=not is_kept, note_completed_runs=is_kept
     )
+    if _is_resumed_in_another_method(ti):
+        journal.skip_earlier_runs()
+    if is_kept:
+        _register_listener()
     _task_journal = (attempt, journal)
     return journal
 
 
-def _is_journal_deleted_on_success(ti: Any) -> bool:
-    """Whether :func:`delete_ended_task_journal` runs, and reaches this journal, when ``ti`` succeeds."""
+def _should_keep_until_success(ti: Any) -> bool:
+    """Whether the journal of ``ti`` is kept until the task succeeds, rather than until each run does."""
     # An iteration of ``.iterate()`` keeps its steps under keys of its own. A retry runs only the
     # iterations that have not succeeded, so it would never delete the steps of the others.
     if getattr(ti, "index", None) is not None:
@@ -1185,38 +1238,43 @@ def _is_journal_deleted_on_success(ti: Any) -> bool:
     # ``airflow tasks test`` on Airflow 2 calls no listeners.
     if getattr(ti, "test_mode", False):
         return False
-    # A sensor that reschedules runs each poke in a new process under the same try number, and must
-    # ask the agent again each time. No listener is called between two pokes.
-    if getattr(getattr(ti, "task", None), "reschedule", False):
+    task = getattr(ti, "task", None)
+    # Every poke of a sensor must ask the agent again, also on a retry.
+    if isinstance(task, BaseSensorOperator):
         return False
-    return get_listener_manager().pm.is_registered(durable_journal_listener)
+    # ``AgentOperator`` sets its own journal with ``journal_scope()``, so this one belongs to a
+    # capability it was given. Kept, it would replay an answer a reviewer turned down. Told by an
+    # attribute, since importing the operator here would be circular.
+    return not hasattr(task, "_is_durable_run")
+
+
+def _is_resumed_in_another_method(ti: Any) -> bool:
+    """Whether ``ti`` goes on after a deferral in a method other than the one it started in."""
+    # Airflow 3 keeps it in the context the API server sent, Airflow 2 on the task instance.
+    server_context = getattr(ti, "_ti_context_from_server", None)
+    next_method = getattr(ti if server_context is None else server_context, "next_method", None)
+    # ``request_input()`` resumes in ``resume_with_input``, which runs the callable again from the top.
+    return next_method is not None and next_method != "resume_with_input"
+
+
+def _register_listener() -> None:
+    """Register the listener that deletes the journal when the task succeeds."""
+    # Not through a plugin: while a plugin has listeners, Airflow refuses to load any Dag with an
+    # operator that sets ``end_from_trigger=True``. Under a lock, since agents may start in several
+    # threads and registering the listener twice raises.
+    with _LISTENER_LOCK:
+        get_listener_manager().add_listener(durable_journal_listener)
 
 
 def delete_ended_task_journal(ti: Any) -> None:
     """
-    Delete the journal of a task that succeeded or skipped itself, and that no retry will read.
+    Delete the journal this process opened for a task that succeeded or skipped itself.
 
-    Called by the listener in :mod:`~airflow.providers.common.ai.durable.listener`. Does nothing for
-    a journal set with :func:`journal_scope`, whose owner deletes it.
+    Called by the listener in :mod:`~airflow.providers.common.ai.durable.listener`. Does nothing if
+    this process opened none, nor for a journal set with :func:`journal_scope`, whose owner deletes it.
     """
     global _task_journal
 
     if (journal := _find_attempt_journal(make_task_instance_run_key(ti))) is not None:
         _task_journal = None
-        journal.cleanup()
-        return
-    # This process ran no agent, but one before it may have: an attempt that failed, or the task
-    # before it deferred. ``AgentOperator`` decides itself when its journal goes.
-    if hasattr(ti.task, "_is_durable_run"):
-        return
-    server_context = getattr(ti, "_ti_context_from_server", None)
-    # Airflow 2 has no such context, and has already cleared what says that the task had deferred.
-    if server_context is not None and ti.try_number <= 1 and server_context.next_method is None:
-        return
-    if not AIRFLOW_V_3_3_PLUS and not conf.get(SECTION, "durable_cache_path", fallback=""):
-        # Nowhere to keep a journal, so there is none.
-        return
-    context = ti.get_template_context() if AIRFLOW_V_3_3_PLUS else {"task_instance": ti}
-    journal = DurableJournal(build_task_storage(cast("Context", context)))
-    if journal.holds_steps():
         journal.cleanup()

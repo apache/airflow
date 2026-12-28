@@ -327,7 +327,8 @@ keys:
 (``expires_at`` is empty), and they are deleted:
 
 - when the agent run succeeds; with ``enable_hitl_review``, when the reviewer approves;
-  for durable embedding and in a plain ``@task``, when the task succeeds;
+  for durable embedding and in a plain ``@task``, when the task succeeds, except in the cases
+  :ref:`durable-plain-task` lists;
 - on Airflow 3.4 and later, when the task instance is cleared without keeping its task
   state (:ref:`durable-clear`);
 - with their Dag run, for example when ``airflow db clean`` purges it;
@@ -416,10 +417,10 @@ completed LLM calls and tool operations to run again. Durable embedding does not
 here either: after that warning, the task logs that it could not read the kept
 batches, embeds every batch without keeping any, and leaves the file as it is.
 
-The journal file of a task that fails on its last retry stays until that task instance
-later succeeds, for example after a clear: deleting its Dag run and the REST API reach
-only the task state store of Airflow 3.3 and later. Remove old files under
-``durable_cache_path`` yourself.
+The journal file of a task that fails on its last retry, or of a plain ``@task`` that left
+its steps behind (:ref:`durable-plain-task`), stays until that task instance later succeeds,
+for example after a clear: deleting its Dag run and the REST API reach only the task state
+store of Airflow 3.3 and later. Remove old files under ``durable_cache_path`` yourself.
 
 .. _durable-replay:
 
@@ -527,7 +528,8 @@ call. Work a tool does inside its own step, such as calling another capability's
 replays, that work does not run, and the steps after the tool still replay.
 
 The journal is deleted when the task succeeds, including any steps an earlier attempt
-recorded beyond where the last one went.
+recorded beyond where the last one went. A plain ``@task`` can leave it behind in the cases
+listed below.
 
 .. _durable-plain-task:
 
@@ -544,20 +546,35 @@ replays that agent's steps on the retry instead of paying for them again. Things
   replays it and raises again. Check the answer inside the agent run instead, where a
   rejected one is asked again: with ``output_type`` or an output validator in pydantic-ai, or
   an output guardrail in the OpenAI Agents SDK.
-- The steps are deleted after Airflow has recorded the success, within the
-  ``[core] task_success_overtime`` seconds the task process has left. If that fails or is cut
-  short, the task stays successful, and the steps that are left go the way of a failed task's
-  (:ref:`durable-journal-storage`).
+- The steps are deleted after the task process has reported the success, even if Airflow
+  refuses the report, within the ``[core] task_success_overtime`` seconds the process has left.
+  If that fails or is cut short, the task stays successful, and the steps that are left go the
+  way of a failed task's (:ref:`durable-journal-storage`).
 - A task that skips itself, by raising ``AirflowSkipException``, has its steps deleted too, but
   only on Airflow 3.1.8 and later. Before that the steps stay, and clearing the task replays them.
-- The steps also stay when the process in which the task succeeds never imports
-  ``AirflowDurability`` or ``run_durably``: for example when the import sits inside the task
-  function, on a path the retry does not take. Import it at the top of the Dag file.
+- Only a process that ran an agent deletes the steps. They stay when the task succeeds in a
+  process that did not: a retry that takes a path without the agent, a task that deferred
+  after the agent answered and then resumed without running an agent again or was ended by its
+  trigger (``end_from_trigger=True``), or a task that was rescheduled and then succeeded
+  without the agent. On Airflow 3.3 and later they are deleted
+  with the Dag run; before that, remove the file yourself (:ref:`durable-journal-storage`).
+  Until then, clearing the task can replay them (:ref:`durable-clear`).
+- An operator of your own that defers and resumes in another method asks the agent again
+  there: an agent run that finished before the deferral is not replayed. Each new run stays in
+  the journal until the task succeeds, so a task that defers over and over keeps adding to it.
+- If the last run did not finish before the deferral, for example because one of its tools
+  raised ``TaskDeferred``, the first agent run of the resumed method replays its steps and goes
+  on from there. Run that agent first: if another one runs before it, the unfinished run starts
+  over and repeats the tool calls it had finished.
+- If such a task fails later, the retry replays the agent runs from before the first deferral.
+  Runs that finished after it are asked again, and an unfinished last one is picked up as above.
+- A task that waits for ``request_input()`` runs again from the top, so it replays all of its
+  steps.
 - A task that raises ``AirflowRescheduleException`` itself, or that a retry policy reschedules,
   runs again under the same try number and replays its steps, so it gets the same answer each
-  time. If the run that succeeds does not reach the agent, the steps stay. A sensor in
-  ``mode="reschedule"`` is different: each agent run's steps are deleted as soon as that run
-  succeeds, so every poke asks the agent again.
+  time.
+- A sensor, in any ``mode`` and with ``@task.sensor`` too, deletes each agent run's steps as
+  soon as that run succeeds, so every poke asks the agent again, also on a retry.
 - An agent run inside an iteration of a task called with ``.iterate()`` deletes its steps as
   soon as that run succeeds, so an iteration that fails afterwards runs its agent again.
   With ``airflow tasks test`` on Airflow 2 a run's steps are deleted that early too.

@@ -116,6 +116,18 @@ Changelog
   ``invoke_durably()`` should call the agent itself and handle ``result.interrupts``.
 
 .. warning::
+  **A retry of a plain** ``@task`` **now replays an agent run that had already finished**
+
+  In 1.3.0 the steps recorded by an ``AirflowDurability`` capability or ``run_durably()`` were
+  deleted as soon as the agent run succeeded, so a task that failed after it asked the model
+  again on the retry. The steps are now kept until the task succeeds, and the retry gets the
+  same answer without paying for it again. A task that raises because it does not accept the
+  answer therefore raises again on every retry. Check the answer inside the agent run instead:
+  with ``output_type`` or an output validator in pydantic-ai, or an output guardrail in the
+  OpenAI Agents SDK. Sensors still ask the agent again on every poke. See
+  :ref:`durable-plain-task`.
+
+.. warning::
   **SQL with comments or Unicode escapes now fails SQL validation**
 
   ``LLMSQLQueryOperator`` and ``@task.llm_sql`` with ``validate_sql=True`` (the default),

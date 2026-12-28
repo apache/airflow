@@ -4048,18 +4048,6 @@ class TestAgentOperatorDurableByDefault:
         capabilities = op.llm_hook.create_agent.call_args.kwargs["capabilities"]
         assert len([c for c in capabilities if isinstance(c, AirflowDurability)]) == 1
 
-    def test_a_capability_passed_in_deletes_each_run_as_it_ends(self, task_state_store_accessor):
-        """The operator cannot tell this journal about an answer a reviewer turned down."""
-        op = _agent_op(_answer, retries=2, capabilities=[AirflowDurability(name="analyst")])
-        journal = DurableJournal(MemoryStorage())
-
-        with patch(
-            "airflow.providers.common.ai.operators.agent.current_journal", autospec=True, return_value=journal
-        ):
-            op._decide_durable(_durable_context(task_state_store_accessor))
-
-        assert journal.clean_up_after_run is True
-
     def test_a_context_without_a_task_state_store_turns_it_off(self, caplog):
         op = _agent_op(_answer, retries=2)
 
