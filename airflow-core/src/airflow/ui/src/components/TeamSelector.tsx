@@ -16,30 +16,19 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useMemo } from "react";
-
 import { Field, Stack, Spinner } from "@chakra-ui/react";
 import { Select } from "chakra-react-select";
 import { type Control, Controller, type FieldValues, type Path } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
-import { useTeamsServiceListTeams } from "openapi/queries";
+import { useTeamOptions } from "src/queries/useTeamOptions";
 
 type Props<T extends FieldValues = FieldValues> = {
   readonly control: Control<T>;
 };
 
 export const TeamSelector = <T extends FieldValues = FieldValues>({ control }: Props<T>) => {
-  const { data, isLoading } = useTeamsServiceListTeams({ orderBy: ["name"] });
-  const options = useMemo(
-    () =>
-      (data?.teams ?? []).map((team: { name: string }) => ({
-        label: team.name,
-        value: team.name,
-      })),
-    [data],
-  );
-
+  const { data: options = [], isLoading } = useTeamOptions();
   const { t: translate } = useTranslation("components");
 
   return (
