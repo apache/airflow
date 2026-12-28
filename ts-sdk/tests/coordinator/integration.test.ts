@@ -1200,6 +1200,33 @@ describe("coordinator runtime integration", () => {
       ]);
     });
 
+    it("gives two runs triggered in the same millisecond their own run id and logical date", async () => {
+      testDag.task(triggerDagRun({ dagId: "downstream" }), undefined, { taskId: "trigger" });
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01T00:00:00.500Z") });
+      const now = vi.spyOn(performance, "now");
+      const sent: Record<string, unknown>[] = [];
+      try {
+        for (const elapsed of [1000.125, 1000.375]) {
+          now.mockReturnValue(elapsed);
+          const result = await driveSupervisor(
+            makeStartupDetails("trigger"),
+            replies({ TriggerDagRun: [OK] }),
+          );
+          sent.push(...requestsOf(result, "TriggerDagRun"));
+        }
+      } finally {
+        now.mockRestore();
+        vi.useRealTimers();
+      }
+
+      expect(sent).toHaveLength(2);
+      expect(sent[0]!["run_id"]).not.toBe(sent[1]!["run_id"]);
+      expect(sent[0]!["logical_date"]).not.toBe(sent[1]!["logical_date"]);
+      expect(sent.map((msg) => `manual__${msg["logical_date"]}`)).toEqual(
+        sent.map((msg) => msg["run_id"]),
+      );
+    });
+
     it("builds the link on AIRFLOW__API__BASE_URL when the environment sets it", async () => {
       vi.stubEnv("AIRFLOW__API__BASE_URL", "https://airflow.example.com/sub/");
       testDag.task(triggerDagRun({ dagId: "downstream", runId: "given" }), undefined, {
