@@ -26,6 +26,7 @@ import pytest
 import sqlglot
 from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
+from sqlglot.errors import ParseError
 
 from airflow.providers.common.ai.utils import sql_validation
 from airflow.providers.common.ai.utils.sql_validation import (
@@ -3058,14 +3059,14 @@ class TestLateralAndApplySources:
             pytest.param(
                 "SELECT * FROM orders o, LATERAL OBJECT_CONSTRUCT(o.a, 1)",
                 "snowflake",
-                "Struct",
-                id="value-error",
+                "OBJECT_CONSTRUCT(o.a, 1)",
+                id="snowflake-function",
             ),
             pytest.param(
                 "SELECT * FROM orders o LATERAL VIEW DATEDIFF(o.a) t AS x",
                 "spark",
-                "DateDiff",
-                id="attribute-error",
+                "DATEDIFF(o.a, )",
+                id="spark-function",
             ),
             pytest.param(
                 "SELECT * FROM orders o, LATERAL J_S_O_N_OBJECT(o.a) s",
@@ -3080,9 +3081,54 @@ class TestLateralAndApplySources:
 
         assert scan.unverifiable_sources == [f"a LATERAL or APPLY source ({label})"]
 
-    # sqlglot 30.0.0 raises KeyError rendering ``XOR()``; later releases do not parse it, so it is patched in.
-    @mock.patch.object(exp.Identifier, "sql", autospec=True, side_effect=KeyError("expression"))
-    def test_refused_source_that_raises_key_error_is_named_by_type(self, mock_sql):
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "entry"),
+        [
+            pytest.param(
+                "SELECT * FROM orders o, TABLE(FLATTEN(input => o.a)) f",
+                "snowflake",
+                "a TABLE(...) row source (TABLE(FLATTEN(input => o.a)) AS f)",
+                id="table-row-source",
+            ),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL `salaries`",
+                "mysql",
+                "a LATERAL or APPLY source (`salaries`)",
+                id="lateral",
+            ),
+            pytest.param(
+                "SELECT * FROM orders WHERE id IN `payroll`",
+                "mysql",
+                "an IN <table name> form (`payroll`)",
+                id="in-table-name",
+            ),
+            pytest.param(
+                "SELECT * FROM read_csv(`a`)",
+                "mysql",
+                "table-valued function (READ_CSV(`a`))",
+                id="table-function",
+            ),
+            pytest.param(
+                "SELECT * FROM `orders`", "mysql", "a quoted identifier (`orders`)", id="mysql-quoted"
+            ),
+            pytest.param(
+                "SELECT * FROM [dbo].[orders]",
+                "tsql",
+                "a quoted identifier ([dbo].[orders])",
+                id="tsql-quoted",
+            ),
+        ],
+    )
+    def test_entry_shows_sql_in_the_parsed_dialect(self, sql, dialect, entry):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect), dialect=dialect)
+
+        assert scan.unverifiable_sources == [entry]
+
+    # What sqlglot raises for a node it cannot render differs between releases and dialects, so it is patched in.
+    @pytest.mark.parametrize("error", [AttributeError, KeyError, ParseError, ValueError])
+    @mock.patch.object(exp.Identifier, "sql", autospec=True)
+    def test_refused_source_that_cannot_be_rendered_is_named_by_type(self, mock_sql, error):
+        mock_sql.side_effect = error("expression")
         statements = parse_sql("SELECT * FROM orders, LATERAL salaries", dialect="postgres")
 
         scan = collect_table_references(statements, dialect="postgres")

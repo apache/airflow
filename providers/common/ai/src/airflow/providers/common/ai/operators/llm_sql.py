@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 try:
     from airflow.providers.common.ai.utils.sql_validation import (
+        _QUOTED_IDENTIFIER_SOURCE,
         DATAFUSION_DIALECT_READINGS,
         DEFAULT_ALLOWED_TYPES,
         SQLSafetyError,
@@ -376,10 +377,16 @@ class LLMSQLQueryOperator(LLMOperator):
             statements = _parse_sql(sql, dialect="postgres")
         violations = self._find_table_violations(statements, scope)
         if violations.unverifiable_sources:
+            quoted = any(
+                source.startswith(_QUOTED_IDENTIFIER_SOURCE) for source in violations.unverifiable_sources
+            )
             self.log.warning(
                 "Parts of the generated SQL cannot be checked against table_names and datasource_config: "
-                "%s. The SQL is returned unchanged. Set allowed_tables to reject such SQL.",
+                "%s. The SQL is returned unchanged. Set allowed_tables to reject such SQL.%s",
                 "; ".join(violations.unverifiable_sources),
+                " If a table name does not need quotes, ask for unquoted table names in system_prompt."
+                if quoted
+                else "",
             )
         if violations.disallowed_tables:
             hint = _build_cte_case_hint(violations.near_miss_ctes, violations.disallowed_tables)

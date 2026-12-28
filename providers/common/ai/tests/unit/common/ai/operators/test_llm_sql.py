@@ -928,6 +928,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
 
 _OUTSIDE = "references tables that are not in table_names or datasource_config: "
 _UNVERIFIABLE = "cannot be checked against table_names and datasource_config"
+_UNQUOTED_HINT = " If a table name does not need quotes, ask for unquoted table names in system_prompt."
 
 
 def _datasource(table_name: str) -> DataSourceConfig:
@@ -1026,26 +1027,39 @@ class TestLLMSQLQueryOperatorTableScope:
         assert any(f"{_OUTSIDE}salaries." in message for message in warnings)
 
     @pytest.mark.parametrize(
-        ("dialect", "sql", "named"),
+        ("dialect", "sql", "named", "hint"),
         [
             pytest.param(
-                "postgres", 'SELECT * FROM "salaries"', 'a quoted identifier ("salaries")', id="quoted"
+                "postgres",
+                'SELECT * FROM "salaries"',
+                'a quoted identifier ("salaries")',
+                _UNQUOTED_HINT,
+                id="quoted",
+            ),
+            pytest.param(
+                "mysql",
+                "SELECT * FROM `orders`",
+                "a quoted identifier (`orders`)",
+                _UNQUOTED_HINT,
+                id="quoted-declared-table",
             ),
             pytest.param(
                 "sqlite",
                 "SELECT * FROM orders WHERE id IN payroll",
                 "an IN <table name> form (payroll)",
+                "",
                 id="in-table-name",
             ),
         ],
     )
-    def test_uncheckable_source_is_named_in_the_warning(self, caplog, dialect, sql, named):
+    def test_uncheckable_source_is_named_in_the_warning(self, caplog, dialect, sql, named, hint):
         op = _make_scoped_operator(table_names=["orders"], dialect=dialect)
 
         op._check_sql(sql)
 
         [message] = _get_scope_warnings(caplog)
         assert named in message
+        assert message.endswith(f"Set allowed_tables to reject such SQL.{hint}")
 
     def test_unprintable_table_name_is_escaped_in_the_warning(self, caplog):
         op = _make_scoped_operator(table_names=["orders"])

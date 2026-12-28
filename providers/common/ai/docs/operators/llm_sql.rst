@@ -206,7 +206,8 @@ no table check, and ``validate_sql=False`` turns the check off together with the
 
 Every table the query reaches is checked, including tables in subqueries and joins,
 while a CTE defined in the query is not mistaken for a table. Entries are ``table`` or
-``schema.table``, and matching ignores ASCII case. By default,
+``schema.table``, and matching ignores ASCII case, while a reference names a CTE only when
+spelled in the same case. By default,
 an unqualified entry only matches unqualified references: ``orders`` does not match
 ``sales.orders``. Set ``default_schema="sales"`` to match both forms. Catalog-qualified references never match.
 

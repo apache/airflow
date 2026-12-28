@@ -490,6 +490,9 @@ class TableScan(NamedTuple):
     near_miss_ctes: Mapping[str, tuple[str, ...]]
 
 
+# Starts the unverifiable_sources entry for a quoted table reference.
+_QUOTED_IDENTIFIER_SOURCE = "a quoted identifier"
+
 _DML_TYPES: tuple[type[exp.Expr], ...] = (exp.Insert, exp.Update, exp.Delete, exp.Merge)
 
 # Table generators accepted under LATERAL / APPLY only for the dialects that have them: elsewhere
@@ -722,11 +725,13 @@ def _join_name_parts(parts: Iterable[str]) -> str:
     return ".".join(itertools.dropwhile(lambda part: not part, parts))
 
 
-def _build_source_label(source: exp.Expr) -> str:
+def _build_source_label(source: exp.Expr, dialect: str | None) -> str:
     """Return ``source`` as one line of SQL for a message, or its node type when sqlglot cannot render it."""
     try:
-        return _escape_unprintable(source.sql())
-    except (AttributeError, KeyError, TypeError, ValueError):
+        # In the parsed dialect, so the message shows functions and quotes the way they were written.
+        return _escape_unprintable(source.sql(dialect=dialect))
+    # Rendering for a dialect can fail in many ways, and none of them may replace the refusal.
+    except Exception:
         return type(source).__name__
 
 
@@ -859,7 +864,9 @@ def collect_table_references(
 
         # `TABLE('name')` / `TABLE($$name$$)` name a table through a string the parser
         # cannot resolve; sqlglot models them as TableFromRows, not exp.Table.
-        row_sources = dict.fromkeys(map(_build_source_label, stmt.find_all(exp.TableFromRows)))
+        row_sources = dict.fromkeys(
+            _build_source_label(node, dialect) for node in stmt.find_all(exp.TableFromRows)
+        )
         if row_sources:
             unverifiable.append(f"a TABLE(...) row source ({', '.join(row_sources)})")
 
@@ -872,7 +879,7 @@ def collect_table_references(
             source = lateral.this
             if isinstance(source, _CHECKABLE_LATERAL_SOURCES) or _is_dialect_generator(source, dialect):
                 continue
-            unverifiable.append(f"a LATERAL or APPLY source ({_build_source_label(source)})")
+            unverifiable.append(f"a LATERAL or APPLY source ({_build_source_label(source, dialect)})")
 
         # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) parses
         # incorrectly in older sqlglot, leaking the reserved word TABLE as an unquoted
@@ -892,7 +899,9 @@ def collect_table_references(
         # A function there (``IN json_each(...)``) is a row source too, even when it is in
         # allowed_functions.
         in_sources = dict.fromkeys(
-            _build_source_label(field) for node in stmt.find_all(exp.In) if (field := node.args.get("field"))
+            _build_source_label(field, dialect)
+            for node in stmt.find_all(exp.In)
+            if (field := node.args.get("field"))
         )
         if in_sources:
             unverifiable.append(f"an IN <table name> form ({', '.join(in_sources)})")
@@ -901,7 +910,7 @@ def collect_table_references(
         for table in stmt.find_all(exp.Table):
             name = table.name
             if not name:
-                unverifiable.append(f"table-valued function ({_build_source_label(table)})")
+                unverifiable.append(f"table-valued function ({_build_source_label(table, dialect)})")
                 continue
             if _is_cte_reference(table, target_ids):
                 continue
@@ -912,8 +921,8 @@ def collect_table_references(
             # ``orders``. Reject rather than risk reaching a case-distinct table.
             parts = [table.args.get(key) for key in ("catalog", "db", "this")]
             if any(isinstance(part, exp.Identifier) and part.args.get("quoted") for part in parts):
-                labels = (_build_source_label(part) if part else "" for part in parts)
-                unverifiable.append(f"a quoted identifier ({_join_name_parts(labels)})")
+                labels = (_build_source_label(part, dialect) if part else "" for part in parts)
+                unverifiable.append(f"{_QUOTED_IDENTIFIER_SOURCE} ({_join_name_parts(labels)})")
                 continue
             tables.append((table.catalog, table.db, name))
             if not table.db and not table.catalog and id(table) not in target_ids:
