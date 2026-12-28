@@ -20,7 +20,7 @@ import { describe, expect, it } from "vitest";
 
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
-import { generateElkGraph, hasUniformExternalConnectivity } from "./elkGraphUtils";
+import { generateElkGraph, getNodeHeaderWidth, hasUniformExternalConnectivity } from "./elkGraphUtils";
 import type { FormattedNode } from "./elkGraphUtils";
 
 // Minimal NodeResponse builder — fills the fields the layout pipeline actually reads.
@@ -385,17 +385,24 @@ describe("generateElkGraph — asset watchers", () => {
 });
 
 describe("generateElkGraph — layout options", () => {
-  it("keeps ELK's default node placement so nodes are not squeezed toward one line", () => {
-    const root = generateElkGraph({
-      direction: "RIGHT",
-      edges: [buildEdge("t1", "t2")],
-      font: "12px sans-serif",
-      nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
-      openGroupIds: [],
-    });
+  it.each(["RIGHT", "LEFT", "DOWN", "UP"] as const)(
+    "balances node placement for direction %s",
+    (direction) => {
+      const root = generateElkGraph({
+        direction,
+        edges: [buildEdge("t1", "t2")],
+        font: "12px sans-serif",
+        nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
+        openGroupIds: [],
+      });
 
-    expect(root.layoutOptions).not.toHaveProperty("elk.layered.nodePlacement.strategy");
-  });
+      expect(root.layoutOptions).toMatchObject({
+        "elk.direction": direction,
+        "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
+        "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
+      });
+    },
+  );
 });
 
 describe("generateElkGraph — expanded mapped task", () => {
@@ -428,5 +435,59 @@ describe("generateElkGraph — expanded mapped task", () => {
 
   it("still leaves room for a row while the page loads", () => {
     expect(layout({ load: 0 }).load?.height).toBeGreaterThan(layout().load?.height ?? 0);
+  });
+});
+
+const buildLoopGroup = (loopMaxIterations: number) =>
+  buildNode({
+    children: [buildNode({ id: "body", label: "body" })],
+    id: "refine",
+    is_loop: true,
+    label: "refine_forecast",
+    loop_max_iterations: loopMaxIterations,
+  });
+
+describe("open loop group header", () => {
+  const font = "12px sans-serif";
+  const getMinimumWidth = (node: NodeResponse) => {
+    const root = generateElkGraph({
+      direction: "RIGHT",
+      edges: [],
+      font,
+      nodes: [node],
+      openGroupIds: [node.id],
+    });
+    const group = (root.children as Array<FormattedNode>).find((child) => child.id === node.id);
+
+    return group?.layoutOptions;
+  };
+
+  it("reserves the header width on an open loop group so its children cannot make it too narrow", () => {
+    const options = getMinimumWidth(buildLoopGroup(10));
+
+    expect(options?.["elk.nodeSize.constraints"]).toBe("MINIMUM_SIZE");
+    expect(options?.["elk.nodeSize.minimum"]).toBe(`(${getNodeHeaderWidth(buildLoopGroup(10), font)}, 0)`);
+  });
+
+  it("does not constrain an open group that is not a loop", () => {
+    const options = getMinimumWidth(
+      buildNode({ children: [buildNode({ id: "body", label: "body" })], id: "plain", label: "plain" }),
+    );
+
+    expect(options).not.toHaveProperty("elk.nodeSize.minimum");
+  });
+
+  it("budgets the same header width for the group whether it is open or closed", () => {
+    const node = buildLoopGroup(10);
+    const root = generateElkGraph({ direction: "RIGHT", edges: [], font, nodes: [node] });
+    const closed = (root.children as Array<FormattedNode>).find((child) => child.id === node.id);
+
+    expect(closed?.width).toBe(getNodeHeaderWidth(node, font));
+  });
+
+  it("budgets the loop icon and the widest ran/max count", () => {
+    const plain = buildNode({ ...buildLoopGroup(10), is_loop: false });
+
+    expect(getNodeHeaderWidth(buildLoopGroup(10), font)).toBeGreaterThan(getNodeHeaderWidth(plain, font));
   });
 });

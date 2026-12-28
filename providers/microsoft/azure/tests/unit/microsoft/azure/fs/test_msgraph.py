@@ -17,9 +17,10 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from azure.core.credentials import AccessToken
 
 from airflow.models.connection import Connection
 from airflow.providers.microsoft.azure.fs.msgraph import get_fs
@@ -49,12 +50,11 @@ def mock_connection_minimal():
 
 
 class TestMSGraphFS:
-    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection")
-    @patch("msgraphfs.MSGDriveFS")
+    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection", autospec=True)
+    @patch("msgraphfs.MSGDriveFS", autospec=True)
     def test_get_fs_with_drive_id(self, mock_msgdrivefs, mock_get_connection, mock_connection):
         mock_get_connection.return_value = mock_connection
-        mock_fs_instance = MagicMock()
-        mock_msgdrivefs.return_value = mock_fs_instance
+        mock_fs_instance = mock_msgdrivefs.return_value
 
         result = get_fs("msgraph_default")
 
@@ -70,13 +70,12 @@ class TestMSGraphFS:
         )
         assert result == mock_fs_instance
 
-    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection")
-    @patch("msgraphfs.MSGDriveFS")
+    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection", autospec=True)
+    @patch("msgraphfs.MSGDriveFS", autospec=True)
     def test_get_fs_constructs_token_endpoint(self, mock_msgdrivefs, mock_get_connection, mock_connection):
         """token_endpoint is auto-constructed from tenant_id when not in extras."""
         mock_get_connection.return_value = mock_connection
-        mock_fs_instance = MagicMock()
-        mock_msgdrivefs.return_value = mock_fs_instance
+        mock_fs_instance = mock_msgdrivefs.return_value
 
         result = get_fs("msgraph_default")
 
@@ -88,16 +87,15 @@ class TestMSGraphFS:
 
     @patch("msgraphfs.MSGDriveFS")
     def test_get_fs_no_connection(self, mock_msgdrivefs):
-        mock_fs_instance = MagicMock()
-        mock_msgdrivefs.return_value = mock_fs_instance
+        mock_fs_instance = mock_msgdrivefs.return_value
 
         result = get_fs(None)
 
         mock_msgdrivefs.assert_called_once_with({})
         assert result == mock_fs_instance
 
-    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection")
-    @patch("msgraphfs.MSGDriveFS")
+    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection", autospec=True)
+    @patch("msgraphfs.MSGDriveFS", autospec=True)
     def test_get_fs_with_extra_oauth_params(self, mock_msgdrivefs, mock_get_connection):
         connection = Connection(
             conn_id="msgraph_extra",
@@ -113,8 +111,7 @@ class TestMSGraphFS:
             },
         )
         mock_get_connection.return_value = connection
-        mock_fs_instance = MagicMock()
-        mock_msgdrivefs.return_value = mock_fs_instance
+        mock_fs_instance = mock_msgdrivefs.return_value
 
         result = get_fs("msgraph_extra")
 
@@ -131,12 +128,11 @@ class TestMSGraphFS:
         )
         assert result == mock_fs_instance
 
-    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection")
-    @patch("msgraphfs.MSGDriveFS")
+    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection", autospec=True)
+    @patch("msgraphfs.MSGDriveFS", autospec=True)
     def test_get_fs_with_storage_options(self, mock_msgdrivefs, mock_get_connection, mock_connection_minimal):
         mock_get_connection.return_value = mock_connection_minimal
-        mock_fs_instance = MagicMock()
-        mock_msgdrivefs.return_value = mock_fs_instance
+        mock_fs_instance = mock_msgdrivefs.return_value
 
         storage_options = {
             "drive_id": "storage_drive_id",
@@ -172,9 +168,8 @@ class TestMSGraphFS:
             extra={"drive_id": "test_drive_id", "certificate_path": "/tmp/cert.pem"},
         )
         mock_get_connection.return_value = connection
-        mock_fs_instance = MagicMock()
-        mock_msgdrivefs.return_value = mock_fs_instance
-        mock_access_token = MagicMock(token="certificate-token", expires_on=1234567890)
+        mock_fs_instance = mock_msgdrivefs.return_value
+        mock_access_token = AccessToken("certificate-token", 1234567890)
         mock_certificate_credential.return_value.get_token.return_value = mock_access_token
 
         result = get_fs("msgraph_certificate")
@@ -214,9 +209,8 @@ class TestMSGraphFS:
         self, mock_msgdrivefs, mock_get_connection, mock_certificate_credential, mock_connection_minimal
     ):
         mock_get_connection.return_value = mock_connection_minimal
-        mock_fs_instance = MagicMock()
-        mock_msgdrivefs.return_value = mock_fs_instance
-        mock_access_token = MagicMock(token="storage-token", expires_on=1234567890)
+        mock_fs_instance = mock_msgdrivefs.return_value
+        mock_access_token = AccessToken("storage-token", 1234567890)
         mock_certificate_credential.return_value.get_token.return_value = mock_access_token
 
         result = get_fs(
@@ -272,9 +266,8 @@ class TestMSGraphFS:
             },
         )
         mock_get_connection.return_value = connection
-        mock_msgdrivefs.return_value = MagicMock()
-        mock_certificate_credential.return_value.get_token.return_value = MagicMock(
-            token="certificate-token", expires_on=1234567890
+        mock_certificate_credential.return_value.get_token.return_value = AccessToken(
+            "certificate-token", 1234567890
         )
 
         get_fs("msgraph_certificate")
@@ -300,8 +293,8 @@ class TestMSGraphFS:
             pytest.param({}, "https://graph.microsoft.com/.default", id="defaults-to-graph-scope"),
         ],
     )
-    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection")
-    @patch("msgraphfs.MSGDriveFS")
+    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection", autospec=True)
+    @patch("msgraphfs.MSGDriveFS", autospec=True)
     def test_get_fs_resolves_scope(self, mock_msgdrivefs, mock_get_connection, extra, expected_scope):
         mock_get_connection.return_value = Connection(
             conn_id="msgraph_scope",
@@ -311,14 +304,13 @@ class TestMSGraphFS:
             host="test_tenant_id",
             extra=extra,
         )
-        mock_msgdrivefs.return_value = MagicMock()
 
         get_fs("msgraph_scope")
 
         assert mock_msgdrivefs.call_args[1]["oauth2_client_params"]["scope"] == expected_scope
 
-    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection")
-    @patch("msgraphfs.MSGDriveFS")
+    @patch("airflow.providers.microsoft.azure.fs.msgraph.BaseHook.get_connection", autospec=True)
+    @patch("msgraphfs.MSGDriveFS", autospec=True)
     def test_get_fs_incomplete_credentials(self, mock_msgdrivefs, mock_get_connection):
         # Connection with missing client_secret
         connection = Connection(
@@ -328,8 +320,7 @@ class TestMSGraphFS:
             host="test_tenant_id",
         )
         mock_get_connection.return_value = connection
-        mock_fs_instance = MagicMock()
-        mock_msgdrivefs.return_value = mock_fs_instance
+        mock_fs_instance = mock_msgdrivefs.return_value
 
         result = get_fs("msgraph_incomplete")
 

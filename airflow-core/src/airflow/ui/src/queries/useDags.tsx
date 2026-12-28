@@ -30,6 +30,7 @@ export const useDags = ({
   dagRunState,
   dagRunStateWithinHours,
   excludeStale = true,
+  hasAssetSchedule,
   hasImportErrors,
   isFavorite,
   lastDagRunState,
@@ -54,6 +55,7 @@ export const useDags = ({
   dagRunState?: DagRunState;
   dagRunStateWithinHours?: number;
   excludeStale?: boolean;
+  hasAssetSchedule?: boolean;
   hasImportErrors?: boolean;
   isFavorite?: boolean;
   lastDagRunState?: DagRunState;
@@ -82,6 +84,7 @@ export const useDags = ({
       dagRunState,
       dagRunStateWithinHours,
       excludeStale,
+      hasAssetSchedule,
       hasImportErrors,
       hasPendingActions: pendingHitl,
       isFavorite,

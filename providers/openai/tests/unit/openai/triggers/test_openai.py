@@ -138,7 +138,7 @@ class TestOpenAIBatchTrigger:
             ),
         ],
     )
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch", autospec=True)
     async def test_openai_batch_for_terminal_status(
         self, mock_batch, mock_batch_status, mock_status, mock_termination_reason, mock_message
     ):
@@ -170,8 +170,8 @@ class TestOpenAIBatchTrigger:
             (str(BatchStatus.VALIDATING)),
         ],
     )
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
-    @mock.patch("airflow.providers.openai.triggers.openai.time.monotonic")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch", autospec=True)
+    @mock.patch("airflow.providers.openai.triggers.openai.time.monotonic", autospec=True)
     async def test_openai_batch_for_timeout(self, mock_monotonic, mock_batch, mock_batch_status):
         """Trigger reports a timeout error once the monotonic elapsed time exceeds ``timeout``.
 
@@ -199,9 +199,9 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
-    @mock.patch("airflow.providers.openai.triggers.openai.time.monotonic")
-    @mock.patch("airflow.providers.openai.triggers.openai.time.time")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch", autospec=True)
+    @mock.patch("airflow.providers.openai.triggers.openai.time.monotonic", autospec=True)
+    @mock.patch("airflow.providers.openai.triggers.openai.time.time", autospec=True)
     async def test_timeout_uses_monotonic_not_wall_clock(self, mock_wall, mock_monotonic, mock_batch):
         """Regression: the polling timeout is decided by the monotonic clock only.
 
@@ -228,7 +228,7 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch", autospec=True)
     async def test_openai_batch_yields_single_terminal_event(self, mock_batch):
         """A terminal batch must produce exactly one event, not a success followed by an error."""
         mock_batch.return_value = self.mock_get_batch(str(BatchStatus.COMPLETED))
@@ -251,7 +251,7 @@ class TestOpenAIBatchTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch", autospec=True)
     async def test_openai_batch_for_unexpected_error(self, mock_batch):
         """Assert that run trigger messages in case of unexpected error"""
         mock_batch.return_value = 1.0  # FORCE FAILURE TO TEST EXCEPTION
@@ -273,7 +273,7 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch", autospec=True)
     async def test_openai_batch_for_unexpected_status(self, mock_batch):
         """A batch status outside the known terminal set falls into the `unexpected_status` branch."""
         mock_batch.return_value = self.mock_get_batch("validating")

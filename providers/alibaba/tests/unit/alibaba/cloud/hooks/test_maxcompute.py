@@ -17,11 +17,15 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest import mock
 
 import pytest
+from odps import ODPS
+from odps.models import Instance
 
 from airflow.providers.alibaba.cloud.hooks.maxcompute import MaxComputeHook
+from airflow.providers.common.compat.sdk import Connection
 
 MAXCOMPUTE_HOOK_MODULE = "airflow.providers.alibaba.cloud.hooks.maxcompute.MaxComputeHook.{}"
 MOCK_MAXCOMPUTE_CONN_ID = "mock_id"
@@ -32,15 +36,20 @@ MOCK_MAXCOMPUTE_ENDPOINT = "mock_endpoint"
 class TestMaxComputeHook:
     def setup_method(self):
         with mock.patch(
-            MAXCOMPUTE_HOOK_MODULE.format("get_connection"),
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True
         ) as mock_get_connection:
-            mock_conn = mock.MagicMock()
-            mock_conn.extra_dejson = {
-                "access_key_id": "mock_access_key_id",
-                "access_key_secret": "mock_access_key_secret",
-                "project": MOCK_MAXCOMPUTE_PROJECT,
-                "endpoint": MOCK_MAXCOMPUTE_ENDPOINT,
-            }
+            mock_conn = Connection(
+                conn_id=MOCK_MAXCOMPUTE_CONN_ID,
+                conn_type="maxcompute",
+                extra=json.dumps(
+                    {
+                        "access_key_id": "mock_access_key_id",
+                        "access_key_secret": "mock_access_key_secret",
+                        "project": MOCK_MAXCOMPUTE_PROJECT,
+                        "endpoint": MOCK_MAXCOMPUTE_ENDPOINT,
+                    }
+                ),
+            )
 
             mock_get_connection.return_value = mock_conn
             self.hook = MaxComputeHook(maxcompute_conn_id=MOCK_MAXCOMPUTE_CONN_ID)
@@ -53,10 +62,10 @@ class TestMaxComputeHook:
             pytest.param(None, None, None, id="no-priority"),
         ],
     )
-    @mock.patch(MAXCOMPUTE_HOOK_MODULE.format("get_client"))
+    @mock.patch(MAXCOMPUTE_HOOK_MODULE.format("get_client"), autospec=True)
     def test_run_sql(self, mock_get_client, priority, hints, expected_priority):
-        mock_instance = mock.MagicMock()
-        mock_client = mock.MagicMock()
+        mock_instance = mock.create_autospec(Instance, instance=True)
+        mock_client = mock.create_autospec(ODPS, instance=True)
         mock_client.run_sql.return_value = mock_instance
         mock_get_client.return_value = mock_client
 
@@ -88,11 +97,11 @@ class TestMaxComputeHook:
             quota_name=quota_name,
         )
 
-    @mock.patch(MAXCOMPUTE_HOOK_MODULE.format("get_client"))
+    @mock.patch(MAXCOMPUTE_HOOK_MODULE.format("get_client"), autospec=True)
     def test_get_instance(self, mock_get_client):
-        mock_client = mock.MagicMock()
+        mock_client = mock.create_autospec(ODPS, instance=True)
         mock_client.exist_instance.return_value = True
-        mock_instance = mock.MagicMock()
+        mock_instance = mock.create_autospec(Instance, instance=True)
         mock_client.get_instance.return_value = mock_instance
         mock_get_client.return_value = mock_client
         instance_id = "mock_instance_id"
@@ -110,9 +119,9 @@ class TestMaxComputeHook:
 
         assert instance == mock_instance
 
-    @mock.patch(MAXCOMPUTE_HOOK_MODULE.format("get_client"))
+    @mock.patch(MAXCOMPUTE_HOOK_MODULE.format("get_client"), autospec=True)
     def test_stop_instance_success(self, mock_get_client):
-        mock_client = mock.MagicMock()
+        mock_client = mock.create_autospec(ODPS, instance=True)
         mock_get_client.return_value = mock_client
         instance_id = "mock_instance_id"
 

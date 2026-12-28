@@ -28,7 +28,7 @@ DAYS_PROTECTED = 2  # days of protection for composer env.
 
 async def _delete_composer_environment(resource: dict, log_prefix: str):
     name = get_resource_path(resource)
-    create_time = datetime.datetime.fromisoformat(resource["createTime"].replace("Z", "+00:00"))
+    create_time = datetime.datetime.fromisoformat(resource["createTime"])
     age = datetime.datetime.now(datetime.UTC) - create_time
     if not age > datetime.timedelta(days=DAYS_PROTECTED):
         print(

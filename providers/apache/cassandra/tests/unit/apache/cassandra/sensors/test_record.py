@@ -27,7 +27,7 @@ TEST_CASSANDRA_KEY = {"foo": "bar"}
 
 
 class TestCassandraRecordSensor:
-    @patch("airflow.providers.apache.cassandra.sensors.record.CassandraHook")
+    @patch("airflow.providers.apache.cassandra.sensors.record.CassandraHook", autospec=True)
     def test_poke(self, mock_hook):
         sensor = CassandraRecordSensor(
             task_id="test_task",
@@ -42,7 +42,7 @@ class TestCassandraRecordSensor:
         mock_hook.return_value.record_exists.assert_called_once_with(TEST_CASSANDRA_TABLE, TEST_CASSANDRA_KEY)
         mock_hook.assert_called_once_with(TEST_CASSANDRA_CONN_ID)
 
-    @patch("airflow.providers.apache.cassandra.sensors.record.CassandraHook")
+    @patch("airflow.providers.apache.cassandra.sensors.record.CassandraHook", autospec=True)
     def test_poke_should_not_fail_with_empty_keys(self, mock_hook):
         sensor = CassandraRecordSensor(
             task_id="test_task",
@@ -57,7 +57,7 @@ class TestCassandraRecordSensor:
         mock_hook.return_value.record_exists.assert_called_once_with(TEST_CASSANDRA_TABLE, None)
         mock_hook.assert_called_once_with(TEST_CASSANDRA_CONN_ID)
 
-    @patch("airflow.providers.apache.cassandra.sensors.record.CassandraHook")
+    @patch("airflow.providers.apache.cassandra.sensors.record.CassandraHook", autospec=True)
     def test_poke_should_return_false_for_non_existing_table(self, mock_hook):
         mock_hook.return_value.record_exists.return_value = False
 
@@ -74,7 +74,7 @@ class TestCassandraRecordSensor:
         mock_hook.return_value.record_exists.assert_called_once_with(TEST_CASSANDRA_TABLE, TEST_CASSANDRA_KEY)
         mock_hook.assert_called_once_with(TEST_CASSANDRA_CONN_ID)
 
-    @patch("airflow.providers.apache.cassandra.sensors.record.CassandraHook")
+    @patch("airflow.providers.apache.cassandra.sensors.record.CassandraHook", autospec=True)
     def test_init_with_default_conn(self, mock_hook):
         sensor = CassandraRecordSensor(
             task_id="test_task",

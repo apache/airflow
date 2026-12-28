@@ -113,6 +113,21 @@ class TestIsolatedSMBFileSystem:
 
         assert_sends_session(mock_smbclient[smbclient_function].call_args, fs)
 
+    @pytest.mark.parametrize(
+        ("fs_kwargs", "mode", "open_kwargs", "expected"),
+        [
+            pytest.param({}, "rb", {}, "rw", id="read-shares"),
+            pytest.param({}, "wb", {}, None, id="write-stays-exclusive"),
+            pytest.param({}, "ab", {}, None, id="append-stays-exclusive"),
+            pytest.param({}, "rb", {"share_access": "r"}, "r", id="open-argument-kept"),
+            pytest.param({"share_access": "r"}, "rb", {}, "r", id="filesystem-option-kept"),
+        ],
+    )
+    def test_open_share_access(self, mock_smbclient, fs_kwargs, mode, open_kwargs, expected):
+        make_fs(**fs_kwargs)._open("/share/a.csv", mode, **open_kwargs)
+
+        assert mock_smbclient["open_file"].call_args.kwargs["share_access"] == expected
+
     # The temporary file of a write without autocommit gets a uuid4 name, so it is fixed for comparing.
     @mock.patch.object(uuid, "uuid4", autospec=True, return_value=uuid.UUID(int=0))
     @pytest.mark.parametrize(

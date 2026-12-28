@@ -419,22 +419,38 @@ class ModalHook(BaseHook):
         )
 
     def create_sandbox(
-        self, *entrypoint: str, app_name: str, create_app_if_missing: bool = False, **sandbox_kwargs: Any
+        self,
+        *entrypoint: str,
+        app_name: str,
+        create_app_if_missing: bool = False,
+        image: modal.Image | None = None,
+        **sandbox_kwargs: Any,
     ) -> modal.Sandbox:
         """
         Create a Modal sandbox under a named app, through this connection.
 
         The app is resolved with :meth:`lookup_app`, so the sandbox lands in the connection's
-        environment (Modal derives a sandbox's environment from its app). Remaining keyword
-        arguments go to ``modal.Sandbox.create`` unchanged: ``image``, ``gpu``, ``cpu``,
-        ``memory``, ``timeout``, ``secrets``, ``volumes`` and so on.
+        environment (Modal derives a sandbox's environment from its app). The image is built
+        under that app before the sandbox is created, so it resolves in the same environment.
+        Remaining keyword arguments go to ``modal.Sandbox.create`` unchanged: ``gpu``, ``cpu``,
+        ``memory``, ``timeout``, ``secrets``, ``volumes`` and so on. Get named secrets and
+        volumes from :meth:`get_secret` and :meth:`get_volume`, which apply the environment.
 
         :param entrypoint: Command to run, as separate arguments.
         :param app_name: App the sandbox belongs to.
         :param create_app_if_missing: Create the app when it does not exist yet.
+        :param image: Image to run. Default ``modal.Image.debian_slim()``, as in the Modal SDK.
         """
         app = self.lookup_app(app_name, create_if_missing=create_app_if_missing)
-        return modal.Sandbox.create(*entrypoint, app=app, client=self.client, **sandbox_kwargs)
+        if image is None:
+            image = modal.Image.debian_slim()
+        # Sandbox.create loads an unbuilt image in the SDK's default environment, whatever app
+        # it is given, and a credential scoped to the connection's environment cannot read that
+        # one. Building it here can go once Sandbox.create loads its dependencies in the app's
+        # environment. Reading object_id on an unbuilt image raises AttributeError.
+        if getattr(image, "object_id", None) is None:
+            image.build(app)
+        return modal.Sandbox.create(*entrypoint, app=app, client=self.client, image=image, **sandbox_kwargs)
 
     def get_sandbox(self, sandbox_id: str) -> modal.Sandbox:
         """

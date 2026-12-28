@@ -18,12 +18,14 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from unittest import mock
 
 from airflow.providers.common.sql.hooks.lineage import (
     SqlJobHookLineageExtra,
     send_sql_hook_lineage,
 )
+from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 
 class TestSqlJobHookLineageExtra:
@@ -47,11 +49,11 @@ class TestSqlJobHookLineageExtra:
 class TestSendSqlHookLineage:
     """Test send_sql_hook_lineage calls get_hook_lineage_collector().add_extra with correct params."""
 
-    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector")
+    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector", autospec=True)
     def test_add_extra_called_with_minimal_args(self, mock_get_collector):
-        mock_collector = mock.MagicMock()
+        mock_collector = mock.MagicMock(spec=["add_extra"])
         mock_get_collector.return_value = mock_collector
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=DbApiHook)
 
         send_sql_hook_lineage(context=mock_context, sql="SELECT 1")
 
@@ -63,11 +65,11 @@ class TestSendSqlHookLineage:
         assert len(call_kw["value"]) == 1
         assert call_kw["value"] == {"sql": "SELECT 1"}
 
-    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector")
+    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector", autospec=True)
     def test_add_extra_called_with_sql_list_joined(self, mock_get_collector):
-        mock_collector = mock.MagicMock()
+        mock_collector = mock.MagicMock(spec=["add_extra"])
         mock_get_collector.return_value = mock_collector
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=DbApiHook)
 
         send_sql_hook_lineage(context=mock_context, sql=["SELECT 1", "SELECT 2"])
 
@@ -79,11 +81,11 @@ class TestSendSqlHookLineage:
         assert len(call_kw["value"]) == 1
         assert call_kw["value"] == {"sql": "SELECT 1; SELECT 2"}
 
-    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector")
+    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector", autospec=True)
     def test_add_extra_called_with_all_args_no_cursor(self, mock_get_collector):
-        mock_collector = mock.MagicMock()
+        mock_collector = mock.MagicMock(spec=["add_extra"])
         mock_get_collector.return_value = mock_collector
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=DbApiHook)
 
         send_sql_hook_lineage(
             context=mock_context,
@@ -113,15 +115,14 @@ class TestSendSqlHookLineage:
             "extra": {"custom": "data"},
         }
 
-    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector")
+    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector", autospec=True)
     def test_add_extra_job_id_from_cursor(self, mock_get_collector):
-        mock_collector = mock.MagicMock()
+        mock_collector = mock.MagicMock(spec=["add_extra"])
         mock_get_collector.return_value = mock_collector
-        mock_context = mock.MagicMock()
-        mock_cur = mock.MagicMock()
-        mock_cur.query_id = "cursor-query-id"
+        mock_context = mock.MagicMock(spec=DbApiHook)
+        cur = SimpleNamespace(query_id="cursor-query-id")
 
-        send_sql_hook_lineage(context=mock_context, sql="SELECT 1", cur=mock_cur)
+        send_sql_hook_lineage(context=mock_context, sql="SELECT 1", cur=cur)
 
         call_kw = mock_collector.add_extra.call_args.kwargs
         assert len(call_kw) == 3
@@ -131,16 +132,14 @@ class TestSendSqlHookLineage:
         assert len(value) == 2
         assert value == {"sql": "SELECT 1", "job_id": "cursor-query-id"}
 
-    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector")
+    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector", autospec=True)
     def test_add_extra_row_count_from_cursor(self, mock_get_collector):
-        mock_collector = mock.MagicMock()
+        mock_collector = mock.MagicMock(spec=["add_extra"])
         mock_get_collector.return_value = mock_collector
-        mock_context = mock.MagicMock()
-        mock_cur = mock.MagicMock()
-        mock_cur.rowcount = 10
-        mock_cur.query_id = "123"
+        mock_context = mock.MagicMock(spec=DbApiHook)
+        cur = SimpleNamespace(rowcount=10, query_id="123")
 
-        send_sql_hook_lineage(context=mock_context, sql="SELECT 1", cur=mock_cur)
+        send_sql_hook_lineage(context=mock_context, sql="SELECT 1", cur=cur)
 
         call_kw = mock_collector.add_extra.call_args.kwargs
         assert len(call_kw) == 3
@@ -150,15 +149,14 @@ class TestSendSqlHookLineage:
         assert len(value) == 3
         assert value == {"sql": "SELECT 1", "row_count": 10, "job_id": "123"}
 
-    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector")
+    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector", autospec=True)
     def test_explicit_job_id_overrides_cursor(self, mock_get_collector):
-        mock_collector = mock.MagicMock()
+        mock_collector = mock.MagicMock(spec=["add_extra"])
         mock_get_collector.return_value = mock_collector
-        mock_context = mock.MagicMock()
-        mock_cur = mock.MagicMock()
-        mock_cur.query_id = "cursor-id"
+        mock_context = mock.MagicMock(spec=DbApiHook)
+        cur = SimpleNamespace(query_id="cursor-id")
 
-        send_sql_hook_lineage(context=mock_context, sql="SELECT 1", cur=mock_cur, job_id="explicit-id")
+        send_sql_hook_lineage(context=mock_context, sql="SELECT 1", cur=cur, job_id="explicit-id")
 
         call_kw = mock_collector.add_extra.call_args.kwargs
         assert len(call_kw) == 3
@@ -168,17 +166,14 @@ class TestSendSqlHookLineage:
         assert len(value) == 2
         assert value == {"sql": "SELECT 1", "job_id": "explicit-id"}
 
-    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector")
+    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector", autospec=True)
     def test_explicit_row_count_overrides_cursor(self, mock_get_collector):
-        mock_collector = mock.MagicMock()
+        mock_collector = mock.MagicMock(spec=["add_extra"])
         mock_get_collector.return_value = mock_collector
-        mock_context = mock.MagicMock()
-        mock_cur = mock.MagicMock()
-        mock_cur.rowcount = 99
-        del mock_cur.query_id
-        del mock_cur.sfqid
+        mock_context = mock.MagicMock(spec=DbApiHook)
+        cur = SimpleNamespace(rowcount=99)
 
-        send_sql_hook_lineage(context=mock_context, sql="SELECT 1", cur=mock_cur, row_count=1)
+        send_sql_hook_lineage(context=mock_context, sql="SELECT 1", cur=cur, row_count=1)
 
         call_kw = mock_collector.add_extra.call_args.kwargs
         assert len(call_kw) == 3
@@ -188,14 +183,14 @@ class TestSendSqlHookLineage:
         assert len(value) == 2
         assert value == {"sql": "SELECT 1", "row_count": 1}
 
-    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector")
+    @mock.patch("airflow.providers.common.sql.hooks.lineage.get_hook_lineage_collector", autospec=True)
     def test_exception_is_swallowed_and_logged(self, mock_get_collector, caplog):
-        mock_collector = mock.MagicMock()
+        mock_collector = mock.MagicMock(spec=["add_extra"])
         mock_collector.add_extra.side_effect = RuntimeError("collector broke")
         mock_get_collector.return_value = mock_collector
 
         with caplog.at_level(logging.WARNING, logger="airflow.providers.common.sql.hooks.lineage"):
-            send_sql_hook_lineage(context=mock.MagicMock(), sql="SELECT 1")
+            send_sql_hook_lineage(context=mock.MagicMock(spec=DbApiHook), sql="SELECT 1")
 
         assert "Sending SQL hook level lineage failed" in caplog.text
         assert "RuntimeError: collector broke" in caplog.text

@@ -40,7 +40,7 @@ export const BackfillsFilters = () => {
   const { filterConfigs, handleFiltersChange, initialValues } = useFiltersHandler(searchParamKeys);
 
   return (
-    <VStack align="start" gap={4} paddingY="4px">
+    <VStack align="start" gap={4} paddingY={1}>
       <FilterBar
         configs={filterConfigs}
         initialValues={initialValues}

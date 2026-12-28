@@ -31,11 +31,13 @@ import traceback
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
+import attrs
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, joinedload, load_only
 
+from airflow._shared.secrets_masker import redact
 from airflow._shared.timezones.timezone import utcnow
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
@@ -61,6 +63,7 @@ from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.plugins_manager import get_scheduling_class_teams
+from airflow.sdk._shared.secrets_masker import redact as redact_with_sdk  # noqa: SDK001
 from airflow.serialization.definitions.assets import (
     SerializedAsset,
     SerializedAssetAlias,
@@ -518,6 +521,12 @@ def _update_import_errors(
 ):
     from airflow.listeners.listener import get_listener_manager
 
+    # Errors raised in this process, such as by a timetable rebuilt while saving, were not redacted before.
+    # What the server reads itself is registered with core's masker, and what it serves to a parser with the SDK's.
+    import_errors = {
+        key: str(redact(redact_with_sdk(stacktrace))) for key, stacktrace in import_errors.items()
+    }
+
     # Read before the delete below, so an error still present is updated rather than recreated.
     # Scoped to the keys being written: the table is not indexed on (bundle_name, filename) so this
     # still scans, but it no longer builds a row per import error the deployment is carrying.
@@ -542,7 +551,7 @@ def _update_import_errors(
             )
         )
 
-    # Add or update the errors of the processed files
+    new_errors: dict[tuple[str, str], ParseImportError] = {}
     for key, stacktrace in import_errors.items():
         bundle_name_, relative_fileloc = key
 
@@ -561,23 +570,6 @@ def _update_import_errors(
                     stacktrace=stacktrace,
                 ),
             )
-            # sending notification when an existing dag import error occurs
-            try:
-                import_error = session.scalar(
-                    select(ParseImportError).where(
-                        ParseImportError.bundle_name == bundle_name_,
-                        ParseImportError.filename == relative_fileloc,
-                    )
-                )
-                if import_error is not None:
-                    get_listener_manager().hook.on_existing_dag_import_error(
-                        filename=import_error.full_file_path() if resolve_bundle_paths else relative_fileloc,
-                        stacktrace=stacktrace,
-                        bundle_name=bundle_name_,
-                        relative_fileloc=relative_fileloc,
-                    )
-            except Exception:
-                log.exception("error calling listener")
         else:
             import_error = ParseImportError(
                 filename=relative_fileloc,
@@ -587,16 +579,7 @@ def _update_import_errors(
                 stacktrace=stacktrace,
             )
             session.add(import_error)
-            # sending notification when a new dag import error occurs
-            try:
-                get_listener_manager().hook.on_new_dag_import_error(
-                    filename=import_error.full_file_path() if resolve_bundle_paths else relative_fileloc,
-                    stacktrace=stacktrace,
-                    bundle_name=bundle_name_,
-                    relative_fileloc=relative_fileloc,
-                )
-            except Exception:
-                log.exception("error calling listener")
+            new_errors[key] = import_error
         if mark_dags_stale:
             session.execute(
                 update(DagModel)
@@ -610,6 +593,37 @@ def _update_import_errors(
                 )
                 .execution_options(synchronize_session="fetch")
             )
+
+    # Resolving a bundle path for a listener may commit and close the scoped session.
+    # Finish every error write while the lock on the bundle is still held.
+    if not import_errors:
+        return
+    session.flush()
+    for key, stacktrace in import_errors.items():
+        bundle_name_, relative_fileloc = key
+        try:
+            if key in new_errors:
+                error = new_errors[key]
+                hook = get_listener_manager().hook.on_new_dag_import_error
+            else:
+                existing = session.scalar(
+                    select(ParseImportError).where(
+                        ParseImportError.bundle_name == bundle_name_,
+                        ParseImportError.filename == relative_fileloc,
+                    )
+                )
+                if existing is None:
+                    continue
+                error = existing
+                hook = get_listener_manager().hook.on_existing_dag_import_error
+            hook(
+                filename=error.full_file_path() if resolve_bundle_paths else relative_fileloc,
+                stacktrace=stacktrace,
+                bundle_name=bundle_name_,
+                relative_fileloc=relative_fileloc,
+            )
+        except Exception:
+            log.exception("error calling listener")
 
 
 def _iter_serialized_class_names(data: Any) -> Iterator[str]:
@@ -912,13 +926,16 @@ def update_dag_parsing_results_in_db(
             import_errors.update(serialize_errors)
     # Record import errors into the ORM - we don't retry on this one as it's not as critical that it works
     try:
-        _update_import_errors(
-            files_parsed=files_parsed if files_parsed is not None else set(),
-            import_errors=import_errors,
-            session=session,
-            resolve_bundle_paths=resolve_bundle_paths,
-            mark_dags_stale=mark_errored_dags_stale,
-        )
+        if not import_errors or bundle_name not in DagBundleModel.lock_for_import_error_update(
+            [bundle_name], session=session
+        ):
+            _update_import_errors(
+                files_parsed=files_parsed if files_parsed is not None else set(),
+                import_errors=import_errors,
+                session=session,
+                resolve_bundle_paths=resolve_bundle_paths,
+                mark_dags_stale=mark_errored_dags_stale,
+            )
     except Exception:
         if atomic:
             raise
@@ -1178,6 +1195,23 @@ def _find_all_assets(dags: Iterable[LazyDeserializedDAG]) -> Iterator[Serialized
             yield asset
 
 
+def _collect_assets(dags: Iterable[LazyDeserializedDAG]) -> dict[tuple[str, str], SerializedAsset]:
+    """
+    Collect one definition per asset: the last one found, with the description of an earlier one if it has none.
+
+    See ``AssetModelOperation.sync_assets`` for why a definition without a description does not erase one.
+    """
+    assets: dict[tuple[str, str], SerializedAsset] = {}
+    for asset in _find_all_assets(dags):
+        key = (asset.name, asset.uri)
+        seen = assets.get(key)
+        if asset.description is None and seen is not None and seen.description is not None:
+            assets[key] = attrs.evolve(asset, description=seen.description)
+        else:
+            assets[key] = asset
+    return assets
+
+
 def _find_all_asset_aliases(dags: Iterable[LazyDeserializedDAG]) -> Iterator[SerializedAssetAlias]:
     for dag in dags:
         for _, alias in dag.timetable.asset_condition.iter_asset_aliases():
@@ -1244,7 +1278,7 @@ class AssetModelOperation(NamedTuple):
                 dag_id: list(_get_dag_assets(dag, SerializedAsset, inlets=False, outlets=True))
                 for dag_id, dag in dags.items()
             },
-            assets={(asset.name, asset.uri): asset for asset in _find_all_assets(dags.values())},
+            assets=_collect_assets(dags.values()),
             asset_aliases={alias.name: alias for alias in _find_all_asset_aliases(dags.values())},
         )
         return coll
@@ -1263,6 +1297,12 @@ class AssetModelOperation(NamedTuple):
             asset = self.assets[key]
             model.group = asset.group
             model.extra = asset.extra
+            # An asset is usually described where it is produced and named again, without a description,
+            # where it is consumed. Dag files are parsed one at a time, so the bare definition cannot
+            # tell "never described" from "described in another file" and must not erase the stored one.
+            # An empty description clears it, and is stored as NULL so the API has one "no description".
+            if asset.description is not None:
+                model.description = asset.description or None
         orm_assets.update(
             ((model.name, model.uri), model)
             for model in asset_manager.create_assets(
@@ -1327,9 +1367,6 @@ class AssetModelOperation(NamedTuple):
         *,
         session: Session,
     ) -> None:
-        # Optimization: No assets means there are no references to update.
-        if not assets:
-            return
         for dag_id, references in self.schedule_asset_references.items():
             # Optimization: no references at all; this is faster than repeated delete().
             if not references:
@@ -1434,27 +1471,28 @@ class AssetModelOperation(NamedTuple):
         *,
         session: Session,
     ) -> None:
-        # Optimization: No assets means there are no references to update.
-        if not assets:
-            return
-        for dag_id, references in self.inlet_references.items():
-            # Optimization: no references at all; this is faster than repeated delete().
-            if not references:
-                dags[dag_id].task_inlet_asset_references = []
-                continue
-            referenced_inlets = {
-                (task_id, asset.id)
-                for task_id, asset in ((task_id, assets[d.name, d.uri]) for task_id, d in references)
-            }
-            orm_refs = {(r.task_id, r.asset_id): r for r in dags[dag_id].task_inlet_asset_references}
-            for key, ref in orm_refs.items():
-                if key not in referenced_inlets:
-                    session.delete(ref)
-            session.bulk_save_objects(
-                TaskInletAssetReference(asset_id=asset_id, dag_id=dag_id, task_id=task_id)
-                for task_id, asset_id in referenced_inlets
-                if (task_id, asset_id) not in orm_refs
+        referenced_inlets = {
+            (dag_id, task_id, assets[d.name, d.uri].id)
+            for dag_id, references in self.inlet_references.items()
+            for task_id, d in references
+        }
+        # Joining these in find_orm_dags would multiply its rows by the number of outlets.
+        orm_inlets = {
+            (r.dag_id, r.task_id, r.asset_id): r
+            for r in session.scalars(
+                select(TaskInletAssetReference).where(
+                    TaskInletAssetReference.dag_id.in_(self.inlet_references)
+                )
             )
+        }
+        for inlet_key, inlet_ref in orm_inlets.items():
+            if inlet_key not in referenced_inlets:
+                session.delete(inlet_ref)
+        session.bulk_save_objects(
+            TaskInletAssetReference(asset_id=asset_id, dag_id=dag_id, task_id=task_id)
+            for dag_id, task_id, asset_id in referenced_inlets
+            if (dag_id, task_id, asset_id) not in orm_inlets
+        )
         for dag_id, references in self.outlet_references.items():
             # Optimization: no references at all; this is faster than repeated delete().
             if not references:
@@ -1533,6 +1571,18 @@ class AssetModelOperation(NamedTuple):
             for watcher in asset_model.watchers:
                 trigger_hash = BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
                 trigger_hash_from_asset_model.add(trigger_hash)
+                # Finished when nothing used it, then this watcher attached to it again: a finishing UPDATE
+                # that raced the new reference may have left it finished, so the next parse revives it.
+                if watcher.trigger.finished_at is not None:
+                    watcher.trigger.finished_at = None
+                # Record what a watcher's trigger is used by while the watcher still exists; the trigger
+                # outlives it when it failed, and the API needs the asset to keep showing it.
+                if watcher.trigger.used_by_ref is None:
+                    watcher.trigger.used_by_ref = {
+                        "kind": "asset_watcher",
+                        "asset_id": asset_model.id,
+                        "watcher_name": watcher.name,
+                    }
                 # Names are otherwise only written when a reference is created, so a watcher renamed
                 # in the Dag file (or a wrong name stored by an older version) would never be corrected.
                 watcher_name = watcher_names[name_uri].get(trigger_hash)
@@ -1611,6 +1661,14 @@ class AssetModelOperation(NamedTuple):
                     orm_trigger = orm_triggers.get(trigger_hash)
                     if orm_trigger and watcher_name is not None:
                         asset_model.add_trigger(orm_trigger, watcher_name)
+                        # The trigger was finished when nothing used it; this reference brings it back.
+                        orm_trigger.finished_at = None
+                        if orm_trigger.used_by_ref is None:
+                            orm_trigger.used_by_ref = {
+                                "kind": "asset_watcher",
+                                "asset_id": asset_model.id,
+                                "watcher_name": watcher_name,
+                            }
 
         if refs_to_remove:
             # Remove old references

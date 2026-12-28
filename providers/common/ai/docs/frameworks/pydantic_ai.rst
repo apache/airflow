@@ -60,6 +60,11 @@ supplied the tool. To get that masking on an agent you build with ``Agent(...)``
 
     agent = Agent(model, toolsets=[my_toolset], capabilities=[MaskingCapability()])
 
+``create_agent`` also makes a tool error that has to fail the task do so when ``CodeMode``'s
+``run_code`` called the tool; see :doc:`../code_mode`. For that on an agent you build with
+``Agent(...)``, add ``AttemptFailureCapability()``, from
+``airflow.providers.common.ai.utils.attempt_failure``, before ``MaskingCapability()``.
+
 Pydantic AI 2.43 and later print a first-run banner to stderr when Airflow was started from
 a coding agent such as Claude Code, Cursor or Codex, and a task's stderr lands in its log
 as ``ERROR`` lines. Importing ``PydanticAIHook``, as the example above does, turns the

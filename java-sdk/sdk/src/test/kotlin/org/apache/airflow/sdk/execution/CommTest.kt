@@ -42,6 +42,7 @@ import org.junit.jupiter.api.Timeout
 import org.msgpack.core.MessagePack
 import org.msgpack.core.buffer.ArrayBufferInput
 import org.msgpack.value.Value
+import org.msgpack.value.ValueFactory.newArray
 import org.msgpack.value.ValueFactory.newBoolean
 import org.msgpack.value.ValueFactory.newInteger
 import org.msgpack.value.ValueFactory.newMapBuilder
@@ -1118,5 +1119,65 @@ class CommsTest {
       "the underlying decode failure should be preserved, got: $causes",
     )
     comm.close()
+  }
+
+  @Test
+  @DisplayName("the loop's XCom reads send what they read and decode what the supervisor answers")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun loopXComReadsRoundTrip() {
+    val (count, len, countFailure) =
+      transportRoundTrip(bodyFrame("XComCountResponse", "len" to newInteger(3))) {
+        it.getXComCount("etl", "run", "body.a", "return_value", previousIteration = true)
+      }
+    Assertions.assertNull(countFailure, "getXComCount failed: $countFailure")
+    Assertions.assertEquals(3, len)
+    Assertions.assertEquals("GetXComCount", count["type"])
+    Assertions.assertEquals("body.a", count["task_id"])
+    Assertions.assertEquals(true, count["previous_iteration"])
+
+    val (item, found, itemFailure) =
+      transportRoundTrip(bodyFrame("XComSequenceIndexResult", "root" to newString("x"))) {
+        it.getXComSequenceItem("etl", "run", "body.a", "return_value", 2, previousIteration = false)
+      }
+    Assertions.assertNull(itemFailure, "getXComSequenceItem failed: $itemFailure")
+    Assertions.assertEquals("x", found?.root)
+    Assertions.assertEquals("GetXComSequenceItem", item["type"])
+    Assertions.assertEquals("2", item["offset"].toString())
+    Assertions.assertEquals(false, item["previous_iteration"])
+
+    val (_, missing, missingFailure) =
+      transportRoundTrip(typedErrorFrame("XCOM_NOT_FOUND", "key", "return_value")) {
+        it.getXComSequenceItem("etl", "run", "body.a", "return_value", 9, previousIteration = false)
+      }
+    Assertions.assertNull(missingFailure, "a missing item is null, not an error, got $missingFailure")
+    Assertions.assertNull(missing)
+
+    val (slice, values, sliceFailure) =
+      transportRoundTrip(bodyFrame("XComSequenceSliceResult", "root" to newArray(newString("a"), newString("b")))) {
+        it.getXComSequenceSlice("etl", "run", "body.a", "return_value", previousIteration = true)
+      }
+    Assertions.assertNull(sliceFailure, "getXComSequenceSlice failed: $sliceFailure")
+    Assertions.assertEquals(listOf("a", "b"), values)
+    Assertions.assertEquals("GetXComSequenceSlice", slice["type"])
+    Assertions.assertEquals(true, slice["previous_iteration"])
+    Assertions.assertNull(slice["start"])
+    Assertions.assertNull(slice["stop"])
+    Assertions.assertNull(slice["step"])
+
+    val (previous, value, previousFailure) =
+      transportRoundTrip(bodyFrame("XComResult", "key" to newString("return_value"), "value" to newInteger(4))) {
+        it.getPreviousIterationXCom("etl", "run", "body.a", "return_value")
+      }
+    Assertions.assertNull(previousFailure, "getPreviousIterationXCom failed: $previousFailure")
+    Assertions.assertEquals("4", value.toString())
+    Assertions.assertEquals("GetXCom", previous["type"])
+    Assertions.assertEquals(true, previous["previous_iteration"])
+
+    val (_, nothing, nothingFailure) =
+      transportRoundTrip(typedErrorFrame("XCOM_NOT_FOUND", "key", "return_value")) {
+        it.getPreviousIterationXCom("etl", "run", "body.a", "return_value")
+      }
+    Assertions.assertNull(nothingFailure, "a missing previous result is null, not an error, got $nothingFailure")
+    Assertions.assertNull(nothing)
   }
 }

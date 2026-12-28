@@ -39,7 +39,7 @@ class TestCustomEmrServiceWaiters:
     @pytest.fixture
     def mock_list_steps(self):
         """Mock ``EmrHook.Client.list_steps`` method."""
-        with mock.patch.object(self.client, "list_steps") as m:
+        with mock.patch.object(self.client, "list_steps", autospec=True) as m:
             yield m
 
     def test_service_waiters(self):

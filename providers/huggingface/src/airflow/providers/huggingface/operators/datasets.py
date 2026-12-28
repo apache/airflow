@@ -846,15 +846,18 @@ class MapDatasetOperator(BaseOperator):
             transform_kwargs = self.transform_kwargs if self.transform_kwargs is not None else {}
             mapped = dataset.map(self.transform, fn_kwargs=transform_kwargs, **self.map_kwargs)
             source = self.input_uri if isinstance(self.input_uri, dict) else {}
+            # A LoadDatasetOperator manifest names the config and split "configuration" and "split";
+            # a manifest written by this operator names them "source_config_name" and "source_split".
+            source_keys = {
+                "repository_id": ("repository_id",),
+                "revision": ("revision",),
+                "source_config_name": ("source_config_name", "configuration"),
+                "source_split": ("source_split", "split"),
+            }
             provenance: dict[str, Any] = {
-                key: value
-                for key, value in {
-                    "repository_id": source.get("repository_id"),
-                    "revision": source.get("revision"),
-                    "source_config_name": source.get("source_config_name", source.get("configuration")),
-                    "source_split": source.get("source_split", source.get("split")),
-                }.items()
-                if key in source
+                key: source[present[0]]
+                for key, candidates in source_keys.items()
+                if (present := [candidate for candidate in candidates if candidate in source])
             }
             result = _save(mapped, self.output_uri, provenance, storage_conn_id=self.storage_conn_id)
             self._map_result = result

@@ -43,7 +43,7 @@ metadata:
   annotations:
     {{- tpl (toYaml $podAnnotations) . | nindent 4 }}
     {{- if .Values.workers.kubernetes.kerberosSidecar.enabled }}
-    checksum/kerberos-keytab: {{ include (print $.Template.BasePath "/secrets/kerberos-keytab-secret.yaml") . | sha256sum }}
+    checksum/kerberos-keytab: {{ include "airflow.configMapOrSecretContentHash" (dict "ctx" . "name" "/secrets/kerberos-keytab-secret.yaml") }}
     {{- end }}
 spec:
   initContainers:
