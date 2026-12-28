@@ -47,6 +47,11 @@ from airflow.providers.http.triggers.http import HttpResponseSerializer, HttpTri
 _DEFER_WARN_FRAGMENT = "may send duplicate requests if the Triggerer restarts"
 
 
+def _stored_paginated_responses(deferred: TaskDeferred) -> list:
+    """Return ``paginated_responses`` as the task gets it back after its deferral kwargs are stored."""
+    return json.loads(json.dumps(deferred.kwargs))["paginated_responses"]
+
+
 @mock.patch.dict("os.environ", AIRFLOW_CONN_HTTP_EXAMPLE="http://www.example.com")
 class TestHttpOperator:
     @pytest.fixture(autouse=True)
@@ -448,8 +453,8 @@ class TestHttpOperator:
         with pytest.raises(TaskDeferred) as exc_info:
             operator.execute_complete(**create_resume_response_parameters())
 
-        paginated_responses = exc_info.value.kwargs["paginated_responses"]
-        assert [r.text for r in paginated_responses] == ['{"value": 5}']
+        paginated_responses = _stored_paginated_responses(exc_info.value)
+        assert [HttpResponseSerializer.deserialize(r).text for r in paginated_responses] == ['{"value": 5}']
 
         result = operator.execute_complete(
             **create_resume_response_parameters(), paginated_responses=paginated_responses
@@ -491,13 +496,13 @@ class TestHttpOperator:
 
         with pytest.raises(TaskDeferred) as exc_info:
             operator.execute_complete(**create_resume_response_parameters())
-        paginated_responses = exc_info.value.kwargs["paginated_responses"]
+        paginated_responses = _stored_paginated_responses(exc_info.value)
 
         with pytest.raises(TaskDeferred) as exc_info:
             operator.execute_complete(
                 **create_resume_response_parameters(), paginated_responses=paginated_responses
             )
-        paginated_responses = exc_info.value.kwargs["paginated_responses"]
+        paginated_responses = _stored_paginated_responses(exc_info.value)
 
         result = operator.execute_complete(
             **create_resume_response_parameters(), paginated_responses=paginated_responses

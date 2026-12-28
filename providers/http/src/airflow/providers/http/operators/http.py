@@ -314,7 +314,7 @@ class HttpOperator(BaseOperator):
         return lambda: [entry.text for entry in response_list]
 
     def execute_complete(
-        self, context: Context, event: dict, paginated_responses: None | list[Response] = None
+        self, context: Context, event: dict, paginated_responses: None | list[dict[str, Any]] = None
     ):
         """
         Execute callback when the trigger fires; returns immediately.
@@ -323,8 +323,9 @@ class HttpOperator(BaseOperator):
         """
         if event["status"] == "success":
             response = HttpResponseSerializer.deserialize(event["response"])
+            previous_responses = [HttpResponseSerializer.deserialize(r) for r in paginated_responses or []]
             return self.paginate_async(
-                context=context, response=response, previous_responses=paginated_responses
+                context=context, response=response, previous_responses=previous_responses
             )
         message = f"Unexpected error in the operation: {event['message']}"
         # No status: the failure had no response, or the trigger runs an older provider version.
@@ -354,7 +355,7 @@ class HttpOperator(BaseOperator):
                 **self._merge_next_page_parameters(next_page_params),
             ),
             method_name="execute_complete",
-            kwargs={"paginated_responses": all_responses},
+            kwargs={"paginated_responses": [HttpResponseSerializer.serialize(r) for r in all_responses]},
         )
 
     def _merge_next_page_parameters(self, next_page_params: dict) -> dict:
