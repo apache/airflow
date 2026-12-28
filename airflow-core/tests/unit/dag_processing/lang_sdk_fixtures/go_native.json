@@ -2726,6 +2726,7 @@
             "downstream_task_ids": [
               "without_policy"
             ],
+            "has_retry_policy": true,
             "is_stub": true,
             "language": "go",
             "retries": 2,
@@ -2803,6 +2804,7 @@
             "downstream_task_ids": [
               "opts_out"
             ],
+            "has_retry_policy": true,
             "is_stub": true,
             "language": "go",
             "task_id": "inherits",
@@ -2914,6 +2916,7 @@
           "__var": {
             "_needs_expansion": false,
             "_task_module": "airflow.sdk.coordinators.executable",
+            "has_retry_policy": true,
             "is_stub": true,
             "language": "go",
             "task_id": "refine.accurate_enough",
