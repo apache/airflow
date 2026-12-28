@@ -33,6 +33,7 @@ import os
 import re
 import sys
 import time
+from urllib.parse import urlsplit
 
 import requests
 import yaml
@@ -44,6 +45,8 @@ REQUEST_TIMEOUT_SECONDS = 30
 MAX_RETRIES = 3
 RETRY_BACKOFF_SECONDS = 1
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+# Every --spec-url in the hook configurations points here; anything else is refused before fetching.
+ALLOWED_SPEC_URL_HOSTS = frozenset({"raw.githubusercontent.com"})
 
 
 def _cache_dir():
@@ -58,7 +61,17 @@ def _gethash(string: str):
     return hash_object.hexdigest()[:8]
 
 
+def check_spec_url(url: str) -> None:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in ALLOWED_SPEC_URL_HOSTS:
+        raise ValueError(
+            f"Refusing to fetch {url!r}: spec URLs must use https and one of the hosts "
+            f"{sorted(ALLOWED_SPEC_URL_HOSTS)}."
+        )
+
+
 def get_with_retry(url: str, headers: dict[str, str] | None = None) -> requests.Response:
+    check_spec_url(url)
     for attempt in range(MAX_RETRIES + 1):
         try:
             response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)

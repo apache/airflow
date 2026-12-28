@@ -30,7 +30,7 @@ from lint_json_schema import (
     get_with_retry,
 )
 
-URL = "https://example.com/schema.json"
+URL = "https://raw.githubusercontent.com/org/repo/main/schema.json"
 
 
 def _response(status_code: int, content: bytes = b"{}") -> mock.Mock:
@@ -114,3 +114,21 @@ def test_fetch_and_cache_retries_transient_http_error(tmp_path):
         cache_file = fetch_and_cache(URL, "schema.json")
 
     assert Path(cache_file).read_bytes() == b'{"type": "object"}'
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("http://raw.githubusercontent.com/org/repo/main/schema.json", id="plain-http"),
+        pytest.param("https://example.com/schema.json", id="other-host"),
+        pytest.param("https://169.254.169.254/latest/meta-data/", id="metadata-address"),
+        pytest.param("https://raw.githubusercontent.com.example.com/schema.json", id="lookalike-host"),
+        pytest.param("file:///etc/passwd", id="file-scheme"),
+    ],
+)
+def test_get_with_retry_refuses_url_outside_allowlist_without_fetching(url):
+    with mock.patch("lint_json_schema.requests.get", autospec=True) as get:
+        with pytest.raises(ValueError, match="^Refusing to fetch"):
+            get_with_retry(url)
+
+    get.assert_not_called()
