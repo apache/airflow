@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -72,7 +71,7 @@ class TestMwaaTriggerDagRunOperator:
         assert op.waiter_max_attempts == OP_KWARGS["waiter_max_attempts"]
         assert op.deferrable == OP_KWARGS["deferrable"]
 
-    @mock.patch.object(MwaaTriggerDagRunOperator, "hook")
+    @mock.patch.object(MwaaTriggerDagRunOperator, "hook", spec=MwaaHook)
     def test_execute(self, mock_hook):
         mock_hook.invoke_rest_api.return_value = HOOK_RETURN_VALUE
         op = MwaaTriggerDagRunOperator(**OP_KWARGS)
@@ -107,14 +106,14 @@ class TestMwaaTriggerDagRunOperator:
         ],
     )
     @mock.patch.object(MwaaHook, "get_waiter", autospec=True)
-    @mock.patch.object(MwaaTriggerDagRunOperator, "hook")
+    @mock.patch.object(MwaaTriggerDagRunOperator, "hook", spec=MwaaHook)
     def test_execute_wait_combinations(self, mock_hook, _, wait_for_completion, deferrable):
         kwargs = OP_KWARGS
         kwargs["wait_for_completion"] = wait_for_completion
         kwargs["deferrable"] = deferrable
         op = MwaaTriggerDagRunOperator(**OP_KWARGS)
         mock_hook.invoke_rest_api.return_value = HOOK_RETURN_VALUE
-        op.defer = MagicMock()
+        op.defer = mock.create_autospec(op.defer)
         with expect_deferral_warning(deferrable=deferrable, wait_for_completion=wait_for_completion):
             response = op.execute({})
 
@@ -122,7 +121,7 @@ class TestMwaaTriggerDagRunOperator:
         assert mock_hook.get_waiter.call_count == wait_for_completion
         assert op.defer.call_count == deferrable
 
-    @mock.patch.object(MwaaTriggerDagRunOperator, "hook")
+    @mock.patch.object(MwaaTriggerDagRunOperator, "hook", spec=MwaaHook)
     def test_deferred_trigger_receives_hook_configuration(self, mock_hook):
         mock_hook.invoke_rest_api.return_value = HOOK_RETURN_VALUE
         op = MwaaTriggerDagRunOperator(

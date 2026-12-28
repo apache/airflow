@@ -24,10 +24,13 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
+import requests
+from kubernetes.client import V1Pod, V1PodStatus
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DagRun, TaskInstance
 from airflow.models.dag import DAG
+from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
 from airflow.providers.apache.spark.operators.spark_submit import (
     SparkSubmitOperator,
 )
@@ -296,8 +299,8 @@ class TestSparkSubmitOperator:
         assert task.env_vars == "env_vars"
         assert task.properties_file == "properties_file"
 
-    @mock.patch.object(SparkSubmitOperator, "_get_hook")
-    @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+    @mock.patch.object(SparkSubmitOperator, "_get_hook", autospec=True)
+    @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_simple_openlineage_config_to_spark(self, mock_get_openlineage_listener, mock_get_hook):
         # Given / When
         from openlineage.client.transport.http import (
@@ -327,7 +330,7 @@ class TestSparkSubmitOperator:
         )
         mock_get_hook.return_value._should_track_driver_status = False
         mock_get_hook.return_value._should_track_driver_via_k8s_api.return_value = False
-        operator.execute(MagicMock())
+        operator.execute(MagicMock(spec=dict))
 
         assert operator.conf == {
             "parquet.compression": "SNAPPY",
@@ -341,8 +344,8 @@ class TestSparkSubmitOperator:
             "spark.openlineage.transport.headers.X-OpenLineage-Custom-Header": "airflow",
         }
 
-    @mock.patch.object(SparkSubmitOperator, "_get_hook")
-    @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+    @mock.patch.object(SparkSubmitOperator, "_get_hook", autospec=True)
+    @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_composite_openlineage_config_to_spark(self, mock_get_openlineage_listener, mock_get_hook):
         # Given / When
         from openlineage.client.transport.composite import CompositeConfig, CompositeTransport
@@ -421,8 +424,8 @@ class TestSparkSubmitOperator:
             "spark.openlineage.transport.transports.test2.timeoutInMillis": "5000",
         }
 
-    @mock.patch.object(SparkSubmitOperator, "_get_hook")
-    @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+    @mock.patch.object(SparkSubmitOperator, "_get_hook", autospec=True)
+    @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_openlineage_composite_config_wrong_transport_to_spark(
         self, mock_get_openlineage_listener, mock_get_hook, caplog
     ):
@@ -444,7 +447,7 @@ class TestSparkSubmitOperator:
                 openlineage_inject_transport_info=True,
                 **self._config,
             )
-            operator.execute(MagicMock())
+            operator.execute(MagicMock(spec=dict))
 
             assert (
                 "OpenLineage transport type `composite` does not contain http transport. Skipping injection of OpenLineage transport information into Spark properties."
@@ -454,8 +457,8 @@ class TestSparkSubmitOperator:
             "parquet.compression": "SNAPPY",
         }
 
-    @mock.patch.object(SparkSubmitOperator, "_get_hook")
-    @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+    @mock.patch.object(SparkSubmitOperator, "_get_hook", autospec=True)
+    @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_openlineage_simple_config_wrong_transport_to_spark(
         self, mock_get_openlineage_listener, mock_get_hook, caplog
     ):
@@ -477,7 +480,7 @@ class TestSparkSubmitOperator:
                 openlineage_inject_transport_info=True,
                 **self._config,
             )
-            operator.execute(MagicMock())
+            operator.execute(MagicMock(spec=dict))
 
             assert (
                 "OpenLineage transport type `console` does not support automatic injection of OpenLineage transport information into Spark properties."
@@ -514,11 +517,12 @@ class TestSparkSubmitOperatorResumable:
         return SparkSubmitOperator(task_id="test", dag=self.dag, application="test.jar", **kwargs)
 
     def _make_hook(self, should_track=False, is_yarn=False, is_yarn_cluster=False, is_kubernetes=False):
-        hook = MagicMock()
+        hook = MagicMock(spec=SparkSubmitHook)
         hook._should_track_driver_status = should_track
         hook._should_track_driver_via_k8s_api.return_value = False
         hook._is_yarn = is_yarn
         hook._is_yarn_cluster_mode = is_yarn_cluster
+        hook._yarn_track_via_rm_api = is_yarn_cluster
         hook._is_kubernetes = is_kubernetes
         hook._connection = {"master": "spark://localhost:7077"}
         return hook
@@ -668,10 +672,10 @@ class TestSparkSubmitOperatorResumable:
     def test_get_job_status(self, response_json, expected_status, expected_error):
         operator = self._make_operator()
         operator._hook = self._make_hook(should_track=True)
-        mock_response = MagicMock()
+        mock_response = MagicMock(spec=requests.Response)
         mock_response.json.return_value = response_json
 
-        with mock.patch("requests.get", return_value=mock_response):
+        with mock.patch("requests.get", return_value=mock_response, autospec=True):
             if expected_error:
                 with pytest.raises(RuntimeError, match=expected_error):
                     operator.get_job_status("driver-001", {})
@@ -685,7 +689,7 @@ class TestSparkSubmitOperatorResumable:
         hook._connection = {"master": "spark://m1:7077,m2:7077"}
         operator._hook = hook
 
-        good_response = MagicMock()
+        good_response = MagicMock(spec=requests.Response)
         good_response.json.return_value = {"success": True, "driverState": "RUNNING"}
         captured_urls = []
 
@@ -695,7 +699,7 @@ class TestSparkSubmitOperatorResumable:
                 raise ConnectionError("m1 unreachable")
             return good_response
 
-        with mock.patch("requests.get", side_effect=side_effect):
+        with mock.patch("requests.get", side_effect=side_effect, autospec=True):
             assert operator.get_job_status("driver-001", {}) == "RUNNING"
 
         assert all(":6066/" in url for url in captured_urls), "REST API must use port 6066, not the RPC port"
@@ -707,9 +711,9 @@ class TestSparkSubmitOperatorResumable:
         hook._connection = {"master": "spark://m1:7077,m2:7077"}
         operator._hook = hook
 
-        bad_response = MagicMock()
+        bad_response = MagicMock(spec=requests.Response)
         bad_response.json.return_value = {"success": False, "message": "Driver not found"}
-        good_response = MagicMock()
+        good_response = MagicMock(spec=requests.Response)
         good_response.json.return_value = {"success": True, "driverState": "RUNNING"}
 
         def side_effect(url, timeout):
@@ -717,7 +721,7 @@ class TestSparkSubmitOperatorResumable:
                 return bad_response
             return good_response
 
-        with mock.patch("requests.get", side_effect=side_effect):
+        with mock.patch("requests.get", side_effect=side_effect, autospec=True):
             assert operator.get_job_status("driver-001", {}) == "RUNNING"
 
     def test_get_job_status_ha_raises_when_all_masters_unreachable(self):
@@ -726,7 +730,7 @@ class TestSparkSubmitOperatorResumable:
         hook._connection = {"master": "spark://m1:7077,m2:7077"}
         operator._hook = hook
 
-        with mock.patch("requests.get", side_effect=ConnectionError("unreachable")):
+        with mock.patch("requests.get", side_effect=ConnectionError("unreachable"), autospec=True):
             with pytest.raises(ConnectionError):
                 operator.get_job_status("driver-001", {})
 
@@ -736,7 +740,7 @@ class TestSparkSubmitOperatorResumable:
         hook._connection = {"master": "spark://myhost:6066", "rest_scheme": "https"}
         operator._hook = hook
 
-        mock_response = MagicMock()
+        mock_response = MagicMock(spec=requests.Response)
         mock_response.json.return_value = {"success": True, "driverState": "RUNNING"}
         captured_urls = []
 
@@ -744,7 +748,7 @@ class TestSparkSubmitOperatorResumable:
             captured_urls.append(url)
             return mock_response
 
-        with mock.patch("requests.get", side_effect=capture):
+        with mock.patch("requests.get", side_effect=capture, autospec=True):
             operator.get_job_status("driver-001", {})
 
         assert len(captured_urls) == 1
@@ -850,7 +854,7 @@ class TestSparkSubmitOperatorResumable:
 
         operator.get_job_status = flaky_status
 
-        with mock.patch("time.sleep"):
+        with mock.patch("time.sleep", autospec=True):
             operator.poll_until_complete("application_1234_0001", context={})
 
         operator._hook._run_post_submit_commands.assert_called_once()
@@ -865,13 +869,13 @@ class TestSparkSubmitOperatorResumable:
         def simulate_failed_tracking():
             hook._driver_status = "FAILED"
 
-        hook._start_driver_status_tracking = mock.MagicMock(side_effect=simulate_failed_tracking)
-        post_submit_called = []
-        hook._run_post_submit_commands = mock.MagicMock(side_effect=lambda: post_submit_called.append(True))
+        hook._start_driver_status_tracking.side_effect = simulate_failed_tracking
         operator._hook = hook
 
         with pytest.raises(RuntimeError, match="FAILED"):
             operator.poll_until_complete("driver-001", {})
+
+        hook._run_post_submit_commands.assert_called_once_with()
 
     def test_on_kill_sends_authenticated_kill_to_yarn_rm(self):
         """operator.on_kill() must call _kill_yarn_application so Kerberos auth is applied."""
@@ -916,12 +920,14 @@ class TestSparkSubmitOperatorK8sTracking:
         return SparkSubmitOperator(task_id="test", dag=self.dag, application="test.jar", **kwargs)
 
     def _make_k8s_hook(self):
-        hook = MagicMock()
+        hook = MagicMock(spec=SparkSubmitHook)
         hook._should_track_driver_status = False
         hook._should_track_driver_via_k8s_api.return_value = True
         hook._is_kubernetes = True
         hook._is_yarn = False
         hook._is_yarn_cluster_mode = False
+        hook._kubernetes_driver_pod_name = "spark-abc-driver"
+        hook._connection = {"namespace": "mynamespace"}
         hook._conf = {}
         return hook
 
@@ -951,9 +957,10 @@ class TestSparkSubmitOperatorK8sTracking:
 
     def test_execute_falls_through_to_plain_submit_when_flag_off(self):
         operator = self._make_operator(track_driver_via_k8s_api=False)
-        hook = MagicMock()
+        hook = MagicMock(spec=SparkSubmitHook)
         hook._should_track_driver_status = False
         hook._should_track_driver_via_k8s_api.return_value = False
+        hook._is_yarn_cluster_mode = False
         operator._hook = hook
 
         operator.execute(context={})
@@ -989,7 +996,9 @@ class TestSparkSubmitOperatorK8sTracking:
         operator._hook = self._make_k8s_hook()
         task_store = FakeTaskStateStore({"k8s_driver_status": "Succeeded"})
 
-        with mock.patch("airflow.providers.apache.spark.operators.spark_submit.kube_client") as mock_kube:
+        with mock.patch(
+            "airflow.providers.apache.spark.operators.spark_submit.kube_client", autospec=True
+        ) as mock_kube:
             result = operator.get_job_status("mynamespace:spark-abc-driver", {"task_state_store": task_store})
 
         assert result == "Succeeded"
@@ -1000,11 +1009,12 @@ class TestSparkSubmitOperatorK8sTracking:
         operator._hook = self._make_k8s_hook()
         task_store = FakeTaskStateStore()
 
-        mock_pod = MagicMock()
-        mock_pod.status.phase = "Running"
+        pod = V1Pod(status=V1PodStatus(phase="Running"))
 
-        with mock.patch("airflow.providers.apache.spark.operators.spark_submit.kube_client") as mock_kube:
-            mock_kube.get_kube_client.return_value.read_namespaced_pod.return_value = mock_pod
+        with mock.patch(
+            "airflow.providers.apache.spark.operators.spark_submit.kube_client", autospec=True
+        ) as mock_kube:
+            mock_kube.get_kube_client.return_value.read_namespaced_pod.return_value = pod
             result = operator.get_job_status("mynamespace:spark-abc-driver", {"task_state_store": task_store})
 
         assert result == "Running"
@@ -1013,11 +1023,12 @@ class TestSparkSubmitOperatorK8sTracking:
         operator = self._make_operator(track_driver_via_k8s_api=True)
         operator._hook = self._make_k8s_hook()
 
-        mock_pod = MagicMock()
-        mock_pod.status.phase = None
+        pod = V1Pod(status=V1PodStatus(phase=None))
 
-        with mock.patch("airflow.providers.apache.spark.operators.spark_submit.kube_client") as mock_kube:
-            mock_kube.get_kube_client.return_value.read_namespaced_pod.return_value = mock_pod
+        with mock.patch(
+            "airflow.providers.apache.spark.operators.spark_submit.kube_client", autospec=True
+        ) as mock_kube:
+            mock_kube.get_kube_client.return_value.read_namespaced_pod.return_value = pod
             result = operator.get_job_status("mynamespace:spark-abc-driver", {})
 
         assert result == "Pending"
@@ -1030,7 +1041,9 @@ class TestSparkSubmitOperatorK8sTracking:
             def __init__(self, status):
                 self.status = status
 
-        with mock.patch("airflow.providers.apache.spark.operators.spark_submit.kube_client") as mock_kube:
+        with mock.patch(
+            "airflow.providers.apache.spark.operators.spark_submit.kube_client", autospec=True
+        ) as mock_kube:
             mock_kube.ApiException = FakeApiException
             mock_kube.get_kube_client.return_value.read_namespaced_pod.side_effect = FakeApiException(404)
             result = operator.get_job_status("mynamespace:spark-abc-driver", {})
@@ -1045,7 +1058,9 @@ class TestSparkSubmitOperatorK8sTracking:
             def __init__(self, status):
                 self.status = status
 
-        with mock.patch("airflow.providers.apache.spark.operators.spark_submit.kube_client") as mock_kube:
+        with mock.patch(
+            "airflow.providers.apache.spark.operators.spark_submit.kube_client", autospec=True
+        ) as mock_kube:
             mock_kube.ApiException = FakeApiException
             mock_kube.get_kube_client.return_value.read_namespaced_pod.side_effect = FakeApiException(500)
             with pytest.raises(FakeApiException):

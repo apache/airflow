@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import logging
 import socket
 from datetime import UTC, datetime, timedelta
@@ -33,6 +34,7 @@ from kubernetes.client import (
     CoreV1Api,
     CoreV1Event,
     CoreV1EventList,
+    V1Container,
     V1ContainerState,
     V1ContainerStateTerminated,
     V1ContainerStateWaiting,
@@ -45,8 +47,9 @@ from kubernetes.client import (
     V1PodStatus,
 )
 from kubernetes.client.rest import ApiException
-from kubernetes.stream.ws_client import STDOUT_CHANNEL
+from kubernetes.stream.ws_client import STDOUT_CHANNEL, WSClient
 from urllib3.exceptions import HTTPError as BaseHTTPError
+from urllib3.response import HTTPResponse
 from websocket import ABNF, WebSocket
 
 from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiError
@@ -72,6 +75,14 @@ if TYPE_CHECKING:
 
 POD_MANAGER_MODULE = "airflow.providers.cncf.kubernetes.utils.pod_manager"
 
+CORE_V1_EVENT_SPEC = CoreV1Event(involved_object=V1ObjectReference(), metadata=V1ObjectMeta())
+POD_SPEC_ATTRS = ["metadata", "status", "spec"]
+CORE_V1_EVENT_LIST_SPEC = CoreV1EventList(items=[])
+CONTAINER_STATUS_SPEC = V1ContainerStatus(
+    name="base", image="image", image_id="image-id", ready=False, restart_count=0
+)
+POD_CONDITION_SPEC = V1PodCondition(type="PodScheduled", status="True")
+
 
 def _build_event_list() -> CoreV1EventList:
     event = CoreV1Event(
@@ -91,17 +102,23 @@ def pod_factory():
         waiting_reason: str | None = None,
         waiting_message: str | None = None,
     ) -> mock.MagicMock:
-        pod = mock.MagicMock()
+        pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod.status.phase = pod_phase
-        cs = mock.MagicMock()
+        cs = mock.MagicMock(spec=CONTAINER_STATUS_SPEC)
         cs.name = container_name
-        cs.state = mock.MagicMock()
-        cs.state.terminated = mock.MagicMock(finished_at=pendulum.now()) if terminated else None
+        cs.state = mock.MagicMock(spec=V1ContainerState())
+        cs.state.terminated = (
+            mock.MagicMock(finished_at=pendulum.now(), spec=V1ContainerStateTerminated(exit_code=0))
+            if terminated
+            else None
+        )
         cs.state.waiting = (
-            mock.MagicMock(reason=waiting_reason, message=waiting_message or "") if waiting_reason else None
+            mock.MagicMock(reason=waiting_reason, message=waiting_message or "", spec=V1ContainerStateWaiting)
+            if waiting_reason
+            else None
         )
         pod.status.container_statuses = [cs]
-        c_spec = mock.MagicMock(name=container_name)
+        c_spec = mock.MagicMock(name=container_name, spec=V1Container)
         pod.spec.containers = [c_spec]
         return pod
 
@@ -156,8 +173,8 @@ def test_parse_log_line_handles_empty_container_writes(raw_line, expected_ts):
 
 def test_log_pod_event():
     """Test logging a pod event."""
-    mock_pod_manager = mock.Mock()
-    mock_event = mock.Mock()
+    mock_pod_manager = mock.Mock(spec=PodManager)
+    mock_event = mock.Mock(spec=CORE_V1_EVENT_SPEC)
     mock_event.metadata.uid = "event-uid-1"
     mock_event.message = "Test event message"
     mock_event.involved_object.field_path = "Test field path"
@@ -174,8 +191,8 @@ def test_log_pod_event():
 
 def test_log_pod_event_skips_duplicate():
     """Test that duplicate events are skipped."""
-    mock_pod_manager = mock.Mock()
-    mock_event = mock.Mock()
+    mock_pod_manager = mock.Mock(spec=PodManager)
+    mock_event = mock.Mock(spec=CORE_V1_EVENT_SPEC)
     mock_event.metadata.uid = "event-uid-1"
     mock_event.message = "Test event message"
 
@@ -189,11 +206,11 @@ def test_log_pod_event_skips_duplicate():
 
 def test_log_pod_event_multiple_events():
     """Test logging multiple different events."""
-    mock_pod_manager = mock.Mock()
+    mock_pod_manager = mock.Mock(spec=PodManager)
     seen_events = set()
 
     # First event
-    mock_event1 = mock.Mock()
+    mock_event1 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
     mock_event1.metadata.uid = "event-uid-1"
     mock_event1.message = "First message"
     mock_event1.involved_object.field_path = "Test field path 1"
@@ -202,7 +219,7 @@ def test_log_pod_event_multiple_events():
     assert "event-uid-1" in seen_events
 
     # Second event
-    mock_event2 = mock.Mock()
+    mock_event2 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
     mock_event2.metadata.uid = "event-uid-2"
     mock_event2.message = "Second message"
     mock_event2.involved_object.field_path = "Test field path 2"
@@ -362,7 +379,7 @@ def test_detect_pod_terminate_early_issues_gates_sidecars_on_initialized(
 
 class TestPodManager:
     def setup_method(self):
-        self.mock_kube_client = mock.Mock()
+        self.mock_kube_client = mock.Mock(spec=CoreV1Api())
         self.pod_manager = PodManager(
             kube_client=self.mock_kube_client,
             callbacks=[MockKubernetesPodOperatorCallback],
@@ -388,7 +405,7 @@ class TestPodManager:
 
     def test_log_message_uses_detected_log_level(self):
         """_log_message should forward ERROR lines at ERROR level, not INFO."""
-        with mock.patch.object(self.pod_manager.log, "log") as mock_log:
+        with mock.patch.object(self.pod_manager.log, "log", autospec=True) as mock_log:
             self.pod_manager._log_message(
                 message="ERROR: something failed",
                 container_name="base",
@@ -400,7 +417,7 @@ class TestPodManager:
 
     def test_log_message_defaults_to_info_for_plain_lines(self):
         """_log_message should use INFO for lines without a known level prefix."""
-        with mock.patch.object(self.pod_manager.log, "log") as mock_log:
+        with mock.patch.object(self.pod_manager.log, "log", autospec=True) as mock_log:
             self.pod_manager._log_message(
                 message="Starting application",
                 container_name="base",
@@ -411,14 +428,14 @@ class TestPodManager:
         assert mock_log.call_args[0][0] == logging.INFO
 
     def test_read_pod_logs_successfully_returns_logs(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.read_namespaced_pod_log.return_value = mock.sentinel.logs
         logs = self.pod_manager.read_pod_logs(pod=mock.sentinel, container_name="base")
         assert isinstance(logs, PodLogsConsumer)
         assert logs.response == mock.sentinel.logs
 
     def test_read_pod_logs_retries_successfully(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.read_namespaced_pod_log.side_effect = [
             BaseHTTPError("Boom"),
             mock.sentinel.logs,
@@ -447,7 +464,10 @@ class TestPodManager:
             ]
         )
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
+        new_callable=lambda: mock.Mock(spec=PodManager.container_is_running),
+    )
     def test_fetch_container_logs_do_not_log_none(self, mock_container_is_running, caplog):
         MockWrapper.reset()
         caplog.set_level(logging.INFO)
@@ -456,14 +476,18 @@ class TestPodManager:
             """This will simulate a container that hasn't produced any logs in the last read_timeout window"""
             yield from ()
 
-        with mock.patch.object(PodLogsConsumer, "__iter__") as mock_consumer_iter:
+        with mock.patch.object(
+            PodLogsConsumer, "__iter__", new_callable=lambda: mock.Mock(spec=PodLogsConsumer.__iter__)
+        ) as mock_consumer_iter:
             mock_consumer_iter.side_effect = consumer_iter
             mock_container_is_running.side_effect = [True, True, False]
-            self.pod_manager.fetch_container_logs(mock.MagicMock(), "container-name", follow=True)
+            self.pod_manager.fetch_container_logs(
+                mock.MagicMock(spec=POD_SPEC_ATTRS), "container-name", follow=True
+            )
             assert "[container-name] None" not in (record.message for record in caplog.records)
 
     def test_read_pod_logs_retries_fails(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.read_namespaced_pod_log.side_effect = [
             BaseHTTPError("Boom"),
             BaseHTTPError("Boom"),
@@ -476,7 +500,7 @@ class TestPodManager:
             self.pod_manager.read_pod_logs(pod=mock.sentinel, container_name="base")
 
     def test_read_pod_logs_successfully_with_tail_lines(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.read_namespaced_pod_log.side_effect = [mock.sentinel.logs]
         logs = self.pod_manager.read_pod_logs(pod=mock.sentinel, container_name="base", tail_lines=100)
         assert isinstance(logs, PodLogsConsumer)
@@ -496,7 +520,7 @@ class TestPodManager:
         )
 
     def test_read_pod_logs_successfully_with_since_seconds(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.read_namespaced_pod_log.side_effect = [mock.sentinel.logs]
         logs = self.pod_manager.read_pod_logs(mock.sentinel, "base", since_seconds=2)
         assert isinstance(logs, PodLogsConsumer)
@@ -516,12 +540,12 @@ class TestPodManager:
         )
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("asyncio.sleep", new_callable=lambda: mock.AsyncMock(spec=asyncio.sleep))
     async def test_watch_pod_events(self, mock_time_sleep):
-        events = mock.MagicMock()
+        events = mock.MagicMock(spec=CORE_V1_EVENT_LIST_SPEC)
         events.items = []
         for id in ["event 1", "event 2"]:
-            event = mock.MagicMock()
+            event = mock.MagicMock(spec=CORE_V1_EVENT_SPEC)
             event.message = f"test {id}"
             event.involved_object.field_path = f"object {id}"
             events.items.append(event)
@@ -532,10 +556,12 @@ class TestPodManager:
             return events
 
         with (
-            mock.patch.object(self.pod_manager, "read_pod_events", side_effect=mock_read_pod_events),
+            mock.patch.object(
+                self.pod_manager, "read_pod_events", side_effect=mock_read_pod_events, autospec=True
+            ),
             mock.patch(
                 "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.log",
-                new_callable=PropertyMock,
+                new_callable=lambda: PropertyMock(return_value=MagicMock(spec=logging.Logger)),
             ) as log_mock,
         ):
             await self.pod_manager.watch_pod_events(pod=None, check_interval=startup_check_interval)
@@ -549,17 +575,17 @@ class TestPodManager:
             mock_time_sleep.assert_called_once_with(startup_check_interval)
 
     def test_read_pod_events_successfully_returns_events(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.list_namespaced_event.return_value = mock.sentinel.events
         events = self.pod_manager.read_pod_events(mock.sentinel)
         assert mock.sentinel.events == events
 
     def test_read_pod_events_with_resource_version(self):
         """Test reading pod events with resource_version parameter."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
-        mock_events = mock.Mock()
+        mock_events = mock.Mock(spec=CORE_V1_EVENT_LIST_SPEC)
         self.mock_kube_client.list_namespaced_event.return_value = mock_events
 
         events = self.pod_manager.read_pod_events(mock_pod, resource_version="12345")
@@ -574,10 +600,10 @@ class TestPodManager:
 
     def test_read_pod_events_without_resource_version(self):
         """Test reading pod events without resource_version parameter."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
-        mock_events = mock.Mock()
+        mock_events = mock.Mock(spec=CORE_V1_EVENT_LIST_SPEC)
         self.mock_kube_client.list_namespaced_event.return_value = mock_events
 
         events = self.pod_manager.read_pod_events(mock_pod)
@@ -617,29 +643,29 @@ class TestPodManager:
         ) in caplog.record_tuples
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("asyncio.sleep", new_callable=lambda: mock.AsyncMock(spec=asyncio.sleep))
     async def test_watch_pod_events_tracks_resource_version(self, mock_sleep):
         """Test that watch_pod_events tracks resource version."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
 
-        mock_event_1 = mock.Mock()
+        mock_event_1 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event_1.metadata.uid = "event-uid-1"
         mock_event_1.metadata.resource_version = "100"
         mock_event_1.message = "Event 1"
         mock_event_1.involved_object.field_path = "spec"
 
-        mock_events_1 = mock.Mock()
+        mock_events_1 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_events_1.items = [mock_event_1]
 
-        mock_event_2 = mock.Mock()
+        mock_event_2 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event_2.metadata.uid = "event-uid-2"
         mock_event_2.metadata.resource_version = "101"
         mock_event_2.message = "Event 2"
         mock_event_2.involved_object.field_path = "spec"
 
-        mock_events_2 = mock.Mock()
+        mock_events_2 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_events_2.items = [mock_event_2]
 
         self.mock_kube_client.list_namespaced_event.side_effect = [mock_events_1, mock_events_2]
@@ -666,28 +692,28 @@ class TestPodManager:
         assert calls[1][1]["resource_version"] == "100"
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("asyncio.sleep", new_callable=lambda: mock.AsyncMock(spec=asyncio.sleep))
     async def test_watch_pod_events_tracks_resource_version_when_first_response_has_no_events(
         self, mock_sleep
     ):
         """Test that watch_pod_events uses list metadata resource version when no events are returned."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
 
-        mock_events_1 = mock.Mock()
+        mock_events_1 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_events_1.items = []
-        mock_events_1.metadata = mock.Mock(resource_version="100")
+        mock_events_1.metadata = mock.Mock(resource_version="100", spec=V1ObjectMeta())
 
-        mock_event_2 = mock.Mock()
+        mock_event_2 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event_2.metadata.uid = "event-uid-2"
         mock_event_2.metadata.resource_version = "101"
         mock_event_2.message = "Event 2"
         mock_event_2.involved_object.field_path = "spec"
 
-        mock_events_2 = mock.Mock()
+        mock_events_2 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_events_2.items = [mock_event_2]
-        mock_events_2.metadata = mock.Mock(resource_version="101")
+        mock_events_2.metadata = mock.Mock(resource_version="101", spec=V1ObjectMeta())
 
         self.mock_kube_client.list_namespaced_event.side_effect = [mock_events_1, mock_events_2]
         self.pod_manager.stop_watching_events = False
@@ -711,20 +737,20 @@ class TestPodManager:
         assert calls[1][1]["resource_version_match"] == "NotOlderThan"
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("asyncio.sleep", new_callable=lambda: mock.AsyncMock(spec=asyncio.sleep))
     async def test_watch_pod_events_deduplicates_events(self, mock_sleep):
         """Test that watch_pod_events deduplicates events."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
 
-        mock_event = mock.Mock()
+        mock_event = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event.metadata.uid = "event-uid-1"
         mock_event.metadata.resource_version = "100"
         mock_event.message = "Duplicate event"
         mock_event.involved_object.field_path = "spec"
 
-        mock_events = mock.Mock()
+        mock_events = mock.Mock(spec=CORE_V1_EVENT_LIST_SPEC)
         mock_events.items = [mock_event]
 
         # Will return the same event on each invocation
@@ -742,7 +768,7 @@ class TestPodManager:
 
         mock_sleep.side_effect = side_effect_sleep
 
-        with mock.patch.object(self.pod_manager.log, "info") as mock_log_info:
+        with mock.patch.object(self.pod_manager.log, "info", autospec=True) as mock_log_info:
             await self.pod_manager.watch_pod_events(mock_pod, check_interval=1)
 
             # Event should only be logged once despite being returned twice
@@ -750,7 +776,7 @@ class TestPodManager:
             mock_log_info.assert_called_with("The Pod has an Event: %s from %s", "Duplicate event", "spec")
 
     def test_read_pod_events_retries_successfully(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.list_namespaced_event.side_effect = [
             BaseHTTPError("Boom"),
             mock.sentinel.events,
@@ -775,7 +801,7 @@ class TestPodManager:
         )
 
     def test_read_pod_events_retries_fails(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.list_namespaced_event.side_effect = [
             BaseHTTPError("Boom"),
             BaseHTTPError("Boom"),
@@ -787,13 +813,13 @@ class TestPodManager:
             self.pod_manager.read_pod_events(mock.sentinel)
 
     def test_read_pod_returns_logs(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.read_namespaced_pod.return_value = mock.sentinel.pod_info
         pod_info = self.pod_manager.read_pod(mock.sentinel)
         assert mock.sentinel.pod_info == pod_info
 
     def test_read_pod_retries_successfully(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.read_namespaced_pod.side_effect = [
             BaseHTTPError("Boom"),
             mock.sentinel.pod_info,
@@ -808,11 +834,13 @@ class TestPodManager:
         )
 
     def test_monitor_pod_empty_logs(self):
-        mock.sentinel.metadata = mock.MagicMock()
-        running_status = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
+        running_status = mock.MagicMock(spec=CONTAINER_STATUS_SPEC)
         running_status.configure_mock(**{"name": "base", "state.running": True})
-        pod_info_running = mock.MagicMock(**{"status.container_statuses": [running_status]})
-        pod_info_succeeded = mock.MagicMock(**{"status.phase": PodPhase.SUCCEEDED})
+        pod_info_running = mock.MagicMock(
+            **{"status.container_statuses": [running_status]}, spec=POD_SPEC_ATTRS
+        )
+        pod_info_succeeded = mock.MagicMock(**{"status.phase": PodPhase.SUCCEEDED}, spec=POD_SPEC_ATTRS)
 
         def pod_state_gen():
             yield pod_info_running
@@ -820,16 +848,20 @@ class TestPodManager:
                 yield pod_info_succeeded
 
         self.mock_kube_client.read_namespaced_pod.side_effect = pod_state_gen()
-        mock_response = mock.MagicMock(stream=mock.MagicMock(return_value=iter(())))
+        mock_response = mock.MagicMock(
+            stream=mock.MagicMock(return_value=iter(()), spec=HTTPResponse.stream), spec=HTTPResponse
+        )
         self.mock_kube_client.read_namespaced_pod_log.return_value = mock_response
         self.pod_manager.fetch_container_logs(mock.sentinel, "base")
 
     def test_monitor_pod_logs_failures_non_fatal(self):
-        mock.sentinel.metadata = mock.MagicMock()
-        running_status = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
+        running_status = mock.MagicMock(spec=CONTAINER_STATUS_SPEC)
         running_status.configure_mock(**{"name": "base", "state.running": True})
-        pod_info_running = mock.MagicMock(**{"status.container_statuses": [running_status]})
-        pod_info_succeeded = mock.MagicMock(**{"status.phase": PodPhase.SUCCEEDED})
+        pod_info_running = mock.MagicMock(
+            **{"status.container_statuses": [running_status]}, spec=POD_SPEC_ATTRS
+        )
+        pod_info_succeeded = mock.MagicMock(**{"status.phase": PodPhase.SUCCEEDED}, spec=POD_SPEC_ATTRS)
 
         def pod_state_gen():
             yield pod_info_running
@@ -848,7 +880,7 @@ class TestPodManager:
         self.pod_manager.fetch_container_logs(mock.sentinel, "base")
 
     def test_read_pod_retries_fails(self):
-        mock.sentinel.metadata = mock.MagicMock()
+        mock.sentinel.metadata = mock.MagicMock(spec=V1ObjectMeta())
         self.mock_kube_client.read_namespaced_pod.side_effect = [
             BaseHTTPError("Boom"),
             BaseHTTPError("Boom"),
@@ -859,8 +891,11 @@ class TestPodManager:
         with pytest.raises(AirflowException):
             self.pod_manager.read_pod(mock.sentinel)
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
+        new_callable=lambda: mock.Mock(spec=PodManager.container_is_running),
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs", autospec=True)
     def test_fetch_container_logs_returning_last_timestamp(
         self, mock_read_pod_logs, mock_container_is_running
     ):
@@ -868,12 +903,19 @@ class TestPodManager:
         mock_read_pod_logs.return_value = [bytes(f"{timestamp_string} message", "utf-8"), b"notimestamp"]
         mock_container_is_running.side_effect = [True, False]
 
-        status = self.pod_manager.fetch_container_logs(mock.MagicMock(), mock.MagicMock(), follow=True)
+        status = self.pod_manager.fetch_container_logs(
+            mock.MagicMock(spec=POD_SPEC_ATTRS),
+            mock.MagicMock(spec=POD_SPEC_ATTRS),
+            follow=True,
+        )
 
         assert status.last_log_time == cast("DateTime", pendulum.parse(timestamp_string))
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
+        new_callable=lambda: mock.Mock(spec=PodManager.container_is_running),
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs", autospec=True)
     def test_fetch_container_logs_invoke_progress_callback(
         self, mock_read_pod_logs, mock_container_is_running
     ):
@@ -890,7 +932,7 @@ class TestPodManager:
             bytes(f"{second_ts} {second_message}", "utf-8"),
         ]
         mock_container_is_running.return_value = False
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
 
         self.pod_manager.fetch_container_logs(mock_pod, "base", follow=True)
         mock_callbacks.progress_callback.assert_has_calls(
@@ -914,7 +956,10 @@ class TestPodManager:
             ]
         )
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
+        new_callable=lambda: mock.Mock(spec=PodManager.container_is_running),
+    )
     def test_fetch_container_logs_failures(self, mock_container_is_running):
         MockWrapper.reset()
         mock_callbacks = MockWrapper.mock_callbacks
@@ -934,15 +979,24 @@ class TestPodManager:
                     raise BaseHTTPError("Boom")
                 yield message
 
-        with mock.patch.object(PodLogsConsumer, "__iter__") as mock_consumer_iter:
+        with mock.patch.object(
+            PodLogsConsumer, "__iter__", new_callable=lambda: mock.Mock(spec=PodLogsConsumer.__iter__)
+        ) as mock_consumer_iter:
             mock_consumer_iter.side_effect = consumer_iter
             mock_container_is_running.side_effect = [True, True, False]
-            status = self.pod_manager.fetch_container_logs(mock.MagicMock(), mock.MagicMock(), follow=True)
+            status = self.pod_manager.fetch_container_logs(
+                mock.MagicMock(spec=POD_SPEC_ATTRS),
+                mock.MagicMock(spec=POD_SPEC_ATTRS),
+                follow=True,
+            )
         assert status.last_log_time == cast("DateTime", pendulum.parse(last_timestamp_string))
         assert mock_callbacks.progress_callback.call_count == expected_call_count
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
+        new_callable=lambda: mock.Mock(spec=PodManager.container_is_running),
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs", autospec=True)
     def test_parse_multi_line_logs(self, mock_read_pod_logs, mock_container_is_running, caplog):
         log = (
             "2020-10-08T14:16:17.793417674Z message1 line1\n"
@@ -956,7 +1010,9 @@ class TestPodManager:
         mock_container_is_running.return_value = False
 
         with caplog.at_level(logging.INFO):
-            self.pod_manager.fetch_container_logs(mock.MagicMock(), mock.MagicMock(), follow=True)
+            self.pod_manager.fetch_container_logs(
+                mock.MagicMock(spec=POD_SPEC_ATTRS), mock.MagicMock(spec=POD_SPEC_ATTRS), follow=True
+            )
 
         assert "message1 line1" in caplog.text
         assert "message1 line2" in caplog.text
@@ -966,8 +1022,11 @@ class TestPodManager:
         assert "message3 line1" in caplog.text
         assert "ERROR" not in caplog.text
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
+        new_callable=lambda: mock.Mock(spec=PodManager.container_is_running),
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs", autospec=True)
     def test_empty_container_lines_do_not_pollute_previous_message(
         self, mock_read_pod_logs, mock_container_is_running, caplog
     ):
@@ -991,7 +1050,7 @@ class TestPodManager:
         mock_container_is_running.return_value = False
 
         with caplog.at_level(logging.INFO):
-            self.pod_manager.fetch_container_logs(mock.MagicMock(), "base", follow=True)
+            self.pod_manager.fetch_container_logs(mock.MagicMock(spec=POD_SPEC_ATTRS), "base", follow=True)
 
         assert "first test line" in caplog.text
         assert "last test line" in caplog.text
@@ -1042,8 +1101,11 @@ class TestPodManager:
 
         mock_callbacks.progress_callback.assert_not_called()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
+        new_callable=lambda: mock.Mock(spec=PodManager.container_is_running),
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs", autospec=True)
     def test_container_log_times_tracks_last_timestamp(self, mock_read_pod_logs, mock_container_is_running):
         """Test that container_log_times dictionary tracks the last log timestamp for each container."""
         timestamp_string = "2020-10-08T14:16:17.793417674Z"
@@ -1051,7 +1113,7 @@ class TestPodManager:
         mock_container_is_running.return_value = False
 
         # Create a mock pod with namespace and name
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
         container_name = "test-container"
@@ -1067,8 +1129,11 @@ class TestPodManager:
         assert key in self.pod_manager.container_log_times
         assert self.pod_manager.container_log_times[key] == cast("DateTime", pendulum.parse(timestamp_string))
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
+        new_callable=lambda: mock.Mock(spec=PodManager.container_is_running),
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs", autospec=True)
     def test_fetch_requested_container_logs_uses_since_time(
         self, mock_read_pod_logs, mock_container_is_running
     ):
@@ -1078,10 +1143,10 @@ class TestPodManager:
         mock_container_is_running.return_value = False
 
         # Create a mock pod
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
-        mock_container = mock.MagicMock()
+        mock_container = mock.MagicMock(spec=V1Container)
         mock_container.name = "test-container"
         mock_pod.spec.containers = [mock_container]
         container_name = "test-container"
@@ -1093,11 +1158,14 @@ class TestPodManager:
         )
 
         # Mock read_pod to return the mock_pod
-        self.pod_manager.read_pod = mock.Mock(return_value=mock_pod)
+        self.pod_manager.read_pod = mock.Mock(return_value=mock_pod, spec=PodManager.read_pod)
 
         # Fetch logs - this should pass the earlier timestamp as since_time
         with mock.patch.object(
-            self.pod_manager, "fetch_container_logs", wraps=self.pod_manager.fetch_container_logs
+            self.pod_manager,
+            "fetch_container_logs",
+            wraps=self.pod_manager.fetch_container_logs,
+            autospec=True,
         ) as mock_fetch:
             self.pod_manager.fetch_requested_container_logs(mock_pod, containers=container_name)
 
@@ -1107,22 +1175,22 @@ class TestPodManager:
             assert call_kwargs["since_time"] == earlier_timestamp
 
     @pytest.mark.parametrize("status", [409, 429])
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.run_pod_async")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.run_pod_async", autospec=True)
     def test_start_pod_retries_on_409_or_429_error(self, mock_run_pod_async, status):
         mock_run_pod_async.side_effect = [
             ApiException(status=status),
-            mock.MagicMock(),
+            mock.MagicMock(spec=POD_SPEC_ATTRS),
         ]
         self.pod_manager.create_pod(mock.sentinel)
         assert mock_run_pod_async.call_count == 2
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.run_pod_async")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.run_pod_async", autospec=True)
     def test_start_pod_fails_on_other_exception(self, mock_run_pod_async):
         mock_run_pod_async.side_effect = [ApiException(status=401)]
         with pytest.raises(ApiException):
             self.pod_manager.create_pod(mock.sentinel)
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.run_pod_async")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.run_pod_async", autospec=True)
     def test_start_pod_retries_three_times(self, mock_run_pod_async):
         mock_run_pod_async.side_effect = [
             ApiException(status=409),
@@ -1139,11 +1207,11 @@ class TestPodManager:
 
     @pytest.mark.asyncio
     async def test_start_pod_raises_informative_error_on_scheduled_timeout(self):
-        pod_response = mock.MagicMock()
+        pod_response = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_response.status.phase = "Pending"
         self.mock_kube_client.read_namespaced_pod.return_value = pod_response
         expected_msg = "Pod took too long to be scheduled on the cluster, giving up. More than 0s. Check the pod events in kubernetes."
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         with pytest.raises(AirflowException, match=expected_msg):
             await self.pod_manager.await_pod_start(
                 pod=mock_pod,
@@ -1153,16 +1221,16 @@ class TestPodManager:
 
     @pytest.mark.asyncio
     async def test_start_pod_raises_informative_error_on_startup_timeout(self):
-        pod_response = mock.MagicMock()
+        pod_response = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_response.status.phase = "Pending"
-        condition = mock.MagicMock()
+        condition = mock.MagicMock(spec=POD_CONDITION_SPEC)
         condition.type = "PodScheduled"
         condition.status = "True"
         pod_response.status.conditions = [condition]
 
         self.mock_kube_client.read_namespaced_pod.return_value = pod_response
         expected_msg = "Pod took too long to start. More than 0s. Check the pod events in kubernetes."
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         with pytest.raises(AirflowException, match=expected_msg):
             await self.pod_manager.await_pod_start(
                 pod=mock_pod,
@@ -1173,10 +1241,10 @@ class TestPodManager:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("fail_reason", ["ErrImagePull", "ImagePullBackOff", "InvalidImageName"])
     async def test_start_pod_raises_fast_error_on_image_error(self, fail_reason):
-        pod_response = mock.MagicMock()
+        pod_response = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_response.status.phase = "Pending"
-        container_statuse = mock.MagicMock()
-        waiting_state = mock.MagicMock()
+        container_statuse = mock.MagicMock(spec=CONTAINER_STATUS_SPEC)
+        waiting_state = mock.MagicMock(spec=V1ContainerStateWaiting)
         waiting_state.reason = fail_reason
         waiting_state.message = "Test error"
         container_statuse.state.waiting = waiting_state
@@ -1188,7 +1256,7 @@ class TestPodManager:
             "Image for container 'base' cannot be pulled, unable to start: "
             f"{waiting_state.reason}\n{waiting_state.message}"
         )
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         with pytest.raises(AirflowException, match=expected_msg):
             await self.pod_manager.await_pod_start(
                 pod=mock_pod,
@@ -1197,17 +1265,18 @@ class TestPodManager:
             )
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("asyncio.sleep", new_callable=lambda: mock.AsyncMock(spec=asyncio.sleep))
     async def test_start_pod_startup_interval_seconds(self, mock_time_sleep):
-        condition_scheduled = mock.MagicMock()
+        condition_scheduled = mock.MagicMock(spec=POD_CONDITION_SPEC)
         condition_scheduled.type = "PodScheduled"
         condition_scheduled.status = "True"
 
-        pod_info_pending = mock.MagicMock(**{"status.phase": PodPhase.PENDING})
+        pod_info_pending = mock.MagicMock(**{"status.phase": PodPhase.PENDING}, spec=POD_SPEC_ATTRS)
         pod_info_pending_scheduled = mock.MagicMock(
-            **{"status.phase": PodPhase.PENDING, "status.conditions": [condition_scheduled]}
+            **{"status.phase": PodPhase.PENDING, "status.conditions": [condition_scheduled]},
+            spec=POD_SPEC_ATTRS,
         )
-        pod_info_succeeded = mock.MagicMock(**{"status.phase": PodPhase.SUCCEEDED})
+        pod_info_succeeded = mock.MagicMock(**{"status.phase": PodPhase.SUCCEEDED}, spec=POD_SPEC_ATTRS)
 
         def pod_state_gen():
             yield pod_info_pending
@@ -1220,9 +1289,9 @@ class TestPodManager:
         startup_check_interval = 10  # Any value is fine, as time.sleep is mocked to do nothing
         schedule_timeout = 30
         startup_timeout = 60
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
 
-        with mock.patch.object(self.pod_manager.log, "info") as mock_log_info:
+        with mock.patch.object(self.pod_manager.log, "info", autospec=True) as mock_log_info:
             await self.pod_manager.await_pod_start(
                 pod=mock_pod,
                 schedule_timeout=schedule_timeout,  # Never hit, any value is fine, as time.sleep is mocked to do nothing
@@ -1243,7 +1312,7 @@ class TestPodManager:
         any containers are created.  In that case airflow needs to recreate the pod.
         """
 
-        pod_response = mock.MagicMock()
+        pod_response = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_response.status.phase = "Failed"
         pod_response.status.container_statuses = None
         pod_response.status.message = "Pod was rejected: Node didn't have enough resource: memory, requested: 547356672, used: 14813233152, capacity: 15334334464"
@@ -1251,7 +1320,7 @@ class TestPodManager:
 
         self.mock_kube_client.read_namespaced_pod.return_value = pod_response
         expected_msg = "Pod failed before containers started"
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         with pytest.raises(AirflowException, match=expected_msg):
             await self.pod_manager.await_pod_start(
                 pod=mock_pod,
@@ -1259,19 +1328,22 @@ class TestPodManager:
                 startup_timeout=60,
             )
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
     def test_container_is_running(self, container_is_running_mock):
-        mock_pod = MagicMock()
-        self.pod_manager.read_pod = mock.MagicMock(return_value=mock_pod)
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
+        self.pod_manager.read_pod = mock.MagicMock(return_value=mock_pod, spec=PodManager.read_pod)
         self.pod_manager.container_is_running(None, "base")
         container_is_running_mock.assert_called_with(pod=mock_pod, container_name="base")
 
     @pytest.mark.parametrize("follow", [True, False])
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodLogsConsumer.logs_available")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodLogsConsumer.logs_available",
+        new_callable=lambda: mock.Mock(spec=PodLogsConsumer.logs_available),
+    )
     def test_fetch_container_done(self, logs_available, container_running, follow):
         """If container done, should exit, no matter setting of follow."""
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         logs_available.return_value = False
         container_running.return_value = False
         ret = self.pod_manager.fetch_container_logs(pod=mock_pod, container_name="base", follow=follow)
@@ -1281,15 +1353,16 @@ class TestPodManager:
     # adds all valid types for container_logs
     @pytest.mark.parametrize("follow", [True, False])
     @pytest.mark.parametrize("container_logs", ["base", "alpine", True, ["base", "alpine"]])
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
     def test_fetch_requested_container_logs(self, container_is_running, container_logs, follow):
-        mock_pod = MagicMock()
-        self.pod_manager.read_pod = MagicMock()
-        self.pod_manager.get_container_names = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
+        self.pod_manager.read_pod = MagicMock(spec=PodManager.read_pod)
+        self.pod_manager.get_container_names = MagicMock(spec=PodManager.get_container_names)
         self.pod_manager.get_container_names.return_value = ["base", "alpine"]
         container_is_running.return_value = False
         self.mock_kube_client.read_namespaced_pod_log.return_value = mock.MagicMock(
-            stream=mock.MagicMock(return_value=[b"2021-01-01 hi"])
+            stream=mock.MagicMock(return_value=[b"2021-01-01 hi"], spec=HTTPResponse.stream),
+            spec=HTTPResponse,
         )
 
         ret_values = self.pod_manager.fetch_requested_container_logs(
@@ -1300,15 +1373,16 @@ class TestPodManager:
 
     # adds all invalid types for container_logs
     @pytest.mark.parametrize("container_logs", [1, None, 6.8, False])
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
     def test_fetch_requested_container_logs_invalid(self, container_running, container_logs):
-        mock_pod = MagicMock()
-        self.pod_manager.read_pod = MagicMock()
-        self.pod_manager.get_container_names = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
+        self.pod_manager.read_pod = MagicMock(spec=PodManager.read_pod)
+        self.pod_manager.get_container_names = MagicMock(spec=PodManager.get_container_names)
         self.pod_manager.get_container_names.return_value = ["base", "alpine"]
         container_running.return_value = False
         self.mock_kube_client.read_namespaced_pod_log.return_value = mock.MagicMock(
-            stream=mock.MagicMock(return_value=[b"2021-01-01 hi"])
+            stream=mock.MagicMock(return_value=[b"2021-01-01 hi"], spec=HTTPResponse.stream),
+            spec=HTTPResponse,
         )
 
         ret_values = self.pod_manager.fetch_requested_container_logs(
@@ -1319,34 +1393,42 @@ class TestPodManager:
         assert len(ret_values) == 0
 
     @time_machine.travel("2026-01-01 00:00:00", tick=False)
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodLogsConsumer.logs_available")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodLogsConsumer.logs_available",
+        new_callable=lambda: mock.Mock(spec=PodLogsConsumer.logs_available),
+    )
     def test_fetch_container_with_valid_since_time(self, logs_available, container_running):
         """Test that since_seconds is calculated correctly when since_time is a valid datetime."""
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         since_time = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC) - timedelta(seconds=30)
         logs_available.return_value = True
         container_running.return_value = False
         self.mock_kube_client.read_namespaced_pod_log.return_value = mock.MagicMock(
-            stream=mock.MagicMock(return_value=[b"2026-01-01 hi"])
+            stream=mock.MagicMock(return_value=[b"2026-01-01 hi"], spec=HTTPResponse.stream),
+            spec=HTTPResponse,
         )
         self.pod_manager.fetch_container_logs(pod=mock_pod, container_name="base", since_time=since_time)
         _, call_kwargs = self.mock_kube_client.read_namespaced_pod_log.call_args_list[0]
         assert call_kwargs["since_seconds"] == 30
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodLogsConsumer.logs_available")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodLogsConsumer.logs_available",
+        new_callable=lambda: mock.Mock(spec=PodLogsConsumer.logs_available),
+    )
     def test_fetch_container_with_invalid_since_time_falls_back_to_none(
         self, logs_available, container_running
     ):
         """Test that an invalid since_time is caught, warns, and since_seconds is passed as None."""
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         logs_available.return_value = True
         container_running.return_value = False
         self.mock_kube_client.read_namespaced_pod_log.return_value = mock.MagicMock(
-            stream=mock.MagicMock(return_value=[b"2026-01-01 hi"])
+            stream=mock.MagicMock(return_value=[b"2026-01-01 hi"], spec=HTTPResponse.stream),
+            spec=HTTPResponse,
         )
-        with mock.patch.object(self.pod_manager.log, "warning") as mock_warning:
+        with mock.patch.object(self.pod_manager.log, "warning", autospec=True) as mock_warning:
             self.pod_manager.fetch_container_logs(
                 pod=mock_pod, container_name="base", since_time="not-a-datetime"
             )
@@ -1358,20 +1440,24 @@ class TestPodManager:
         )
 
     @time_machine.travel("2026-01-01 00:00:00", tick=False)
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodLogsConsumer.logs_available")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodLogsConsumer.logs_available",
+        new_callable=lambda: mock.Mock(spec=PodLogsConsumer.logs_available),
+    )
     def test_fetch_container_with_string_since_time_converts_to_datetime(
         self, logs_available, container_running
     ):
         """Test that a valid ISO string since_time is converted to datetime and since_seconds is calculated."""
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         since_time = "2025-12-31T23:59:30Z"
         logs_available.return_value = True
         container_running.return_value = False
         self.mock_kube_client.read_namespaced_pod_log.return_value = mock.MagicMock(
-            stream=mock.MagicMock(return_value=[b"2026-01-01 hi"])
+            stream=mock.MagicMock(return_value=[b"2026-01-01 hi"], spec=HTTPResponse.stream),
+            spec=HTTPResponse,
         )
-        with patch.object(self.pod_manager.log, "warning") as mock_warning:
+        with patch.object(self.pod_manager.log, "warning", autospec=True) as mock_warning:
             self.pod_manager.fetch_container_logs(pod=mock_pod, container_name="base", since_time=since_time)
         _, call_kwargs = self.mock_kube_client.read_namespaced_pod_log.call_args_list[0]
         assert call_kwargs["since_seconds"] == 30
@@ -1380,7 +1466,7 @@ class TestPodManager:
     @pytest.mark.parametrize(
         ("follow", "is_running_calls", "exp_running"), [(True, 3, False), (False, 3, False)]
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
     def test_fetch_container_running_follow(
         self, container_running_mock, follow, is_running_calls, exp_running
     ):
@@ -1388,29 +1474,33 @@ class TestPodManager:
         When called with follow, should keep looping even after disconnections, if pod still running.
         When called with follow=False, should return immediately even though still running.
         """
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         container_running_mock.side_effect = [True, True, False]
         self.mock_kube_client.read_namespaced_pod_log.return_value = mock.MagicMock(
-            stream=mock.MagicMock(return_value=[b"2021-01-01 hi"])
+            stream=mock.MagicMock(return_value=[b"2021-01-01 hi"], spec=HTTPResponse.stream),
+            spec=HTTPResponse,
         )
         ret = self.pod_manager.fetch_container_logs(pod=mock_pod, container_name="base", follow=follow)
         assert len(container_running_mock.call_args_list) == is_running_calls
         assert ret.last_log_time == pendulum.datetime(2021, 1, 1, tz="UTC")
         assert ret.running is exp_running
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill", autospec=True
+    )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
         return_value=True,
+        autospec=True,
     )
     def test_extract_xcom_success(
         self, mock_container_is_running, mock_exec_xcom_kill, mock_kubernetes_stream
     ):
         """test when valid json is retrieved from xcom sidecar container."""
         xcom_json = """{"a": "true"}"""
-        mock_pod = MagicMock()
-        mock_client = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
+        mock_client = MagicMock(spec=WSClient)
         mock_client.peek_stderr.return_value = ""
         mock_client.read_all.return_value = xcom_json.encode()
         mock_kubernetes_stream.return_value = mock_client
@@ -1418,7 +1508,7 @@ class TestPodManager:
         assert ret == xcom_json
         assert mock_exec_xcom_kill.call_count == 1
 
-    @mock.patch("kubernetes.stream.ws_client.create_websocket")
+    @mock.patch("kubernetes.stream.ws_client.create_websocket", autospec=True)
     def test_extract_xcom_json_multibyte_character_split_across_frames(self, mock_create_websocket):
         xcom_json = '{"a": "\u00e9t\u00e9"}'
         payload = xcom_json.encode()
@@ -1444,59 +1534,68 @@ class TestPodManager:
             websocket.sock = readable
             assert pod_manager.extract_xcom_json(pod) == xcom_json
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill", autospec=True
+    )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
         return_value=True,
+        autospec=True,
     )
     def test_extract_xcom_returns_result_when_sidecar_kill_fails(
         self, mock_container_is_running, mock_exec_xcom_kill, mock_kubernetes_stream
     ):
         """A failure to kill the sidecar must not discard the XCom value already read."""
         xcom_json = """{"a": "true"}"""
-        mock_client = MagicMock()
+        mock_client = MagicMock(spec=WSClient)
         mock_client.peek_stderr.return_value = ""
         mock_client.read_all.return_value = xcom_json.encode()
         mock_kubernetes_stream.return_value = mock_client
         mock_exec_xcom_kill.side_effect = PodCommandException("Command failed with stderr: Permission denied")
-        ret = self.pod_manager.extract_xcom(pod=MagicMock())
+        ret = self.pod_manager.extract_xcom(pod=MagicMock(spec=POD_SPEC_ATTRS))
         assert ret == xcom_json
         assert mock_exec_xcom_kill.call_count == 1
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill", autospec=True
+    )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
         return_value=True,
+        autospec=True,
     )
     def test_extract_xcom_reraises_kill_failure_when_not_ignored(
         self, mock_container_is_running, mock_exec_xcom_kill, mock_kubernetes_stream
     ):
         """With ignore_kill_failure=False the kill failure still propagates to the caller."""
         xcom_json = """{"a": "true"}"""
-        mock_client = MagicMock()
+        mock_client = MagicMock(spec=WSClient)
         mock_client.peek_stderr.return_value = ""
         mock_client.read_all.return_value = xcom_json.encode()
         mock_kubernetes_stream.return_value = mock_client
         mock_exec_xcom_kill.side_effect = PodCommandException("Command failed with stderr: Permission denied")
         with pytest.raises(PodCommandException, match="Permission denied"):
-            self.pod_manager.extract_xcom(pod=MagicMock(), ignore_kill_failure=False)
+            self.pod_manager.extract_xcom(pod=MagicMock(spec=POD_SPEC_ATTRS), ignore_kill_failure=False)
         assert mock_exec_xcom_kill.call_count == 1
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill", autospec=True
+    )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
         return_value=True,
+        autospec=True,
     )
     def test_extract_xcom_failure(
         self, mock_container_is_running, mock_exec_xcom_kill, mock_kubernetes_stream
     ):
         """test when invalid json is retrieved from xcom sidecar container."""
         xcom_json = """{"a": "tru"""  # codespell:ignore tru
-        mock_pod = MagicMock()
-        mock_client = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
+        mock_client = MagicMock(spec=WSClient)
         mock_client.peek_stderr.return_value = ""
         mock_client.read_all.return_value = xcom_json.encode()
         mock_kubernetes_stream.return_value = mock_client
@@ -1504,17 +1603,20 @@ class TestPodManager:
             self.pod_manager.extract_xcom(pod=mock_pod)
         assert mock_exec_xcom_kill.call_count == 1
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.kubernetes_stream", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.extract_xcom_kill", autospec=True
+    )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
         return_value=True,
+        autospec=True,
     )
     def test_extract_xcom_empty(self, mock_container_is_running, mock_exec_xcom_kill, mock_kubernetes_stream):
         """test when __airflow_xcom_result_empty__ is retrieved from xcom sidecar container."""
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         xcom_result = "__airflow_xcom_result_empty__"
-        mock_client = MagicMock()
+        mock_client = MagicMock(spec=WSClient)
         mock_client.peek_stderr.return_value = ""
         mock_client.read_all.return_value = xcom_result.encode()
         mock_kubernetes_stream.return_value = mock_client
@@ -1525,110 +1627,133 @@ class TestPodManager:
     @mock.patch(
         "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running",
         return_value=False,
+        autospec=True,
     )
     def test_extract_xcom_sidecar_terminated(self, mock_container_is_running):
         """test when None is retrieved from xcom sidecar container."""
-        mock_pod = MagicMock()
+        mock_pod = MagicMock(spec=POD_SPEC_ATTRS)
         with pytest.raises(
             XComRetrievalError,
             match=r"container is not running! Not possible to read xcom from pod:",
         ):
             self.pod_manager.extract_xcom(pod=mock_pod)
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_terminated")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    def test_await_xcom_sidecar_container_timeout(
-        self, mock_container_is_running, mock_container_is_terminated
-    ):
-        mock_pod = MagicMock()
-        mock_container_is_running.return_value = False
-        mock_container_is_terminated.return_value = False
-        with pytest.raises(AirflowException), mock.patch("time.sleep"):
-            self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod, timeout=0, log_interval=5)
+    def test_await_xcom_sidecar_container_timeout(self):
+        mock_pod = MagicMock(spec=V1Pod)
+        with (
+            mock.patch.object(
+                self.pod_manager, "container_is_running", autospec=True
+            ) as mock_container_is_running,
+            mock.patch.object(
+                self.pod_manager, "container_is_terminated", autospec=True
+            ) as mock_container_is_terminated,
+            mock.patch("time.sleep", autospec=True),
+        ):
+            mock_container_is_running.return_value = False
+            mock_container_is_terminated.return_value = False
+            with pytest.raises(AirflowException):
+                self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod, timeout=0, log_interval=5)
         mock_container_is_running.assert_any_call(mock_pod, "airflow-xcom-sidecar")
         mock_container_is_terminated.assert_any_call(mock_pod, "airflow-xcom-sidecar")
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_terminated")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    def test_await_xcom_sidecar_container_terminated(
-        self, mock_container_is_running, mock_container_is_terminated
-    ):
-        mock_pod = MagicMock()
-        mock_container_is_running.return_value = False
-        mock_container_is_terminated.return_value = True
+    def test_await_xcom_sidecar_container_terminated(self):
+        mock_pod = MagicMock(spec=V1Pod)
         match_error = (
             "Xcom sidecar container is already terminated! Not possible to read xcom output of task."
         )
-        with pytest.raises(AirflowException, match=match_error):
-            self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod, timeout=10, log_interval=5)
-
+        with (
+            mock.patch.object(
+                self.pod_manager, "container_is_running", autospec=True
+            ) as mock_container_is_running,
+            mock.patch.object(
+                self.pod_manager, "container_is_terminated", autospec=True
+            ) as mock_container_is_terminated,
+        ):
+            mock_container_is_running.return_value = False
+            mock_container_is_terminated.return_value = True
+            with pytest.raises(AirflowException, match=match_error):
+                self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod, timeout=10, log_interval=5)
         mock_container_is_running.assert_any_call(mock_pod, "airflow-xcom-sidecar")
         mock_container_is_terminated.assert_any_call(mock_pod, "airflow-xcom-sidecar")
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    def test_await_xcom_sidecar_container_starts(self, mock_container_is_running):
-        mock_pod = MagicMock()
-        mock_container_is_running.return_value = True
-        self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod)
+    def test_await_xcom_sidecar_container_starts(self):
+        mock_pod = MagicMock(spec=V1Pod)
+        with mock.patch.object(
+            self.pod_manager, "container_is_running", autospec=True
+        ) as mock_container_is_running:
+            mock_container_is_running.return_value = True
+            self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod)
         mock_container_is_running.assert_any_call(mock_pod, "airflow-xcom-sidecar")
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_await_pod_completion_breaks_on_terminal_phase(self, mock_sleep, pod_factory):
         pending = pod_factory(pod_phase=PodPhase.PENDING)
         running = pod_factory(pod_phase=PodPhase.RUNNING)
         succeeded = pod_factory(pod_phase=PodPhase.SUCCEEDED)
-        self.pod_manager.read_pod = mock.MagicMock(side_effect=[pending, running, succeeded])
+        self.pod_manager.read_pod = mock.MagicMock(
+            side_effect=[pending, running, succeeded], spec=PodManager.read_pod
+        )
 
-        result = self.pod_manager.await_pod_completion(pod=mock.MagicMock(), istio_enabled=False)
+        result = self.pod_manager.await_pod_completion(
+            pod=mock.MagicMock(spec=POD_SPEC_ATTRS), istio_enabled=False
+        )
 
         assert result is succeeded
         assert mock_sleep.call_count == 2
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_await_pod_completion_breaks_on_istio_container_completed(self, mock_sleep, pod_factory):
         running1 = pod_factory(pod_phase=PodPhase.RUNNING, container_name="base", terminated=False)
         running2 = pod_factory(pod_phase=PodPhase.RUNNING, container_name="base", terminated=True)
 
-        self.pod_manager.read_pod = mock.MagicMock(side_effect=[running1, running2])
+        self.pod_manager.read_pod = mock.MagicMock(side_effect=[running1, running2], spec=PodManager.read_pod)
 
         result = self.pod_manager.await_pod_completion(
-            pod=mock.MagicMock(), istio_enabled=True, container_name="base"
+            pod=mock.MagicMock(spec=POD_SPEC_ATTRS), istio_enabled=True, container_name="base"
         )
 
         assert result is running2
         assert mock_sleep.call_count == 1
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_await_pod_completion_breaks_on_xcom_sidecar_container_completed(self, mock_sleep, pod_factory):
         """When do_xcom_push=True and base container has completed, stop waiting even if pod is still Running."""
         running1 = pod_factory(pod_phase=PodPhase.RUNNING, container_name="base", terminated=False)
         running2 = pod_factory(pod_phase=PodPhase.RUNNING, container_name="base", terminated=True)
 
-        self.pod_manager.read_pod = mock.MagicMock(side_effect=[running1, running2])
+        self.pod_manager.read_pod = mock.MagicMock(side_effect=[running1, running2], spec=PodManager.read_pod)
 
         result = self.pod_manager.await_pod_completion(
-            pod=mock.MagicMock(), istio_enabled=False, container_name="base", do_xcom_push=True
+            pod=mock.MagicMock(spec=POD_SPEC_ATTRS),
+            istio_enabled=False,
+            container_name="base",
+            do_xcom_push=True,
         )
 
         assert result is running2
         assert mock_sleep.call_count == 1
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_await_pod_completion_waits_for_pod_phase_without_sidecars(self, mock_sleep, pod_factory):
         """Without istio or xcom sidecar, await_pod_completion waits for terminal pod phase."""
         running1 = pod_factory(pod_phase=PodPhase.RUNNING, container_name="base", terminated=True)
         succeeded = pod_factory(pod_phase=PodPhase.SUCCEEDED, container_name="base", terminated=True)
 
-        self.pod_manager.read_pod = mock.MagicMock(side_effect=[running1, succeeded])
+        self.pod_manager.read_pod = mock.MagicMock(
+            side_effect=[running1, succeeded], spec=PodManager.read_pod
+        )
 
         result = self.pod_manager.await_pod_completion(
-            pod=mock.MagicMock(), istio_enabled=False, container_name="base", do_xcom_push=False
+            pod=mock.MagicMock(spec=POD_SPEC_ATTRS),
+            istio_enabled=False,
+            container_name="base",
+            do_xcom_push=False,
         )
 
         assert result is succeeded
         assert mock_sleep.call_count == 1
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_await_pod_completion_breaks_on_early_termination_issue(self, mock_sleep, pod_factory):
         running1 = pod_factory(pod_phase=PodPhase.PENDING, container_name="base")
         running2 = pod_factory(
@@ -1638,9 +1763,11 @@ class TestPodManager:
             waiting_message="Back-off pulling image",
         )
 
-        self.pod_manager.read_pod = mock.MagicMock(side_effect=[running1, running2])
+        self.pod_manager.read_pod = mock.MagicMock(side_effect=[running1, running2], spec=PodManager.read_pod)
 
-        result = self.pod_manager.await_pod_completion(pod=mock.MagicMock(), istio_enabled=False)
+        result = self.pod_manager.await_pod_completion(
+            pod=mock.MagicMock(spec=POD_SPEC_ATTRS), istio_enabled=False
+        )
 
         assert result is running2
         assert mock_sleep.call_count == 1
@@ -1649,11 +1776,11 @@ class TestPodManager:
 class TestAsyncPodManager:
     @pytest.fixture
     def mock_log_info(self):
-        with mock.patch.object(self.async_pod_manager.log, "info") as mock_log_info:
+        with mock.patch.object(self.async_pod_manager.log, "info", autospec=True) as mock_log_info:
             yield mock_log_info
 
     def setup_method(self):
-        self.mock_async_hook = mock.AsyncMock()
+        self.mock_async_hook = mock.AsyncMock(spec=AsyncKubernetesHook)
         self.async_pod_manager = AsyncPodManager(
             async_hook=self.mock_async_hook,
             callbacks=[],
@@ -1662,10 +1789,10 @@ class TestAsyncPodManager:
     @pytest.mark.asyncio
     async def test_read_pod_events_with_resource_version(self):
         """Test async read_pod_events with resource_version parameter."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
-        mock_events = mock.Mock()
+        mock_events = mock.Mock(spec=CORE_V1_EVENT_LIST_SPEC)
 
         self.mock_async_hook.get_pod_events.return_value = mock_events
 
@@ -1679,10 +1806,10 @@ class TestAsyncPodManager:
     @pytest.mark.asyncio
     async def test_read_pod_events_without_resource_version(self):
         """Test async read_pod_events without resource_version parameter."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
-        mock_events = mock.Mock()
+        mock_events = mock.Mock(spec=CORE_V1_EVENT_LIST_SPEC)
 
         self.mock_async_hook.get_pod_events.return_value = mock_events
 
@@ -1696,17 +1823,17 @@ class TestAsyncPodManager:
     @pytest.mark.asyncio
     async def test_watch_pod_events_uses_hook_watch(self):
         """Test that watch_pod_events uses hook's watch_pod_events method."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
 
-        mock_event1 = mock.Mock()
+        mock_event1 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event1.metadata.uid = "event-uid-1"
         mock_event1.metadata.resource_version = "100"
         mock_event1.message = "Event 1"
         mock_event1.involved_object.field_path = "spec"
 
-        mock_event2 = mock.Mock()
+        mock_event2 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event2.metadata.uid = "event-uid-2"
         mock_event2.metadata.resource_version = "101"
         mock_event2.message = "Event 2"
@@ -1717,9 +1844,11 @@ class TestAsyncPodManager:
             yield mock_event2
             self.async_pod_manager.stop_watching_events = True
 
-        self.mock_async_hook.watch_pod_events = mock.Mock(side_effect=async_event_generator)
+        self.mock_async_hook.watch_pod_events = mock.Mock(
+            side_effect=async_event_generator, spec=POD_SPEC_ATTRS
+        )
 
-        with mock.patch.object(self.async_pod_manager.log, "info") as mock_log_info:
+        with mock.patch.object(self.async_pod_manager.log, "info", autospec=True) as mock_log_info:
             await self.async_pod_manager.watch_pod_events(mock_pod, startup_check_interval=30)
 
             # Both events should be logged
@@ -1765,18 +1894,18 @@ class TestAsyncPodManager:
     @pytest.mark.asyncio
     async def test_watch_pod_events_tracks_resource_version(self):
         """Test that watch_pod_events tracks and updates resource version."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
 
         # Create events for two iterations
-        mock_event1 = mock.Mock()
+        mock_event1 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event1.metadata.uid = "event-uid-1"
         mock_event1.metadata.resource_version = "100"
         mock_event1.message = "Event 1"
         mock_event1.involved_object.field_path = "spec"
 
-        mock_event2 = mock.Mock()
+        mock_event2 = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event2.metadata.uid = "event-uid-2"
         mock_event2.metadata.resource_version = "101"
         mock_event2.message = "Event 2"
@@ -1795,7 +1924,9 @@ class TestAsyncPodManager:
                 yield mock_event2
                 self.async_pod_manager.stop_watching_events = True
 
-        self.mock_async_hook.watch_pod_events = mock.Mock(side_effect=async_event_generator)
+        self.mock_async_hook.watch_pod_events = mock.Mock(
+            side_effect=async_event_generator, spec=POD_SPEC_ATTRS
+        )
         self.async_pod_manager.stop_watching_events = False
 
         await self.async_pod_manager.watch_pod_events(mock_pod, startup_check_interval=30)
@@ -1812,12 +1943,12 @@ class TestAsyncPodManager:
     @pytest.mark.asyncio
     async def test_watch_pod_events_deduplicates_events(self):
         """Test that watch_pod_events deduplicates events across iterations."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
 
         # Same event returned in two iterations
-        mock_event = mock.Mock()
+        mock_event = mock.Mock(spec=CORE_V1_EVENT_SPEC)
         mock_event.metadata.uid = "event-uid-1"
         mock_event.metadata.resource_version = "100"
         mock_event.message = "Duplicate event"
@@ -1832,10 +1963,12 @@ class TestAsyncPodManager:
             if call_count >= 2:
                 self.async_pod_manager.stop_watching_events = True
 
-        self.mock_async_hook.watch_pod_events = mock.Mock(side_effect=async_event_generator)
+        self.mock_async_hook.watch_pod_events = mock.Mock(
+            side_effect=async_event_generator, spec=POD_SPEC_ATTRS
+        )
         self.async_pod_manager.stop_watching_events = False
 
-        with mock.patch.object(self.async_pod_manager.log, "info") as mock_log_info:
+        with mock.patch.object(self.async_pod_manager.log, "info", autospec=True) as mock_log_info:
             await self.async_pod_manager.watch_pod_events(mock_pod, startup_check_interval=30)
 
             # Event should only be logged once despite being returned twice
@@ -1845,7 +1978,7 @@ class TestAsyncPodManager:
     @pytest.mark.asyncio
     async def test_watch_pod_events_handles_none_event(self):
         """Test that watch_pod_events handles None events gracefully."""
-        mock_pod = mock.Mock()
+        mock_pod = mock.Mock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.namespace = "test-namespace"
         mock_pod.metadata.name = "test-pod"
 
@@ -1853,10 +1986,12 @@ class TestAsyncPodManager:
             yield None  # None event should be skipped
             self.async_pod_manager.stop_watching_events = True
 
-        self.mock_async_hook.watch_pod_events = mock.Mock(side_effect=async_event_generator)
+        self.mock_async_hook.watch_pod_events = mock.Mock(
+            side_effect=async_event_generator, spec=POD_SPEC_ATTRS
+        )
         self.async_pod_manager.stop_watching_events = False
 
-        with mock.patch.object(self.async_pod_manager.log, "info") as mock_log_info:
+        with mock.patch.object(self.async_pod_manager.log, "info", autospec=True) as mock_log_info:
             await self.async_pod_manager.watch_pod_events(mock_pod, startup_check_interval=30)
 
             # No events should be logged for None
@@ -1864,11 +1999,11 @@ class TestAsyncPodManager:
 
     @pytest.mark.asyncio
     async def test_start_pod_raises_informative_error_on_scheduled_timeout(self):
-        pod_response = mock.MagicMock()
+        pod_response = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_response.status.phase = "Pending"
         self.mock_async_hook.get_pod.return_value = pod_response
         expected_msg = "Pod took too long to be scheduled on the cluster, giving up. More than 0s. Check the pod events in kubernetes."
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         with pytest.raises(AirflowException, match=expected_msg):
             await self.async_pod_manager.await_pod_start(
                 pod=mock_pod,
@@ -1879,15 +2014,15 @@ class TestAsyncPodManager:
 
     @pytest.mark.asyncio
     async def test_start_pod_raises_informative_error_on_startup_timeout(self):
-        pod_response = mock.MagicMock()
+        pod_response = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_response.status.phase = "Pending"
-        condition = mock.MagicMock()
+        condition = mock.MagicMock(spec=POD_CONDITION_SPEC)
         condition.type = "PodScheduled"
         condition.status = "True"
         pod_response.status.conditions = [condition]
         self.mock_async_hook.get_pod.return_value = pod_response
         expected_msg = "Pod took too long to start. More than 0s. Check the pod events in kubernetes."
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         with pytest.raises(AirflowException, match=expected_msg):
             await self.async_pod_manager.await_pod_start(
                 pod=mock_pod,
@@ -1908,7 +2043,7 @@ class TestAsyncPodManager:
             f"Image for container '{stuck_container}' cannot be pulled, "
             f"unable to start: {fail_reason}\nTest error"
         )
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         with pytest.raises(AirflowException, match=expected_msg):
             await self.async_pod_manager.await_pod_start(
                 pod=mock_pod,
@@ -1918,21 +2053,21 @@ class TestAsyncPodManager:
         self.mock_async_hook.get_pod.assert_called()
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("asyncio.sleep", new_callable=lambda: mock.AsyncMock(spec=asyncio.sleep))
     async def test_start_pod_startup_interval_seconds(self, mock_time_sleep, mock_log_info):
-        condition_scheduled = mock.MagicMock()
+        condition_scheduled = mock.MagicMock(spec=POD_CONDITION_SPEC)
         condition_scheduled.type = "PodScheduled"
         condition_scheduled.status = "True"
 
-        pod_info_pending = mock.MagicMock()
+        pod_info_pending = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_info_pending.status.phase = PodPhase.PENDING
         pod_info_pending.status.conditions = []
 
-        pod_info_pending_scheduled = mock.MagicMock()
+        pod_info_pending_scheduled = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_info_pending_scheduled.status.phase = PodPhase.PENDING
         pod_info_pending_scheduled.status.conditions = [condition_scheduled]
 
-        pod_info_succeeded = mock.MagicMock()
+        pod_info_succeeded = mock.MagicMock(spec=POD_SPEC_ATTRS)
         pod_info_succeeded.status.phase = PodPhase.SUCCEEDED
 
         # Simulate sequence of pod states
@@ -1945,7 +2080,7 @@ class TestAsyncPodManager:
         startup_check_interval = 10
         schedule_timeout = 30
         startup_timeout = 60
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
 
         await self.async_pod_manager.await_pod_start(
             pod=mock_pod,
@@ -1961,16 +2096,16 @@ class TestAsyncPodManager:
         assert self.async_pod_manager.stop_watching_events is True
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("asyncio.sleep", new_callable=lambda: mock.AsyncMock(spec=asyncio.sleep))
     async def test_watch_pod_events(self, mock_time_sleep, mock_log_info):
-        mock_pod = mock.MagicMock()
+        mock_pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         mock_pod.metadata.name = "test-pod"
         mock_pod.metadata.namespace = "default"
 
-        events = mock.MagicMock()
+        events = mock.MagicMock(spec=CORE_V1_EVENT_LIST_SPEC)
         events.items = []
         for id in ["event 1", "event 2"]:
-            event = mock.MagicMock()
+            event = mock.MagicMock(spec=CORE_V1_EVENT_SPEC)
             event.message = f"test {id}"
             event.involved_object.field_path = f"object {id}"
             events.items.append(event)
@@ -1981,7 +2116,9 @@ class TestAsyncPodManager:
                 yield event
             self.async_pod_manager.stop_watching_events = True
 
-        self.mock_async_hook.watch_pod_events = mock.Mock(side_effect=watch_events_generator)
+        self.mock_async_hook.watch_pod_events = mock.Mock(
+            side_effect=watch_events_generator, spec=POD_SPEC_ATTRS
+        )
 
         await self.async_pod_manager.watch_pod_events(
             pod=mock_pod, startup_check_interval=startup_check_interval
@@ -2018,18 +2155,22 @@ class TestAsyncPodManager:
             message if offset is None else f"{now.add(seconds=offset).to_iso8601_string()} {message}"
             for offset, message in log_line_offsets
         ]
-        pod = mock.MagicMock()
+        pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         container_name = "base"
         since_time = now.subtract(minutes=1)
-        mock_async_hook = mock.AsyncMock()
+        mock_async_hook = mock.AsyncMock(spec=AsyncKubernetesHook)
         mock_async_hook.read_logs.return_value = log_lines
 
-        with mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.pendulum.now", return_value=now):
+        with mock.patch(
+            "airflow.providers.cncf.kubernetes.utils.pod_manager.pendulum.now",
+            return_value=now,
+            autospec=True,
+        ):
             async_pod_manager = AsyncPodManager(
                 async_hook=mock_async_hook,
                 callbacks=[],
             )
-            with mock.patch.object(async_pod_manager.log, "log") as mock_log:
+            with mock.patch.object(async_pod_manager.log, "log", autospec=True) as mock_log:
                 result = await async_pod_manager.fetch_container_logs_before_current_sec(
                     pod=pod, container_name=container_name, since_time=since_time
                 )
@@ -2045,7 +2186,7 @@ class TestAsyncPodManager:
 
     @pytest.mark.asyncio
     async def test_fetch_container_logs_before_current_sec_error_handling(self):
-        pod = mock.MagicMock()
+        pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         container_name = "base"
         since_time = pendulum.now().subtract(minutes=1)
 
@@ -2059,16 +2200,20 @@ class TestAsyncPodManager:
             )
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.to_thread", new_callable=mock.AsyncMock)
+    @mock.patch("asyncio.to_thread", new_callable=lambda: mock.AsyncMock(spec=asyncio.to_thread))
     async def test_fetch_container_logs_offloads_parse_off_the_event_loop(self, mock_to_thread):
         """The CPU-bound per-line parse/emit loop is offloaded to a worker thread, not run on the loop."""
         now = pendulum.datetime(2024, 1, 1, 12, 0, 0)
-        pod = mock.MagicMock()
+        pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
         container_name = "base"
         log_lines = [f"{now.subtract(seconds=2).to_iso8601_string()} hello"]
         self.mock_async_hook.read_logs.return_value = log_lines
 
-        with mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.pendulum.now", return_value=now):
+        with mock.patch(
+            "airflow.providers.cncf.kubernetes.utils.pod_manager.pendulum.now",
+            return_value=now,
+            autospec=True,
+        ):
             result = await self.async_pod_manager.fetch_container_logs_before_current_sec(
                 pod=pod, container_name=container_name, since_time=now.subtract(minutes=1)
             )
@@ -2093,23 +2238,38 @@ class TestPodLogsConsumer:
         ],
     )
     def test_chunks(self, chunks, expected_logs):
-        with mock.patch.object(PodLogsConsumer, "logs_available") as logs_available:
+        with mock.patch.object(PodLogsConsumer, "logs_available", autospec=True) as logs_available:
             logs_available.return_value = True
             consumer = PodLogsConsumer(
-                response=mock.MagicMock(stream=mock.MagicMock(return_value=chunks)),
-                pod=mock.MagicMock(),
-                pod_manager=mock.MagicMock(container_is_running=mock.MagicMock(return_value=True)),
+                response=mock.MagicMock(
+                    stream=mock.MagicMock(return_value=chunks, spec=HTTPResponse.stream), spec=HTTPResponse
+                ),
+                pod=mock.MagicMock(spec=V1Pod),
+                pod_manager=mock.MagicMock(
+                    container_is_running=mock.MagicMock(
+                        return_value=True, spec=PodManager.container_is_running
+                    ),
+                    spec=PodManager,
+                ),
                 container_name="base",
             )
             assert list(consumer) == expected_logs
 
     def test_container_is_not_running(self):
-        with mock.patch.object(PodLogsConsumer, "logs_available") as logs_available:
+        with mock.patch.object(PodLogsConsumer, "logs_available", autospec=True) as logs_available:
             logs_available.return_value = False
             consumer = PodLogsConsumer(
-                response=mock.MagicMock(stream=mock.MagicMock(return_value=[b"message1", b"message2"])),
-                pod=mock.MagicMock(),
-                pod_manager=mock.MagicMock(container_is_running=mock.MagicMock(return_value=False)),
+                response=mock.MagicMock(
+                    stream=mock.MagicMock(return_value=[b"message1", b"message2"], spec=HTTPResponse.stream),
+                    spec=HTTPResponse,
+                ),
+                pod=mock.MagicMock(spec=V1Pod),
+                pod_manager=mock.MagicMock(
+                    container_is_running=mock.MagicMock(
+                        return_value=False, spec=PodManager.container_is_running
+                    ),
+                    spec=PodManager,
+                ),
                 container_name="base",
             )
             assert list(consumer) == []
@@ -2167,8 +2327,8 @@ class TestPodLogsConsumer:
             ),
         ],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.get_container_status")
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.container_is_running", autospec=True)
+    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.get_container_status", autospec=True)
     def test_logs_available(
         self,
         mock_get_container_status,
@@ -2181,13 +2341,17 @@ class TestPodLogsConsumer:
     ):
         mock_container_is_running.return_value = container_run
         mock_get_container_status.return_value = mock.MagicMock(
-            state=mock.MagicMock(terminated=mock.MagicMock(finished_at=termination_time))
+            state=mock.MagicMock(
+                terminated=mock.MagicMock(finished_at=termination_time, spec=V1ContainerStateTerminated),
+                spec=V1ContainerState,
+            ),
+            spec=V1ContainerState(),
         )
         with time_machine.travel(now_time):
             consumer = PodLogsConsumer(
-                response=mock.MagicMock(),
-                pod=mock.MagicMock(),
-                pod_manager=mock.MagicMock(),
+                response=mock.MagicMock(spec=HTTPResponse),
+                pod=mock.MagicMock(spec=V1Pod),
+                pod_manager=mock.MagicMock(spec=PodManager),
                 container_name="base",
                 post_termination_timeout=post_termination_timeout,
             )
@@ -2255,9 +2419,9 @@ class TestPodLogsConsumer:
         expected_read_pods,
     ):
         consumer = PodLogsConsumer(
-            response=mock.MagicMock(),
-            pod=mock.MagicMock(),
-            pod_manager=mock.MagicMock(),
+            response=mock.MagicMock(spec=HTTPResponse),
+            pod=mock.MagicMock(spec=V1Pod),
+            pod_manager=mock.MagicMock(spec=PodManager),
             container_name="base",
             read_pod_cache_timeout=read_pod_cache_timeout,
         )

@@ -77,7 +77,7 @@ def mock_airflow_key():
     def _key():
         key_mock = mock.Mock(spec=TaskInstanceKey)
         # Use a "random" value (memory id of the mock obj) so each key serializes uniquely
-        key_mock._asdict = mock.Mock(return_value={"mock_key": id(key_mock)})
+        key_mock._asdict.return_value = {"mock_key": id(key_mock)}
         return key_mock
 
     return _key
@@ -173,7 +173,7 @@ class TestAwsLambdaExecutor:
         )
         if mock_executor.supports_task_instance_uuid:
             ser_airflow_key = str(workload.ti.id)
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         assert task_queue[executor_key] == workload
         assert len(mock_executor.pending_workloads) == 0
@@ -208,13 +208,14 @@ class TestAwsLambdaExecutor:
     def test_task_sdk_callback(self, mock_executor):
         """Test task sdk callback execution end-to-end."""
         from airflow.executors.workloads import ExecuteCallback
+        from airflow.executors.workloads.callback import CallbackDTO
         from airflow.models.callback import CallbackKey
 
         callback_id = CallbackKey("callback_123")
 
         workload = mock.Mock(spec=ExecuteCallback)
         workload.key = callback_id
-        workload.callback = mock.Mock()
+        workload.callback = mock.Mock(spec=CallbackDTO)
         workload.callback.key = callback_id
         workload.callback.data = {}
         if AIRFLOW_V_3_4_PLUS:
@@ -225,7 +226,7 @@ class TestAwsLambdaExecutor:
         ser_workload = json.dumps({"test_key": "test_value"})
         workload.model_dump_json.return_value = ser_workload
 
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         assert mock_executor.queued_callbacks[callback_id] == workload
         assert len(mock_executor.pending_workloads) == 0
@@ -263,12 +264,13 @@ class TestAwsLambdaExecutor:
     def test_task_sdk_callback_with_queue(self, mock_airflow_key, mock_executor):
         """Test callback workload execution with queue override."""
         from airflow.executors.workloads import ExecuteCallback
+        from airflow.executors.workloads.callback import CallbackDTO
 
         callback_id = mock_airflow_key()
 
         workload = mock.Mock(spec=ExecuteCallback)
         workload.key = callback_id
-        workload.callback = mock.Mock()
+        workload.callback = mock.Mock(spec=CallbackDTO)
         workload.callback.key = callback_id
         workload.callback.data = {"queue": "fast-queue"}
         if AIRFLOW_V_3_4_PLUS:
@@ -279,7 +281,7 @@ class TestAwsLambdaExecutor:
         ser_workload = json.dumps({"test_key": "test_value"})
         workload.model_dump_json.return_value = ser_workload
 
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         assert mock_executor.queued_callbacks[callback_id] == workload
         assert len(mock_executor.pending_workloads) == 0
@@ -931,21 +933,21 @@ class TestAwsLambdaExecutor:
         }
 
     def test_start_no_check_health(self, mock_executor):
-        mock_executor.check_health = mock.Mock()
+        mock_executor.check_health = mock.create_autospec(mock_executor.check_health)
         with conf_vars({(CONFIG_GROUP_NAME, AllLambdaConfigKeys.CHECK_HEALTH_ON_STARTUP): "False"}):
             mock_executor.start()
 
         assert mock_executor.check_health.call_count == 0
 
     def test_start_check_health_success(self, mock_executor):
-        mock_executor.check_health = mock.Mock()
+        mock_executor.check_health = mock.create_autospec(mock_executor.check_health)
         with conf_vars({(CONFIG_GROUP_NAME, AllLambdaConfigKeys.CHECK_HEALTH_ON_STARTUP): "True"}):
             mock_executor.start()
 
         assert mock_executor.check_health.call_count == 1
 
     def test_start_check_health_fail(self, mock_executor):
-        mock_executor.check_health = mock.Mock()
+        mock_executor.check_health = mock.create_autospec(mock_executor.check_health)
         mock_executor.check_health.side_effect = AirflowException("Test exception")
         with conf_vars({(CONFIG_GROUP_NAME, AllLambdaConfigKeys.CHECK_HEALTH_ON_STARTUP): "True"}):
             with pytest.raises(AirflowException):
@@ -1027,9 +1029,9 @@ class TestAwsLambdaExecutor:
     def test_sync_already_unhealthy(self, mock_executor):
         # Something has set the connection to unhealthy (tested elsewhere).
         mock_executor.IS_BOTO_CONNECTION_HEALTHY = False
-        mock_executor.sync_running_workloads = mock.Mock()
-        mock_executor.attempt_workload_runs = mock.Mock()
-        mock_executor.load_connections = mock.Mock()
+        mock_executor.sync_running_workloads = mock.create_autospec(mock_executor.sync_running_workloads)
+        mock_executor.attempt_workload_runs = mock.create_autospec(mock_executor.attempt_workload_runs)
+        mock_executor.load_connections = mock.create_autospec(mock_executor.load_connections)
         # Set the last connection reload to be more than 60 seconds ago so that we get a reload.
         mock_executor.last_connection_reload = timezone.utcnow() - dt.timedelta(seconds=100)
         # We should not be able to sync.
@@ -1042,13 +1044,15 @@ class TestAwsLambdaExecutor:
     def test_sync_already_unhealthy_then_repaired(self, mock_executor):
         # Something has set the connection to unhealthy (tested elsewhere).
         mock_executor.IS_BOTO_CONNECTION_HEALTHY = False
-        mock_executor.sync_running_workloads = mock.Mock()
-        mock_executor.attempt_workload_runs = mock.Mock()
+        mock_executor.sync_running_workloads = mock.create_autospec(mock_executor.sync_running_workloads)
+        mock_executor.attempt_workload_runs = mock.create_autospec(mock_executor.attempt_workload_runs)
 
         def check_health_side_effect():
             mock_executor.IS_BOTO_CONNECTION_HEALTHY = True
 
-        mock_executor.check_health = mock.Mock(side_effect=check_health_side_effect)
+        mock_executor.check_health = mock.create_autospec(
+            mock_executor.check_health, side_effect=check_health_side_effect
+        )
         # Set the last connection reload to be more than 60 seconds ago so that we get a reload.
         mock_executor.last_connection_reload = timezone.utcnow() - dt.timedelta(seconds=100)
         # Sync should repair itself and continue to call the sync methods.
@@ -1065,13 +1069,15 @@ class TestAwsLambdaExecutor:
             "UnrecognizedClientException",
         ],
     )
-    def test_sync_become_unhealthy_no_creds(self, error_code, mock_executor):
+    def test_sync_become_unhealthy_no_creds(self, error_code, mock_executor, monkeypatch):
         # Something has set the connection to unhealthy (tested elsewhere).
         mock_executor.IS_BOTO_CONNECTION_HEALTHY = True
-        mock_executor.log.warning = mock.Mock()
-        mock_executor.attempt_workload_runs = mock.Mock()
+        monkeypatch.setattr(mock_executor.log, "warning", mock.create_autospec(mock_executor.log.warning))
+        mock_executor.attempt_workload_runs = mock.create_autospec(mock_executor.attempt_workload_runs)
         error_to_raise = ClientError({"Error": {"Code": error_code, "Message": "foobar"}}, "OperationName")
-        mock_executor.sync_running_workloads = mock.Mock(side_effect=error_to_raise)
+        mock_executor.sync_running_workloads = mock.create_autospec(
+            mock_executor.sync_running_workloads, side_effect=error_to_raise
+        )
 
         # sync should catch the error and handle it, setting connection to unhealthy.
         mock_executor.sync()
@@ -1082,12 +1088,14 @@ class TestAwsLambdaExecutor:
         mock_executor.log.warning.assert_called_once()
         assert "AWS credentials are either missing or expired" in mock_executor.log.warning.call_args[0][0]
 
-    def test_sync_exception(self, mock_executor):
+    def test_sync_exception(self, mock_executor, monkeypatch):
         # Something has set the connection to unhealthy (tested elsewhere)
         mock_executor.IS_BOTO_CONNECTION_HEALTHY = True
-        mock_executor.log.exception = mock.Mock()
-        mock_executor.attempt_workload_runs = mock.Mock()
-        mock_executor.sync_running_workloads = mock.Mock(side_effect=Exception())
+        monkeypatch.setattr(mock_executor.log, "exception", mock.create_autospec(mock_executor.log.exception))
+        mock_executor.attempt_workload_runs = mock.create_autospec(mock_executor.attempt_workload_runs)
+        mock_executor.sync_running_workloads = mock.create_autospec(
+            mock_executor.sync_running_workloads, side_effect=Exception()
+        )
 
         # sync should catch the error and log, don't kill scheduler by letting it raise up higher.
         mock_executor.sync()
@@ -1230,11 +1238,11 @@ class TestAwsLambdaExecutor:
         )
 
     @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.lambda_executor.timezone", autospec=True)
-    def test_end_timeout(self, mock_timezone, mock_executor, mock_airflow_key):
+    def test_end_timeout(self, mock_timezone, mock_executor, mock_airflow_key, monkeypatch):
         """Test that executor can end successfully; waiting for all workloads to naturally exit."""
         # Mock the sync method of the mock_executor object so we can count how many times it was called.
-        mock_executor.sync = mock.Mock()
-        mock_executor.log.warning = mock.Mock()
+        mock_executor.sync = mock.create_autospec(mock_executor.sync)
+        monkeypatch.setattr(mock_executor.log, "warning", mock.create_autospec(mock_executor.log.warning))
         current_time = timezone.utcnow()
         mock_timezone.utcnow.side_effect = [
             current_time,
@@ -1260,14 +1268,14 @@ class TestAwsLambdaExecutor:
             " as the executor is force ending due to timeout."
         )
 
-    def test_terminate(self, mock_executor, mock_airflow_key):
+    def test_terminate(self, mock_executor, mock_airflow_key, monkeypatch):
         """Test that executor can terminate successfully."""
         airflow_key = mock_airflow_key()
         ser_airflow_key = json.dumps(airflow_key._asdict())
 
         mock_executor.running_workloads.clear()
         mock_executor.running_workloads[ser_airflow_key] = airflow_key
-        mock_executor.log.warning = mock.Mock()
+        monkeypatch.setattr(mock_executor.log, "warning", mock.create_autospec(mock_executor.log.warning))
 
         mock_executor.terminate()
         mock_executor.log.warning.assert_called_once_with(

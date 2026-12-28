@@ -632,6 +632,9 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     declares the callback as a function in its own language, while for a ``@task.stub`` task
     the callback is declared in the Python Dag and the SDK's execution path has to get it run.
 
+``dag-result`` (MAY)
+    A task can be the Dag run's result, so the ``/wait`` API of the Dag run returns its value. Core sends ``TIRunContext.returns_dag_result`` only for a stub task marked as a Dag result, and only to clients on Execution API / supervisor schema 2027-02-28 or later. A runtime treats an absent flag as false, and sets ``SetXCom.dag_result`` on the XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also emits ``returns_dag_result`` on the task, which must not be a loop member and must push an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off or is inside a loop.
+
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~
 

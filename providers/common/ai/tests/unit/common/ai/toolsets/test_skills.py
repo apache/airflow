@@ -27,7 +27,7 @@ import re
 import sys
 import types
 import warnings
-from unittest.mock import MagicMock, create_autospec, patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, RunContext
@@ -133,6 +133,7 @@ class TestLifecycle:
         with patch(
             "airflow.providers.common.ai.toolsets.skills._materialize_skills",
             return_value=([_SkillsLocation("/x")], lambda: None),
+            autospec=True,
         ):
             with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):
                 asyncio.run(_enter_exit(toolset))
@@ -234,7 +235,7 @@ class TestLifecycle:
 
 class TestCleanup:
     def test_cleanup_runs_if_inner_construction_fails(self):
-        cleanup = MagicMock()
+        cleanup = create_autospec(lambda: None)
 
         def boom(**kwargs):
             raise RuntimeError("inner build failed")
@@ -243,6 +244,7 @@ class TestCleanup:
         with patch(
             "airflow.providers.common.ai.toolsets.skills._materialize_skills",
             return_value=([_SkillsLocation("/x")], cleanup),
+            autospec=True,
         ):
             with patch("pydantic_ai_skills.SkillsToolset", boom):
                 with pytest.raises(RuntimeError, match="inner build failed"):
@@ -501,12 +503,13 @@ class TestSkillsXCom:
     def test_failed_push_does_not_fail_the_run_or_skip_cleanup(self, mock_get_context, mock_push, tmp_path):
         write_demo_skill(tmp_path, "alpha")
         mock_get_context.return_value = {"ti": FakeTaskInstance()}
-        cleanup = MagicMock()
+        cleanup = create_autospec(lambda: None)
         toolset = AgentSkillsToolset(sources=[str(tmp_path)])
 
         with patch(
             "airflow.providers.common.ai.toolsets.skills._materialize_skills",
             return_value=([_SkillsLocation(str(tmp_path))], cleanup),
+            autospec=True,
         ):
             result = Agent(build_once_calling_model(), toolsets=[toolset]).run_sync("go")
 
