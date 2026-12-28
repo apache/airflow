@@ -459,9 +459,6 @@ providers/google/tests/unit/google/suite/transfers/test_gcs_to_sheets.py::5
 providers/google/tests/unit/google/suite/transfers/test_local_to_drive.py::1
 providers/google/tests/unit/google/suite/transfers/test_sql_to_sheets.py::2
 providers/google/tests/unit/google/test_go_module.py::2
-providers/neo4j/tests/unit/neo4j/hooks/test_neo4j.py::11
-providers/neo4j/tests/unit/neo4j/operators/test_neo4j.py::7
-providers/neo4j/tests/unit/neo4j/sensors/test_neo4j.py::34
 providers/odbc/tests/unit/odbc/hooks/test_odbc.py::5
 providers/openfaas/tests/unit/openfaas/hooks/test_openfaas.py::10
 providers/openlineage/tests/unit/openlineage/api/test_core.py::13
