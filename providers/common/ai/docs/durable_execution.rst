@@ -153,20 +153,26 @@ reason, in these cases:
 - A capability that creates a sandbox for each run, such as ``DockerContainer`` or
   ``E2BSandbox`` from ``pydantic-ai-harness`` (:ref:`sandbox-harness`). The retry gets a new,
   empty sandbox, so replaying the first attempt's commands would leave out the files they
-  wrote. A capability that works in a fixed directory, such as ``LocalWorkspace``, keeps
+  wrote. A ``DockerContainer`` that mounts a host directory through ``docker_args`` is treated
+  the same way. A capability that works in a fixed directory, such as ``LocalWorkspace``, keeps
   durable execution on. That is safe only when the retry sees the same directory. A retry
   that runs in a new Kubernetes pod or on another Celery worker, where the path exists but is
   empty, replays the first attempt's commands and carries on without the files they wrote.
   A sandbox capability built per run by a function cannot be seen here either. Nor can one
-  declared in an agent spec file (``agent_params={"spec_file": ...}``): durable execution
-  stays on, under the default and with ``durable=True``, and a retry replays the recorded
-  commands without running them, then carries on in a new, empty sandbox. Pass
-  ``durable=False`` to such a task. Tool metadata
+  declared in an agent spec file (``agent_params={"spec_file": ...}``), nor
+  ``LocalStack(manage_container=True)`` from ``pydantic-ai-harness``, which starts an empty
+  container for each run without going through ``get_workspace()``. For these, durable
+  execution stays on, under the default and with ``durable=True``, and a retry replays the
+  recorded commands without running them, then carries on in a new, empty environment. Pass
+  ``durable=False`` to such a task. If a capability's ``get_workspace()`` raises when the task
+  runs, the default turns durable execution off, while ``durable=True`` logs a warning and
+  stays on, so pass ``durable=False`` if that capability creates a sandbox. Tool metadata
   does not change either sandbox rule: durable execution stays off, and ``durable=True`` is
   refused, even when every tool that uses the sandbox has ``{"airflow": False}``.
   When the last response in ``message_history`` names an existing sandbox, the run continues
-  in it, so durable execution stays on. With ``message_history`` set, ``durable=True`` refuses such a
-  capability when the task runs rather than when the Dag loads.
+  in it, so durable execution stays on. With ``message_history`` set, or when the capability's
+  ``get_workspace()`` needs the run id, ``durable=True`` refuses such a capability when the task
+  runs rather than when the Dag loads.
 - A toolset durable replay has no name for (:ref:`durable-toolset-ids`): a pydantic-ai
   ``MCPToolset`` without an ``id``, a ``functools.partial`` or other callable without a
   ``__qualname__`` that builds a toolset per run, or two toolsets that share an id.
@@ -204,7 +210,8 @@ reason, in these cases:
 - A context with no task state store, such as one a unit test builds by hand.
 
 ``durable=True`` refuses the first four with a ``ValueError`` when the Dag loads, except that a
-capability that creates a sandbox is checked when the task runs if ``message_history`` is set.
+capability that creates a sandbox is checked when the task runs if ``message_history`` is set
+or its ``get_workspace()`` needs the run id.
 
 The default decides this at the start of every attempt, for every case above except an agent
 pydantic-ai refuses once its run has started (that case has its own rule) and a missing task
@@ -830,8 +837,10 @@ Limitations
 
 - Durable execution cannot be combined with a ``SandboxToolset``: the default leaves it
   off for that task, and ``durable=True`` raises ``ValueError`` when the Dag is parsed. The
-  same goes for a capability that creates a sandbox for each run, except one declared in a
-  spec file, which is not seen (:ref:`durable-not-journaled`).
+  same goes for a capability that creates a sandbox for each run, except that the task fails
+  when it runs, not when the Dag is parsed, if ``message_history`` is set or its
+  ``get_workspace()`` needs the run id. Some are not seen, such as one declared in a spec file
+  (:ref:`durable-not-journaled`).
 - ``AgentOperator`` and ``@task.agent`` also refuse an ``AirflowDurability`` capability you
   pass yourself over either of these, ``durable=False`` included, since the capability
   journals there too. ``retries=0`` does not change this: clearing a failed task can keep

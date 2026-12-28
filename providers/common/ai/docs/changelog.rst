@@ -34,14 +34,16 @@ Changelog
   response in ``message_history`` names an existing sandbox:
 
   * ``durable=True`` with such a capability loaded in 1.3.0; now the Dag fails to import. When
-    ``message_history`` is set, or a templated ``agent_params`` carries the capability, the
-    task fails when it runs instead.
-  * The default now leaves durable execution off for the task. A task instance that started
+    ``message_history`` is set, a templated ``agent_params`` carries the capability, or its
+    ``get_workspace()`` needs the run id, the task fails when it runs instead, including when it
+    resumes from a HITL review it was waiting for at the upgrade.
+  * The default now leaves durable execution off for the task, and also for a task where a
+    capability's ``get_workspace()`` raises when it runs. A task instance that started
     an agent run under durable execution before the upgrade and has not succeeded since, such
     as one waiting to retry or waiting for tool approval, fails with ``DurableJournalError``
     when its agent next runs from the start or resumes from tool approval, even after the
-    reviewer approves. A task waiting for a HITL review is not affected when it resumes. To
-    run a failing one, pass ``durable=False`` or delete the task instance's task state
+    reviewer approves. Under the default, a task waiting for a HITL review is not affected when
+    it resumes. To run a failing one, pass ``durable=False`` or delete the task instance's task state
     (:ref:`durable-clear` lists which clears do that); either way the
     agent starts over, repeating the tool calls it had made (:ref:`durable-not-journaled`).
 
@@ -51,7 +53,8 @@ Changelog
   The capability journals in all of those cases, so a retry, or a clear that keeps the
   journal, would replay the recorded tool calls without running them. Such a Dag loaded in
   1.3.0; now it fails to import, or the task fails when it runs if a templated
-  ``agent_params`` or ``message_history`` delays the check. Remove the ``AirflowDurability``
+  ``agent_params``, ``message_history`` or a ``get_workspace()`` that needs the run id delays
+  the check. Remove the ``AirflowDurability``
   capability or move the sandbox work into its own task. For a capability that creates a
   sandbox, a ``message_history`` whose last response names an existing sandbox also works.
 
