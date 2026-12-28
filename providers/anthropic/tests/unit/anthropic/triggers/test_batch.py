@@ -23,6 +23,7 @@ from unittest import mock
 
 import pytest
 from anthropic import APIStatusError, AsyncAnthropic
+from anthropic.types.messages import MessageBatch, MessageBatchRequestCounts
 
 from airflow.providers.anthropic.hooks.anthropic import AnthropicHook
 from airflow.providers.anthropic.triggers.batch import AnthropicBatchTrigger
@@ -41,13 +42,10 @@ def _api_status_error(status_code: int) -> APIStatusError:
 
 
 def _batch(status, succeeded=0, errored=0, canceled=0, expired=0, processing=0):
-    batch = mock.MagicMock()
-    batch.processing_status = status
-    counts = mock.MagicMock()
-    counts.succeeded, counts.errored = succeeded, errored
-    counts.canceled, counts.expired, counts.processing = canceled, expired, processing
-    batch.request_counts = counts
-    return batch
+    counts = MessageBatchRequestCounts(
+        succeeded=succeeded, errored=errored, canceled=canceled, expired=expired, processing=processing
+    )
+    return MessageBatch.model_construct(processing_status=status, request_counts=counts)
 
 
 class TestAnthropicBatchTrigger:
@@ -89,7 +87,7 @@ class TestAnthropicBatchTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_PATH)
+    @mock.patch(HOOK_PATH, autospec=True)
     async def test_ended_yields_success_with_counts(self, mock_get_batch):
         mock_get_batch.return_value = _batch("ended", succeeded=3, errored=1)
         event = await self._trigger().run().__anext__()
@@ -109,7 +107,7 @@ class TestAnthropicBatchTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_PATH)
+    @mock.patch(HOOK_PATH, autospec=True)
     async def test_timeout_yields_timeout_event(self, mock_get_batch, client):
         mock_get_batch.return_value = _batch("in_progress")
         # end_time already in the past -> timeout on first poll.
@@ -119,8 +117,8 @@ class TestAnthropicBatchTrigger:
         client.close.assert_awaited_once_with()
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
-    @mock.patch(HOOK_PATH)
+    @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
+    @mock.patch(HOOK_PATH, autospec=True)
     async def test_persistent_error_yields_error_after_retries(self, mock_get_batch, mock_sleep, client):
         mock_get_batch.side_effect = RuntimeError("kaboom")
         event = await self._trigger().run().__anext__()
@@ -149,16 +147,16 @@ class TestAnthropicBatchTrigger:
         mock_sleep.assert_awaited_once_with(self.POLL)
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
-    @mock.patch(HOOK_PATH)
+    @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
+    @mock.patch(HOOK_PATH, autospec=True)
     async def test_transient_error_then_success(self, mock_get_batch, mock_sleep):
         mock_get_batch.side_effect = [RuntimeError("blip"), _batch("ended", succeeded=1)]
         event = await self._trigger().run().__anext__()
         assert event.payload["status"] == "success"
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
-    @mock.patch(HOOK_PATH)
+    @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
+    @mock.patch(HOOK_PATH, autospec=True)
     async def test_polls_until_ended(self, mock_get_batch, mock_sleep):
         mock_get_batch.side_effect = [
             _batch("in_progress"),

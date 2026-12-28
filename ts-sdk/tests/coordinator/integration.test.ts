@@ -1258,23 +1258,29 @@ describe("coordinator runtime integration", () => {
 
     it("fails like any task error when the trigger request itself fails", async () => {
       testDag.task(triggerDagRun({ dagId: "missing" }), undefined, { taskId: "trigger" });
+      const detail = {
+        status_code: 404,
+        message: "Server returned error",
+        detail: {
+          detail: {
+            reason: "not_found",
+            message: "Dag with dag_id: 'missing' not found",
+          },
+        },
+      };
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", { should_retry: true }),
         replies({
-          TriggerDagRun: [
-            {
-              body: {
-                type: "ErrorResponse",
-                error: "API_SERVER_ERROR",
-                detail: { status_code: 404 },
-              },
-            },
-          ],
+          TriggerDagRun: [{ body: { type: "ErrorResponse", error: "API_SERVER_ERROR", detail } }],
         }),
       );
 
-      expectFailureLogged(result, "RetryTask", "TriggerDagRun failed: API_SERVER_ERROR");
+      expectFailureLogged(
+        result,
+        "RetryTask",
+        `TriggerDagRun failed: API_SERVER_ERROR ${JSON.stringify(detail)}`,
+      );
     });
 
     it("refuses to trigger a paused Dag when failWhenDagIsPaused is set", async () => {

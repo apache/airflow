@@ -22,13 +22,13 @@ import inspect
 import logging
 import sqlite3
 from contextlib import closing
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import polars as pl
 import pytest
-from sqlalchemy import event
-from sqlalchemy.engine import Inspector
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine, Inspector
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
@@ -47,7 +47,6 @@ PASSWORD = "password"
 
 class DBApiHookForTests(DbApiHook):
     conn_name_attr = "conn_id"
-    get_conn = MagicMock(name="conn")
 
 
 @pytest.fixture(autouse=True)
@@ -210,29 +209,29 @@ def test_query(
         get_cursor_descriptions(cursor_description) for cursor_description in cursor_descriptions
     ]
     dbapi_hook = DBApiHookForTests()
-    dbapi_hook.get_conn.return_value.cursor.return_value.rowcount = 2
-    dbapi_hook.get_conn.return_value.cursor.return_value._description_index = 0
+    descriptions = iter(modified_descriptions)
+    cursor = MagicMock(spec=sqlite3.Cursor, rowcount=2)
+    conn = MagicMock(spec=sqlite3.Connection)
+    conn.cursor.return_value = cursor
 
     def mock_execute(*args, **kwargs):
         # the run method accesses description property directly, and we need to modify it after
         # every execute, to make sure that different descriptions are returned. I could not find easier
         # method with mocking
-        dbapi_hook.get_conn.return_value.cursor.return_value.description = modified_descriptions[
-            dbapi_hook.get_conn.return_value.cursor.return_value._description_index
-        ]
-        dbapi_hook.get_conn.return_value.cursor.return_value._description_index += 1
+        cursor.description = next(descriptions)
 
-    dbapi_hook.get_conn.return_value.cursor.return_value.execute = mock_execute
-    dbapi_hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = cursor_results
-    results = dbapi_hook.run(
-        sql=sql, handler=fetch_all_handler, return_last=return_last, split_statements=split_statements
-    )
+    cursor.execute.side_effect = mock_execute
+    cursor.fetchall.side_effect = cursor_results
+    with patch.object(dbapi_hook, "get_conn", autospec=True, return_value=conn):
+        results = dbapi_hook.run(
+            sql=sql, handler=fetch_all_handler, return_last=return_last, split_statements=split_statements
+        )
 
     assert dbapi_hook.descriptions == hook_descriptions
     assert dbapi_hook.last_description == hook_descriptions[-1]
     assert results == hook_results
 
-    dbapi_hook.get_conn.return_value.cursor.return_value.close.assert_called()
+    cursor.close.assert_called()
 
 
 class TestDbApiHook:
@@ -343,14 +342,17 @@ class TestDbApiHookGetSqlalchemyEngine:
     may not be installed now that it's an optional extra of apache-airflow-providers-postgres."""
 
     @pytest.mark.db_test
-    @patch("airflow.providers.common.sql.hooks.sql._is_sqlalchemy_2", return_value=True)
-    @patch("airflow.providers.common.sql.hooks.sql.find_spec")
-    @patch("airflow.providers.common.sql.hooks.sql.create_engine")
+    @patch("airflow.providers.common.sql.hooks.sql._is_sqlalchemy_2", return_value=True, autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.find_spec", autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.create_engine", autospec=True)
     def test_falls_back_to_psycopg_when_psycopg2_import_fails(
         self, mock_create_engine, mock_find_spec, mock_is_sqlalchemy_2, caplog
     ):
         mock_find_spec.return_value = object()
-        mock_create_engine.side_effect = [ModuleNotFoundError("No module named 'psycopg2'"), MagicMock()]
+        mock_create_engine.side_effect = [
+            ModuleNotFoundError("No module named 'psycopg2'"),
+            MagicMock(spec=Engine),
+        ]
         dbapi_hook = mock_db_hook(DbApiHook, conn_params={"conn_type": "postgresql"})
 
         dbapi_hook.get_sqlalchemy_engine()
@@ -364,16 +366,19 @@ class TestDbApiHookGetSqlalchemyEngine:
         ) in caplog.text
 
     @pytest.mark.db_test
-    @patch("airflow.providers.common.sql.hooks.sql._is_sqlalchemy_2", return_value=False)
-    @patch("airflow.providers.common.sql.hooks.sql.find_spec")
-    @patch("airflow.providers.common.sql.hooks.sql.create_engine")
+    @patch("airflow.providers.common.sql.hooks.sql._is_sqlalchemy_2", return_value=False, autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.find_spec", autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.create_engine", autospec=True)
     def test_falls_back_to_psycopg2_when_sqlalchemy_below_2(
         self, mock_create_engine, mock_find_spec, mock_is_sqlalchemy_2, caplog
     ):
         # SQLAlchemy 1.4 (shipped with Airflow 2.11) has no native "postgresql+psycopg" dialect,
         # so even when psycopg (v3) is importable the retry must use psycopg2, not psycopg.
         mock_find_spec.return_value = object()
-        mock_create_engine.side_effect = [ModuleNotFoundError("No module named 'psycopg2'"), MagicMock()]
+        mock_create_engine.side_effect = [
+            ModuleNotFoundError("No module named 'psycopg2'"),
+            MagicMock(spec=Engine),
+        ]
         dbapi_hook = mock_db_hook(DbApiHook, conn_params={"conn_type": "postgresql"})
 
         dbapi_hook.get_sqlalchemy_engine()
@@ -387,13 +392,16 @@ class TestDbApiHookGetSqlalchemyEngine:
         ) in caplog.text
 
     @pytest.mark.db_test
-    @patch("airflow.providers.common.sql.hooks.sql.find_spec")
-    @patch("airflow.providers.common.sql.hooks.sql.create_engine")
+    @patch("airflow.providers.common.sql.hooks.sql.find_spec", autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.create_engine", autospec=True)
     def test_falls_back_to_psycopg2_when_psycopg_unavailable(
         self, mock_create_engine, mock_find_spec, caplog
     ):
         mock_find_spec.side_effect = lambda name: None if name == "psycopg" else object()
-        mock_create_engine.side_effect = [ModuleNotFoundError("No module named 'psycopg2'"), MagicMock()]
+        mock_create_engine.side_effect = [
+            ModuleNotFoundError("No module named 'psycopg2'"),
+            MagicMock(spec=Engine),
+        ]
         dbapi_hook = mock_db_hook(DbApiHook, conn_params={"conn_type": "postgresql"})
 
         dbapi_hook.get_sqlalchemy_engine()
@@ -407,8 +415,8 @@ class TestDbApiHookGetSqlalchemyEngine:
         ) in caplog.text
 
     @pytest.mark.db_test
-    @patch("airflow.providers.common.sql.hooks.sql.find_spec", return_value=None)
-    @patch("airflow.providers.common.sql.hooks.sql.create_engine")
+    @patch("airflow.providers.common.sql.hooks.sql.find_spec", return_value=None, autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.create_engine", autospec=True)
     def test_reraises_when_no_postgres_driver_is_available(self, mock_create_engine, mock_find_spec):
         original_error = ModuleNotFoundError("No module named 'psycopg2'")
         mock_create_engine.side_effect = original_error
@@ -419,7 +427,7 @@ class TestDbApiHookGetSqlalchemyEngine:
         mock_create_engine.assert_called_once()
 
     @pytest.mark.db_test
-    @patch("airflow.providers.common.sql.hooks.sql.create_engine")
+    @patch("airflow.providers.common.sql.hooks.sql.create_engine", autospec=True)
     def test_does_not_retry_for_non_postgres_schemes(self, mock_create_engine):
         original_error = ModuleNotFoundError("No module named 'some_other_driver'")
         mock_create_engine.side_effect = original_error
@@ -434,14 +442,12 @@ class TestDbApiHookGetTableSchema:
     @pytest.mark.db_test
     def test_get_table_schema(self):
         dbapi_hook = mock_db_hook(DbApiHook)
-        mock_inspector = MagicMock()
+        mock_inspector = MagicMock(spec=Inspector)
         mock_inspector.get_columns.return_value = [
             {"name": "id", "type": "INTEGER", "nullable": True},
             {"name": "name", "type": "VARCHAR(255)", "nullable": False},
         ]
-        with patch.object(
-            type(dbapi_hook), "inspector", new_callable=PropertyMock, return_value=mock_inspector
-        ):
+        with patch.object(type(dbapi_hook), "inspector", new=mock_inspector):
             result = dbapi_hook.get_table_schema("users")
 
         assert result == [
@@ -453,13 +459,11 @@ class TestDbApiHookGetTableSchema:
     @pytest.mark.db_test
     def test_get_table_schema_with_schema(self):
         dbapi_hook = mock_db_hook(DbApiHook)
-        mock_inspector = MagicMock()
+        mock_inspector = MagicMock(spec=Inspector)
         mock_inspector.get_columns.return_value = [
             {"name": "col1", "type": "TEXT"},
         ]
-        with patch.object(
-            type(dbapi_hook), "inspector", new_callable=PropertyMock, return_value=mock_inspector
-        ):
+        with patch.object(type(dbapi_hook), "inspector", new=mock_inspector):
             dbapi_hook.get_table_schema("my_table", schema="my_schema")
 
         mock_inspector.get_columns.assert_called_once_with("my_table", schema="my_schema")
@@ -483,9 +487,7 @@ class TestDbApiHookGetTableComments:
             mock_inspector.get_table_comment.side_effect = inspector_result
         else:
             mock_inspector.get_table_comment.return_value = inspector_result
-        with patch.object(
-            type(dbapi_hook), "inspector", new_callable=PropertyMock, return_value=mock_inspector
-        ):
+        with patch.object(type(dbapi_hook), "inspector", new=mock_inspector):
             result = dbapi_hook.get_table_comment("orders", schema="sales")
 
         assert result == expected
@@ -501,9 +503,7 @@ class TestDbApiHookGetTableComments:
             {"name": "note", "type": "TEXT", "comment": ""},
             {"name": "created", "type": "TIMESTAMP"},
         ]
-        with patch.object(
-            type(dbapi_hook), "inspector", new_callable=PropertyMock, return_value=mock_inspector
-        ):
+        with patch.object(type(dbapi_hook), "inspector", new=mock_inspector):
             result = dbapi_hook.get_table_columns_with_comments("users", schema="s")
 
         assert result == [
@@ -527,8 +527,8 @@ class TestDbApiHookGetTableComments:
 def test_inspector_is_cached():
     """inspector should return the same object on repeated access (not create N engines)."""
     hook = DBApiHookForTests(conn_id=DEFAULT_CONN_ID)
-    mock_engine = MagicMock()
-    with patch.object(hook, "get_sqlalchemy_engine", return_value=mock_engine) as mock_get_engine:
+    engine = create_engine("sqlite://")
+    with patch.object(hook, "get_sqlalchemy_engine", return_value=engine, autospec=True) as mock_get_engine:
         inspector1 = hook.inspector
         inspector2 = hook.inspector
         assert inspector1 is inspector2

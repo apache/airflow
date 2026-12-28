@@ -22,22 +22,38 @@ import json
 import re
 import sys
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 import requests
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart, ToolCallPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    RetryPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
+from pydantic_ai_harness.code_mode import CodeMode
 from pydantic_core import ValidationError
 from requests import Response
+from urllib3.exceptions import ProtocolError
+from urllib3.response import HTTPResponse
 
 from airflow.providers.common.ai import toolsets
 from airflow.providers.common.ai.toolsets.http import HttpToolset
-from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, Connection
+from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
+from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
+from airflow.providers.common.compat.sdk import (
+    AirflowNotFoundException,
+    AirflowOptionalProviderFeatureException,
+    Connection,
+)
 from airflow.providers.http.hooks.http import HttpHook
 
 HTTP_HOOK = "airflow.providers.common.ai.toolsets.http.HttpHook"
@@ -806,6 +822,81 @@ class TestThroughTheRealHook:
         _, send = self._call_real(_build_toolset(timeout=12), {}, conn_extra={"timeout": 7})
 
         assert send.call_args.kwargs["timeout"] == 12
+
+
+class TestFromRunCode:
+    """Called from ``CodeMode``'s ``run_code``, a failure lands where it does for a direct call."""
+
+    @staticmethod
+    def _run(code: str) -> Any:
+        """Run ``code`` in one ``run_code`` call; return what the model gets back from it."""
+
+        def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if len(messages) == 1:
+                return ModelResponse(parts=[ToolCallPart("run_code", {"code": code})])
+            return ModelResponse(parts=[TextPart("done")])
+
+        agent = Agent(
+            FunctionModel(model),
+            toolsets=[_build_toolset()],
+            capabilities=[CodeMode(), AttemptFailureCapability(), MaskingCapability()],
+        )
+        result = asyncio.run(agent.run("go"))
+        return next(
+            part.content
+            for message in result.all_messages()
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        )
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            pytest.param("await get_status()", id="uncaught"),
+            pytest.param("try:\n    await get_status()\nexcept Exception:\n    'ignored'", id="caught"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("connection_error", "send_error"),
+        [
+            pytest.param(None, requests.ConnectionError("refused"), id="unreachable"),
+            pytest.param(None, requests.ReadTimeout("too slow"), id="timeout"),
+            pytest.param(AirflowNotFoundException("not defined"), None, id="missing-connection"),
+        ],
+    )
+    @patch("requests.Session.send", autospec=True)
+    @patch(f"{HTTP_HOOK}.get_connection", spec=HttpHook.get_connection)
+    def test_no_response_fails_the_attempt(self, get_connection, send, connection_error, send_error, code):
+        get_connection.return_value = Connection(conn_id="status_api", conn_type="http", host="example.com")
+        get_connection.side_effect = connection_error
+        send.side_effect = send_error
+
+        with pytest.raises(type(connection_error or send_error)):
+            self._run(code)
+
+    @patch("requests.Session.send", autospec=True)
+    @patch(f"{HTTP_HOOK}.get_connection", spec=HttpHook.get_connection)
+    def test_a_connection_lost_while_reading_the_body_fails_the_attempt(self, get_connection, send):
+        """With ``stream``, the body is read only after the hook has returned the response."""
+        get_connection.return_value = Connection(
+            conn_id="status_api", conn_type="http", host="example.com", extra=json.dumps({"stream": True})
+        )
+        response = Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "text/plain"
+        response.raw = create_autospec(HTTPResponse, instance=True)
+        response.raw.stream.side_effect = ProtocolError("connection broken")
+        send.return_value = response
+
+        with pytest.raises(requests.exceptions.ChunkedEncodingError):
+            self._run("await get_status()")
+
+    @patch(HTTP_HOOK, autospec=True)
+    def test_a_snippet_can_handle_an_error_status(self, hook_cls):
+        hook_cls.return_value.run.return_value = _build_response(b"nope", status=401)
+        code = "try:\n    await get_status()\nexcept Exception:\n    r = 'handled'\nr"
+
+        assert self._run(code) == "handled"
 
 
 class TestConstruction:

@@ -653,7 +653,7 @@ class TestFormatReaders:
                 raise ImportError("missing pyarrow")
             return real_import(name, *args, **kwargs)
 
-        with patch("builtins.__import__", side_effect=failing_import):
+        with patch("builtins.__import__", side_effect=failing_import, autospec=True):
             with pytest.raises(AirflowOptionalProviderFeatureException, match="parquet"):
                 _render_parquet(ObjectStoragePath(str(path)), sample_rows=1, max_content_bytes=1_024)
 
@@ -720,6 +720,6 @@ class TestFormatReaders:
                 raise ImportError("missing fastavro")
             return real_import(name, *args, **kwargs)
 
-        with patch("builtins.__import__", side_effect=failing_import):
+        with patch("builtins.__import__", side_effect=failing_import, autospec=True):
             with pytest.raises(AirflowOptionalProviderFeatureException, match="avro"):
                 _render_avro(ObjectStoragePath(str(path)), sample_rows=1, max_content_bytes=1_024)

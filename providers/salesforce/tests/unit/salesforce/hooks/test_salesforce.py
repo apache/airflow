@@ -342,18 +342,18 @@ class TestSalesforceHook:
         with pytest.raises(ValueError, match="Format value is not recognized: test"):
             self.salesforce_hook.write_object_to_file(query_results=[], filename="test", fmt="test")
 
+    @patch("pandas.DataFrame.to_csv", autospec=True)
     @patch(
         "pandas.DataFrame.from_records",
         return_value=pd.DataFrame({"test": [1, 2, 3], "dict": [np.nan, np.nan, {"foo": "bar"}]}),
         autospec=True,
     )
-    def test_write_object_to_file_csv(self, mock_data_frame):
-        mock_data_frame.return_value.to_csv = mock.create_autospec(mock_data_frame.return_value.to_csv)
+    def test_write_object_to_file_csv(self, mock_data_frame, mock_to_csv):
         filename = "test"
 
         data_frame = self.salesforce_hook.write_object_to_file(query_results=[], filename=filename, fmt="csv")
 
-        mock_data_frame.return_value.to_csv.assert_called_once_with(filename, index=False)
+        mock_to_csv.assert_called_once_with(ANY, filename, index=False)
         # Note that the latest version of pandas dataframes (1.1.2) returns "nan" rather than "None" here,
         # and pandas 3 keeps missing values as NA instead of stringifying them to "nan" at all
         missing = np.nan if PANDAS_3_PLUS else "nan"
@@ -363,6 +363,7 @@ class TestSalesforceHook:
             check_index_type=False,
         )
 
+    @patch("pandas.DataFrame.to_json", autospec=True)
     @patch(
         "airflow.providers.salesforce.hooks.salesforce.SalesforceHook.describe_object",
         return_value={"fields": [{"name": "field_1", "type": "date"}]},
@@ -373,8 +374,9 @@ class TestSalesforceHook:
         return_value=pd.DataFrame({"test": [1, 2, 3], "field_1": ["2019-01-01", "2019-01-02", "2019-01-03"]}),
         autospec=True,
     )
-    def test_write_object_to_file_json_with_timestamp_conversion(self, mock_data_frame, mock_describe_object):
-        mock_data_frame.return_value.to_json = mock.create_autospec(mock_data_frame.return_value.to_json)
+    def test_write_object_to_file_json_with_timestamp_conversion(
+        self, mock_data_frame, mock_describe_object, mock_to_json
+    ):
         filename = "test"
         obj_name = "obj_name"
 
@@ -386,30 +388,26 @@ class TestSalesforceHook:
         )
 
         mock_describe_object.assert_called_once_with(ANY, obj_name)
-        mock_data_frame.return_value.to_json.assert_called_once_with(
-            filename, orient="records", date_unit="s"
-        )
+        mock_to_json.assert_called_once_with(ANY, filename, orient="records", date_unit="s")
         pd.testing.assert_frame_equal(
             data_frame, pd.DataFrame({"test": [1, 2, 3], "field_1": [1.546301e09, 1.546387e09, 1.546474e09]})
         )
 
+    @patch("pandas.DataFrame.to_json", autospec=True)
     @patch("airflow.providers.salesforce.hooks.salesforce.time.time", return_value=1.23, autospec=True)
     @patch(
         "pandas.DataFrame.from_records",
         return_value=pd.DataFrame({"test": [1, 2, 3]}),
         autospec=True,
     )
-    def test_write_object_to_file_ndjson_with_record_time(self, mock_data_frame, mock_time):
-        mock_data_frame.return_value.to_json = mock.create_autospec(mock_data_frame.return_value.to_json)
+    def test_write_object_to_file_ndjson_with_record_time(self, mock_data_frame, mock_time, mock_to_json):
         filename = "test"
 
         data_frame = self.salesforce_hook.write_object_to_file(
             query_results=[], filename=filename, fmt="ndjson", record_time_added=True
         )
 
-        mock_data_frame.return_value.to_json.assert_called_once_with(
-            filename, orient="records", lines=True, date_unit="s"
-        )
+        mock_to_json.assert_called_once_with(ANY, filename, orient="records", lines=True, date_unit="s")
         pd.testing.assert_frame_equal(
             data_frame,
             pd.DataFrame(

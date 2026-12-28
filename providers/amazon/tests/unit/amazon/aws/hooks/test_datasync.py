@@ -26,6 +26,8 @@ from moto import mock_aws
 from airflow.providers.amazon.aws.hooks.datasync import DataSyncHook
 from airflow.providers.common.compat.sdk import AirflowException, AirflowTaskTimeout
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 @mock_aws
 class TestDataSyncHook:
@@ -125,7 +127,7 @@ class TestDataSyncHookMocked:
     )
     def test_create_location_unknown_type(self, mock_get_conn, location_uri):
         """Test unsupported location URI."""
-        mock_get_conn.return_value = mock.MagicMock()
+        mock_get_conn.return_value = mock.MagicMock(spec=get_client_class("datasync"))
         with pytest.raises(AirflowException, match="Invalid/Unsupported location type: .*"):
             self.hook.create_location(location_uri, foo="bar", spam="egg")
 

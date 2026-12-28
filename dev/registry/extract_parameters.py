@@ -1412,6 +1412,13 @@ def _main_discover(
         provider_yamls_by_id = {pid: provider_yamls_by_id[pid] for pid in requested_providers}
         print(f"Filtering to provider(s): {', '.join(sorted(requested_providers))}")
 
+    # extract_metadata.py leaves unreleased providers out of providers.json. Their modules must stay
+    # out of modules.json too: the site build fails on a module whose provider it does not know.
+    for pid in sorted(set(provider_paths_by_id) - set(provider_versions)):
+        print(f"  Skipping {pid}: not in providers.json (unreleased)")
+        del provider_paths_by_id[pid]
+        del provider_yamls_by_id[pid]
+
     # Fetch Sphinx inventories in parallel
     print("Fetching Sphinx inventory files ...")
     inventories = _fetch_inventories(set(provider_yamls_by_id), provider_yamls_by_id)

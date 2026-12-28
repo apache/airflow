@@ -25,7 +25,7 @@ from botocore.credentials import CredentialProvider
 
 from airflow.providers.amazon.aws.hooks.msk import MskHook
 
-MOCK_MSK_SIGNER_MODULE = mock.MagicMock()
+MOCK_MSK_SIGNER_MODULE = mock.MagicMock(spec=["MSKAuthTokenProvider"])
 
 
 class TestMskHook:
@@ -56,9 +56,7 @@ class TestMskHook:
         assert token == "token"
         assert expiry == 1_700_000_900.0
 
-    @mock.patch.object(MskHook, "region_name", new_callable=mock.PropertyMock)
-    def test_confluent_token_requires_region(self, mock_region_name):
-        mock_region_name.return_value = None
-
+    @mock.patch.object(MskHook, "region_name", None)
+    def test_confluent_token_requires_region(self):
         with pytest.raises(ValueError, match="AWS region is required"):
             self.hook.confluent_token("")

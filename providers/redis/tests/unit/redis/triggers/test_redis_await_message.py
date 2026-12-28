@@ -65,7 +65,6 @@ class TestAwaitMessageTrigger:
         assert task.done() is True
         assert event.payload["data"] == "d1"
         assert event.payload["channel"] == "test"
-        asyncio.get_event_loop().stop()
 
     @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     @pytest.mark.asyncio
@@ -88,7 +87,6 @@ class TestAwaitMessageTrigger:
         assert task.done() is True
         assert event.payload["data"] == "d1"
         assert event.payload["channel"] == "test"
-        asyncio.get_event_loop().stop()
 
     @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     @pytest.mark.asyncio
@@ -110,4 +108,5 @@ class TestAwaitMessageTrigger:
         await asyncio.sleep(1.0)
         assert task.done() is False
         task.cancel()
-        asyncio.get_event_loop().stop()
+        with pytest.raises(asyncio.CancelledError):
+            await task

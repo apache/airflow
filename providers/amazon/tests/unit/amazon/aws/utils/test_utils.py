@@ -105,7 +105,7 @@ def test_is_resource_in_use_error(exception, expected):
 @mock.patch("time.sleep", return_value=None, autospec=True)
 def test_build_resource_in_use_retry_args_retries_then_succeeds(mock_sleep):
     in_use = ClientError({"Error": {"Code": "ResourceInUseException"}}, "DeleteCluster")
-    call = mock.Mock(side_effect=[in_use, in_use, "ok"])
+    call = mock.Mock(spec=["__call__"], side_effect=[in_use, in_use, "ok"])
 
     assert _run_with_retry(call) == "ok"
     assert call.call_count == 3
@@ -114,7 +114,7 @@ def test_build_resource_in_use_retry_args_retries_then_succeeds(mock_sleep):
 @mock.patch("time.sleep", return_value=None, autospec=True)
 def test_build_resource_in_use_retry_args_reraises_when_stop_reached(mock_sleep):
     in_use = ClientError({"Error": {"Code": "ResourceInUseException"}}, "DeleteCluster")
-    call = mock.Mock(side_effect=in_use)
+    call = mock.Mock(spec=["__call__"], side_effect=in_use)
 
     # Override the stop so exhaustion is reached without waiting out the real timeout.
     with pytest.raises(ClientError) as exc_info:
@@ -127,7 +127,7 @@ def test_build_resource_in_use_retry_args_reraises_when_stop_reached(mock_sleep)
 @mock.patch("time.sleep", return_value=None, autospec=True)
 def test_build_resource_in_use_retry_args_does_not_retry_other_errors(mock_sleep):
     other = ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "DeleteCluster")
-    call = mock.Mock(side_effect=other)
+    call = mock.Mock(spec=["__call__"], side_effect=other)
 
     with pytest.raises(ClientError):
         _run_with_retry(call)
