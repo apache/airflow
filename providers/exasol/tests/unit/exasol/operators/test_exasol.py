@@ -24,7 +24,9 @@ from airflow.providers.exasol.operators.exasol import ExasolOperator
 
 
 class TestExasol:
-    @mock.patch("airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator.get_db_hook")
+    @mock.patch(
+        "airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator.get_db_hook", autospec=True
+    )
     def test_overwrite_autocommit(self, mock_get_db_hook):
         operator = ExasolOperator(task_id="TEST", sql="SELECT 1", autocommit=True)
         operator.execute({})
@@ -36,7 +38,9 @@ class TestExasol:
             return_last=True,
         )
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator.get_db_hook")
+    @mock.patch(
+        "airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator.get_db_hook", autospec=True
+    )
     def test_pass_parameters(self, mock_get_db_hook):
         operator = ExasolOperator(task_id="TEST", sql="SELECT {value!s}", parameters={"value": 1})
         operator.execute({})
@@ -48,10 +52,11 @@ class TestExasol:
             return_last=True,
         )
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.__init__")
+    @mock.patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.__init__", autospec=True)
     def test_overwrite_schema(self, mock_base_op):
-        ExasolOperator(task_id="TEST", sql="SELECT 1", schema="dummy")
+        operator = ExasolOperator(task_id="TEST", sql="SELECT 1", schema="dummy")
         mock_base_op.assert_called_once_with(
+            operator,
             conn_id="exasol_default",
             database=None,
             hook_params={"schema": "dummy"},

@@ -217,10 +217,6 @@ dev/registry/tests/test_extract_metadata.py::36
 dev/registry/tests/test_extract_parameters.py::35
 devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
-providers/exasol/tests/unit/exasol/hooks/test_exasol.py::16
-providers/exasol/tests/unit/exasol/hooks/test_sql.py::3
-providers/exasol/tests/unit/exasol/operators/test_exasol.py::3
-providers/exasol/tests/unit/exasol/operators/test_exasol_sql.py::2
 providers/fab/tests/unit/fab/auth_manager/api/auth/backend/test_basic_auth.py::10
 providers/fab/tests/unit/fab/auth_manager/api/auth/backend/test_session.py::5
 providers/fab/tests/unit/fab/auth_manager/api_fastapi/conftest.py::1

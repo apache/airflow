@@ -18,11 +18,11 @@
 from __future__ import annotations
 
 from typing import NamedTuple
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
-from airflow.providers.exasol.hooks.exasol import exasol_fetch_all_handler
+from airflow.providers.exasol.hooks.exasol import ExasolHook, exasol_fetch_all_handler
 from airflow.providers.exasol.operators.exasol import ExasolOperator
 
 DATE = "2017-04-20"
@@ -124,7 +124,9 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
     """
     Test the execute function in case where SQL query was successful.
     """
-    with patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.get_db_hook") as get_db_hook_mock:
+    with patch(
+        "airflow.providers.common.sql.operators.sql.BaseSQLOperator.get_db_hook", autospec=True
+    ) as get_db_hook_mock:
         op = ExasolOperator(
             task_id=TASK_ID,
             sql=sql,
@@ -132,7 +134,7 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
             return_last=return_last,
             split_statements=split_statement,
         )
-        dbapi_hook = MagicMock()
+        dbapi_hook = Mock(spec=ExasolHook)
         get_db_hook_mock.return_value = dbapi_hook
         dbapi_hook.run.return_value = hook_results
         dbapi_hook.descriptions = hook_descriptions

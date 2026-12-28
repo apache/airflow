@@ -22,6 +22,8 @@ from types import MappingProxyType
 from unittest import mock
 
 import pytest
+from pandas import DataFrame
+from pyexasol import ExaConnection, ExaStatement
 
 from airflow import models
 from airflow.providers.exasol.hooks.exasol import ExasolHook
@@ -38,10 +40,11 @@ class TestExasolHookConn:
         )
 
         self.db_hook = ExasolHook()
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
 
-    @mock.patch("airflow.providers.exasol.hooks.exasol.pyexasol")
+    @mock.patch("airflow.providers.exasol.hooks.exasol.pyexasol", autospec=True)
     def test_get_conn(self, mock_pyexasol):
         self.db_hook.get_conn()
         mock_connect = mock_pyexasol.connect
@@ -53,7 +56,7 @@ class TestExasolHookConn:
         assert kwargs["dsn"] == "host:1234"
         assert kwargs["schema"] == "schema"
 
-    @mock.patch("airflow.providers.exasol.hooks.exasol.pyexasol")
+    @mock.patch("airflow.providers.exasol.hooks.exasol.pyexasol", autospec=True)
     def test_get_conn_extra_args(self, mock_pyexasol):
         self.connection.extra = json.dumps({"encryption": True})
         self.db_hook.get_conn()
@@ -95,7 +98,7 @@ class TestExasolHookSqlalchemy:
     def test_sqlalchemy_scheme_property(self, init_scheme, extra_scheme, expected_result, expect_error):
         hook = ExasolHook(sqlalchemy_scheme=init_scheme) if init_scheme else ExasolHook()
         connection = self.get_connection(extra={"sqlalchemy_scheme": extra_scheme} if extra_scheme else None)
-        hook.get_connection = mock.Mock(return_value=connection)
+        hook.get_connection = mock.create_autospec(hook.get_connection, return_value=connection)
 
         if not expect_error:
             assert hook.sqlalchemy_scheme == expected_result
@@ -136,13 +139,15 @@ class TestExasolHookSqlalchemy:
     )
     def test_sqlalchemy_url_property(self, hook_scheme, extra, expected_url):
         hook = ExasolHook(sqlalchemy_scheme=hook_scheme) if hook_scheme else ExasolHook()
-        hook.get_connection = mock.Mock(return_value=self.get_connection(extra=extra))
+        hook.get_connection = mock.create_autospec(
+            hook.get_connection, return_value=self.get_connection(extra=extra)
+        )
         assert hook.sqlalchemy_url.render_as_string(hide_password=False) == expected_url
 
     def test_get_uri(self):
         hook = ExasolHook()
         connection = self.get_connection(extra={"CONNECTIONLCALL": "en_US.UTF-8", "driver": "EXAODBC"})
-        hook.get_connection = mock.Mock(return_value=connection)
+        hook.get_connection = mock.create_autospec(hook.get_connection, return_value=connection)
         assert (
             hook.get_uri()
             == "exa+websocket://login:password@host:1234/schema?CONNECTIONLCALL=en_US.UTF-8&driver=EXAODBC"
@@ -151,8 +156,10 @@ class TestExasolHookSqlalchemy:
 
 class TestExasolHook:
     def setup_method(self):
-        self.cur = mock.MagicMock(rowcount=lambda: 0)
-        self.conn = mock.MagicMock()
+        self.cur = mock.MagicMock(spec=ExaStatement)
+        self.cur.rowcount.return_value = 0
+        self.conn = mock.MagicMock(spec=ExaConnection, attr={"autocommit": False})
+        self.conn.set_autocommit.side_effect = lambda value: self.conn.attr.update(autocommit=value)
         self.conn.execute.return_value = self.cur
         conn = self.conn
 
@@ -239,7 +246,7 @@ class TestExasolHook:
         with pytest.raises(ValueError, match="List of SQL statements is empty"):
             self.db_hook.run(sql=[])
 
-    @mock.patch("airflow.providers.exasol.hooks.exasol.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.exasol.hooks.exasol.send_sql_hook_lineage", autospec=True)
     def test_run_calls_hook_lineage(self, mock_send_lineage):
         sql = "SELECT 1"
         self.db_hook.run(sql, autocommit=True)
@@ -250,7 +257,7 @@ class TestExasolHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["row_count"] == 0
 
-    @mock.patch("airflow.providers.exasol.hooks.exasol.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.exasol.hooks.exasol.send_sql_hook_lineage", autospec=True)
     def test_get_records_hook_lineage(self, mock_send_lineage):
         sql = "SELECT 1"
         self.db_hook.get_records(sql)
@@ -262,7 +269,7 @@ class TestExasolHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.exasol.hooks.exasol.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.exasol.hooks.exasol.send_sql_hook_lineage", autospec=True)
     def test_get_first_hook_lineage(self, mock_send_lineage):
         sql = "SELECT 1"
         self.db_hook.get_first(sql)
@@ -274,7 +281,7 @@ class TestExasolHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_get_df_hook_lineage(self, mock_send_lineage):
         statement = "SQL"
         self.db_hook.get_df(statement, df_type="pandas")
@@ -285,8 +292,8 @@ class TestExasolHook:
         assert call_kw["sql"] == statement
         assert call_kw["sql_parameters"] is None
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         statement = "SELECT 1"
         parameters = ("x",)
@@ -301,8 +308,7 @@ class TestExasolHook:
     def test_no_result_set(self):
         """Queries like DROP and SELECT are of type rowCount (not resultSet),
         which raises an error in pyexasol if trying to iterate over them"""
-        self.cur.result_type = mock.Mock()
-        self.cur.result_type.return_value = "rowCount"
+        self.cur.result_type = "rowCount"
 
         sql = "SQL"
         self.db_hook.run(sql)
@@ -342,10 +348,7 @@ class TestExasolHook:
         statement = "SQL"
         column = "col"
         result_sets = [("row1",), ("row2",)]
-        mock_df = mock.MagicMock()
-        mock_df.columns = [column]
-        mock_df.values.tolist.return_value = result_sets
-        self.conn.export_to_pandas.return_value = mock_df
+        self.conn.export_to_pandas.return_value = DataFrame(result_sets, columns=[column])
 
         df = self.db_hook.get_df(statement, df_type="pandas")
 
