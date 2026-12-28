@@ -178,7 +178,14 @@ export const SearchTasks = ({
 
   return (
     <SearchSelect
-      controlEnd={<AdvancedSearchToggle enabled={matchAnywhere} onToggle={onToggle} variant="addon" />}
+      controlEnd={
+        <AdvancedSearchToggle
+          enabled={matchAnywhere}
+          onToggle={onToggle}
+          roundedRight={false}
+          variant="addon"
+        />
+      }
       formatOptionLabel={formatOptionLabel}
       inputValue={text}
       onChange={onSelect}
