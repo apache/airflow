@@ -59,5 +59,15 @@ the new key to the ``fernet_key`` setting, run
 ``fernet_key``:
 
 #. Set ``fernet_key`` to ``new_fernet_key,old_fernet_key``
+#. Restart all Airflow components so that they load the new value
 #. Run ``airflow rotate-fernet-key`` to re-encrypt existing credentials, variables and trigger kwargs with the new fernet key
 #. Set ``fernet_key`` to ``new_fernet_key``
+#. Restart all Airflow components again
+
+.. note::
+
+    Airflow components load the fernet key once per process on start, so running components do not pick up a changed key.
+    If the key is supplied through the ``AIRFLOW__CORE__FERNET_KEY`` environment variable, for example from a
+    Kubernetes Secret, updating the Secret does not change the variable in running containers. Recreate the
+    containers (for example with ``kubectl rollout restart``), and run ``airflow rotate-fernet-key`` in a container
+    that was started with the new value.
