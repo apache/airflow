@@ -104,7 +104,7 @@ To create a Workflow Invocation you can use
 
 We have possibility to run this operation in the sync mode and async, for async operation we also have
 a sensor
-:class:`~airflow.providers.google.cloud.operators.dataform.DataformWorkflowInvocationStateSensor`.
+:class:`~airflow.providers.google.cloud.sensors.dataform.DataformWorkflowInvocationStateSensor`.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/dataform/example_dataform.py
     :language: python
@@ -114,7 +114,7 @@ a sensor
 
 
 We also have a sensor
-:class:`~airflow.providers.google.cloud.operators.dataform.DataformWorkflowInvocationActionStateSensor`
+:class:`~airflow.providers.google.cloud.sensors.dataform.DataformWorkflowInvocationActionStateSensor`
 to check the status of a particular action for a workflow invocation triggered asynchronously.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/dataform/example_dataform.py
@@ -154,7 +154,7 @@ Cancel Workflow Invocation
 --------------------------
 
 To cancel a Workflow Invocation you can use
-:class:`~airflow.providers.google.cloud.sensors.dataform.DataformCancelWorkflowInvocationOperator`.
+:class:`~airflow.providers.google.cloud.operators.dataform.DataformCancelWorkflowInvocationOperator`.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/dataform/example_dataform.py
     :language: python
