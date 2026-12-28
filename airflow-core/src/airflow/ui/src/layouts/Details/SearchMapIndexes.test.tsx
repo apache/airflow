@@ -21,13 +21,15 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TaskInstanceService } from "openapi/requests/services.gen";
+import { getMappedTaskInstances } from "openapi/requests/sdk.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { BaseWrapper } from "src/utils/Wrapper";
 import type { MapIndexSearchOption } from "src/utils/option";
 
 import { SearchMapIndexes } from "./SearchMapIndexes";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("chakra-react-select", () => ({
   Select: ({
@@ -173,9 +175,9 @@ describe("SearchMapIndexes", () => {
   });
 
   it("searches the task's instances by rendered map index", async () => {
-    const getMapped = vi
-      .spyOn(TaskInstanceService, "getMappedTaskInstances")
-      .mockResolvedValue({ task_instances: [], total_entries: 0 });
+    const getMapped = vi.mocked(getMappedTaskInstances).mockResolvedValue({
+      data: { task_instances: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstances>>);
 
     renderSearch("/dags/my_dag/runs/run_1/tasks/task_1/mapped/2", MAPPED_ROUTE);
 
@@ -184,10 +186,8 @@ describe("SearchMapIndexes", () => {
     await waitFor(() =>
       expect(getMapped).toHaveBeenCalledWith(
         expect.objectContaining({
-          dagId: "my_dag",
-          dagRunId: "run_1",
-          renderedMapIndexPattern: "alpha",
-          taskId: "task_1",
+          path: { dag_id: "my_dag", dag_run_id: "run_1", task_id: "task_1" },
+          query: expect.objectContaining({ rendered_map_index_pattern: "alpha" }) as unknown,
         }),
       ),
     );
@@ -200,10 +200,12 @@ describe("SearchMapIndexes", () => {
       state: "running",
     } as TaskInstanceResponse;
 
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstances").mockResolvedValue({
-      task_instances: [instance],
-      total_entries: 1,
-    });
+    vi.mocked(getMappedTaskInstances).mockResolvedValue({
+      data: {
+        task_instances: [instance],
+        total_entries: 1,
+      },
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstances>>);
 
     renderSearch("/dags/my_dag/runs/run_1/tasks/task_1/mapped/2", MAPPED_ROUTE);
 

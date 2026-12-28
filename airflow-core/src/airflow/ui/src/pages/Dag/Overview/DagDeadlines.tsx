@@ -22,7 +22,7 @@ import { Box, Button, Flex, Heading, Separator, Skeleton, VStack } from "@chakra
 import { useTranslation } from "react-i18next";
 import { FiClock } from "react-icons/fi";
 
-import { useDeadlinesServiceGetDagDeadlineAlerts } from "openapi/queries";
+import { useGetDagDeadlineAlerts } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
 
 import { ErrorAlert } from "src/components/ErrorAlert";
@@ -42,7 +42,7 @@ export const DagDeadlines = ({ dagId }: DagDeadlinesProps) => {
   const { t: translate } = useTranslation("dag");
   const [modalOpen, setModalOpen] = useState(false);
 
-  const { data: alertData } = useDeadlinesServiceGetDagDeadlineAlerts({ dagId, limit: 100 });
+  const { data: alertData } = useGetDagDeadlineAlerts({ path: { dag_id: dagId }, query: { limit: 100 } });
 
   const { data, error, isLoading } = useDeadlines({
     dagId,

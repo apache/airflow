@@ -20,4 +20,8 @@ import type { GetTriggersData } from "openapi/requests/types.gen";
 
 /** The failing watchers' triggers on the assets the Dag is scheduled on, narrowed to the Dag on the server. */
 export const getFailingWatchersParams = (dagId: string) =>
-  ({ kind: ["asset_watcher"], scheduledDagId: dagId, status: ["failing"] }) satisfies GetTriggersData;
+  ({
+    kind: ["asset_watcher"],
+    scheduled_dag_id: dagId,
+    status: ["failing"],
+  }) satisfies NonNullable<GetTriggersData["query"]>;

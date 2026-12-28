@@ -16,13 +16,17 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { OpenAPI } from "openapi/requests/core/OpenAPI";
+import { client } from "openapi/requests/client.gen";
 
 // Airflow can be served under a path prefix (`[api] base_url`), which the server renders
 // into `<base href>`.
-const baseHref = document.querySelector("head > base")?.getAttribute("href") ?? "";
+const baseHref =
+  typeof document === "undefined" ? "" : (document.querySelector("head > base")?.getAttribute("href") ?? "");
 
-export const basePath = new URL(baseHref, globalThis.location.origin).pathname.replace(/\/$/u, "");
+export const basePath =
+  typeof globalThis.location === "undefined"
+    ? ""
+    : new URL(baseHref, globalThis.location.origin).pathname.replace(/\/$/u, "");
 
 // The generated client is configured here, in a module with no app dependencies, rather
 // than next to the query client. Anything that issues a request while the app is still
@@ -30,10 +34,8 @@ export const basePath = new URL(baseHref, globalThis.location.origin).pathname.r
 // scope to build a cache buster -- and importing that request's module first would
 // otherwise send it to the origin root instead of the prefix. Importing anything derived
 // from the base href now orders this assignment ahead of the request.
-OpenAPI.BASE = baseHref.endsWith("/") ? baseHref.slice(0, -1) : baseHref;
+client.setConfig({
+  baseURL: baseHref.endsWith("/") ? baseHref.slice(0, -1) : baseHref,
+});
 
-// Encode path params as full URI components so values containing "/" (e.g. a variable key
-// like "/foo") become "%2Ffoo" rather than a literal "//", which proxies may collapse. The
-// generated client otherwise defaults to encodeURI, which leaves "/" untouched.
-// The backend automatically decodes path params.
-OpenAPI.ENCODE_PATH = encodeURIComponent;
+export const getApiBaseUrl = () => client.getConfig().baseURL ?? "";

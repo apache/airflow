@@ -22,13 +22,15 @@ import type * as ReactI18Next from "react-i18next";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { AssetStateStoreService } from "openapi/requests";
 import type { AssetStateStoreLastUpdatedBy } from "openapi/requests";
+import { listAssetStateStore } from "openapi/requests/sdk.gen";
 
 import { TimezoneProvider } from "src/context/timezone";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { AssetStateStore } from "./AssetStateStore";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/queries/useConfig", () => ({ useConfig: () => 25 }));
 
@@ -94,17 +96,19 @@ it.each([
     ...identity,
   };
 
-  vi.spyOn(AssetStateStoreService, "listAssetStateStore").mockResolvedValue({
-    asset_state_store: [
-      {
-        key: "watermark",
-        last_updated_by: writer,
-        updated_at: "2026-09-28T00:00:00Z",
-        value: "ready",
-      },
-    ],
-    total_entries: 1,
-  });
+  vi.mocked(listAssetStateStore).mockResolvedValue({
+    data: {
+      asset_state_store: [
+        {
+          key: "watermark",
+          last_updated_by: writer,
+          updated_at: "2026-09-28T00:00:00Z",
+          value: "ready",
+        },
+      ],
+      total_entries: 1,
+    },
+  } as unknown as Awaited<ReturnType<typeof listAssetStateStore>>);
 
   render(
     <BaseWrapper>
@@ -122,12 +126,14 @@ it.each([
 });
 
 it("renders no sort control, since listAssetStateStore cannot order the entries", async () => {
-  vi.spyOn(AssetStateStoreService, "listAssetStateStore").mockResolvedValue({
-    asset_state_store: [
-      { key: "watermark", last_updated_by: null, updated_at: "2026-09-28T00:00:00Z", value: "ready" },
-    ],
-    total_entries: 1,
-  });
+  vi.mocked(listAssetStateStore).mockResolvedValue({
+    data: {
+      asset_state_store: [
+        { key: "watermark", last_updated_by: null, updated_at: "2026-09-28T00:00:00Z", value: "ready" },
+      ],
+      total_entries: 1,
+    },
+  } as unknown as Awaited<ReturnType<typeof listAssetStateStore>>);
 
   render(
     <BaseWrapper>

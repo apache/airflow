@@ -22,15 +22,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceBulkDagRuns,
-  useDagRunServiceGetDagRunKey,
-  useDagRunServiceGetDagRunsKey,
-  useGanttServiceGetGanttDataKey,
-  useTaskInstanceServiceGetMappedTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
+  type BulkDagRunsMutationResult,
+  useBulkDagRuns,
+  useGetDagRunKey,
+  useGetDagRunsKey,
+  useGetGanttDataKey,
+  useGetMappedTaskInstanceKey,
+  useGetTaskInstanceKey,
+  useGetTaskInstancesKey,
 } from "openapi/queries";
-import type { BulkBody_BulkDAGRunBody_, BulkResponse } from "openapi/requests/types.gen";
+import type { BulkBodyBulkDagRunBody } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -47,17 +48,19 @@ export const useBulkPatchDagRun = ({ deselectKeys, onSuccessConfirm }: Props) =>
   const affectedDagIds = useRef<Set<string>>(new Set());
   const { t: translate } = useTranslation(["common", "dags"]);
 
-  const onSuccess = async (responseData: BulkResponse) => {
+  const onSuccess = async (response: BulkDagRunsMutationResult) => {
+    const responseData = response.data;
+
     // Marking runs changes run + task instance states, so invalidate the same surfaces the
     // single-run mark (usePatchDagRun) does: run/TI lists, run + single/mapped TI details, gantt,
     // grid, the Dags list cards and the clear dry-run preview.
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: [useDagRunServiceGetDagRunsKey] }),
-      queryClient.invalidateQueries({ queryKey: [useDagRunServiceGetDagRunKey] }),
-      queryClient.invalidateQueries({ queryKey: [useTaskInstanceServiceGetTaskInstancesKey] }),
-      queryClient.invalidateQueries({ queryKey: [useTaskInstanceServiceGetTaskInstanceKey] }),
-      queryClient.invalidateQueries({ queryKey: [useTaskInstanceServiceGetMappedTaskInstanceKey] }),
-      queryClient.invalidateQueries({ queryKey: [useGanttServiceGetGanttDataKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagRunsKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagRunKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetTaskInstancesKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetTaskInstanceKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetMappedTaskInstanceKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetGanttDataKey] }),
       ...tiPerAttemptQueryKeys.map((key) => queryClient.invalidateQueries({ queryKey: key })),
       ...dagListQueryKeys.map((key) => queryClient.invalidateQueries({ queryKey: key })),
       ...[...affectedDagIds.current].flatMap((dagId) => [
@@ -66,7 +69,7 @@ export const useBulkPatchDagRun = ({ deselectKeys, onSuccessConfirm }: Props) =>
       ]),
     ]);
 
-    const updateResult = responseData.update;
+    const updateResult = responseData?.update;
 
     if (!updateResult) {
       return;
@@ -97,9 +100,9 @@ export const useBulkPatchDagRun = ({ deselectKeys, onSuccessConfirm }: Props) =>
     }
   };
 
-  const { data, error, isPending, mutate, reset } = useDagRunServiceBulkDagRuns({ onSuccess });
+  const { data, error, isPending, mutate, reset } = useBulkDagRuns(undefined, { onSuccess });
 
-  const bulkAction = (requestBody: BulkBody_BulkDAGRunBody_) => {
+  const bulkAction = (requestBody: BulkBodyBulkDagRunBody) => {
     reset();
     const dagIds = new Set<string>();
 
@@ -111,8 +114,8 @@ export const useBulkPatchDagRun = ({ deselectKeys, onSuccessConfirm }: Props) =>
       }
     }
     affectedDagIds.current = dagIds;
-    mutate({ dagId: "~", requestBody });
+    mutate({ body: requestBody, path: { dag_id: "~" } });
   };
 
-  return { bulkAction, data, error, isPending, reset };
+  return { bulkAction, data: data?.data, error, isPending, reset };
 };

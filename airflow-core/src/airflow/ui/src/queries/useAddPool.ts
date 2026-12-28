@@ -21,7 +21,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { usePoolServiceGetPoolsKey, usePoolServicePostPool } from "openapi/queries";
+import { useGetPoolsKey, usePostPool } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -33,7 +33,7 @@ export const useAddPool = ({ onSuccessConfirm }: { onSuccessConfirm: () => void 
   const { t: translate } = useTranslation(["common", "admin"]);
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [usePoolServiceGetPoolsKey],
+      queryKey: [useGetPoolsKey],
     });
 
     toaster.create({
@@ -53,7 +53,7 @@ export const useAddPool = ({ onSuccessConfirm }: { onSuccessConfirm: () => void 
     setError(_error);
   };
 
-  const { isPending, mutate } = usePoolServicePostPool({
+  const { isPending, mutate } = usePostPool(undefined, {
     onError,
     onSuccess,
   });
@@ -63,7 +63,7 @@ export const useAddPool = ({ onSuccessConfirm }: { onSuccessConfirm: () => void 
     const teamName = poolRequestBody.team_name === "" ? undefined : poolRequestBody.team_name;
 
     mutate({
-      requestBody: {
+      body: {
         description: parsedDescription,
         include_deferred: poolRequestBody.include_deferred,
         name: poolRequestBody.name,

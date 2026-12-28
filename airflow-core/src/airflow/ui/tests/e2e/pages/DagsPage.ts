@@ -18,7 +18,7 @@
  */
 import { expect, type Locator, type Page, type Response } from "@playwright/test";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { HITLReviewModal } from "tests/e2e/components/HITLReviewModal";
 import { BasePage } from "tests/e2e/pages/BasePage";
@@ -366,7 +366,7 @@ export class DagsPage extends BasePage {
 
     try {
       const responseBody = await apiResponse.text();
-      const responseJson = JSON.parse(responseBody) as DAGRunResponse;
+      const responseJson = JSON.parse(responseBody) as DagRunResponse;
 
       if (responseJson.dag_run_id) {
         return responseJson.dag_run_id;

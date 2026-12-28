@@ -23,19 +23,21 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  UseDagServiceGetDagRunStateCountsUiKeyFn,
-  UseDagServiceGetDagsUiKeyFn,
-  UseDagServiceGetRecentTaskInstanceStateCountsUiKeyFn,
+  UseGetDagRunStateCountsUiKeyFn,
+  UseGetDagsUiKeyFn,
+  UseGetRecentTaskInstanceStateCountsUiKeyFn,
 } from "openapi/queries";
-import { DagRunService } from "openapi/requests";
+import { bulkDagRuns, deleteDagRun } from "openapi/requests/sdk.gen";
 
 import { useBulkDeleteDagRuns } from "./useBulkDeleteDagRuns";
 import { useDeleteDagRun } from "./useDeleteDagRun";
 
+vi.mock("openapi/requests/sdk.gen", { spy: true });
+
 const useDeleteSingleRun = (onSuccessConfirm: VoidFunction) => {
   const { mutate } = useDeleteDagRun({ dagId: "dag", dagRunId: "run", onSuccessConfirm });
 
-  return () => mutate({ dagId: "dag", dagRunId: "run" });
+  return () => mutate({ path: { dag_id: "dag", dag_run_id: "run" } });
 };
 
 const useDeleteMultipleRuns = (onSuccessConfirm: VoidFunction) => {
@@ -50,19 +52,23 @@ describe.each([
   { operation: "bulk-run deletion", useDelete: useDeleteMultipleRuns },
 ])("Dag card cache after $operation", ({ useDelete }) => {
   beforeEach(() => {
-    vi.spyOn(DagRunService, "deleteDagRun").mockResolvedValue(undefined);
-    vi.spyOn(DagRunService, "bulkDagRuns").mockResolvedValue({
-      delete: { errors: [], success: ["dag.run"] },
-    });
+    vi.mocked(deleteDagRun).mockResolvedValue({ data: undefined } as unknown as Awaited<
+      ReturnType<typeof deleteDagRun>
+    >);
+    vi.mocked(bulkDagRuns).mockResolvedValue({
+      data: {
+        delete: { errors: [], success: ["dag.run"] },
+      },
+    } as unknown as Awaited<ReturnType<typeof bulkDagRuns>>);
   });
   afterEach(() => vi.restoreAllMocks());
 
   it.each([
-    { name: "Dag list", queryKey: UseDagServiceGetDagsUiKeyFn({ limit: 50 }) },
-    { name: "run-state counts", queryKey: UseDagServiceGetDagRunStateCountsUiKeyFn({ dagIds: ["dag"] }) },
+    { name: "Dag list", queryKey: UseGetDagsUiKeyFn({ query: { limit: 50 } }) },
+    { name: "run-state counts", queryKey: UseGetDagRunStateCountsUiKeyFn({ query: { dag_ids: ["dag"] } }) },
     {
       name: "recent task-state counts",
-      queryKey: UseDagServiceGetRecentTaskInstanceStateCountsUiKeyFn({ dagRunIds: [1] }),
+      queryKey: UseGetRecentTaskInstanceStateCountsUiKeyFn({ query: { dag_run_ids: [1] } }),
     },
   ])("invalidates the cached $name before navigating back", async ({ queryKey }) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });

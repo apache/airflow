@@ -22,7 +22,7 @@ import { Box, LocaleProvider } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { Outlet, useNavigation } from "react-router-dom";
 
-import { usePluginServiceGetPlugins } from "openapi/queries";
+import { useGetPlugins } from "openapi/queries";
 import type { ReactAppResponse } from "openapi/requests/types.gen";
 
 import { ProgressBar } from "src/system-components";
@@ -41,7 +41,7 @@ import { Nav } from "./Nav";
 export const BaseLayout = ({ children }: PropsWithChildren) => {
   const { i18n, t: translate } = useTranslation();
   const navigation = useNavigation();
-  const { data: pluginData } = usePluginServiceGetPlugins();
+  const { data: pluginData } = useGetPlugins();
   const theme = useConfig("theme") as unknown as { icon?: string; icon_dark_mode?: string } | undefined;
 
   const baseReactPlugins =

@@ -22,7 +22,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
-import { useTriggerServiceGetTriggers } from "openapi/queries";
+import { useGetTriggers } from "openapi/queries";
 import type { TriggerDetailResponse, TriggerKind, TriggerStatus } from "openapi/requests/types.gen";
 
 import { RouterLink, Tooltip } from "src/system-components";
@@ -207,15 +207,17 @@ export const Triggers = () => {
   const statuses = searchParams.getAll(SearchParamsKeys.TRIGGER_STATUS) as Array<TriggerStatus>;
   const hostname = searchParams.get(SearchParamsKeys.TRIGGERER_HOSTNAME);
   const teams = searchParams.getAll(SearchParamsKeys.TEAMS);
-  const { data, error, isLoading } = useTriggerServiceGetTriggers(
+  const { data, error, isLoading } = useGetTriggers(
     {
-      kind: kinds.length > 0 ? kinds : undefined,
-      limit: pagination.pageSize,
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy,
-      status: statuses.length > 0 ? statuses : undefined,
-      teams: multiTeamEnabled && teams.length > 0 ? teams : undefined,
-      triggererHostname: hostname ?? undefined,
+      query: {
+        kind: kinds.length > 0 ? kinds : undefined,
+        limit: pagination.pageSize,
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: orderBy,
+        status: statuses.length > 0 ? statuses : undefined,
+        teams: multiTeamEnabled && teams.length > 0 ? teams : undefined,
+        triggerer_hostname: hostname ?? undefined,
+      },
     },
     undefined,
     {

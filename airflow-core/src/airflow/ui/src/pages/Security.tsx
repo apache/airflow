@@ -22,7 +22,7 @@ import { Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import { useAuthLinksServiceGetAuthMenus } from "openapi/queries";
+import { useGetAuthMenus } from "openapi/queries";
 
 import { ProgressBar } from "src/system-components";
 
@@ -77,7 +77,7 @@ export const Security = () => {
 
   useDocumentTitle(translate("nav.security"));
 
-  const { data: authLinks, isLoading } = useAuthLinksServiceGetAuthMenus();
+  const { data: authLinks, isLoading } = useGetAuthMenus();
 
   const link = authLinks?.extra_menu_items.find(
     (menuItem) => menuItem.text.toLowerCase().replace(" ", "-") === page,

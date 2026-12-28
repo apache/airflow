@@ -20,7 +20,7 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { UIAlert } from "openapi/requests/types.gen";
+import type { UiAlert } from "openapi/requests/types.gen";
 
 import { Wrapper } from "src/utils/Wrapper";
 
@@ -53,7 +53,7 @@ const stubClientHeight = (height: number) => {
   });
 };
 
-const renderAlert = (alert: UIAlert) => render(<AlertContent alert={alert} />, { wrapper: Wrapper });
+const renderAlert = (alert: UiAlert) => render(<AlertContent alert={alert} />, { wrapper: Wrapper });
 
 describe("AlertContent", () => {
   beforeEach(() => {

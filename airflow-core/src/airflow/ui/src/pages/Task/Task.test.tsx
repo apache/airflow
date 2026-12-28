@@ -32,7 +32,7 @@ import { Task } from "./Task";
 vi.mock("openapi/queries", async (importOriginal) => {
   const actual = await importOriginal<typeof OpenapiQueries>();
 
-  return { ...actual, useTaskServiceGetTask: vi.fn() };
+  return { ...actual, useGetTask: vi.fn() };
 });
 vi.mock("src/hooks/usePluginTabs", () => ({ usePluginTabs: vi.fn(() => []) }));
 vi.mock("src/hooks/useRequiredActionTabs", () => ({
@@ -48,12 +48,12 @@ vi.mock("src/utils", async () => {
   return { ...actual, useDocumentTitle: vi.fn() };
 });
 
-const { useTaskServiceGetTask } = await import("openapi/queries");
+const { useGetTask } = await import("openapi/queries");
 
 const mockTaskQuery = (result: { error: unknown; isLoading: boolean }) =>
   vi
-    .mocked(useTaskServiceGetTask)
-    .mockReturnValue({ data: undefined, ...result } as unknown as ReturnType<typeof useTaskServiceGetTask>);
+    .mocked(useGetTask)
+    .mockReturnValue({ data: undefined, ...result } as unknown as ReturnType<typeof useGetTask>);
 
 const renderTask = (path: string) =>
   render(

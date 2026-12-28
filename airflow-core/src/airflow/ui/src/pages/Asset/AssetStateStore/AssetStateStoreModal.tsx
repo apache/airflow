@@ -22,10 +22,10 @@ import { Box, Button, Input, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import {
-  useAssetStateStoreServiceGetAssetStateStore,
-  useAssetStateStoreServiceGetAssetStateStoreKey,
-  useAssetStateStoreServiceListAssetStateStoreKey,
-  useAssetStateStoreServiceSetAssetStateStore,
+  useGetAssetStateStore,
+  useGetAssetStateStoreKey,
+  useListAssetStateStoreKey,
+  useSetAssetStateStore,
 } from "openapi/queries";
 
 import { Modal, ProgressBar } from "src/system-components";
@@ -63,8 +63,8 @@ export const AssetStateStoreModal = ({ assetId, isOpen, mode, onClose, storeKey 
   const isEditMode = mode === "edit";
   const isValueValid = isJsonValid(value);
 
-  const { data: existingState, isLoading: isFetchingExisting } = useAssetStateStoreServiceGetAssetStateStore(
-    { assetId, key: storeKey ?? "" },
+  const { data: existingState, isLoading: isFetchingExisting } = useGetAssetStateStore(
+    { path: { asset_id: assetId, key: storeKey ?? "" } },
     undefined,
     { enabled: isEditMode && Boolean(storeKey) },
   );
@@ -75,12 +75,10 @@ export const AssetStateStoreModal = ({ assetId, isOpen, mode, onClose, storeKey 
     }
   }, [existingState, isEditMode]);
 
-  const { isPending, mutate: setAssetStore } = useAssetStateStoreServiceSetAssetStateStore(
+  const { isPending, mutate: setAssetStore } = useSetAssetStateStore(
+    undefined,
     useStoreMutation({
-      invalidationKeys: [
-        useAssetStateStoreServiceListAssetStateStoreKey,
-        useAssetStateStoreServiceGetAssetStateStoreKey,
-      ],
+      invalidationKeys: [useListAssetStateStoreKey, useGetAssetStateStoreKey],
       onSuccessConfirm: onClose,
       operation: isEditMode ? "update" : "create",
       resourceName: translate("assetStateStore.title"),
@@ -89,9 +87,8 @@ export const AssetStateStoreModal = ({ assetId, isOpen, mode, onClose, storeKey 
 
   const onSave = () => {
     setAssetStore({
-      assetId,
-      key: isEditMode ? (storeKey ?? "") : key,
-      requestBody: { value: JSON.parse(value) },
+      body: { value: JSON.parse(value) },
+      path: { asset_id: assetId, key: isEditMode ? (storeKey ?? "") : key },
     });
   };
 

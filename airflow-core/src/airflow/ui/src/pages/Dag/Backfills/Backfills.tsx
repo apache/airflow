@@ -25,11 +25,11 @@ import { MdPause, MdPlayArrow, MdStop } from "react-icons/md";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import {
-  useBackfillServiceCancelBackfill,
-  useBackfillServiceListBackfills,
-  useBackfillServiceListBackfillsKey,
-  useBackfillServicePauseBackfill,
-  useBackfillServiceUnpauseBackfill,
+  useCancelBackfill,
+  useListBackfills,
+  useListBackfillsKey,
+  usePauseBackfill,
+  useUnpauseBackfill,
 } from "openapi/queries";
 import type { BackfillResponse } from "openapi/requests/types.gen";
 
@@ -237,28 +237,29 @@ export const Backfills = () => {
   const activeParam = searchParams.get(ACTIVE_PARAM);
   const reprocessBehavior = isReprocessBehavior(reprocessBehaviorParam) ? reprocessBehaviorParam : undefined;
 
-  const { data, error, isLoading } = useBackfillServiceListBackfills(
+  const { data, error, isLoading } = useListBackfills(
     {
-      // The backend reads this as "completed_at is null", so only an explicit choice sends it.
-      active: activeParam === null || activeParam === "" ? undefined : activeParam === "true",
-      completedAtGte: completedAtGte ?? undefined,
-      completedAtLte: completedAtLte ?? undefined,
-      createdAtGte: createdAtGte ?? undefined,
-      createdAtLte: createdAtLte ?? undefined,
-      dagId,
-      durationGte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
-      durationLte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
-      fromDateGte: fromDateGte ?? undefined,
-      fromDateLte: fromDateLte ?? undefined,
-      limit: pagination.pageSize,
-      maxActiveRunsGte:
-        maxActiveRunsGte !== null && maxActiveRunsGte !== "" ? Number(maxActiveRunsGte) : undefined,
-      maxActiveRunsLte:
-        maxActiveRunsLte !== null && maxActiveRunsLte !== "" ? Number(maxActiveRunsLte) : undefined,
-      offset: pagination.pageIndex * pagination.pageSize,
-      reprocessBehavior,
-      toDateGte: toDateGte ?? undefined,
-      toDateLte: toDateLte ?? undefined,
+      query: {
+        active: activeParam === null || activeParam === "" ? undefined : activeParam === "true",
+        completed_at_gte: completedAtGte ?? undefined,
+        completed_at_lte: completedAtLte ?? undefined,
+        created_at_gte: createdAtGte ?? undefined,
+        created_at_lte: createdAtLte ?? undefined,
+        dag_id: dagId,
+        duration_gte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
+        duration_lte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
+        from_date_gte: fromDateGte ?? undefined,
+        from_date_lte: fromDateLte ?? undefined,
+        limit: pagination.pageSize,
+        max_active_runs_gte:
+          maxActiveRunsGte !== null && maxActiveRunsGte !== "" ? Number(maxActiveRunsGte) : undefined,
+        max_active_runs_lte:
+          maxActiveRunsLte !== null && maxActiveRunsLte !== "" ? Number(maxActiveRunsLte) : undefined,
+        offset: pagination.pageIndex * pagination.pageSize,
+        reprocess_behavior: reprocessBehavior,
+        to_date_gte: toDateGte ?? undefined,
+        to_date_lte: toDateLte ?? undefined,
+      },
     },
     undefined,
     {
@@ -291,25 +292,25 @@ export const Backfills = () => {
   };
   const queryClient = useQueryClient();
   const onSuccess = async () => {
-    await queryClient.invalidateQueries({ queryKey: [useBackfillServiceListBackfillsKey] });
+    await queryClient.invalidateQueries({ queryKey: [useListBackfillsKey] });
   };
-  const { isPending: isPausePending, mutate: pauseMutate } = useBackfillServicePauseBackfill({ onSuccess });
-  const { isPending: isUnpausePending, mutate: unpauseMutate } = useBackfillServiceUnpauseBackfill({
+  const { isPending: isPausePending, mutate: pauseMutate } = usePauseBackfill(undefined, { onSuccess });
+  const { isPending: isUnpausePending, mutate: unpauseMutate } = useUnpauseBackfill(undefined, {
     onSuccess,
   });
-  const { isPending: isCancelPending, mutate: cancelMutate } = useBackfillServiceCancelBackfill({
+  const { isPending: isCancelPending, mutate: cancelMutate } = useCancelBackfill(undefined, {
     onSuccess,
   });
 
   const columns = getColumns({
     formatElapsed,
     isActionPending: isPausePending || isUnpausePending || isCancelPending,
-    onCancel: (id) => cancelMutate({ backfillId: id }),
+    onCancel: (id) => cancelMutate({ path: { backfill_id: id } }),
     onSelectBackfill,
     onTogglePause: (backfill) =>
       backfill.is_paused
-        ? unpauseMutate({ backfillId: backfill.id })
-        : pauseMutate({ backfillId: backfill.id }),
+        ? unpauseMutate({ path: { backfill_id: backfill.id } })
+        : pauseMutate({ path: { backfill_id: backfill.id } }),
     translate,
   });
 

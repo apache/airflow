@@ -21,7 +21,7 @@ import { useEffect, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { useTaskInstanceServiceGetHitlDetails } from "openapi/queries";
+import { useGetHitlDetails } from "openapi/queries";
 
 import { isHITLPending } from "src/utils/hitl";
 
@@ -77,15 +77,16 @@ export const useRequiredActionTabs = (
   // Both the broad and the exact lookup go through the collection endpoint. Asking the single-detail
   // endpoint whether one task instance is HITL answers "no" with a 404, which every non-HITL task
   // then logs as a failed request; the collection answers the same question with `total_entries: 0`.
-  const collection = useTaskInstanceServiceGetHitlDetails(
+  const collection = useGetHitlDetails(
     {
-      dagId,
-      dagRunId: dagRunId ?? "~",
-      mapIndex: exact ? (mapIndex ?? -1) : undefined,
-      regionId: exact ? regionId : undefined,
-      regionIndex: exact ? regionIndex : undefined,
-      taskId,
-      taskIdPrefixPattern: taskIdPattern,
+      path: { dag_id: dagId, dag_run_id: dagRunId ?? "~" },
+      query: {
+        map_index: exact ? (mapIndex ?? -1) : undefined,
+        region_id: exact ? regionId : undefined,
+        region_index: exact ? regionIndex : undefined,
+        task_id: taskId,
+        task_id_prefix_pattern: taskIdPattern,
+      },
     },
     undefined,
     {

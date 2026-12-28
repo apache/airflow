@@ -16,24 +16,24 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDagServiceGetRecentTaskInstanceStateCountsUi } from "openapi/queries";
+import { useGetRecentTaskInstanceStateCountsUi } from "openapi/queries";
 import type {
-  DAGRecentTaskInstanceStateCountsResponse,
-  DAGWithLatestDagRunsResponse,
+  DagRecentTaskInstanceStateCountsResponse,
+  DagWithLatestDagRunsResponse,
 } from "openapi/requests/types.gen";
 
 import { useShowDagsListRecentTasks } from "src/hooks/useUserSettings";
 import { useAutoRefresh } from "src/utils";
 
 export type RecentTasks = {
-  readonly entriesByDag: Record<string, DAGRecentTaskInstanceStateCountsResponse | undefined>;
+  readonly entriesByDag: Record<string, DagRecentTaskInstanceStateCountsResponse | undefined>;
   readonly isLoading: boolean;
   /** Whether the user setting shows the counts; when off they are not even fetched. */
   readonly show: boolean;
 };
 
 export const useRecentTaskStateCounts = (
-  dags: ReadonlyArray<DAGWithLatestDagRunsResponse> | undefined,
+  dags: ReadonlyArray<DagWithLatestDagRunsResponse> | undefined,
 ): RecentTasks => {
   const [show] = useShowDagsListRecentTasks();
   const refetchInterval = useAutoRefresh({});
@@ -51,11 +51,15 @@ export const useRecentTaskStateCounts = (
     (dags ?? []).filter((dag) => dag.latest_dag_runs.length > 0).map((dag) => dag.dag_id),
   );
 
-  const { data, isLoading } = useDagServiceGetRecentTaskInstanceStateCountsUi({ dagRunIds }, undefined, {
-    enabled: show && dagRunIds.length > 0,
-    placeholderData: (prev) => prev,
-    refetchInterval: hasUnfinishedRun && refetchInterval,
-  });
+  const { data, isLoading } = useGetRecentTaskInstanceStateCountsUi(
+    { query: { dag_run_ids: dagRunIds } },
+    undefined,
+    {
+      enabled: show && dagRunIds.length > 0,
+      placeholderData: (prev) => prev,
+      refetchInterval: hasUnfinishedRun && refetchInterval,
+    },
+  );
 
   return {
     entriesByDag: Object.fromEntries(

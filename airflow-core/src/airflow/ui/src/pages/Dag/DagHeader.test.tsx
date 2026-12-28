@@ -22,7 +22,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { beforeAll, describe, it, expect } from "vitest";
 
-import type { DAGDetailsResponse, DagVersionResponse } from "openapi/requests/types.gen";
+import type { DagDetailsResponse, DagVersionResponse } from "openapi/requests/types.gen";
 
 import { MOCK_DAG } from "src/mocks/handlers/dag";
 import { Wrapper } from "src/utils/Wrapper";
@@ -56,7 +56,7 @@ const dagWithVersion = {
   ...MOCK_DAG,
   bundle_version: "newer-fetched-version",
   latest_dag_version: storedVersion,
-} as unknown as DAGDetailsResponse;
+} as unknown as DagDetailsResponse;
 
 describe("Dag header bundle version", () => {
   it.each([false, true])(
@@ -188,7 +188,7 @@ describe("Dag Documentation Modal", () => {
   it("Display documentation button when doc_md is present", async () => {
     render(
       <Wrapper>
-        <Header dag={MOCK_DAG as unknown as DAGDetailsResponse} />
+        <Header dag={MOCK_DAG as unknown as DagDetailsResponse} />
       </Wrapper>,
     );
 
@@ -202,7 +202,7 @@ describe("Dag Documentation Modal", () => {
   it("Do not display documentation button only doc_md is not present", () => {
     render(
       <Wrapper>
-        <Header dag={{ ...MOCK_DAG, doc_md: null } as unknown as DAGDetailsResponse} />
+        <Header dag={{ ...MOCK_DAG, doc_md: null } as unknown as DagDetailsResponse} />
       </Wrapper>,
     );
 

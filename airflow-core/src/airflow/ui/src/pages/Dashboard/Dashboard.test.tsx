@@ -20,7 +20,7 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { UIAlert } from "openapi/requests/types.gen";
+import type { UiAlert } from "openapi/requests/types.gen";
 
 import { COLLAPSED_UI_ALERTS_KEY } from "src/constants/localStorage";
 import { Wrapper } from "src/utils/Wrapper";
@@ -34,7 +34,7 @@ vi.mock("src/queries/useConfig", () => ({
 }));
 
 vi.mock("openapi/queries", () => ({
-  usePluginServiceGetPlugins: () => ({ data: { plugins: [] } }),
+  useGetPlugins: () => ({ data: { plugins: [] } }),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -53,7 +53,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("./AlertContent", () => ({
-  AlertContent: ({ alert }: { readonly alert: UIAlert }) => <div>{alert.text}</div>,
+  AlertContent: ({ alert }: { readonly alert: UiAlert }) => <div>{alert.text}</div>,
 }));
 
 vi.mock("./Deadlines", () => ({ DashboardDeadlines: () => null }));
@@ -65,12 +65,12 @@ vi.mock("./Stats", () => ({ Stats: () => null }));
 vi.mock("src/components/TimeRangeSelector", () => ({ default: () => null }));
 vi.mock("../ReactPlugin", () => ({ ReactPlugin: () => null }));
 
-const setAlerts = (alerts: Array<UIAlert>) => {
+const setAlerts = (alerts: Array<UiAlert>) => {
   mockConfig.dashboard_alert = alerts;
   mockConfig.instance_name = "Airflow";
 };
 
-const threeAlerts: Array<UIAlert> = [
+const threeAlerts: Array<UiAlert> = [
   { category: "info", text: "Alert one" },
   { category: "warning", text: "Alert two" },
   { category: "error", text: "Alert three" },

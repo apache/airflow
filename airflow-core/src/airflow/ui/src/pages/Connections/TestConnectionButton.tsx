@@ -71,7 +71,7 @@ const TestConnectionButton = ({ connection }: Props) => {
       loading={isPending}
       onClick={() => {
         // Only the id: the server tests the stored connection, secrets included.
-        mutate({ requestBody: { connection_id: connection.connection_id } });
+        mutate({ body: { connection_id: connection.connection_id } });
       }}
     >
       {icon}

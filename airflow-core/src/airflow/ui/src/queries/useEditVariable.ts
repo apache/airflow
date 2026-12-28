@@ -21,7 +21,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useVariableServiceGetVariablesKey, useVariableServicePatchVariable } from "openapi/queries";
+import { useGetVariablesKey, usePatchVariable } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -41,7 +41,7 @@ export const useEditVariable = (
 
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [useVariableServiceGetVariablesKey],
+      queryKey: [useGetVariablesKey],
     });
 
     toaster.create({
@@ -61,7 +61,7 @@ export const useEditVariable = (
     setError(_error);
   };
 
-  const { isPending, mutate } = useVariableServicePatchVariable({
+  const { isPending, mutate } = usePatchVariable(undefined, {
     onError,
     onSuccess,
   });
@@ -84,14 +84,14 @@ export const useEditVariable = (
     const teamName = editVariableRequestBody.team_name === "" ? undefined : editVariableRequestBody.team_name;
 
     mutate({
-      requestBody: {
+      body: {
         description: parsedDescription,
         key: editVariableRequestBody.key,
         team_name: teamName,
         value: editVariableRequestBody.value,
       },
-      updateMask,
-      variableKey: initialVariable.key,
+      path: { variable_key: initialVariable.key },
+      query: { update_mask: updateMask },
     });
   };
 

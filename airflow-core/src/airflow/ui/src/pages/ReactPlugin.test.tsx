@@ -25,8 +25,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   AssetResponse,
-  DAGDetailsResponse,
-  DAGRunResponse,
+  DagDetailsResponse,
+  DagRunResponse,
   ReactAppResponse,
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
@@ -37,8 +37,8 @@ import { ReactPlugin } from "./ReactPlugin";
 import { loadPlugin, type PluginProps } from "./loadPlugin";
 
 const mockAsset = { id: 1, name: "my_asset", uri: "s3://bucket/key" } as AssetResponse;
-const mockDag = { dag_display_name: "My Dag", dag_id: "my_dag" } as DAGDetailsResponse;
-const mockDagRun = { dag_id: "my_dag", dag_run_id: "run_1", state: "success" } as DAGRunResponse;
+const mockDag = { dag_display_name: "My Dag", dag_id: "my_dag" } as DagDetailsResponse;
+const mockDagRun = { dag_id: "my_dag", dag_run_id: "run_1", state: "success" } as DagRunResponse;
 const mockTaskInstance = { dag_id: "my_dag", task_id: "my_task" } as TaskInstanceResponse;
 
 let mockParams: Record<string, string> = {};
@@ -56,16 +56,16 @@ type QueryOptions = { enabled?: boolean };
 // Each mocked hook mirrors the real gating: it returns its record only when the caller enables
 // the query (i.e. the route params it depends on are present), and undefined otherwise.
 vi.mock("openapi/queries", () => ({
-  useAssetServiceGetAsset: (_params: unknown, _key: unknown, options?: QueryOptions) => ({
+  useGetAsset: (_params: unknown, _key: unknown, options?: QueryOptions) => ({
     data: options?.enabled ? mockAsset : undefined,
   }),
-  useDagRunServiceGetDagRun: (_params: unknown, _key: unknown, options?: QueryOptions) => ({
-    data: options?.enabled ? mockDagRun : undefined,
-  }),
-  useDagServiceGetDagDetails: (_params: unknown, _key: unknown, options?: QueryOptions) => ({
+  useGetDagDetails: (_params: unknown, _key: unknown, options?: QueryOptions) => ({
     data: options?.enabled ? mockDag : undefined,
   }),
-  useTaskInstanceServiceGetMappedTaskInstance: (params: unknown, _key: unknown, options?: QueryOptions) => {
+  useGetDagRun: (_params: unknown, _key: unknown, options?: QueryOptions) => ({
+    data: options?.enabled ? mockDagRun : undefined,
+  }),
+  useGetMappedTaskInstance: (params: unknown, _key: unknown, options?: QueryOptions) => {
     taskQuery = params;
 
     return { data: options?.enabled ? mockTaskInstance : undefined };
@@ -117,12 +117,16 @@ describe("ReactPlugin context props", () => {
     renderPlugin();
 
     expect(taskQuery).toEqual({
-      dagId: "my_dag",
-      dagRunId: "run_1",
-      mapIndex: -1,
-      regionId: "region",
-      regionIndex: 3,
-      taskId: "my_task",
+      path: {
+        dag_id: "my_dag",
+        dag_run_id: "run_1",
+        map_index: -1,
+        task_id: "my_task",
+      },
+      query: {
+        region_id: "region",
+        region_index: 3,
+      },
     });
     expect(capturedProps?.taskInstance).toStrictEqual(mockTaskInstance);
   });

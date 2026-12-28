@@ -20,17 +20,19 @@ import "@testing-library/jest-dom/vitest";
 import { render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DagService } from "openapi/requests/services.gen";
+import { getDagDetails } from "openapi/requests/sdk.gen";
 
 import { Wrapper } from "src/utils/Wrapper";
 
 import ClearTaskInstanceDialog from "./ClearTaskInstanceDialog";
 
+vi.mock("openapi/requests/sdk.gen", { spy: true });
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("ClearTaskInstanceDialog without task instances", () => {
   it("does not request the details of an empty Dag id", async () => {
-    const getDagDetails = vi.spyOn(DagService, "getDagDetails");
+    const getDagDetailsMock = vi.mocked(getDagDetails);
 
     render(<ClearTaskInstanceDialog onClose={vi.fn()} open={false} taskInstances={[]} />, {
       wrapper: Wrapper,
@@ -39,6 +41,6 @@ describe("ClearTaskInstanceDialog without task instances", () => {
       setTimeout(resolve, 50);
     });
 
-    expect(getDagDetails).not.toHaveBeenCalled();
+    expect(getDagDetailsMock).not.toHaveBeenCalled();
   });
 });

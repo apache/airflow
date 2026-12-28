@@ -23,7 +23,7 @@ import { useTranslation } from "react-i18next";
 import { FiSend } from "react-icons/fi";
 import { useSearchParams } from "react-router-dom";
 
-import type { HITLDetailHistory, TaskInstanceHistoryResponse } from "openapi/requests/types.gen";
+import type { HitlDetailHistory, TaskInstanceHistoryResponse } from "openapi/requests/types.gen";
 
 import { FlexibleForm } from "src/components/FlexibleForm/FlexibleForm";
 import Time from "src/components/Time";
@@ -42,7 +42,7 @@ import {
 type HITLResponseFormProps = {
   readonly hitlDetail: {
     task_instance: TaskInstanceHistoryResponse;
-  } & Omit<HITLDetailHistory, "task_instance">;
+  } & Omit<HitlDetailHistory, "task_instance">;
   readonly namespace?: string;
   readonly onResponded?: () => void;
 };

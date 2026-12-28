@@ -20,11 +20,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceGetDagRunsKey,
-  useTaskInstanceServiceBulkTaskInstances,
-  useTaskInstanceServiceGetTaskInstancesKey,
+  type BulkTaskInstancesMutationResult,
+  useGetDagRunsKey,
+  useBulkTaskInstances as useBulkTaskInstancesMutation,
+  useGetTaskInstancesKey,
 } from "openapi/queries";
-import type { BulkBody_BulkTaskInstanceBody_, BulkResponse } from "openapi/requests/types.gen";
+import type { BulkBodyBulkTaskInstanceBody } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -39,15 +40,17 @@ export const useBulkTaskInstances = ({ deselectKeys, onSuccessConfirm }: Props) 
   const queryClient = useQueryClient();
   const { t: translate } = useTranslation(["common", "dags"]);
 
-  const onSuccess = async (responseData: BulkResponse) => {
+  const onSuccess = async (response: BulkTaskInstancesMutationResult) => {
+    const responseData = response.data;
+
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: [useTaskInstanceServiceGetTaskInstancesKey] }),
-      queryClient.invalidateQueries({ queryKey: [useDagRunServiceGetDagRunsKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetTaskInstancesKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagRunsKey] }),
       ...tiPerAttemptQueryKeys.map((key) => queryClient.invalidateQueries({ queryKey: key })),
     ]);
 
-    const isDelete = Boolean(responseData.delete);
-    const actionResult = responseData.delete ?? responseData.update;
+    const isDelete = Boolean(responseData?.delete);
+    const actionResult = responseData?.delete ?? responseData?.update;
     const toasterKey = isDelete ? "toaster.bulkDelete" : "toaster.bulkUpdate";
 
     if (!actionResult) {
@@ -79,12 +82,12 @@ export const useBulkTaskInstances = ({ deselectKeys, onSuccessConfirm }: Props) 
     }
   };
 
-  const { data, error, isPending, mutate, reset } = useTaskInstanceServiceBulkTaskInstances({ onSuccess });
+  const { data, error, isPending, mutate, reset } = useBulkTaskInstancesMutation(undefined, { onSuccess });
 
-  const bulkAction = (requestBody: BulkBody_BulkTaskInstanceBody_) => {
+  const bulkAction = (requestBody: BulkBodyBulkTaskInstanceBody) => {
     reset();
-    mutate({ dagId: "~", dagRunId: "~", requestBody });
+    mutate({ body: requestBody, path: { dag_id: "~", dag_run_id: "~" } });
   };
 
-  return { bulkAction, data, error, isPending, reset };
+  return { bulkAction, data: data?.data, error, isPending, reset };
 };

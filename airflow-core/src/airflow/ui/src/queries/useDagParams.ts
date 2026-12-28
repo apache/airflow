@@ -18,7 +18,7 @@
  */
 import { useTranslation } from "react-i18next";
 
-import { useDagServiceGetDagDetails } from "openapi/queries";
+import { useGetDagDetails } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -52,7 +52,7 @@ export type ParamSchema = {
 
 export const useDagParams = (dagId: string, open: boolean) => {
   const { t: translate } = useTranslation("dag");
-  const { data, error } = useDagServiceGetDagDetails({ dagId }, undefined, {
+  const { data, error } = useGetDagDetails({ path: { dag_id: dagId } }, undefined, {
     enabled: open,
   });
 

@@ -20,7 +20,7 @@ import { useRef } from "react";
 
 import { useParams } from "react-router-dom";
 
-import { useAssetServiceGetAsset } from "openapi/queries";
+import { useGetAsset } from "openapi/queries";
 import type { ExternalViewResponse } from "openapi/requests/types.gen";
 
 import { useIframeUrlSync } from "src/hooks/useIframeUrlSync";
@@ -38,8 +38,8 @@ export const Iframe = ({
 
   // The asset URI is not part of the route, so resolve it from the asset record. This is a
   // cache hit because the asset details page has already fetched it.
-  const { data: asset } = useAssetServiceGetAsset(
-    { assetId: assetId === undefined ? 0 : parseInt(assetId, 10) },
+  const { data: asset } = useGetAsset(
+    { path: { asset_id: assetId === undefined ? 0 : parseInt(assetId, 10) } },
     undefined,
     { enabled: Boolean(assetId) },
   );

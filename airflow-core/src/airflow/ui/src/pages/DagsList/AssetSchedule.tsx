@@ -23,7 +23,7 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiDatabase } from "react-icons/fi";
 
-import { useAssetServiceGetDagAssetQueuedEvents, useAssetServiceNextRunAssets } from "openapi/queries";
+import { useGetDagAssetQueuedEvents, useNextRunAssets } from "openapi/queries";
 import type { NextRunAssetEventResponse } from "openapi/requests/types.gen";
 
 import { Popover, RouterLink, Tooltip } from "src/system-components";
@@ -72,9 +72,9 @@ const PartitionSchedule = ({ dagId, hasInactiveAsset, isLoading, pendingCount }:
 export const AssetSchedule = ({ assetExpression, dagId, timetablePartitioned, timetableSummary }: Props) => {
   const { t: translate } = useTranslation(["dags", "common"]);
 
-  const { data: nextRun, isLoading: isNextRunLoading } = useAssetServiceNextRunAssets({ dagId });
-  const { data: queuedEventsData, isLoading: isQueuedEventsLoading } = useAssetServiceGetDagAssetQueuedEvents(
-    { dagId },
+  const { data: nextRun, isLoading: isNextRunLoading } = useNextRunAssets({ path: { dag_id: dagId } });
+  const { data: queuedEventsData, isLoading: isQueuedEventsLoading } = useGetDagAssetQueuedEvents(
+    { path: { dag_id: dagId } },
     undefined,
     { enabled: !timetablePartitioned },
   );

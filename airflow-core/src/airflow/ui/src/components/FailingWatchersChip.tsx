@@ -20,7 +20,7 @@ import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiZap } from "react-icons/fi";
 
-import { useDagServiceGetDagDetails, useTriggerServiceGetTriggers } from "openapi/queries";
+import { useGetDagDetails, useGetTriggers } from "openapi/queries";
 
 import { StatusChip } from "src/components/StatusChip";
 
@@ -35,9 +35,9 @@ export const DagFailingWatchersChip = ({ dagId }: { readonly dagId: string }) =>
   const { onClose, onOpen, open } = useDisclosure();
   const refetchInterval = useAutoRefresh({});
   // The details the breadcrumb already loads: only a Dag scheduled on assets asks for its watchers.
-  const { data: dag } = useDagServiceGetDagDetails({ dagId }, undefined, { enabled: dagId !== "" });
+  const { data: dag } = useGetDagDetails({ path: { dag_id: dagId } }, undefined, { enabled: dagId !== "" });
   // Only the count is needed: the modal reads them a page at a time.
-  const { data } = useTriggerServiceGetTriggers({ ...getFailingWatchersParams(dagId), limit: 0 }, undefined, {
+  const { data } = useGetTriggers({ query: { ...getFailingWatchersParams(dagId), limit: 0 } }, undefined, {
     enabled: Boolean(dag?.asset_expression),
     refetchInterval: ({ state }) => state.status !== "error" && refetchInterval,
   });

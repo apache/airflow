@@ -23,7 +23,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useTranslation } from "react-i18next";
 import { FiDatabase } from "react-icons/fi";
 
-import { usePartitionedDagRunServiceGetPartitionedDagRuns } from "openapi/queries";
+import { useGetPartitionedDagRuns } from "openapi/queries";
 import type { PartitionedDagRunResponse } from "openapi/requests/types.gen";
 
 import { Modal } from "src/system-components";
@@ -91,12 +91,14 @@ export const PartitionScheduleModal = ({ dagId, onClose, open }: PartitionSchedu
   } satisfies TableState;
   const { pagination } = tableState;
 
-  const { data, error, isLoading } = usePartitionedDagRunServiceGetPartitionedDagRuns(
+  const { data, error, isLoading } = useGetPartitionedDagRuns(
     {
-      dagId,
-      hasCreatedDagRunId: false,
-      limit: pagination.pageSize,
-      offset: pagination.pageIndex * pagination.pageSize,
+      query: {
+        dag_id: dagId,
+        has_created_dag_run_id: false,
+        limit: pagination.pageSize,
+        offset: pagination.pageIndex * pagination.pageSize,
+      },
     },
     undefined,
     { enabled: open },

@@ -20,7 +20,7 @@ import { createListCollection, Flex, Select, type SelectValueChangeDetails, Text
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useDagVersionServiceGetDagVersions } from "openapi/queries";
+import { useGetDagRun, useGetDagVersions } from "openapi/queries";
 import type { DagVersionResponse } from "openapi/requests/types.gen";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
@@ -36,8 +36,11 @@ type VersionSelected = {
 export const DagVersionSelect = ({ showLabel = true }: { readonly showLabel?: boolean }) => {
   const { t: translate } = useTranslation("components");
   const { dagId = "", runId } = useParams();
-  const { data, isLoading } = useDagVersionServiceGetDagVersions({ dagId, orderBy: ["-version_number"] });
-  const { data: runData } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId ?? "" }, undefined, {
+  const { data, isLoading } = useGetDagVersions({
+    path: { dag_id: dagId },
+    query: { order_by: ["-version_number"] },
+  });
+  const { data: runData } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId ?? "" } }, undefined, {
     enabled: Boolean(runId),
   });
   const [searchParams, setSearchParams] = useSearchParams();

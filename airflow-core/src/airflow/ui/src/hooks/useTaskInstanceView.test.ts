@@ -22,13 +22,15 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TaskInstanceService } from "openapi/requests";
+import { getMappedTaskInstance, getTaskInstanceTryDetails } from "openapi/requests/sdk.gen";
 import type { TaskInstanceHistoryResponse, TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import type * as Utils from "src/utils";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { isExactTryView, useTaskInstanceView } from "./useTaskInstanceView";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/utils", async (importOriginal) => ({
   ...(await importOriginal<typeof Utils>()),
@@ -72,14 +74,14 @@ describe("useTaskInstanceView", () => {
       const release = new AbortController();
       const liveTaskInstance = { id: liveId, try_number: liveTry } as TaskInstanceResponse;
 
-      vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockReturnValue(
-        new Promise<TaskInstanceResponse>((resolve) => {
-          release.signal.addEventListener("abort", () => resolve(liveTaskInstance));
-        }) as ReturnType<typeof TaskInstanceService.getMappedTaskInstance>,
+      vi.mocked(getMappedTaskInstance).mockReturnValue(
+        new Promise<{ data: TaskInstanceResponse }>((resolve) => {
+          release.signal.addEventListener("abort", () => resolve({ data: liveTaskInstance }));
+        }) as unknown as ReturnType<typeof getMappedTaskInstance>,
       );
-      const tryDetails = vi
-        .spyOn(TaskInstanceService, "getTaskInstanceTryDetails")
-        .mockResolvedValue({ id: "exact", try_number: 1 } as TaskInstanceHistoryResponse);
+      const tryDetails = vi.mocked(getTaskInstanceTryDetails).mockResolvedValue({
+        data: { id: "exact", try_number: 1 } as TaskInstanceHistoryResponse,
+      } as unknown as Awaited<ReturnType<typeof getTaskInstanceTryDetails>>);
 
       const { result } = renderHook(() => useTaskInstanceView(), { wrapper: Wrapper });
 

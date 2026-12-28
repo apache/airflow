@@ -32,7 +32,7 @@ const { mockUsePluginServiceImportErrors } = vi.hoisted(() => ({
 vi.mock("openapi/queries", async (importOriginal) => {
   const actual = await importOriginal();
 
-  return { ...(actual as object), usePluginServiceImportErrors: mockUsePluginServiceImportErrors };
+  return { ...(actual as object), useImportErrors: mockUsePluginServiceImportErrors };
 });
 
 describe("PluginImportErrors", () => {

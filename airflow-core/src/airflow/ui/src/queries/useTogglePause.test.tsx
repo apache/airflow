@@ -23,15 +23,15 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { UseDagServiceGetDagsUiKeyFn } from "openapi/queries";
-import type { DAGWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
+import { getDagsUiOptions, UseGetDagDetailsKeyFn, UseGetDagKeyFn } from "openapi/queries";
+import type { DagWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
 
 import { server } from "src/mocks/server";
 import { useTogglePause } from "src/queries/useTogglePause";
 
 const DAG_ID = "dag_under_test";
 
-const buildDagsList = (isPaused: boolean): DAGWithLatestDagRunsCollectionResponse => ({
+const buildDagsList = (isPaused: boolean): DagWithLatestDagRunsCollectionResponse => ({
   dags: [
     {
       asset_expression: null,
@@ -66,7 +66,7 @@ const buildDagsList = (isPaused: boolean): DAGWithLatestDagRunsCollectionRespons
       timetable_description: null,
       timetable_partitioned: false,
       timetable_summary: null,
-    } as unknown as DAGWithLatestDagRunsCollectionResponse["dags"][number],
+    } as unknown as DagWithLatestDagRunsCollectionResponse["dags"][number],
   ],
   total_entries: 1,
 });
@@ -84,59 +84,60 @@ const seedClient = (initialIsPaused: boolean) => {
       queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
     },
   });
-  const dagsListKey = UseDagServiceGetDagsUiKeyFn({ dagRunsLimit: 1 });
+  const params = { path: { dag_id: DAG_ID } };
+  const dagKey = UseGetDagKeyFn(params);
+  const dagDetailsKey = UseGetDagDetailsKeyFn(params);
+  const dagsListKey = getDagsUiOptions({ query: { dag_runs_limit: 1 } }).queryKey;
   // A sibling list query with a different filter (paused=false), so tests can verify the
   // prefix-keyed optimistic write and invalidation reach every dags-list cache, not just one.
-  const filteredListKey = UseDagServiceGetDagsUiKeyFn({ dagRunsLimit: 1, paused: false });
+  const filteredListKey = getDagsUiOptions({ query: { dag_runs_limit: 1, paused: false } }).queryKey;
 
-  queryClient.setQueryData<DAGWithLatestDagRunsCollectionResponse>(
-    dagsListKey,
-    buildDagsList(initialIsPaused),
-  );
-  queryClient.setQueryData<DAGWithLatestDagRunsCollectionResponse>(
-    filteredListKey,
-    buildDagsList(initialIsPaused),
-  );
+  const [dag] = buildDagsList(initialIsPaused).dags;
 
-  return { dagsListKey, filteredListKey, queryClient };
+  queryClient.setQueryData(dagKey, dag);
+  queryClient.setQueryData(dagDetailsKey, { ...dag, doc_md: "Details" });
+  queryClient.setQueryData(dagsListKey, buildDagsList(initialIsPaused));
+  queryClient.setQueryData(filteredListKey, buildDagsList(initialIsPaused));
+
+  return { dagDetailsKey, dagKey, dagsListKey, filteredListKey, queryClient };
 };
 
 describe("useTogglePause", () => {
-  it("optimistically flips is_paused in the dags list cache as soon as mutate() is called", async () => {
+  it("optimistically pauses the Dag in both detail caches and all filtered lists before the response", async () => {
+    let respond: (() => void) | undefined;
+    const response = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+
     server.use(
       http.patch("*/api/v2/dags/:dagId", async () => {
-        // Make the server slow so the test can observe the optimistic state
-        // before the response is settled.
-        await new Promise((resolve) => {
-          setTimeout(resolve, 50);
-        });
+        await response;
 
         return HttpResponse.json({ dag_id: DAG_ID, is_paused: true });
       }),
     );
 
-    const { dagsListKey, filteredListKey, queryClient } = seedClient(false);
+    const { dagDetailsKey, dagKey, dagsListKey, filteredListKey, queryClient } = seedClient(false);
     const { result } = renderHook(() => useTogglePause({ dagId: DAG_ID }), {
       wrapper: createWrapper(queryClient),
     });
 
-    result.current.mutate({ dagId: DAG_ID, requestBody: { is_paused: true } });
+    result.current.mutate({ body: { is_paused: true }, path: { dag_id: DAG_ID } });
 
-    // The Switch is bound to is_paused — the optimistic update must apply before the network
-    // response settles so the user sees the flip on click. It is keyed by the list prefix, so
-    // every dags-list cache flips, including a sibling query with a different filter.
-    await waitFor(() => {
-      expect(
-        queryClient.getQueryData<DAGWithLatestDagRunsCollectionResponse>(dagsListKey)?.dags[0]?.is_paused,
-      ).toBe(true);
-      expect(
-        queryClient.getQueryData<DAGWithLatestDagRunsCollectionResponse>(filteredListKey)?.dags[0]?.is_paused,
-      ).toBe(true);
-    });
+    try {
+      const paused = { is_paused: true, scheduling_state: "paused" };
 
-    await waitFor(() => expect(result.current.isPending).toBe(false));
+      await waitFor(() => expect(queryClient.getQueryData(dagKey)).toMatchObject(paused));
+      expect(queryClient.getQueryData(dagDetailsKey)).toMatchObject({ ...paused, doc_md: "Details" });
+      expect(queryClient.getQueryData(dagsListKey)?.dags[0]).toMatchObject(paused);
+      expect(queryClient.getQueryData(filteredListKey)?.dags[0]).toMatchObject(paused);
+    } finally {
+      respond?.();
+    }
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
     // Post-settle the cache still reflects the new value.
-    const settled = queryClient.getQueryData<DAGWithLatestDagRunsCollectionResponse>(dagsListKey);
+    const settled = queryClient.getQueryData(dagsListKey);
 
     expect(settled?.dags[0]?.is_paused).toBe(true);
   });
@@ -144,19 +145,21 @@ describe("useTogglePause", () => {
   it("rolls back the optimistic update when the server rejects the change", async () => {
     server.use(http.patch("*/api/v2/dags/:dagId", () => new HttpResponse(null, { status: 500 })));
 
-    const { dagsListKey, queryClient } = seedClient(false);
+    const { dagDetailsKey, dagKey, dagsListKey, filteredListKey, queryClient } = seedClient(false);
     const { result } = renderHook(() => useTogglePause({ dagId: DAG_ID }), {
       wrapper: createWrapper(queryClient),
     });
 
-    result.current.mutate({ dagId: DAG_ID, requestBody: { is_paused: true } });
+    result.current.mutate({ body: { is_paused: true }, path: { dag_id: DAG_ID } });
 
     await waitFor(() => expect(result.current.isError).toBe(true));
 
-    const cached = queryClient.getQueryData<DAGWithLatestDagRunsCollectionResponse>(dagsListKey);
+    const active = { is_paused: false, scheduling_state: "active" };
 
-    expect(cached?.dags[0]?.is_paused).toBe(false);
-    expect(cached?.dags[0]?.scheduling_state).toBe("active");
+    expect(queryClient.getQueryData(dagKey)).toMatchObject(active);
+    expect(queryClient.getQueryData(dagDetailsKey)).toMatchObject({ ...active, doc_md: "Details" });
+    expect(queryClient.getQueryData(dagsListKey)?.dags[0]).toMatchObject(active);
+    expect(queryClient.getQueryData(filteredListKey)?.dags[0]).toMatchObject(active);
   });
 
   it("optimistically marks a Dag as draining without hard-pausing it", async () => {
@@ -171,10 +174,10 @@ describe("useTogglePause", () => {
       wrapper: createWrapper(queryClient),
     });
 
-    result.current.mutate({ dagId: DAG_ID, requestBody: { scheduling_state: "draining" } });
+    result.current.mutate({ body: { scheduling_state: "draining" }, path: { dag_id: DAG_ID } });
 
     await waitFor(() => {
-      const dag = queryClient.getQueryData<DAGWithLatestDagRunsCollectionResponse>(dagsListKey)?.dags[0];
+      const dag = queryClient.getQueryData(dagsListKey)?.dags[0];
 
       expect(dag?.is_paused).toBe(false);
       expect(dag?.scheduling_state).toBe("draining");
@@ -186,14 +189,17 @@ describe("useTogglePause", () => {
       http.patch("*/api/v2/dags/:dagId", () => HttpResponse.json({ dag_id: DAG_ID, is_paused: true })),
     );
 
-    const { dagsListKey, filteredListKey, queryClient } = seedClient(false);
+    const { dagDetailsKey, dagKey, dagsListKey, filteredListKey, queryClient } = seedClient(false);
     const { result } = renderHook(() => useTogglePause({ dagId: DAG_ID }), {
       wrapper: createWrapper(queryClient),
     });
 
-    result.current.mutate({ dagId: DAG_ID, requestBody: { is_paused: true } });
+    result.current.mutate({ body: { is_paused: true }, path: { dag_id: DAG_ID } });
 
-    await waitFor(() => expect(result.current.isPending).toBe(false));
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(queryClient.getQueryState(dagKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(dagDetailsKey)?.isInvalidated).toBe(true);
 
     // Both the seeded list and a sibling list with a different filter (paused=false) are marked
     // stale, because invalidation is keyed by the shared prefix — so a filtered consumer refetches

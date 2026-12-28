@@ -35,7 +35,7 @@ vi.mock("react-router-dom", async (importOriginal) => ({
 }));
 
 vi.mock("openapi/queries", () => ({
-  useAssetServiceGetAsset: () => ({ data: undefined }),
+  useGetAsset: () => ({ data: undefined }),
 }));
 
 const navView = {

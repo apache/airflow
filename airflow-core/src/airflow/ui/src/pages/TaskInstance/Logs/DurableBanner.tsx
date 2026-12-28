@@ -20,7 +20,7 @@ import { Box, HStack, Text, VStack } from "@chakra-ui/react";
 import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 
-import { useDurableExecutionServiceGetDurableExecution } from "openapi/queries";
+import { useGetDurableExecution } from "openapi/queries";
 import type { TaskInstanceResponse } from "openapi/requests";
 
 import { Alert, Tooltip } from "src/system-components";
@@ -46,13 +46,18 @@ export const DurableBanner = ({
   const coordinates = useTaskInstanceCoordinates();
   const refetchInterval = useAutoRefresh({ dagId: taskInstance?.dag_id });
 
-  const { data: record } = useDurableExecutionServiceGetDurableExecution(
+  const { data: record } = useGetDurableExecution(
     {
-      ...coordinates,
-      dagId: taskInstance?.dag_id ?? "",
-      dagRunId: taskInstance?.dag_run_id ?? "",
-      mapIndex: taskInstance?.map_index ?? -1,
-      taskId: taskInstance?.task_id ?? "",
+      path: {
+        dag_id: taskInstance?.dag_id ?? "",
+        dag_run_id: taskInstance?.dag_run_id ?? "",
+        task_id: taskInstance?.task_id ?? "",
+      },
+      query: {
+        map_index: taskInstance?.map_index ?? -1,
+        region_id: coordinates.regionId,
+        region_index: coordinates.regionIndex,
+      },
     },
     undefined,
     {

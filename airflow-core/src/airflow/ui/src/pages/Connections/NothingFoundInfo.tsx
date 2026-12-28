@@ -19,13 +19,13 @@
 import { Box, Text, Link, Stack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import { useVersionServiceGetVersion } from "openapi/queries";
+import { useGetVersion } from "openapi/queries";
 
 import { getAirflowDocsUrl } from "src/utils/docsLinks";
 
 export const NothingFoundInfo = () => {
   const { t: translate } = useTranslation("admin");
-  const { data } = useVersionServiceGetVersion();
+  const { data } = useGetVersion();
   const docsLink = getAirflowDocsUrl(data?.version, "howto/connection.html#visibility-in-ui-and-cli");
 
   return (

@@ -21,6 +21,7 @@ import { cleanup } from "@testing-library/react";
 import type { SetupServer } from "msw/node";
 import { beforeEach, afterEach, vi } from "vitest";
 
+import "src/basePath";
 import { server as sharedServer } from "src/mocks/server";
 
 // tsconfig.dev.json, which covers this file, has no `src/*` path alias, so the import is untyped here.

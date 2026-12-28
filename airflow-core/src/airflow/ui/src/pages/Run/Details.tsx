@@ -20,7 +20,7 @@ import { Flex, HStack, StackSeparator, Table, Text, VStack } from "@chakra-ui/re
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useDagRunServiceGetDagRunStats } from "openapi/queries";
+import { useGetDagRun, useGetDagRunStats } from "openapi/queries";
 
 import { ClipboardRoot, ClipboardIconButton } from "src/system-components";
 
@@ -41,16 +41,11 @@ export const Details = () => {
 
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const { data: dagRun } = useDagRunServiceGetDagRun(
-    {
-      dagId,
-      dagRunId: runId,
-    },
-    undefined,
-    { refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval },
-  );
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } }, undefined, {
+    refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval,
+  });
 
-  const { data: dagRunStats } = useDagRunServiceGetDagRunStats({ dagId, dagRunId: runId });
+  const { data: dagRunStats } = useGetDagRunStats({ path: { dag_id: dagId, dag_run_id: runId } });
 
   const showTeam = useShowTeam(dagRun?.team_name);
 

@@ -22,11 +22,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceBulkDagRuns,
-  useDagRunServiceGetDagRunsKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
+  type BulkDagRunsMutationResult,
+  useBulkDagRuns,
+  useGetDagRunsKey,
+  useGetTaskInstancesKey,
 } from "openapi/queries";
-import type { BulkBody_BulkDAGRunBody_, BulkResponse } from "openapi/requests/types.gen";
+import type { BulkBodyBulkDagRunBody } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -42,10 +43,12 @@ export const useBulkDeleteDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) 
   const affectedDagIds = useRef<Set<string>>(new Set());
   const { t: translate } = useTranslation(["common", "dags"]);
 
-  const onSuccess = async (responseData: BulkResponse) => {
+  const onSuccess = async (response: BulkDagRunsMutationResult) => {
+    const responseData = response.data;
+
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: [useDagRunServiceGetDagRunsKey] }),
-      queryClient.invalidateQueries({ queryKey: [useTaskInstanceServiceGetTaskInstancesKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagRunsKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetTaskInstancesKey] }),
       ...tiPerAttemptQueryKeys.map((key) => queryClient.invalidateQueries({ queryKey: key })),
       ...dagListQueryKeys.map((key) => queryClient.invalidateQueries({ queryKey: key })),
       ...[...affectedDagIds.current].flatMap((dagId) =>
@@ -53,7 +56,7 @@ export const useBulkDeleteDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) 
       ),
     ]);
 
-    const deleteResult = responseData.delete;
+    const deleteResult = responseData?.delete;
 
     if (!deleteResult) {
       return;
@@ -84,9 +87,9 @@ export const useBulkDeleteDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) 
     }
   };
 
-  const { data, error, isPending, mutate, reset } = useDagRunServiceBulkDagRuns({ onSuccess });
+  const { data, error, isPending, mutate, reset } = useBulkDagRuns(undefined, { onSuccess });
 
-  const bulkAction = (requestBody: BulkBody_BulkDAGRunBody_) => {
+  const bulkAction = (requestBody: BulkBodyBulkDagRunBody) => {
     reset();
     const dagIds = new Set<string>();
 
@@ -98,8 +101,8 @@ export const useBulkDeleteDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) 
       }
     }
     affectedDagIds.current = dagIds;
-    mutate({ dagId: "~", requestBody });
+    mutate({ body: requestBody, path: { dag_id: "~" } });
   };
 
-  return { bulkAction, data, error, isPending, reset };
+  return { bulkAction, data: data?.data, error, isPending, reset };
 };

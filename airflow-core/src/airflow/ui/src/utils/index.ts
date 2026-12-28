@@ -22,6 +22,7 @@ export { summarizeDagStatus, type DagStatusSummary } from "./dagStatus";
 export {
   createErrorToaster,
   getApiErrorDetail,
+  getErrorMessage,
   getErrorStatus,
   shouldListReportError,
 } from "./errorHandling";

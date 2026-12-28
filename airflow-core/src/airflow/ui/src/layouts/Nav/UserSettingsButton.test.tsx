@@ -32,7 +32,7 @@ const mockCurrentUser: { data: { id: string; teams?: Array<string> | null; usern
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
-  useAuthLinksServiceGetCurrentUserInfo: () => mockCurrentUser,
+  useGetCurrentUserInfo: () => mockCurrentUser,
 }));
 
 const openUserMenu = () => fireEvent.click(screen.getByRole("button", { name: /user/iu }));

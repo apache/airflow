@@ -20,13 +20,15 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DagRunService } from "openapi/requests/services.gen";
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import { getDagRuns } from "openapi/requests/sdk.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { BaseWrapper } from "src/utils/Wrapper";
 import type { DagRunSearchOption } from "src/utils/option";
 
 import { SearchDagRuns } from "./SearchDagRuns";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 // Stands in for the real combo box: it lists whatever the panel was handed without a search, and
 // offers one button that runs a search, which is the split this component is built around.
@@ -85,7 +87,7 @@ const renderSearch = (initialEntry: string, route: string, isMapped = false) =>
     </BaseWrapper>,
   );
 
-const buildRun = (dagRunId: string): DAGRunResponse => ({
+const buildRun = (dagRunId: string): DagRunResponse => ({
   bundle_version: null,
   conf: null,
   dag_display_name: "my_dag",
@@ -116,10 +118,12 @@ const RUN_2 = "run_2 (failed)";
 
 describe("SearchDagRuns", () => {
   beforeEach(() => {
-    vi.spyOn(DagRunService, "getDagRuns").mockResolvedValue({
-      dag_runs: [buildRun("run_2")],
-      total_entries: 1,
-    });
+    vi.mocked(getDagRuns).mockResolvedValue({
+      data: {
+        dag_runs: [buildRun("run_2")],
+        total_entries: 1,
+      },
+    } as unknown as Awaited<ReturnType<typeof getDagRuns>>);
   });
 
   afterEach(() => {
@@ -131,7 +135,7 @@ describe("SearchDagRuns", () => {
 
     expect(screen.getByRole("button", { name: RUN_2 })).toBeInTheDocument();
     // Opening the panel is not a reason to go to the server: the level above it already has these.
-    expect(DagRunService.getDagRuns).not.toHaveBeenCalled();
+    expect(getDagRuns).not.toHaveBeenCalled();
   });
 
   it("reaches past the listed runs when searched", async () => {
@@ -140,9 +144,10 @@ describe("SearchDagRuns", () => {
     fireEvent.change(screen.getByLabelText("Search"), { target: { value: "older" } });
 
     await waitFor(() =>
-      expect(DagRunService.getDagRuns).toHaveBeenCalledWith(
-        expect.objectContaining({ dagId: "my_dag", runIdPattern: "older" }),
-      ),
+      expect(vi.mocked(getDagRuns).mock.lastCall?.[0]).toMatchObject({
+        path: { dag_id: "my_dag" },
+        query: { run_id_pattern: "older" },
+      }),
     );
     expect(await screen.findByRole("button", { name: "run_2 (failed)" })).toBeInTheDocument();
   });

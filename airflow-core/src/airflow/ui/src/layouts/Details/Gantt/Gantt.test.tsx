@@ -45,7 +45,10 @@ const {
   },
   mockMappedTaskInstances: vi.fn(() => [] as Array<unknown>),
   mockStructure: { nodes: [] as Array<unknown> },
-  mockUseGanttServiceGetGanttData: vi.fn(() => ({ data: undefined, isLoading: false })),
+  mockUseGanttServiceGetGanttData: vi.fn((_params?: unknown, _key?: unknown, _options?: unknown) => ({
+    data: undefined,
+    isLoading: false,
+  })),
   mockUseGridRuns: vi.fn(() => ({
     data: [
       {
@@ -65,7 +68,7 @@ const {
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
-  useGanttServiceGetGanttData: mockUseGanttServiceGetGanttData,
+  useGetGanttData: mockUseGanttServiceGetGanttData,
 }));
 
 vi.mock("src/queries/useGridRuns", () => ({
@@ -144,12 +147,13 @@ describe("Gantt time range filter params", () => {
 
     expect(mockUseGanttServiceGetGanttData).toHaveBeenCalledWith(
       {
-        dagId: "test_dag",
-        endDateGte: "2024-03-14T10:01:00Z",
-        endDateLte: "2024-03-14T10:10:00Z",
-        runId: "run_1",
-        startDateGte: "2024-03-14T10:00:00Z",
-        startDateLte: "2024-03-14T10:05:00Z",
+        path: { dag_id: "test_dag", run_id: "run_1" },
+        query: {
+          end_date_gte: "2024-03-14T10:01:00Z",
+          end_date_lte: "2024-03-14T10:10:00Z",
+          start_date_gte: "2024-03-14T10:00:00Z",
+          start_date_lte: "2024-03-14T10:05:00Z",
+        },
       },
       undefined,
       expect.anything(),
@@ -172,12 +176,13 @@ describe("Gantt time range filter params", () => {
 
     expect(mockUseGanttServiceGetGanttData).toHaveBeenCalledWith(
       {
-        dagId: "test_dag",
-        endDateGte: undefined,
-        endDateLte: undefined,
-        runId: "run_1",
-        startDateGte: undefined,
-        startDateLte: undefined,
+        path: { dag_id: "test_dag", run_id: "run_1" },
+        query: {
+          end_date_gte: undefined,
+          end_date_lte: undefined,
+          start_date_gte: undefined,
+          start_date_lte: undefined,
+        },
       },
       undefined,
       expect.anything(),
@@ -208,11 +213,9 @@ describe("Gantt mapped tasks", () => {
       dagId: "test_dag",
       requests: [{ page: 1, runId: "run_1", runState: "success", taskId: "load" }],
     });
-    expect(mockUseGanttServiceGetGanttData).toHaveBeenCalledWith(
-      expect.objectContaining({ mapIndexGte: 10, mapIndexLte: 12, mappedTaskIds: ["load"] }),
-      undefined,
-      expect.anything(),
-    );
+    expect(mockUseGanttServiceGetGanttData.mock.lastCall?.[0]).toMatchObject({
+      query: { map_index_gte: 10, map_index_lte: 12, mapped_task_ids: ["load"] },
+    });
   });
 
   it("leaves mapped instances out of the query while the task is collapsed", () => {
@@ -221,10 +224,8 @@ describe("Gantt mapped tasks", () => {
 
     render(<Gantt limit={10} />, { wrapper: createWrapper(["/dags/test_dag/runs/run_1"]) });
 
-    expect(mockUseGanttServiceGetGanttData).toHaveBeenCalledWith(
-      expect.not.objectContaining({ mappedTaskIds: ["load"] }),
-      undefined,
-      expect.anything(),
-    );
+    expect(mockUseGanttServiceGetGanttData.mock.lastCall?.[0]).not.toMatchObject({
+      query: { mapped_task_ids: ["load"] },
+    });
   });
 });

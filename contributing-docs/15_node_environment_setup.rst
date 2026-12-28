@@ -27,7 +27,7 @@ Airflow UI
 ----------
 
 ``airflow/ui`` is our React frontend powered. Dependencies are managed by pnpm and dev/build processes by `Vite <https://vitejs.dev/guide/>`__.
-Make sure you are using recent versions of ``pnpm>=9`` and ``node>=20``. ``breeze start-airflow`` will build the UI automatically.
+Use ``pnpm>=9`` and a supported Node.js LTS release (minimum ``22.18.0``). ``breeze start-airflow`` will build the UI automatically.
 Adding the ``--dev-mode`` flag will automatically run the vite dev server for hot reloading the UI during local development.
 
 In certain WSL environments, you will need to set ``CHOKIDAR_USEPOLLING=true`` in your environment variables for hot reloading to work.
@@ -51,7 +51,7 @@ pnpm commands
 -------------
 
 Follow the `pnpm docs <https://pnpm.io/installation>`__ to install pnpm locally.
-Follow the `nvm docs <https://github.com/nvm-sh/nvm>`__ to manage your node version, which needs to be v22 or higher.
+Follow the `nvm docs <https://github.com/nvm-sh/nvm>`__ to manage your Node.js version.
 
 .. code-block:: bash
 

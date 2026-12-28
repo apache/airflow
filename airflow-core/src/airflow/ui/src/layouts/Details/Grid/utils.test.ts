@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import type { GridTISummaries, LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
+import type { GridTiSummaries, LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
 
 import {
   type GridTask,
@@ -155,7 +155,7 @@ const summaryOf = (counts: Record<string, number | null>) =>
     task_instances: Object.entries(counts).map(
       ([taskId, count]) => ({ mapped_count: count, task_id: taskId }) as LightGridTaskInstanceSummary,
     ),
-  }) as GridTISummaries;
+  }) as GridTiSummaries;
 
 describe("findUnexpandedMappedTaskIds", () => {
   it("keeps mapped tasks that no loaded run has expanded", () => {

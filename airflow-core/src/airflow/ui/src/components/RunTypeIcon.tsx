@@ -21,10 +21,10 @@ import { HiDatabase, HiLightningBolt } from "react-icons/hi";
 import { MdPlayArrow, MdOutlineSchedule } from "react-icons/md";
 import { RiArrowGoBackFill } from "react-icons/ri";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 type Props = {
-  readonly runType: DAGRunResponse["run_type"];
+  readonly runType: DagRunResponse["run_type"];
 } & IconBaseProps;
 
 const iconStyle = {

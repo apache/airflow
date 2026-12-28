@@ -25,14 +25,14 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import { SecurityButton } from "./SecurityButton";
 
-const mocks = vi.hoisted(() => ({ useAuthLinksServiceGetAuthMenus: vi.fn() }));
+const mocks = vi.hoisted(() => ({ useGetAuthMenus: vi.fn() }));
 
 vi.mock("openapi/queries", () => ({
-  useAuthLinksServiceGetAuthMenus: mocks.useAuthLinksServiceGetAuthMenus,
+  useGetAuthMenus: mocks.useGetAuthMenus,
 }));
 
 const withMenuItems = (items: Array<{ href: string; text: string }>) =>
-  mocks.useAuthLinksServiceGetAuthMenus.mockReturnValue({
+  mocks.useGetAuthMenus.mockReturnValue({
     data: { authorized_menu_items: [], extra_menu_items: items },
     isLoading: false,
   });
@@ -49,7 +49,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  mocks.useAuthLinksServiceGetAuthMenus.mockReset();
+  mocks.useGetAuthMenus.mockReset();
 });
 
 describe("SecurityButton", () => {

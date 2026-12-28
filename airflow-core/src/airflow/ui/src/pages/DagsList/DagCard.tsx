@@ -19,7 +19,7 @@
 import { Box, Flex, Grid, GridItem, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { RouterLink, Tooltip } from "src/system-components";
 
@@ -42,7 +42,7 @@ import { Schedule } from "./Schedule";
 import { RECENT_RUNS_WIDTH } from "./recentRunsLayout";
 
 type Props = {
-  readonly dag: DAGWithLatestDagRunsResponse;
+  readonly dag: DagWithLatestDagRunsResponse;
   readonly recentTasks: RecentTasks;
   readonly runStateCounts: Record<string, number> | undefined;
   readonly runStateCountsLoading: boolean;

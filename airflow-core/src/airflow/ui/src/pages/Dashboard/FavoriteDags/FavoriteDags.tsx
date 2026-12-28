@@ -20,7 +20,7 @@ import { Box, Flex, Heading, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdStarOutline } from "react-icons/md";
 
-import { useDagServiceGetDagsUi } from "openapi/queries";
+import { useGetDagsUi } from "openapi/queries";
 
 import { FAVORITE_DAGS_LIMIT, FAVORITE_DAGS_PARAMS } from "src/queries/dashboardQueryParams";
 
@@ -28,7 +28,7 @@ import { FavoriteDagCard } from "./FavoriteDagCard";
 
 export const FavoriteDags = () => {
   const { t: translate } = useTranslation("dashboard");
-  const { data: favorites } = useDagServiceGetDagsUi(FAVORITE_DAGS_PARAMS);
+  const { data: favorites } = useGetDagsUi(FAVORITE_DAGS_PARAMS);
 
   if (!favorites) {
     return undefined;

@@ -19,13 +19,14 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { TaskInstanceService } from "openapi/requests";
-import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
+import { patchTaskInstanceDryRun } from "openapi/requests/sdk.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { Wrapper } from "src/utils/Wrapper";
 
 import { useBulkMarkAsDryRun } from "./useBulkMarkAsDryRun";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -43,14 +44,14 @@ it("keeps two regional executions with identical public coordinates in the bulk 
         task_id: "body.work",
       }) as TaskInstanceResponse,
   );
-  const preview = vi.spyOn(TaskInstanceService, "patchTaskInstanceDryRun").mockImplementation(
-    ({ requestBody }) =>
-      new CancelablePromise((resolve) =>
-        resolve({
-          task_instances: tasks.filter((taskInstance) => taskInstance.region_id === requestBody.region_id),
+  const preview = vi.mocked(patchTaskInstanceDryRun).mockImplementation(
+    ({ body }) =>
+      Promise.resolve({
+        data: {
+          task_instances: tasks.filter((taskInstance) => taskInstance.region_id === body.region_id),
           total_entries: 1,
-        }),
-      ),
+        },
+      }) as unknown as ReturnType<typeof patchTaskInstanceDryRun>,
   );
   const { result } = renderHook(
     () =>
@@ -73,7 +74,7 @@ it("keeps two regional executions with identical public coordinates in the bulk 
     "execution-0",
     "execution-1",
   ]);
-  expect(preview.mock.calls.map(([request]) => request.requestBody.region_id)).toEqual(
+  expect(preview.mock.calls.map(([request]) => request.body.region_id)).toEqual(
     tasks.map((taskInstance) => taskInstance.region_id),
   );
 });

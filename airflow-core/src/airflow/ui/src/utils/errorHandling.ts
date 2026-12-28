@@ -17,8 +17,8 @@
  * under the License.
  */
 import type { TFunction } from "i18next";
-import type { ApiError } from "openapi-gen/requests/core/ApiError";
-import type { HTTPExceptionResponse, HTTPValidationError } from "openapi-gen/requests/types.gen";
+
+import type { HttpExceptionResponse, ValidationError } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -56,38 +56,55 @@ export const getErrorStatus = (error: unknown): number | undefined => {
 export const shouldListReportError = (error: unknown, isScopedToDagLevel: boolean): boolean =>
   !(isScopedToDagLevel && getErrorStatus(error) === 404);
 
-type ApiErrorWithBody = {
-  body?: HTTPExceptionResponse | HTTPValidationError;
-} & Partial<ApiError>;
+type ErrorDetailPayload = {
+  detail?: Array<Partial<ValidationError> | null> | HttpExceptionResponse["detail"] | null;
+};
+
+type ErrorWithBody = {
+  body?: ErrorDetailPayload;
+  response?: {
+    data?: ErrorDetailPayload;
+  };
+};
 
 /** The error's own detail, however the API phrased it: a string, validation entries, or a mapping. */
 export const getApiErrorDetail = (error: unknown): Array<string> | string | undefined => {
-  const details = (error as ApiErrorWithBody | undefined)?.body?.detail;
-
-  if (details === undefined) {
-    return undefined;
-  }
+  const errorObj = error as ErrorWithBody | undefined;
+  const details = errorObj?.body?.detail ?? errorObj?.response?.data?.detail;
 
   if (typeof details === "string") {
     return details;
   }
 
-  return Array.isArray(details)
-    ? details.map((detail) => `${detail.loc.join(".")} ${detail.msg}`)
-    : Object.keys(details).map((key) => `${key}: ${(details as Record<string, string>)[key]}`);
+  if (typeof details !== "object" || details === null) {
+    return undefined;
+  }
+
+  if (Array.isArray(details)) {
+    const messages: Array<string> = [];
+
+    for (const detail of details) {
+      if (detail === null || !Array.isArray(detail.loc) || typeof detail.msg !== "string") {
+        return undefined;
+      }
+      messages.push(`${detail.loc.join(".")} ${detail.msg}`);
+    }
+
+    return messages;
+  }
+
+  return Object.keys(details).map((key) => `${key}: ${(details as Record<string, string>)[key]}`);
 };
 
 /**
  * Safely extracts the error message from an error object
  */
-const getErrorMessage = (error: unknown): string => {
+export const getErrorMessage = (error: unknown): string | undefined => {
   if (typeof error !== "object" || error === null) {
     return String(error);
   }
 
-  const errorObj = error as ErrorWithStatus;
-
-  return errorObj.message ?? "An error occurred";
+  return (error as ErrorWithStatus).message;
 };
 
 /**
@@ -112,7 +129,7 @@ export const createErrorToaster = (
     return;
   }
 
-  const message = getErrorMessage(error);
+  const message = getErrorMessage(error) ?? "An error occurred";
   const title =
     options.params === undefined ? translate(options.titleKey) : translate(options.titleKey, options.params);
 

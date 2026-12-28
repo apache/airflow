@@ -22,7 +22,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
-import { useAssetServiceGetAssetsUi } from "openapi/queries";
+import { useGetAssetsUi } from "openapi/queries";
 import type { AssetResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
@@ -162,23 +162,25 @@ export const AssetsList = () => {
   const lastAssetEventTimestampGte = searchParams.get(SearchParamsKeys.LAST_ASSET_EVENT_TIMESTAMP_GTE);
   const lastAssetEventTimestampLte = searchParams.get(SearchParamsKeys.LAST_ASSET_EVENT_TIMESTAMP_LTE);
   const groupArg = useAdvancedSearchArg({
-    patternApiKey: "groupPattern",
-    prefixApiKey: "groupPrefixPattern",
+    patternApiKey: "group_pattern",
+    prefixApiKey: "group_prefix_pattern",
     storageKey: SearchParamsKeys.GROUP_PATTERN,
     value: searchParams.get(SearchParamsKeys.GROUP_PATTERN),
   });
 
-  const { data, error, isLoading } = useAssetServiceGetAssetsUi(
+  const { data, error, isLoading } = useGetAssetsUi(
     {
-      ...groupArg,
-      dagIds: dagId === null || dagId === "" ? undefined : [dagId],
-      hasEvents,
-      lastAssetEventTimestampGte: lastAssetEventTimestampGte ?? undefined,
-      lastAssetEventTimestampLte: lastAssetEventTimestampLte ?? undefined,
-      limit: pagination.pageSize,
-      ...(advancedSearch.enabled ? { namePattern } : { namePrefixPattern: namePattern }),
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy,
+      query: {
+        ...groupArg,
+        dag_ids: dagId === null || dagId === "" ? undefined : [dagId],
+        has_events: hasEvents,
+        last_asset_event_timestamp_gte: lastAssetEventTimestampGte ?? undefined,
+        last_asset_event_timestamp_lte: lastAssetEventTimestampLte ?? undefined,
+        limit: pagination.pageSize,
+        ...(advancedSearch.enabled ? { name_pattern: namePattern } : { name_prefix_pattern: namePattern }),
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: orderBy,
+      },
     },
     undefined,
     { placeholderData: (prev) => prev },

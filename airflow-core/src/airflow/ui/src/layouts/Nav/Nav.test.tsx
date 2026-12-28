@@ -28,9 +28,9 @@ import { BaseWrapper } from "src/utils/Wrapper";
 import { Nav } from "./Nav";
 
 vi.mock("openapi/queries", () => ({
-  useAuthLinksServiceGetAuthMenus: () => ({ data: undefined }),
-  usePluginServiceGetPlugins: () => ({ data: undefined }),
-  useVersionServiceGetVersion: () => ({ data: undefined }),
+  useGetAuthMenus: () => ({ data: undefined }),
+  useGetPlugins: () => ({ data: undefined }),
+  useGetVersion: () => ({ data: undefined }),
 }));
 vi.mock("src/context/timezone", () => ({ useTimezone: () => ({ selectedTimezone: "UTC" }) }));
 vi.mock("src/utils/datetimeUtils", () => ({

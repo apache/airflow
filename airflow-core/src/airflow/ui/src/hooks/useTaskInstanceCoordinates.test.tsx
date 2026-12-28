@@ -22,7 +22,19 @@ import { renderHook } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
-import { useTaskInstanceCoordinates } from "./useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "./useTaskInstanceCoordinates";
+
+describe("getRegionOptions", () => {
+  it("omits query for a task outside a loop", () => {
+    expect(getRegionOptions({})).toStrictEqual({});
+  });
+
+  it("preserves the first iteration of a loop", () => {
+    expect(getRegionOptions({ regionId: "r", regionIndex: 0 })).toStrictEqual({
+      query: { region_id: "r", region_index: 0 },
+    });
+  });
+});
 
 const renderAt = (url: string) =>
   renderHook(useTaskInstanceCoordinates, {

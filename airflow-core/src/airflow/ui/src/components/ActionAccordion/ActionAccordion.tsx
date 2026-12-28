@@ -20,7 +20,7 @@ import { Box, Field, Heading, Stack, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import type {
-  DAGRunResponse,
+  DagRunResponse,
   TaskInstanceCollectionResponse,
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
@@ -37,7 +37,7 @@ import { getColumns, type RowSelection } from "./columns";
 type Props = {
   readonly affectedTasks?: TaskInstanceCollectionResponse;
   readonly groupByRunId?: boolean;
-  readonly note: DAGRunResponse["note"];
+  readonly note: DagRunResponse["note"];
   readonly selection?: RowSelection;
   readonly setNote: (value: string) => void;
 };

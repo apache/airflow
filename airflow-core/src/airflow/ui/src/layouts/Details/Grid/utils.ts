@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { GridNodeResponse, GridTISummaries, NodeResponse } from "openapi/requests/types.gen";
+import type { GridNodeResponse, GridTiSummaries, NodeResponse } from "openapi/requests/types.gen";
 
 import { MAPPED_PAGE_SIZE, TASK_NAME_COLUMN_MAX_WIDTH_PX, TASK_NAME_COLUMN_MIN_WIDTH_PX } from "./constants";
 
@@ -148,7 +148,7 @@ export const flattenGraphNodes = (
  * They have nothing to list, so their expand toggle is hidden. A task no run reports is left out
  * rather than guessed at.
  */
-export const findUnexpandedMappedTaskIds = (summaries: Iterable<GridTISummaries>): Set<string> => {
+export const findUnexpandedMappedTaskIds = (summaries: Iterable<GridTiSummaries>): Set<string> => {
   const mappedSummaries = [...summaries]
     .flatMap((summary) => summary.task_instances)
     .filter((taskInstance) => taskInstance.mapped_count !== null && taskInstance.mapped_count !== undefined);

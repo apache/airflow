@@ -47,14 +47,14 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("openapi/queries", () => ({
-  useBackfillServiceCancelBackfill: () => ({ isPending: false, mutate: mocks.cancelMutate }),
-  useBackfillServiceGetBackfill: mocks.getBackfill,
-  useBackfillServiceListBackfillDagRuns: mocks.listBackfillDagRuns,
-  useBackfillServiceListBackfills: mocks.listBackfills,
-  useBackfillServiceListBackfillsKey: "listBackfills",
-  useBackfillServicePauseBackfill: () => ({ isPending: false, mutate: mocks.pauseMutate }),
-  useBackfillServiceUnpauseBackfill: () => ({ isPending: false, mutate: mocks.unpauseMutate }),
-  useTeamsServiceListTeams: mocks.listTeams,
+  useCancelBackfill: () => ({ isPending: false, mutate: mocks.cancelMutate }),
+  useGetBackfill: mocks.getBackfill,
+  useListBackfillDagRuns: mocks.listBackfillDagRuns,
+  useListBackfills: mocks.listBackfills,
+  useListBackfillsKey: "listBackfills",
+  useListTeams: mocks.listTeams,
+  usePauseBackfill: () => ({ isPending: false, mutate: mocks.pauseMutate }),
+  useUnpauseBackfill: () => ({ isPending: false, mutate: mocks.unpauseMutate }),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -155,7 +155,7 @@ const renderBackfills = (initialEntry = "/dags/example_dag/backfills") =>
 
 const expectGetBackfillQuery = (backfillId: number) => {
   const [parameters, queryKey, options] = mocks.getBackfill.mock.lastCall as [
-    { backfillId: number },
+    { path: { backfill_id: number } },
     undefined,
     {
       enabled: boolean;
@@ -163,7 +163,7 @@ const expectGetBackfillQuery = (backfillId: number) => {
     },
   ];
 
-  expect(parameters).toEqual({ backfillId });
+  expect(parameters).toEqual({ path: { backfill_id: backfillId } });
   expect(queryKey).toBeUndefined();
   expect(options.enabled).toBe(true);
   expect(typeof options.refetchInterval).toBe("function");
@@ -173,7 +173,7 @@ const expectGetBackfillQuery = (backfillId: number) => {
 
 const expectDagRunsQuery = (backfillId: number) => {
   const [parameters, queryKey, options] = mocks.listBackfillDagRuns.mock.lastCall as [
-    { backfillId: number; limit: number; offset: number },
+    { path: { backfill_id: number }; query: { limit: number; offset: number } },
     undefined,
     {
       enabled: boolean;
@@ -183,7 +183,7 @@ const expectDagRunsQuery = (backfillId: number) => {
     },
   ];
 
-  expect(parameters).toEqual({ backfillId, limit: 25, offset: 0 });
+  expect(parameters).toEqual({ path: { backfill_id: backfillId }, query: { limit: 25, offset: 0 } });
   expect(queryKey).toBeUndefined();
   expect(options.enabled).toBe(true);
   expect(typeof options.refetchInterval).toBe("function");
@@ -225,7 +225,7 @@ describe("Backfills filters", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: label }));
 
-    expect(mocks[mutateKey]).toHaveBeenCalledWith({ backfillId: 7 });
+    expect(mocks[mutateKey]).toHaveBeenCalledWith({ path: { backfill_id: 7 } });
   });
 
   it("refreshes the list only while a displayed backfill is incomplete", () => {
@@ -268,7 +268,7 @@ describe("Backfills filters", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "components:banner.cancel" }));
 
-    expect(mocks.cancelMutate).toHaveBeenCalledWith({ backfillId: 7 });
+    expect(mocks.cancelMutate).toHaveBeenCalledWith({ path: { backfill_id: 7 } });
   });
 
   it("reports progress in place of a completion time, and hides the actions once complete", async () => {
@@ -302,8 +302,8 @@ describe("Backfills filters", () => {
       }),
     ];
 
-    mocks.getBackfill.mockImplementation(({ backfillId }: { backfillId: number }) => ({
-      data: backfillId === 8 ? backfills[1] : backfills[0],
+    mocks.getBackfill.mockImplementation(({ path }: { path: { backfill_id: number } }) => ({
+      data: path.backfill_id === 8 ? backfills[1] : backfills[0],
       error: undefined,
       isLoading: false,
     }));
@@ -350,9 +350,11 @@ describe("Backfills filters", () => {
       }),
     ).toBe(false);
     expect(mocks.listBackfills.mock.lastCall?.[0]).toEqual({
-      dagId: "example_dag",
-      limit: 25,
-      offset: 0,
+      query: {
+        dag_id: "example_dag",
+        limit: 25,
+        offset: 0,
+      },
     });
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -479,9 +481,11 @@ describe("Backfills filters", () => {
     await waitFor(() =>
       expect(mocks.listBackfillDagRuns).toHaveBeenLastCalledWith(
         {
-          backfillId: 7,
-          limit: 25,
-          offset: 25,
+          path: { backfill_id: 7 },
+          query: {
+            limit: 25,
+            offset: 25,
+          },
         },
         undefined,
         expect.objectContaining({ enabled: true }),
@@ -495,9 +499,11 @@ describe("Backfills filters", () => {
     await waitFor(() =>
       expect(mocks.listBackfillDagRuns).toHaveBeenLastCalledWith(
         {
-          backfillId: 7,
-          limit: 25,
-          offset: 0,
+          path: { backfill_id: 7 },
+          query: {
+            limit: 25,
+            offset: 0,
+          },
         },
         undefined,
         expect.objectContaining({ enabled: true }),

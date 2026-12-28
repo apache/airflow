@@ -19,16 +19,10 @@
 import { useState } from "react";
 
 import { HStack, Text } from "@chakra-ui/react";
-import type { ApiError } from "openapi-gen/requests/core/ApiError";
-import type { HTTPExceptionResponse, HTTPValidationError } from "openapi-gen/requests/types.gen";
 
 import { Alert } from "src/system-components";
 
-import { getApiErrorDetail } from "src/utils";
-
-export type ExpandedApiError = {
-  body: HTTPExceptionResponse | HTTPValidationError | undefined;
-} & ApiError;
+import { getApiErrorDetail, getErrorMessage, getErrorStatus } from "src/utils";
 
 type Props = {
   /** Offer a close button. The alert returns on the next, different error. */
@@ -47,9 +41,9 @@ export const ErrorAlert = ({ closable, error: err }: Props) => {
     return undefined;
   }
 
-  const error = err as ExpandedApiError;
-
-  const detailMessage = getApiErrorDetail(error);
+  const status = getErrorStatus(err);
+  const message = getErrorMessage(err);
+  const detailMessage = getApiErrorDetail(err);
 
   return (
     <Alert
@@ -59,8 +53,8 @@ export const ErrorAlert = ({ closable, error: err }: Props) => {
       status="error"
     >
       <HStack align="start" flexDirection="column" gap={2} mt={-1}>
-        {error.status} {error.message}
-        {detailMessage === error.message ? undefined : (
+        {status} {message}
+        {detailMessage === message ? undefined : (
           <Text whiteSpace="preserve" wordBreak="break-all">
             {detailMessage}
           </Text>

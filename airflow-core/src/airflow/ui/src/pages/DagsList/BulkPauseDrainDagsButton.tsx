@@ -19,7 +19,7 @@
 import { Button, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { DAGWithLatestDagRunsResponse, DagSchedulingState } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse, DagSchedulingState } from "openapi/requests/types.gen";
 
 import { ActionErrors } from "src/components/ActionErrors";
 import { ConfirmationModal } from "src/components/ConfirmationModal";
@@ -30,7 +30,7 @@ import { formatNumber } from "src/utils";
 
 type Props = {
   readonly deselectKeys: (keys: Array<string>) => void;
-  readonly selectedDags: Array<DAGWithLatestDagRunsResponse>;
+  readonly selectedDags: Array<DagWithLatestDagRunsResponse>;
 };
 
 const BulkPauseDrainDagsButton = ({ deselectKeys, selectedDags }: Props) => {

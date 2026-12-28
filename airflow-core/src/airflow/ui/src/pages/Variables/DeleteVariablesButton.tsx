@@ -56,7 +56,7 @@ const DeleteVariablesButton = ({ clearSelections, deleteKeys: variableKeys }: Pr
             loading={isPending}
             onClick={() => {
               mutate({
-                requestBody: {
+                body: {
                   actions: [
                     {
                       action: "delete" as const,

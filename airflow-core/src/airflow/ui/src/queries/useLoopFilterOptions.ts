@@ -18,9 +18,7 @@
  */
 import { useQueries } from "@tanstack/react-query";
 
-import { useDagRunServiceGetDagRun } from "openapi/queries";
-import { UseGridServiceGetLoopSummaryKeyFn } from "openapi/queries/common";
-import { GridService } from "openapi/requests/services.gen";
+import { getLoopSummaryOptions, useGetDagRun } from "openapi/queries";
 import type { TaskInstanceState } from "openapi/requests/types.gen";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
@@ -119,8 +117,8 @@ export const useLoopFilterOptions = ({
   const loopGroupIds = useLoopGroupIds(groupId);
   const enabled = dagId !== undefined && runId !== undefined;
   const refetchInterval = useAutoRefresh({ dagId });
-  const { data: dagRun } = useDagRunServiceGetDagRun(
-    { dagId: dagId ?? "", dagRunId: runId ?? "" },
+  const { data: dagRun } = useGetDagRun(
+    { path: { dag_id: dagId ?? "", dag_run_id: runId ?? "" } },
     undefined,
     { enabled },
   );
@@ -164,11 +162,8 @@ export const useLoopFilterOptions = ({
     // ``options.length`` -- the breadcrumb's iteration level among them -- would show it anyway.
     queries: (enabled ? loopGroupIds : []).map((loopId) => ({
       enabled,
-      queryFn: () => GridService.getLoopSummary({ dagId: dagId ?? "", groupId: loopId, runId: runId ?? "" }),
-      queryKey: UseGridServiceGetLoopSummaryKeyFn({
-        dagId: dagId ?? "",
-        groupId: loopId,
-        runId: runId ?? "",
+      ...getLoopSummaryOptions({
+        path: { dag_id: dagId ?? "", group_id: loopId, run_id: runId ?? "" },
       }),
       // A running loop gains passes and changes their states, so the switcher, breadcrumb and
       // filter options follow the run the way the loop summary does. Polling stops as soon as

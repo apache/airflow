@@ -21,7 +21,11 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useConnectionServiceBulkConnections, useConnectionServiceGetConnectionsKey } from "openapi/queries";
+import {
+  type BulkConnectionsMutationResult,
+  useBulkConnections,
+  useGetConnectionsKey,
+} from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -35,12 +39,14 @@ export const useBulkDeleteConnections = ({ clearSelections, onSuccessConfirm }: 
   const [error, setError] = useState<unknown>(undefined);
   const { t: translate } = useTranslation(["common", "admin"]);
 
-  const onSuccess = async (responseData: { delete?: { errors: Array<unknown>; success: Array<string> } }) => {
+  const onSuccess = async (response: BulkConnectionsMutationResult) => {
+    const responseData = response.data;
+
     await queryClient.invalidateQueries({
-      queryKey: [useConnectionServiceGetConnectionsKey],
+      queryKey: [useGetConnectionsKey],
     });
 
-    if (responseData.delete) {
+    if (responseData?.delete) {
       const { errors, success } = responseData.delete;
 
       if (Array.isArray(errors) && errors.length > 0) {
@@ -71,7 +77,7 @@ export const useBulkDeleteConnections = ({ clearSelections, onSuccessConfirm }: 
     setError(_error);
   };
 
-  const { isPending, mutate } = useConnectionServiceBulkConnections({
+  const { isPending, mutate } = useBulkConnections(undefined, {
     onError,
     onSuccess,
   });

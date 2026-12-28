@@ -20,12 +20,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  UseDagRunServiceGetDagRunKeyFn,
-  useDagRunServiceGetDagRunsKey,
-  useDagRunServicePatchDagRun,
-  useTaskInstanceServiceGetMappedTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
+  UseGetDagRunKeyFn,
+  useGetDagRunsKey,
+  usePatchDagRun as usePatchDagRunMutation,
+  useGetMappedTaskInstanceKey,
+  useGetTaskInstanceKey,
+  useGetTaskInstancesKey,
 } from "openapi/queries";
 
 import { createErrorToaster } from "src/utils";
@@ -58,11 +58,11 @@ export const usePatchDagRun = ({
 
   const onSuccessFn = async () => {
     const queryKeys = [
-      UseDagRunServiceGetDagRunKeyFn({ dagId, dagRunId }),
-      [useDagRunServiceGetDagRunsKey],
-      [useTaskInstanceServiceGetTaskInstancesKey, { dagId, dagRunId }],
-      [useTaskInstanceServiceGetTaskInstanceKey, { dagId, dagRunId }],
-      [useTaskInstanceServiceGetMappedTaskInstanceKey, { dagId, dagRunId }],
+      UseGetDagRunKeyFn({ path: { dag_id: dagId, dag_run_id: dagRunId } }),
+      [useGetDagRunsKey],
+      [useGetTaskInstancesKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
+      [useGetTaskInstanceKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
+      [useGetMappedTaskInstanceKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
       [useClearDagRunDryRunKey, dagId],
       ganttQueryKey(dagId, dagRunId),
       ...tiPerAttemptQueryKeys,
@@ -79,7 +79,7 @@ export const usePatchDagRun = ({
     }
   };
 
-  return useDagRunServicePatchDagRun({
+  return usePatchDagRunMutation(undefined, {
     onError,
     onSuccess: onSuccessFn,
   });

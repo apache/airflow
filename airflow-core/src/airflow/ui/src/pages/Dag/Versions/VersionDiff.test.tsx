@@ -21,9 +21,9 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  $DagVersionDiffCategory,
-  $DagVersionDiffImpact,
-  $DagVersionDiffOperation,
+  DagVersionDiffCategorySchema,
+  DagVersionDiffImpactSchema,
+  DagVersionDiffOperationSchema,
 } from "openapi/requests/schemas.gen";
 import type { DagVersionDiffChangeResponse, DagVersionDiffResponse } from "openapi/requests/types.gen";
 
@@ -89,9 +89,9 @@ const renderDiff = (diff: DagVersionDiffResponse) =>
 // The test harness passes translation keys through untranslated, so assertions on chrome use the
 // key and assertions on content use the data the API returned.
 describe.each([
-  ["categories", $DagVersionDiffCategory.enum],
-  ["impacts", $DagVersionDiffImpact.enum],
-  ["operations", $DagVersionDiffOperation.enum],
+  ["categories", DagVersionDiffCategorySchema.enum],
+  ["impacts", DagVersionDiffImpactSchema.enum],
+  ["operations", DagVersionDiffOperationSchema.enum],
 ] as const)("VersionDiff %s labels", (group, values) => {
   it("cover exactly what the API can return", () => {
     expect(Object.keys(LABEL_GROUPS[group]).sort()).toEqual([...values].sort());

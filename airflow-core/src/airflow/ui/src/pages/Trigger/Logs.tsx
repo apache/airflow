@@ -20,7 +20,7 @@ import { Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import { useTriggerServiceGetTrigger } from "openapi/queries";
+import { useGetTrigger } from "openapi/queries";
 import type { TriggerDetailResponse } from "openapi/requests/types.gen";
 
 import { Alert, RouterLink } from "src/system-components";
@@ -55,7 +55,7 @@ export const Logs = () => {
   const { t: translate } = useTranslation(["dag", "common"]);
   const { triggerId = "" } = useParams();
   const display = useLogDisplayOptions();
-  const { data: trigger } = useTriggerServiceGetTrigger({ triggerId: Number(triggerId) });
+  const { data: trigger } = useGetTrigger({ path: { trigger_id: Number(triggerId) } });
   const ownerLogLink = trigger === undefined ? undefined : getOwnerLogLink(trigger);
 
   const { error, fetchedData, isLoading, parsedData } = useTriggerLogs({

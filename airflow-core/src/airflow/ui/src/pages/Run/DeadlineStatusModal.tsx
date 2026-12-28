@@ -23,7 +23,7 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiClock } from "react-icons/fi";
 
-import { useDeadlinesServiceGetDeadlines } from "openapi/queries";
+import { useGetDeadlines } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
 
 import { Modal, Pagination } from "src/system-components";
@@ -58,13 +58,10 @@ export const DeadlineStatusModal = ({
   const [page, setPage] = useState(1);
   const offset = (page - 1) * PAGE_LIMIT;
 
-  const { data, error, isLoading } = useDeadlinesServiceGetDeadlines(
+  const { data, error, isLoading } = useGetDeadlines(
     {
-      dagId,
-      dagRunId,
-      limit: PAGE_LIMIT,
-      offset,
-      orderBy: ["deadline_time"],
+      path: { dag_id: dagId, dag_run_id: dagRunId },
+      query: { limit: PAGE_LIMIT, offset, order_by: ["deadline_time"] },
     },
     undefined,
     { enabled: open },

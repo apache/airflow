@@ -200,8 +200,9 @@ describe("useAdvancedSearch global default", () => {
 
 describe("isPrefixSearch", () => {
   it.each([
-    { arg: { dagIdPrefixPattern: "bank" }, expected: true },
-    { arg: { dagIdPattern: "bank" }, expected: false },
+    { arg: { dag_id_prefix_pattern: "bank" }, expected: true },
+    { arg: { triggering_user_prefix: "bank" }, expected: true },
+    { arg: { dag_id_pattern: "bank" }, expected: false },
     { arg: {}, expected: false },
   ])("is $expected for $arg", ({ arg, expected }) => {
     expect(isPrefixSearch(arg)).toBe(expected);

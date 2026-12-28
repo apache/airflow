@@ -20,12 +20,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceDeleteDagRun,
-  useDagRunServiceGetDagRunsKey,
-  UseDagRunServiceGetDagRunKeyFn,
-  useTaskInstanceServiceGetHitlDetailsKey,
-  useTaskInstanceServiceGetMappedTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
+  useDeleteDagRun as useDeleteDagRunMutation,
+  useGetDagRunsKey,
+  UseGetDagRunKeyFn,
+  useGetHitlDetailsKey,
+  useGetMappedTaskInstanceKey,
+  useGetTaskInstancesKey,
 } from "openapi/queries";
 
 import { toaster } from "src/system-components";
@@ -61,13 +61,13 @@ export const useDeleteDagRun = ({ dagId, dagRunId, onSuccessConfirm }: DeleteDag
 
   const onSuccess = async () => {
     const queryKeys = [
-      UseDagRunServiceGetDagRunKeyFn({ dagId, dagRunId }),
-      [useDagRunServiceGetDagRunsKey],
+      UseGetDagRunKeyFn({ path: { dag_id: dagId, dag_run_id: dagRunId } }),
+      [useGetDagRunsKey],
       ...dagListQueryKeys,
-      [useTaskInstanceServiceGetTaskInstancesKey],
-      [useTaskInstanceServiceGetHitlDetailsKey],
+      [useGetTaskInstancesKey],
+      [useGetHitlDetailsKey],
       ganttQueryKey(dagId, dagRunId),
-      [useTaskInstanceServiceGetMappedTaskInstanceKey],
+      [useGetMappedTaskInstanceKey],
       ...tiPerAttemptQueryKeys,
     ];
 
@@ -87,7 +87,7 @@ export const useDeleteDagRun = ({ dagId, dagRunId, onSuccessConfirm }: DeleteDag
     onSuccessConfirm();
   };
 
-  return useDagRunServiceDeleteDagRun({
+  return useDeleteDagRunMutation(undefined, {
     onError,
     onSuccess,
   });

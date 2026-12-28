@@ -19,11 +19,10 @@
 import { useEffect } from "react";
 
 import { useQuery } from "@tanstack/react-query";
-import axios, { type AxiosError } from "axios";
+import axios from "axios";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { OpenAPI } from "openapi/requests/core/OpenAPI";
-
+import { getApiBaseUrl } from "src/basePath";
 import type { TabItem } from "src/hooks/useRequiredActionTabs";
 
 const HITL_REVIEW_PLUGIN_TAB = "plugin/hitl-review";
@@ -65,7 +64,7 @@ export const useHITLReviewTabs = (
     enabled: enabled && hasHitlTab,
     queryFn: () =>
       axios
-        .get(`${OpenAPI.BASE}/hitl-review/sessions/find`, {
+        .get(`${getApiBaseUrl()}/hitl-review/sessions/find`, {
           params: {
             dag_id: dagId,
             map_index: mapIndex,
@@ -77,22 +76,11 @@ export const useHITLReviewTabs = (
         })
         .then(() => true)
         .catch((error: unknown) => {
-          if (!axios.isAxiosError(error)) {
-            throw error;
-          }
-
-          const status = error.response?.status;
-
-          if (status === 404) {
+          if (axios.isAxiosError(error) && error.response?.status === 404) {
             return false;
           }
 
-          // queryClient.ts reads error.status to decide whether 4xx responses should be retried.
-          if (status !== undefined) {
-            (error as { status?: number } & AxiosError).status = status;
-          }
-
-          return Promise.reject(error);
+          throw error;
         }),
     queryKey: ["hitl-review-session", dagId, dagRunId, taskId, mapIndex, regionId, regionIndex],
     refetchInterval,

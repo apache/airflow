@@ -22,8 +22,8 @@ import { Button, Flex } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { CgRedo } from "react-icons/cg";
 
-import { useDagServiceGetDagDetails } from "openapi/queries";
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import { useGetDagDetails } from "openapi/queries";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { Checkbox, Modal, SegmentedControl } from "src/system-components";
 
@@ -37,7 +37,7 @@ import { useClearDagRun } from "src/queries/useClearRun";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 type Props = {
-  readonly dagRun: DAGRunResponse;
+  readonly dagRun: DagRunResponse;
   readonly onClose: () => void;
   readonly open: boolean;
 };
@@ -66,9 +66,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
   const onlyFailed = selectedOptions.includes("onlyFailed");
   const onlyNew = selectedOptions.includes("newTasks");
 
-  const { data: dagDetails } = useDagServiceGetDagDetails({
-    dagId,
-  });
+  const { data: dagDetails } = useGetDagDetails({ path: { dag_id: dagId } });
 
   // Offered only where it changes the outcome. A non-versioned bundle (e.g. LocalDagBundle)
   // leaves bundle_version null and resolves to the latest serialized Dag at run time anyway,
@@ -122,9 +120,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
           loading={isPending}
           onClick={() => {
             mutate({
-              dagId,
-              dagRunId,
-              requestBody: {
+              body: {
                 dry_run: false,
                 keep_task_state: keepTaskState && !onlyNew,
                 note: note === dagRun.note ? undefined : note,
@@ -132,6 +128,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
                 only_new: onlyNew,
                 run_on_latest_version: runOnLatestVersion,
               },
+              path: { dag_id: dagId, dag_run_id: dagRunId },
             });
           }}
         >

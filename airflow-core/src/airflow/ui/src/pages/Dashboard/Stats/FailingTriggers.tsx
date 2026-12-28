@@ -18,7 +18,7 @@
  */
 import { useTranslation } from "react-i18next";
 
-import { useTriggerServiceGetTriggers } from "openapi/queries";
+import { useGetTriggers } from "openapi/queries";
 
 import { StatsCard } from "src/components/StatsCard";
 
@@ -28,7 +28,7 @@ import { useAutoRefresh } from "src/utils";
 export const FailingTriggers = () => {
   const { i18n, t: translate } = useTranslation("dashboard");
   const refetchInterval = useAutoRefresh({});
-  const { data } = useTriggerServiceGetTriggers({ limit: 1, status: ["failing"] }, undefined, {
+  const { data } = useGetTriggers({ query: { limit: 1, status: ["failing"] } }, undefined, {
     refetchInterval: ({ state }) => state.status !== "error" && refetchInterval,
   });
   const count = data?.total_entries ?? 0;

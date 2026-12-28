@@ -24,7 +24,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
-import { useVariableServiceGetVariables } from "openapi/queries";
+import { useGetVariables } from "openapi/queries";
 import type { VariableResponse } from "openapi/requests/types.gen";
 
 import { Tooltip, ActionBar } from "src/system-components";
@@ -164,13 +164,15 @@ export const Variables = () => {
   const orderBy = sort ? [`${sort.desc ? "-" : ""}${sort.id === "value" ? "_val" : sort.id}`] : ["-key"];
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
 
-  const { data, error, isLoading } = useVariableServiceGetVariables({
-    limit: pagination.pageSize,
-    offset: pagination.pageIndex * pagination.pageSize,
-    orderBy,
-    ...(advancedSearch.enabled
-      ? { variableKeyPattern: variableKeyPattern ?? undefined }
-      : { variableKeyPrefixPattern: variableKeyPattern ?? undefined }),
+  const { data, error, isLoading } = useGetVariables({
+    query: {
+      limit: pagination.pageSize,
+      offset: pagination.pageIndex * pagination.pageSize,
+      order_by: orderBy,
+      ...(advancedSearch.enabled
+        ? { variable_key_pattern: variableKeyPattern ?? undefined }
+        : { variable_key_prefix_pattern: variableKeyPattern ?? undefined }),
+    },
   });
 
   const { allRowsSelected, clearSelections, handleRowSelect, handleSelectAll, selectedRows } =

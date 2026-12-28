@@ -17,13 +17,14 @@
  * under the License.
  */
 /// <reference types="@testing-library/jest-dom" />
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, useQueryClient } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TaskInstanceService } from "openapi/requests/services.gen";
-import type { HITLDetailHistory, TaskInstanceHistoryResponse } from "openapi/requests/types.gen";
+import { UseGetMappedTaskInstanceKeyFn, UseGetTaskInstanceKeyFn } from "openapi/queries";
+import { updateHitlDetail } from "openapi/requests/sdk.gen";
+import type { HitlDetailHistory, TaskInstanceHistoryResponse } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -31,6 +32,8 @@ import type { useUpdateHITLDetail as UseUpdateHITLDetail } from "src/queries/use
 import { Wrapper } from "src/utils/Wrapper";
 
 import { HITLResponseForm } from "./HITLResponseForm";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -61,8 +64,8 @@ const MOCK_TASK_INSTANCE = {
 
 const makeHITLDetail = (
   options: Array<string>,
-  overrides: Partial<HITLDetailHistory> = {},
-): { task_instance: TaskInstanceHistoryResponse } & Omit<HITLDetailHistory, "task_instance"> => ({
+  overrides: Partial<HitlDetailHistory> = {},
+): { task_instance: TaskInstanceHistoryResponse } & Omit<HitlDetailHistory, "task_instance"> => ({
   assigned_users: [],
   body: "Please pick one.",
   chosen_options: [],
@@ -80,7 +83,7 @@ const makeHITLDetail = (
   ...overrides,
 });
 
-const renderForm = (options: Array<string>, overrides?: Partial<HITLDetailHistory>) =>
+const renderForm = (options: Array<string>, overrides?: Partial<HitlDetailHistory>) =>
   render(<HITLResponseForm hitlDetail={makeHITLDetail(options, overrides)} />, {
     wrapper: Wrapper,
   });
@@ -302,19 +305,25 @@ describe("HITLResponseForm – multiple requires a selection", () => {
   });
 });
 
-const submitRejectedAnswer = async (rejection: unknown) => {
+const renderUpdateHITLDetail = async (mapIndex: number | undefined) => {
   const { useUpdateHITLDetail: useRealUpdateHITLDetail } = await vi.importActual<{
     useUpdateHITLDetail: typeof UseUpdateHITLDetail;
   }>("src/queries/useUpdateHITLDetail");
 
-  vi.spyOn(TaskInstanceService, "updateHitlDetail").mockRejectedValue(rejection);
-  const createToast = vi.spyOn(toaster, "create").mockImplementation(() => "toast-id");
-  const invalidateQueries = vi.spyOn(QueryClient.prototype, "invalidateQueries");
-  const { result } = renderHook(
-    () =>
-      useRealUpdateHITLDetail({ dagId: "test_dag", dagRunId: "run_1", mapIndex: -1, taskId: "test_task" }),
+  return renderHook(
+    () => ({
+      client: useQueryClient(),
+      ...useRealUpdateHITLDetail({ dagId: "test_dag", dagRunId: "run_1", mapIndex, taskId: "test_task" }),
+    }),
     { wrapper: Wrapper },
   );
+};
+
+const submitRejectedAnswer = async (rejection: unknown) => {
+  vi.mocked(updateHitlDetail).mockRejectedValue(rejection);
+  const createToast = vi.spyOn(toaster, "create").mockImplementation(() => "toast-id");
+  const invalidateQueries = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+  const { result } = await renderUpdateHITLDetail(-1);
 
   result.current.updateHITLResponse({ chosen_options: ["Approve"], params_input: {} });
 
@@ -354,6 +363,28 @@ describe("HITLResponseForm – the timeout default and the outcome are stated", 
     expect(screen.getByTestId("hitl-outcome")).toHaveTextContent("response.timedOut");
   });
 });
+
+it.each([undefined, 0, 3])(
+  "invalidates the task and its answered instance at map index %s",
+  async (mapIndex) => {
+    vi.mocked(updateHitlDetail, { partial: true }).mockResolvedValueOnce({});
+    const { result } = await renderUpdateHITLDetail(mapIndex);
+    const { client } = result.current;
+    const path = { dag_id: "test_dag", dag_run_id: "run_1", task_id: "test_task" };
+    const taskKey = UseGetTaskInstanceKeyFn({ path });
+    const mappedKey = UseGetMappedTaskInstanceKeyFn({ path: { ...path, map_index: mapIndex ?? -1 } });
+    const otherKey = UseGetMappedTaskInstanceKeyFn({ path: { ...path, map_index: 4 } });
+
+    for (const key of [taskKey, mappedKey, otherKey]) {
+      client.setQueryData(key, MOCK_TASK_INSTANCE);
+    }
+    result.current.updateHITLResponse({ chosen_options: ["Approve"] });
+
+    await waitFor(() => expect(client.getQueryState(taskKey)?.isInvalidated).toBe(true));
+    expect(client.getQueryState(mappedKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false);
+  },
+);
 
 describe("useUpdateHITLDetail – a refused answer", () => {
   const refusalDetail =

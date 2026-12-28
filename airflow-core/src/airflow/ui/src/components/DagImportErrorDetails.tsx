@@ -21,7 +21,7 @@ import { useTranslation } from "react-i18next";
 import { AiOutlineFileSync } from "react-icons/ai";
 import { PiFilePy } from "react-icons/pi";
 
-import { useDagParsingServiceReparseDagFile } from "openapi/queries";
+import { useReparseDagFile } from "openapi/queries";
 import type { ImportErrorResponse } from "openapi/requests/types.gen";
 
 import { ClipboardIconButton, IconButton, toaster } from "src/system-components";
@@ -36,7 +36,7 @@ export const DagImportErrorDetails = ({ importError }: { readonly importError: I
   const { t: translate } = useTranslation(["dashboard", "components", "dag"]);
   const hasMultipleBundles = useHasMultipleDagBundles();
 
-  const { isPending, mutate } = useDagParsingServiceReparseDagFile({
+  const { isPending, mutate } = useReparseDagFile(undefined, {
     onError: (error) => createErrorToaster(error, { titleKey: "dag:parse.toaster.error.title" }, translate),
     onSuccess: () =>
       toaster.create({
@@ -58,7 +58,7 @@ export const DagImportErrorDetails = ({ importError }: { readonly importError: I
           data-testid="reparse-import-error"
           label={translate("components:reparseDag")}
           loading={isPending}
-          onClick={() => mutate({ fileToken: importError.file_token })}
+          onClick={() => mutate({ path: { file_token: importError.file_token } })}
           variant="outline"
         >
           <AiOutlineFileSync />

@@ -21,7 +21,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useTaskServiceGetTasks } from "openapi/queries";
+import { useGetTasks } from "openapi/queries";
 import type { TaskResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
@@ -90,13 +90,7 @@ export const Tasks = () => {
 
   const columns = createColumns({ dagId, translate });
 
-  const {
-    data,
-    error: tasksError,
-    isLoading,
-  } = useTaskServiceGetTasks({
-    dagId,
-  });
+  const { data, error: tasksError, isLoading } = useGetTasks({ path: { dag_id: dagId } });
 
   const filterTasks = ({
     mapped,

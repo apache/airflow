@@ -113,11 +113,11 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    usePartitionedDagRunServiceGetPartitionedDagRuns: vi.fn(),
+    useGetPartitionedDagRuns: vi.fn(),
   };
 });
 
-const { usePartitionedDagRunServiceGetPartitionedDagRuns } = await import("openapi/queries");
+const { useGetPartitionedDagRuns } = await import("openapi/queries");
 
 const partitionedDagRun = {
   dag_id: "example_dag",
@@ -137,14 +137,12 @@ const getPartitionedDagRunsResponse = (partitionedDagRuns: Array<PartitionedDagR
     error: null,
     isFetching: false,
     isLoading: false,
-  }) as ReturnType<typeof usePartitionedDagRunServiceGetPartitionedDagRuns>;
+  }) as ReturnType<typeof useGetPartitionedDagRuns>;
 
 describe("PartitionScheduleModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(usePartitionedDagRunServiceGetPartitionedDagRuns).mockReturnValue(
-      getPartitionedDagRunsResponse([partitionedDagRun]),
-    );
+    vi.mocked(useGetPartitionedDagRuns).mockReturnValue(getPartitionedDagRunsResponse([partitionedDagRun]));
   });
 
   it("requests partitioned Dag runs for the current table page", async () => {
@@ -152,12 +150,14 @@ describe("PartitionScheduleModal", () => {
 
     render(<PartitionScheduleModal dagId="example_dag" onClose={onClose} open />, { wrapper: Wrapper });
 
-    expect(usePartitionedDagRunServiceGetPartitionedDagRuns).toHaveBeenLastCalledWith(
+    expect(useGetPartitionedDagRuns).toHaveBeenLastCalledWith(
       {
-        dagId: "example_dag",
-        hasCreatedDagRunId: false,
-        limit: 2,
-        offset: 0,
+        query: {
+          dag_id: "example_dag",
+          has_created_dag_run_id: false,
+          limit: 2,
+          offset: 0,
+        },
       },
       undefined,
       { enabled: true },
@@ -167,12 +167,14 @@ describe("PartitionScheduleModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "next page" }));
 
     await waitFor(() =>
-      expect(usePartitionedDagRunServiceGetPartitionedDagRuns).toHaveBeenLastCalledWith(
+      expect(useGetPartitionedDagRuns).toHaveBeenLastCalledWith(
         {
-          dagId: "example_dag",
-          hasCreatedDagRunId: false,
-          limit: 2,
-          offset: 2,
+          query: {
+            dag_id: "example_dag",
+            has_created_dag_run_id: false,
+            limit: 2,
+            offset: 2,
+          },
         },
         undefined,
         { enabled: true },
@@ -183,12 +185,14 @@ describe("PartitionScheduleModal", () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
     await waitFor(() =>
-      expect(usePartitionedDagRunServiceGetPartitionedDagRuns).toHaveBeenLastCalledWith(
+      expect(useGetPartitionedDagRuns).toHaveBeenLastCalledWith(
         {
-          dagId: "example_dag",
-          hasCreatedDagRunId: false,
-          limit: 2,
-          offset: 0,
+          query: {
+            dag_id: "example_dag",
+            has_created_dag_run_id: false,
+            limit: 2,
+            offset: 0,
+          },
         },
         undefined,
         { enabled: true },

@@ -64,10 +64,10 @@ export const TogglePause = ({
 
   const setSchedulingState = (nextState: DagSchedulingState) =>
     togglePause({
-      dagId,
-      requestBody: {
+      body: {
         scheduling_state: nextState,
       },
+      path: { dag_id: dagId },
     });
 
   const requestStateChange = (nextState: DagSchedulingState) => {

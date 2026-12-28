@@ -20,7 +20,7 @@ import { Box, Button, useDisclosure, Skeleton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuPlug } from "react-icons/lu";
 
-import { usePluginServiceImportErrors } from "openapi/queries";
+import { useImportErrors } from "openapi/queries";
 
 import { StateBadge } from "src/components/StateBadge";
 import { StatsCard } from "src/components/StatsCard";
@@ -32,7 +32,7 @@ import { PluginImportErrorsModal } from "./PluginImportErrorsModal";
 export const PluginImportErrors = ({ iconOnly = false }: { readonly iconOnly?: boolean }) => {
   const { onClose, onOpen, open } = useDisclosure();
   const { i18n, t: translate } = useTranslation("admin");
-  const { data, isLoading } = usePluginServiceImportErrors();
+  const { data, isLoading } = useImportErrors();
 
   const isRTL = i18n.dir() === "rtl";
 

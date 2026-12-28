@@ -20,7 +20,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import type * as ReactRouterDom from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useTaskInstanceServiceGetTaskInstances } from "openapi/queries";
+import { useGetTaskInstances } from "openapi/queries";
 
 import { Wrapper } from "src/utils/Wrapper";
 
@@ -41,12 +41,12 @@ vi.mock("react-router-dom", async (importOriginal) => {
 });
 
 vi.mock("openapi/queries", () => ({
-  useTaskInstanceServiceGetTaskInstances: vi.fn(),
+  useGetTaskInstances: vi.fn(),
 }));
 
 const lookup = (row?: { region_id: string; region_index: number }, isFetching = false) =>
   ({ data: { task_instances: row === undefined ? [] : [row] }, isFetching }) as ReturnType<
-    typeof useTaskInstanceServiceGetTaskInstances
+    typeof useGetTaskInstances
   >;
 
 describe("useResolvePassCoordinate", () => {
@@ -54,7 +54,7 @@ describe("useResolvePassCoordinate", () => {
     setSearchParams.mockClear();
     mockParams = { dagId: "d", runId: "r", taskId: "batch.work" };
     mockSearchParams = new URLSearchParams();
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(lookup());
+    vi.mocked(useGetTaskInstances).mockReturnValue(lookup());
   });
 
   it("does nothing when the url already names a row", () => {
@@ -63,7 +63,7 @@ describe("useResolvePassCoordinate", () => {
     const { result } = renderHook(() => useResolvePassCoordinate(), { wrapper: Wrapper });
 
     expect(result.current).toBe(false);
-    const [, , options] = vi.mocked(useTaskInstanceServiceGetTaskInstances).mock.calls[0] ?? [];
+    const [, , options] = vi.mocked(useGetTaskInstances).mock.calls[0] ?? [];
 
     expect(options).toMatchObject({ enabled: false });
     expect(setSearchParams).not.toHaveBeenCalled();
@@ -75,18 +75,18 @@ describe("useResolvePassCoordinate", () => {
 
     renderHook(() => useResolvePassCoordinate(), { wrapper: Wrapper });
 
-    const [request] = vi.mocked(useTaskInstanceServiceGetTaskInstances).mock.calls[0] ?? [];
+    const [request] = vi.mocked(useGetTaskInstances).mock.calls[0] ?? [];
 
-    expect(request).toMatchObject({ iteration: 2, loopId: "batch", mapIndex: [1], taskId: "batch.work" });
+    expect(request).toMatchObject({
+      query: { iteration: 2, loop_id: "batch", map_index: [1], task_id: "batch.work" },
+    });
   });
 
   it("writes back the row's own coordinate, which the pass does not name", async () => {
     mockParams = { ...mockParams, mapIndex: "1" };
     mockSearchParams = new URLSearchParams("loop_id=batch&iteration=0");
     // A mapped expansion lives in its own region, so neither value follows from the pass.
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(
-      lookup({ region_id: "expansion", region_index: 1 }),
-    );
+    vi.mocked(useGetTaskInstances).mockReturnValue(lookup({ region_id: "expansion", region_index: 1 }));
 
     renderHook(() => useResolvePassCoordinate(), { wrapper: Wrapper });
 
@@ -101,7 +101,7 @@ describe("useResolvePassCoordinate", () => {
 
   it("holds while the row is unknown, so a looped task is never asked for unscoped", () => {
     mockSearchParams = new URLSearchParams("loop_id=batch&iteration=0");
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(lookup(undefined, true));
+    vi.mocked(useGetTaskInstances).mockReturnValue(lookup(undefined, true));
 
     const { result } = renderHook(() => useResolvePassCoordinate(), { wrapper: Wrapper });
 

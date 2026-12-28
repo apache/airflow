@@ -18,8 +18,8 @@
  */
 import { type InfiniteData, useInfiniteQuery, type UseInfiniteQueryOptions } from "@tanstack/react-query";
 
-import { UseDagServiceGetDagTimetableTypesUiKeyFn } from "openapi/queries";
-import { DagService } from "openapi/requests/services.gen";
+import { UseGetDagTimetableTypesUiKeyFn } from "openapi/queries";
+import { getDagTimetableTypesUi } from "openapi/requests/sdk.gen";
 import type { DagTimetableTypeCollectionResponse } from "openapi/requests/types.gen";
 
 export const useDagTimetableTypesInfinite = <TError = unknown>(
@@ -57,12 +57,19 @@ export const useDagTimetableTypesInfinite = <TError = unknown>(
       firstPageParam: number,
     ) => (firstPageParam > 0 ? Math.max(0, firstPageParam - firstPage.timetable_types.length) : undefined),
     initialPageParam: 0,
-    queryFn: ({ pageParam }: { pageParam: number }) =>
-      DagService.getDagTimetableTypesUi({
-        limit,
-        offset: pageParam,
-        timetableTypePrefixPattern,
-      }),
-    queryKey: UseDagServiceGetDagTimetableTypesUiKeyFn({ limit, timetableTypePrefixPattern }, queryKey),
+    queryFn: ({ pageParam, signal }: { pageParam: number; signal: AbortSignal }) =>
+      getDagTimetableTypesUi({
+        query: {
+          limit,
+          offset: pageParam,
+          timetable_type_prefix_pattern: timetableTypePrefixPattern,
+        },
+        signal,
+        throwOnError: true,
+      }).then((res) => res.data),
+    queryKey: UseGetDagTimetableTypesUiKeyFn(
+      { query: { limit, timetable_type_prefix_pattern: timetableTypePrefixPattern } },
+      queryKey,
+    ),
     ...options,
   });

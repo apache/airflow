@@ -18,27 +18,29 @@
  */
 import { useQuery, type UseQueryOptions } from "@tanstack/react-query";
 
-import { BackfillService } from "openapi/requests/services.gen";
+import { createBackfillDryRun } from "openapi/requests/sdk.gen";
 import type { CreateBackfillDryRunData, DryRunBackfillCollectionResponse } from "openapi/requests/types.gen";
+
+type BackfillDryRunRequest = Pick<CreateBackfillDryRunData, "body">;
 
 type Props<TData, TError> = {
   options?: Omit<UseQueryOptions<TData, TError>, "queryFn" | "queryKey">;
-  requestBody: CreateBackfillDryRunData;
+  requestBody: BackfillDryRunRequest;
 };
 
 const useCreateBackfillDryRunKey = "useCreateBackfillDryRunKey";
 
-const validateHeaderName = (requestBody: CreateBackfillDryRunData) => {
-  if (requestBody.requestBody.from_date === "" || requestBody.requestBody.to_date === "") {
+const validateHeaderName = (requestBody: BackfillDryRunRequest) => {
+  if (requestBody.body.from_date === "" || requestBody.body.to_date === "") {
     return false;
   }
-  const dataIntervalStart = new Date(requestBody.requestBody.from_date);
-  const dataIntervalEnd = new Date(requestBody.requestBody.to_date);
+  const dataIntervalStart = new Date(requestBody.body.from_date);
+  const dataIntervalEnd = new Date(requestBody.body.to_date);
 
   if (dataIntervalStart > dataIntervalEnd) {
     return false;
   }
-  if ((requestBody.requestBody.max_active_runs ?? 0) < 1) {
+  if ((requestBody.body.max_active_runs ?? 0) < 1) {
     return false;
   }
 
@@ -49,15 +51,17 @@ export const useCreateBackfillDryRun = <TData = DryRunBackfillCollectionResponse
   options,
   requestBody,
 }: Props<TData, TError>) => {
-  const { max_active_runs: maxActiveRuns, ...bodyForKey } = requestBody.requestBody;
+  const { max_active_runs: maxActiveRuns, ...bodyForKey } = requestBody.body;
 
   return useQuery<TData, TError>({
     ...options,
     enabled: validateHeaderName(requestBody),
-    queryFn: () =>
-      BackfillService.createBackfillDryRun({
-        ...requestBody,
-      }) as TData,
+    queryFn: ({ signal }) =>
+      createBackfillDryRun({
+        body: requestBody.body,
+        signal,
+        throwOnError: true,
+      }).then((response) => response.data as TData),
     queryKey: [useCreateBackfillDryRunKey, bodyForKey],
   });
 };

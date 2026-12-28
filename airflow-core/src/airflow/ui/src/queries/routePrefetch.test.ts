@@ -21,30 +21,36 @@ import type { LoaderFunctionArgs } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  UseAssetServiceGetAssetEventsKeyFn,
-  UseDagRunServiceGetDagRunKeyFn,
-  UseDagServiceGetDagDetailsKeyFn,
-  UseDagServiceGetDagKeyFn,
-  UseDagServiceGetDagsUiKeyFn,
-  UseDagServiceGetLatestRunInfoKeyFn,
-  UseDashboardServiceDagStatsKeyFn,
-  UseDashboardServiceHistoricalMetricsKeyFn,
-  UseGridServiceGetGridRunsKeyFn,
-  UseTaskInstanceServiceGetLogKeyFn,
-  UseTaskInstanceServiceGetMappedTaskInstanceKeyFn,
+  UseGetAssetEventsKeyFn,
+  UseGetDagRunKeyFn,
+  UseGetDagDetailsKeyFn,
+  UseGetDagKeyFn,
+  UseGetDagsUiKeyFn,
+  UseGetLatestRunInfoKeyFn,
+  UseDagStatsKeyFn,
+  UseHistoricalMetricsKeyFn,
+  UseGetGridRunsKeyFn,
+  UseGetLogKeyFn,
+  UseGetMappedTaskInstanceKeyFn,
 } from "openapi/queries";
 import {
-  AssetService,
-  DagRunService,
-  DagService,
-  DashboardService,
-  GridService,
-  ImportErrorService,
-  MonitorService,
-  PluginService,
-  PoolService,
-  TaskInstanceService,
-} from "openapi/requests/services.gen";
+  dagStats,
+  getAssetEvents,
+  getDag,
+  getDagDetails,
+  getDagRun,
+  getDagsUi,
+  getGridRuns,
+  getHealth,
+  getImportErrors,
+  getLatestRunInfo,
+  getLog,
+  getMappedTaskInstance,
+  getPlugins,
+  getPools,
+  historicalMetrics,
+  importErrors,
+} from "openapi/requests/sdk.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import {
@@ -61,6 +67,8 @@ import {
   createRunLoader,
   createTaskLogsLoader,
 } from "./routePrefetch";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 const BASE = "http://localhost/dags/my_dag/runs/run_1/tasks/my_task";
 
@@ -82,20 +90,34 @@ const taskParams = { dagId: "my_dag", runId: "run_1", taskId: "my_task" };
 
 // The Grid's first page as Grid and DetailsLayout request it with no filter in the URL.
 const gridKey = (limit: number) =>
-  UseGridServiceGetGridRunsKeyFn({ dagId: "my_dag", limit, offset: 0, orderBy: ["-run_after"] });
+  UseGetGridRunsKeyFn({ path: { dag_id: "my_dag" }, query: { limit, offset: 0, order_by: ["-run_after"] } });
 
 describe("route prefetch loaders", () => {
   let queryClient: QueryClient;
 
   beforeEach(() => {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    vi.spyOn(DagService, "getDag").mockResolvedValue({ dag_id: "my_dag" } as never);
-    vi.spyOn(DagService, "getDagDetails").mockResolvedValue({ dag_id: "my_dag" } as never);
-    vi.spyOn(DagService, "getLatestRunInfo").mockResolvedValue(null);
-    vi.spyOn(DagRunService, "getDagRun").mockResolvedValue({ dag_run_id: "run_1" } as never);
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue(taskInstance());
-    vi.spyOn(TaskInstanceService, "getLog").mockResolvedValue({ content: [] } as never);
-    vi.spyOn(GridService, "getGridRuns").mockResolvedValue([]);
+    vi.mocked(getDag).mockResolvedValue({ data: { dag_id: "my_dag" } as never } as unknown as Awaited<
+      ReturnType<typeof getDag>
+    >);
+    vi.mocked(getDagDetails).mockResolvedValue({ data: { dag_id: "my_dag" } as never } as unknown as Awaited<
+      ReturnType<typeof getDagDetails>
+    >);
+    vi.mocked(getLatestRunInfo).mockResolvedValue({ data: null } as unknown as Awaited<
+      ReturnType<typeof getLatestRunInfo>
+    >);
+    vi.mocked(getDagRun).mockResolvedValue({ data: { dag_run_id: "run_1" } as never } as unknown as Awaited<
+      ReturnType<typeof getDagRun>
+    >);
+    vi.mocked(getMappedTaskInstance).mockResolvedValue({ data: taskInstance() } as unknown as Awaited<
+      ReturnType<typeof getMappedTaskInstance>
+    >);
+    vi.mocked(getLog).mockResolvedValue({ data: { content: [] } as never } as unknown as Awaited<
+      ReturnType<typeof getLog>
+    >);
+    vi.mocked(getGridRuns).mockResolvedValue({ data: [] } as unknown as Awaited<
+      ReturnType<typeof getGridRuns>
+    >);
   });
 
   afterEach(() => {
@@ -107,11 +129,11 @@ describe("route prefetch loaders", () => {
     expect(createDagLoader(queryClient)(args({ dagId: "my_dag" }))).toBeNull();
 
     await vi.waitFor(() => {
-      expect(queryClient.getQueryData(UseDagServiceGetDagKeyFn({ dagId: "my_dag" }))).toBeDefined();
-      expect(queryClient.getQueryData(UseDagServiceGetDagDetailsKeyFn({ dagId: "my_dag" }))).toBeDefined();
-      expect(queryClient.getQueryState(UseDagServiceGetLatestRunInfoKeyFn({ dagId: "my_dag" }))?.status).toBe(
-        "success",
-      );
+      expect(queryClient.getQueryData(UseGetDagKeyFn({ path: { dag_id: "my_dag" } }))).toBeDefined();
+      expect(queryClient.getQueryData(UseGetDagDetailsKeyFn({ path: { dag_id: "my_dag" } }))).toBeDefined();
+      expect(
+        queryClient.getQueryState(UseGetLatestRunInfoKeyFn({ path: { dag_id: "my_dag" } }))?.status,
+      ).toBe("success");
     });
   });
 
@@ -120,56 +142,48 @@ describe("route prefetch loaders", () => {
 
     await vi.waitFor(() => {
       expect(
-        queryClient.getQueryData(UseDagRunServiceGetDagRunKeyFn({ dagId: "my_dag", dagRunId: "run_1" })),
+        queryClient.getQueryData(UseGetDagRunKeyFn({ path: { dag_id: "my_dag", dag_run_id: "run_1" } })),
       ).toBeDefined();
     });
-    expect(DagService.getDag).not.toHaveBeenCalled();
-    expect(DagService.getDagDetails).not.toHaveBeenCalled();
-    expect(DagService.getLatestRunInfo).not.toHaveBeenCalled();
-    expect(GridService.getGridRuns).not.toHaveBeenCalled();
+    expect(getDag).not.toHaveBeenCalled();
+    expect(getDagDetails).not.toHaveBeenCalled();
+    expect(getLatestRunInfo).not.toHaveBeenCalled();
+    expect(getGridRuns).not.toHaveBeenCalled();
   });
 
   it("fetches the task instance, then the log of its current try under the Logs tab's key", async () => {
-    vi.mocked(TaskInstanceService.getMappedTaskInstance).mockResolvedValue(
-      taskInstance({ region_id: "loop", region_index: 3 }),
-    );
+    vi.mocked(getMappedTaskInstance).mockResolvedValue({
+      data: taskInstance({ region_id: "loop", region_index: 3 }),
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstance>>);
 
     expect(createTaskLogsLoader(queryClient, { isDefaultTab: false })(args(taskParams))).toBeNull();
 
-    const logKey = UseTaskInstanceServiceGetLogKeyFn({
-      accept: "application/x-ndjson",
-      dagId: "my_dag",
-      dagRunId: "run_1",
-      mapIndex: -1,
-      regionId: "loop",
-      regionIndex: 3,
-      taskId: "my_task",
-      tryNumber: 2,
+    const logKey = UseGetLogKeyFn({
+      headers: { accept: "application/x-ndjson" },
+      path: { dag_id: "my_dag", dag_run_id: "run_1", task_id: "my_task", try_number: 2 },
+      query: { map_index: -1, region_id: "loop", region_index: 3 },
     });
 
     await vi.waitFor(() => expect(queryClient.getQueryData(logKey)).toBeDefined());
     expect(
       queryClient.getQueryData(
-        UseTaskInstanceServiceGetMappedTaskInstanceKeyFn({
-          dagId: "my_dag",
-          dagRunId: "run_1",
-          mapIndex: -1,
-          taskId: "my_task",
+        UseGetMappedTaskInstanceKeyFn({
+          path: { dag_id: "my_dag", dag_run_id: "run_1", map_index: -1, task_id: "my_task" },
         }),
       ),
     ).toBeDefined();
   });
 
   it("uses the map index from the route", async () => {
-    vi.mocked(TaskInstanceService.getMappedTaskInstance).mockResolvedValue(taskInstance({ map_index: 4 }));
+    vi.mocked(getMappedTaskInstance).mockResolvedValue({
+      data: taskInstance({ map_index: 4 }),
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstance>>);
 
     createTaskLogsLoader(queryClient, { isDefaultTab: false })(args({ ...taskParams, mapIndex: "4" }));
 
-    await vi.waitFor(() => expect(TaskInstanceService.getLog).toHaveBeenCalled());
-    expect(TaskInstanceService.getMappedTaskInstance).toHaveBeenCalledWith(
-      expect.objectContaining({ mapIndex: 4 }),
-    );
-    expect(TaskInstanceService.getLog).toHaveBeenCalledWith(expect.objectContaining({ mapIndex: 4 }));
+    await vi.waitFor(() => expect(getLog).toHaveBeenCalled());
+    expect(vi.mocked(getMappedTaskInstance).mock.lastCall?.[0]).toMatchObject({ path: { map_index: 4 } });
+    expect(vi.mocked(getLog).mock.lastCall?.[0]).toMatchObject({ query: { map_index: 4 } });
   });
 
   it.each([
@@ -178,7 +192,7 @@ describe("route prefetch loaders", () => {
   ])("leaves URLs with %s to the page", (_, url) => {
     createTaskLogsLoader(queryClient, { isDefaultTab: false })(args(taskParams, url));
 
-    expect(TaskInstanceService.getMappedTaskInstance).not.toHaveBeenCalled();
+    expect(getMappedTaskInstance).not.toHaveBeenCalled();
   });
 
   it("prefetches the log when the URL only carries the Logs tab's filters", async () => {
@@ -186,7 +200,7 @@ describe("route prefetch loaders", () => {
       args(taskParams, `${BASE}?log_level=error&log_source=task`),
     );
 
-    await vi.waitFor(() => expect(TaskInstanceService.getLog).toHaveBeenCalled());
+    await vi.waitFor(() => expect(getLog).toHaveBeenCalled());
   });
 
   it.each([
@@ -194,54 +208,53 @@ describe("route prefetch loaders", () => {
     ["has no state yet", { state: null }],
     ["waits for a retry", { state: "up_for_retry" as const }],
   ])("does not request a log for a try that %s", async (_, overrides) => {
-    vi.mocked(TaskInstanceService.getMappedTaskInstance).mockResolvedValue(taskInstance(overrides));
+    vi.mocked(getMappedTaskInstance).mockResolvedValue({
+      data: taskInstance(overrides),
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstance>>);
 
     createTaskLogsLoader(queryClient, { isDefaultTab: false })(args(taskParams));
 
-    await vi.waitFor(() => expect(TaskInstanceService.getMappedTaskInstance).toHaveBeenCalled());
+    await vi.waitFor(() => expect(getMappedTaskInstance).toHaveBeenCalled());
     await Promise.resolve();
-    expect(TaskInstanceService.getLog).not.toHaveBeenCalled();
+    expect(getLog).not.toHaveBeenCalled();
   });
 
   it("skips the default tab when the user's default task instance tab is not Logs", () => {
     globalThis.localStorage.setItem(DEFAULT_TASK_INSTANCE_TAB_KEY, JSON.stringify("details"));
 
     createTaskLogsLoader(queryClient, { isDefaultTab: true })(args(taskParams));
-    expect(TaskInstanceService.getMappedTaskInstance).not.toHaveBeenCalled();
+    expect(getMappedTaskInstance).not.toHaveBeenCalled();
 
     // The Logs tab itself is always prefetched.
     createTaskLogsLoader(queryClient, { isDefaultTab: false })(args(taskParams));
-    expect(TaskInstanceService.getMappedTaskInstance).toHaveBeenCalledTimes(1);
+    expect(getMappedTaskInstance).toHaveBeenCalledTimes(1);
   });
 
   it("prefetches the default tab when the default task instance tab is Logs or unset", () => {
     createTaskLogsLoader(queryClient, { isDefaultTab: true })(args(taskParams));
-    expect(TaskInstanceService.getMappedTaskInstance).toHaveBeenCalledTimes(1);
+    expect(getMappedTaskInstance).toHaveBeenCalledTimes(1);
 
     queryClient.clear();
     globalThis.localStorage.setItem(DEFAULT_TASK_INSTANCE_TAB_KEY, JSON.stringify("logs"));
     createTaskLogsLoader(queryClient, { isDefaultTab: true })(args(taskParams));
-    expect(TaskInstanceService.getMappedTaskInstance).toHaveBeenCalledTimes(2);
+    expect(getMappedTaskInstance).toHaveBeenCalledTimes(2);
   });
 
   it("swallows a failed task instance request and leaves the page to show the error", async () => {
-    vi.mocked(TaskInstanceService.getMappedTaskInstance).mockRejectedValue(new Error("not found"));
+    vi.mocked(getMappedTaskInstance).mockRejectedValue(new Error("not found"));
 
     expect(createTaskLogsLoader(queryClient, { isDefaultTab: false })(args(taskParams))).toBeNull();
 
     await vi.waitFor(() =>
       expect(
         queryClient.getQueryState(
-          UseTaskInstanceServiceGetMappedTaskInstanceKeyFn({
-            dagId: "my_dag",
-            dagRunId: "run_1",
-            mapIndex: -1,
-            taskId: "my_task",
+          UseGetMappedTaskInstanceKeyFn({
+            path: { dag_id: "my_dag", dag_run_id: "run_1", map_index: -1, task_id: "my_task" },
           }),
         )?.status,
       ).toBe("error"),
     );
-    expect(TaskInstanceService.getLog).not.toHaveBeenCalled();
+    expect(getLog).not.toHaveBeenCalled();
   });
 
   it("prefetches the Grid's first page with the default limit plus one", async () => {
@@ -295,7 +308,7 @@ describe("route prefetch loaders", () => {
 
     createDagLoader(queryClient)(args(params, url));
 
-    expect(GridService.getGridRuns).not.toHaveBeenCalled();
+    expect(getGridRuns).not.toHaveBeenCalled();
   });
 
   it("prefetches the Grid's first page on Dag pages for a stored Gantt view, which shows the Grid there", async () => {
@@ -322,18 +335,36 @@ describe("Dashboard route prefetch", () => {
 
   beforeEach(() => {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    vi.spyOn(DashboardService, "historicalMetrics").mockResolvedValue({} as never);
-    vi.spyOn(DashboardService, "dagStats").mockResolvedValue({} as never);
-    vi.spyOn(AssetService, "getAssetEvents").mockResolvedValue({ asset_events: [], total_entries: 0 });
-    vi.spyOn(MonitorService, "getHealth").mockResolvedValue({} as never);
-    vi.spyOn(DagService, "getDagsUi").mockResolvedValue({ dags: [], total_entries: 0 });
-    vi.spyOn(ImportErrorService, "getImportErrors").mockResolvedValue({
-      import_errors: [],
-      total_entries: 0,
-    });
-    vi.spyOn(PluginService, "importErrors").mockResolvedValue({ import_errors: [], total_entries: 0 });
-    vi.spyOn(PluginService, "getPlugins").mockResolvedValue({ plugins: [], total_entries: 0 });
-    vi.spyOn(PoolService, "getPools").mockResolvedValue({ pools: [], total_entries: 0 });
+    vi.mocked(historicalMetrics).mockResolvedValue({ data: {} as never } as unknown as Awaited<
+      ReturnType<typeof historicalMetrics>
+    >);
+    vi.mocked(dagStats).mockResolvedValue({ data: {} as never } as unknown as Awaited<
+      ReturnType<typeof dagStats>
+    >);
+    vi.mocked(getAssetEvents).mockResolvedValue({
+      data: { asset_events: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getAssetEvents>>);
+    vi.mocked(getHealth).mockResolvedValue({ data: {} as never } as unknown as Awaited<
+      ReturnType<typeof getHealth>
+    >);
+    vi.mocked(getDagsUi).mockResolvedValue({ data: { dags: [], total_entries: 0 } } as unknown as Awaited<
+      ReturnType<typeof getDagsUi>
+    >);
+    vi.mocked(getImportErrors).mockResolvedValue({
+      data: {
+        import_errors: [],
+        total_entries: 0,
+      },
+    } as unknown as Awaited<ReturnType<typeof getImportErrors>>);
+    vi.mocked(importErrors).mockResolvedValue({
+      data: { import_errors: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof importErrors>>);
+    vi.mocked(getPlugins).mockResolvedValue({ data: { plugins: [], total_entries: 0 } } as unknown as Awaited<
+      ReturnType<typeof getPlugins>
+    >);
+    vi.mocked(getPools).mockResolvedValue({ data: { pools: [], total_entries: 0 } } as unknown as Awaited<
+      ReturnType<typeof getPools>
+    >);
   });
 
   afterEach(() => {
@@ -350,25 +381,22 @@ describe("Dashboard route prefetch", () => {
 
     await vi.waitFor(() => {
       expect(
-        queryClient.getQueryData(UseDashboardServiceHistoricalMetricsKeyFn({ startDate })),
+        queryClient.getQueryData(UseHistoricalMetricsKeyFn({ query: { start_date: startDate } })),
       ).toBeDefined();
       expect(
         queryClient.getQueryData(
-          UseAssetServiceGetAssetEventsKeyFn({
-            limit: 6,
-            orderBy: ["-timestamp"],
-            timestampGte: startDate,
-            timestampLte: endDate,
+          UseGetAssetEventsKeyFn({
+            query: { limit: 6, order_by: ["-timestamp"], timestamp_gte: startDate, timestamp_lte: endDate },
           }),
         ),
       ).toBeDefined();
-      expect(queryClient.getQueryData(UseDashboardServiceDagStatsKeyFn())).toBeDefined();
+      expect(queryClient.getQueryData(UseDagStatsKeyFn())).toBeDefined();
       expect(
-        queryClient.getQueryData(UseDagServiceGetDagsUiKeyFn({ isFavorite: true, limit: 10 })),
+        queryClient.getQueryData(UseGetDagsUiKeyFn({ query: { is_favorite: true, limit: 10 } })),
       ).toBeDefined();
     });
-    expect(PoolService.getPools).toHaveBeenCalled();
-    expect(PluginService.getPlugins).toHaveBeenCalled();
+    expect(getPools).toHaveBeenCalled();
+    expect(getPlugins).toHaveBeenCalled();
   });
 
   it("ends the range at the next full minute, so the loader and the Dashboard agree within a minute", () => {
@@ -392,9 +420,9 @@ describe("Dashboard route prefetch", () => {
     globalThis.localStorage.setItem(DEFAULT_LANDING_PAGE_KEY, JSON.stringify("dags"));
 
     createDashboardLoader(queryClient, { isLandingPage: true })();
-    expect(DashboardService.historicalMetrics).not.toHaveBeenCalled();
+    expect(historicalMetrics).not.toHaveBeenCalled();
 
     createDashboardLoader(queryClient, { isLandingPage: false })();
-    expect(DashboardService.historicalMetrics).toHaveBeenCalledTimes(1);
+    expect(historicalMetrics).toHaveBeenCalledTimes(1);
   });
 });

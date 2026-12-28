@@ -21,7 +21,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
-import { useProviderServiceGetProviders } from "openapi/queries";
+import { useGetProviders } from "openapi/queries";
 import type { ProviderResponse } from "openapi/requests/types.gen";
 
 import { DataTable } from "src/components/DataTable";
@@ -90,9 +90,8 @@ export const Providers = () => {
 
   const { pagination } = tableURLState;
 
-  const { data, error } = useProviderServiceGetProviders({
-    limit: pagination.pageSize,
-    offset: pagination.pageIndex * pagination.pageSize,
+  const { data, error } = useGetProviders({
+    query: { limit: pagination.pageSize, offset: pagination.pageIndex * pagination.pageSize },
   });
 
   return (

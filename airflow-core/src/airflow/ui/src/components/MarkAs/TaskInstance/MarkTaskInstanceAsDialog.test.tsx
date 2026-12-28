@@ -128,7 +128,7 @@ describe("MarkTaskInstanceAsDialog", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /confirm/iu }));
     expect(mutate.mock.lastCall?.[0]).toMatchObject({
-      requestBody: {
+      body: {
         include_future: false,
         include_past: false,
         region_id: regional.region_id,

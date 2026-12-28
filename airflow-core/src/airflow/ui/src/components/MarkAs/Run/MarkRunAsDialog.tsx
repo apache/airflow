@@ -21,7 +21,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { DagRunMutableStates, DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunMutableStates, DagRunResponse } from "openapi/requests/types.gen";
 
 import { Modal } from "src/system-components";
 
@@ -31,7 +31,7 @@ import { StateBadge } from "src/components/StateBadge";
 import { usePatchDagRun } from "src/queries/usePatchDagRun";
 
 type Props = {
-  readonly dagRun: DAGRunResponse;
+  readonly dagRun: DagRunResponse;
   readonly onClose: () => void;
   readonly open: boolean;
   readonly state: DagRunMutableStates;
@@ -63,11 +63,7 @@ const MarkRunAsDialog = ({ dagRun, onClose, open, state }: Props) => {
           data-testid="mark-run-as-confirm"
           loading={isPending}
           onClick={() => {
-            mutate({
-              dagId,
-              dagRunId,
-              requestBody: { note, state },
-            });
+            mutate({ body: { note, state }, path: { dag_id: dagId, dag_run_id: dagRunId } });
           }}
         >
           {translate("modal.confirm")}

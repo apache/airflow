@@ -25,8 +25,7 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 
-import { UseTaskInstanceServiceGetMappedTaskInstancesKeyFn } from "openapi/queries";
-import { TaskInstanceService } from "openapi/requests/services.gen";
+import { getMappedTaskInstancesOptions } from "openapi/queries";
 import type { TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
 
 import { SearchSelect } from "src/components/SearchSelect";
@@ -123,25 +122,14 @@ export const SearchMapIndexes = ({
   };
 
   const search = useDebouncedCallback((value: string) => {
+    const params = {
+      path: { dag_id: dagId, dag_run_id: runId, task_id: taskId },
+      query: { limit: SEARCH_LIMIT, order_by: BY_MAP_INDEX, rendered_map_index_pattern: value },
+    };
+
     void queryClient
       .query({
-        queryFn: () =>
-          TaskInstanceService.getMappedTaskInstances({
-            dagId,
-            dagRunId: runId,
-            limit: SEARCH_LIMIT,
-            orderBy: BY_MAP_INDEX,
-            renderedMapIndexPattern: value,
-            taskId,
-          }),
-        queryKey: UseTaskInstanceServiceGetMappedTaskInstancesKeyFn({
-          dagId,
-          dagRunId: runId,
-          limit: SEARCH_LIMIT,
-          orderBy: BY_MAP_INDEX,
-          renderedMapIndexPattern: value,
-          taskId,
-        }),
+        ...getMappedTaskInstancesOptions(params),
         staleTime: 0,
       })
       .then((matched: TaskInstanceCollectionResponse) =>

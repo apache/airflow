@@ -24,7 +24,7 @@ import { useTranslation } from "react-i18next";
 import { FiChevronDown, FiChevronRight } from "react-icons/fi";
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useDeadlinesServiceGetDeadlines } from "openapi/queries";
+import { useGetDagRun, useGetDeadlines } from "openapi/queries";
 import type { DeadlineResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
@@ -136,19 +136,20 @@ export const Callbacks = () => {
   const refetchInterval = useAutoRefresh({ dagId });
   const { renderDuration } = useDurationFormat();
   // Already loaded (and refreshed while running) by the Run page.
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId });
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } });
 
   const { pagination, sorting } = tableURLState;
   const [sort] = sorting;
   const orderBy = sort ? [`${sort.desc ? "-" : ""}${sort.id}`] : undefined;
 
-  const { data, error, isLoading } = useDeadlinesServiceGetDeadlines(
+  const { data, error, isLoading } = useGetDeadlines(
     {
-      dagId,
-      dagRunId: runId,
-      limit: pagination.pageSize,
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy,
+      path: { dag_id: dagId, dag_run_id: runId },
+      query: {
+        limit: pagination.pageSize,
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: orderBy,
+      },
     },
     undefined,
     {

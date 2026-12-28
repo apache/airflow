@@ -22,7 +22,7 @@ import { Heading, HStack, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiZap } from "react-icons/fi";
 
-import { useTriggerServiceGetTriggers } from "openapi/queries";
+import { useGetTriggers } from "openapi/queries";
 import type { TriggerAssetWatcherReferenceResponse, TriggerDetailResponse } from "openapi/requests/types.gen";
 
 import { Modal, RouterLink } from "src/system-components";
@@ -111,8 +111,8 @@ export const FailingWatchersModal = ({ dagId, onClose, open }: Props) => {
   const { t: translate } = useTranslation("dag");
   const pageSize = useConfig("fallback_page_limit") as number;
   const [pageIndex, setPageIndex] = useState(0);
-  const { data, isLoading } = useTriggerServiceGetTriggers(
-    { ...getFailingWatchersParams(dagId), limit: pageSize, offset: pageIndex * pageSize },
+  const { data, isLoading } = useGetTriggers(
+    { query: { ...getFailingWatchersParams(dagId), limit: pageSize, offset: pageIndex * pageSize } },
     undefined,
     { enabled: open, placeholderData: (prev) => prev },
   );

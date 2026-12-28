@@ -182,9 +182,9 @@ describe("ClearTaskInstanceDialog", () => {
 
     await waitFor(() => expect(mutateMock).toHaveBeenCalled());
 
-    const [{ requestBody }] = mutateMock.mock.calls[0] as [{ requestBody: { keep_task_state?: boolean } }];
+    const [{ body }] = mutateMock.mock.calls[0] as [{ body: { keep_task_state?: boolean } }];
 
-    expect(requestBody.keep_task_state).toBe(true);
+    expect(body.keep_task_state).toBe(true);
   });
 
   it("sends the clear once the running-task check resolves", async () => {
@@ -207,9 +207,9 @@ describe("ClearTaskInstanceDialog", () => {
     rerender(<ClearTaskInstanceDialog onClose={onClose} open taskInstance={taskInstance} />);
 
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-    const [{ requestBody }] = mutateMock.mock.calls[0] as [{ requestBody: { dry_run?: boolean } }];
+    const [{ body }] = mutateMock.mock.calls[0] as [{ body: { dry_run?: boolean } }];
 
-    expect(requestBody.dry_run).toBe(false);
+    expect(body.dry_run).toBe(false);
   });
 
   it("warns instead of clearing a queued task when running tasks are protected", async () => {
@@ -238,12 +238,12 @@ describe("ClearTaskInstanceDialog", () => {
     await clickConfirm();
 
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-    const [{ requestBody }] = mutateMock.mock.calls[0] as [
-      { requestBody: { task_ids?: unknown; task_instance_ids?: Array<string> } },
+    const [{ body }] = mutateMock.mock.calls[0] as [
+      { body: { task_ids?: unknown; task_instance_ids?: Array<string> } },
     ];
 
-    expect(requestBody.task_instance_ids).toEqual(["pass-2"]);
-    expect(requestBody.task_ids).toBeUndefined();
+    expect(body.task_instance_ids).toEqual(["pass-2"]);
+    expect(body.task_ids).toBeUndefined();
   });
 
   it("keeps an unticked loop pass excluded when its retry comes back with a new execution id", async () => {
@@ -262,11 +262,9 @@ describe("ClearTaskInstanceDialog", () => {
     await clickConfirm();
 
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-    const [{ requestBody }] = mutateMock.mock.calls[0] as [
-      { requestBody: { task_instance_ids?: Array<string> } },
-    ];
+    const [{ body }] = mutateMock.mock.calls[0] as [{ body: { task_instance_ids?: Array<string> } }];
 
-    expect(requestBody.task_instance_ids).toEqual(["pass-2"]);
+    expect(body.task_instance_ids).toEqual(["pass-2"]);
   });
 
   it.each([
@@ -316,17 +314,17 @@ describe("ClearTaskInstanceDialog", () => {
     await clickConfirm();
 
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-    const [{ requestBody }] = mutateMock.mock.calls[0] as [{ requestBody: Record<string, unknown> }];
+    const [{ body }] = mutateMock.mock.calls[0] as [{ body: Record<string, unknown> }];
 
-    expect(requestBody).toMatchObject({
+    expect(body).toMatchObject({
       include_downstream: true,
       include_later_loop_iterations: false,
       task_instance_ids: ["loop-member"],
       whole_expansion_ids: [],
     });
-    expect(requestBody).not.toHaveProperty("task_ids");
-    expect(requestBody).not.toHaveProperty("include_past");
-    expect(requestBody).not.toHaveProperty("include_future");
+    expect(body).not.toHaveProperty("task_ids");
+    expect(body).not.toHaveProperty("include_past");
+    expect(body).not.toHaveProperty("include_future");
   });
 
   it("offers whole-expansion clearing for a mapped loop member and sends the member's id", async () => {
@@ -340,9 +338,9 @@ describe("ClearTaskInstanceDialog", () => {
     await clickConfirm();
 
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-    const [{ requestBody }] = mutateMock.mock.calls[0] as [{ requestBody: Record<string, unknown> }];
+    const [{ body }] = mutateMock.mock.calls[0] as [{ body: Record<string, unknown> }];
 
-    expect(requestBody).toMatchObject({
+    expect(body).toMatchObject({
       task_instance_ids: ["loop-member"],
       whole_expansion_ids: ["loop-member"],
     });
@@ -380,16 +378,16 @@ describe("ClearTaskInstanceDialog", () => {
     await clickConfirm();
 
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-    const [{ requestBody }] = mutateMock.mock.calls[0] as [{ requestBody: Record<string, unknown> }];
+    const [{ body }] = mutateMock.mock.calls[0] as [{ body: Record<string, unknown> }];
 
-    expect(requestBody).toMatchObject({
+    expect(body).toMatchObject({
       dag_run_id: DAG_RUN_ID,
       task_ids: [
         [TASK_ID, -1],
         ["task_2", 3],
       ],
     });
-    expect(requestBody).not.toHaveProperty("task_instance_ids");
+    expect(body).not.toHaveProperty("task_instance_ids");
   });
 
   it("sends one run-scoped request per run when a selection spans runs", async () => {
@@ -402,9 +400,7 @@ describe("ClearTaskInstanceDialog", () => {
     await clickConfirm();
 
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(2));
-    expect(
-      mutateMock.mock.calls.map(([request]) => (request as { requestBody: unknown }).requestBody),
-    ).toMatchObject([
+    expect(mutateMock.mock.calls.map(([request]) => (request as { body: unknown }).body)).toMatchObject([
       { dag_run_id: DAG_RUN_ID, task_instance_ids: ["loop-member"] },
       { dag_run_id: "run_2", task_instance_ids: ["other-run-member"] },
     ]);
@@ -428,9 +424,7 @@ describe("ClearTaskInstanceDialog", () => {
     expect(note).toHaveValue("existing note");
     await clickConfirm();
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-    expect((mutateMock.mock.calls[0] as [{ requestBody: { note?: string } }])[0].requestBody.note).toBe(
-      undefined,
-    );
+    expect((mutateMock.mock.calls[0] as [{ body: { note?: string } }])[0].body.note).toBe(undefined);
   });
 
   it("sends the note once the user edits it", async () => {
@@ -443,9 +437,7 @@ describe("ClearTaskInstanceDialog", () => {
     });
     await clickConfirm();
     await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-    expect((mutateMock.mock.calls[0] as [{ requestBody: { note?: string } }])[0].requestBody.note).toBe(
-      "new reason",
-    );
+    expect((mutateMock.mock.calls[0] as [{ body: { note?: string } }])[0].body.note).toBe("new reason");
   });
 
   it("lists every affected loop pass, including later ones", async () => {
@@ -550,7 +542,7 @@ describe("ClearTaskInstanceDialog", () => {
       await clickConfirm();
 
       await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
-      expect((mutateMock.mock.calls[0] as [{ requestBody: unknown }])[0].requestBody).toMatchObject({
+      expect((mutateMock.mock.calls[0] as [{ body: unknown }])[0].body).toMatchObject({
         dag_run_id: DAG_RUN_ID,
         dry_run: false,
         run_on_latest_version: runOnLatest,

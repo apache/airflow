@@ -1,1440 +1,1004 @@
-// generated with @7nohe/openapi-react-query-codegen@1.6.2 
+// generated with @7nohe/openapi-react-query-codegen@3.2.1 
 
-import { UseQueryResult } from "@tanstack/react-query";
-import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagParsingService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
-import { DagRunState, DagSchedulingState, ReprocessBehavior, TriggerKind, TriggerStatus } from "../requests/types.gen";
-export type AssetServiceGetAssetsDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssets>>;
-export type AssetServiceGetAssetsQueryResult<TData = AssetServiceGetAssetsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetAssetsKey = "AssetServiceGetAssets";
-export const UseAssetServiceGetAssetsKeyFn = ({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }: {
-  dagIds?: string[] | undefined;
-  limit?: number | undefined;
-  namePattern?: string | null | undefined;
-  namePrefixPattern?: string | null | undefined;
-  offset?: number | undefined;
-  onlyActive?: boolean | undefined;
-  orderBy?: string[] | undefined;
-  triggerId?: number | null | undefined;
-  uri?: string[] | undefined;
-  uriPattern?: string | null | undefined;
-  uriPrefixPattern?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetsKey, ...(queryKey ?? [{ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }])];
-export type AssetServiceGetAssetAliasesDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetAliases>>;
-export type AssetServiceGetAssetAliasesQueryResult<TData = AssetServiceGetAssetAliasesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetAssetAliasesKey = "AssetServiceGetAssetAliases";
-export const UseAssetServiceGetAssetAliasesKeyFn = ({ limit, namePattern, namePrefixPattern, offset, orderBy }: {
-  limit?: number | undefined;
-  namePattern?: string | null | undefined;
-  namePrefixPattern?: string | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetAliasesKey, ...(queryKey ?? [{ limit, namePattern, namePrefixPattern, offset, orderBy }])];
-export type AssetServiceGetAssetAliasDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetAlias>>;
-export type AssetServiceGetAssetAliasQueryResult<TData = AssetServiceGetAssetAliasDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetAssetAliasKey = "AssetServiceGetAssetAlias";
-export const UseAssetServiceGetAssetAliasKeyFn = ({ assetAliasId }: {
-  assetAliasId: number;
-}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetAliasKey, ...(queryKey ?? [{ assetAliasId }])];
-export type AssetServiceGetAssetEventsDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetEvents>>;
-export type AssetServiceGetAssetEventsQueryResult<TData = AssetServiceGetAssetEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetAssetEventsKey = "AssetServiceGetAssetEvents";
-export const UseAssetServiceGetAssetEventsKeyFn = ({ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte, triggerId }: {
-  assetId?: number | null | undefined;
-  extra?: string[] | undefined;
-  limit?: number | undefined;
-  namePattern?: string | null | undefined;
-  namePrefixPattern?: string | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  partitionKey?: string | null | undefined;
-  partitionKeyRegexpPattern?: string | null | undefined;
-  sourceDagId?: string | null | undefined;
-  sourceMapIndex?: number | null | undefined;
-  sourceRunId?: string | null | undefined;
-  sourceTaskId?: string | null | undefined;
-  sourceTaskInstanceId?: string | null | undefined;
-  timestampGt?: string | null | undefined;
-  timestampGte?: string | null | undefined;
-  timestampLt?: string | null | undefined;
-  timestampLte?: string | null | undefined;
-  triggerId?: number | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetEventsKey, ...(queryKey ?? [{ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte, triggerId }])];
-export type AssetServiceGetAssetQueuedEventsDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetQueuedEvents>>;
-export type AssetServiceGetAssetQueuedEventsQueryResult<TData = AssetServiceGetAssetQueuedEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetAssetQueuedEventsKey = "AssetServiceGetAssetQueuedEvents";
-export const UseAssetServiceGetAssetQueuedEventsKeyFn = ({ assetId, before }: {
-  assetId: number;
-  before?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetQueuedEventsKey, ...(queryKey ?? [{ assetId, before }])];
-export type AssetServiceGetAssetDefaultResponse = Awaited<ReturnType<typeof AssetService.getAsset>>;
-export type AssetServiceGetAssetQueryResult<TData = AssetServiceGetAssetDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetAssetKey = "AssetServiceGetAsset";
-export const UseAssetServiceGetAssetKeyFn = ({ assetId }: {
-  assetId: number;
-}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetKey, ...(queryKey ?? [{ assetId }])];
-export type AssetServiceGetDagAssetQueuedEventsDefaultResponse = Awaited<ReturnType<typeof AssetService.getDagAssetQueuedEvents>>;
-export type AssetServiceGetDagAssetQueuedEventsQueryResult<TData = AssetServiceGetDagAssetQueuedEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetDagAssetQueuedEventsKey = "AssetServiceGetDagAssetQueuedEvents";
-export const UseAssetServiceGetDagAssetQueuedEventsKeyFn = ({ before, dagId }: {
-  before?: string | null | undefined;
-  dagId: string;
-}, queryKey?: Array<unknown>) => [useAssetServiceGetDagAssetQueuedEventsKey, ...(queryKey ?? [{ before, dagId }])];
-export type AssetServiceGetDagAssetQueuedEventDefaultResponse = Awaited<ReturnType<typeof AssetService.getDagAssetQueuedEvent>>;
-export type AssetServiceGetDagAssetQueuedEventQueryResult<TData = AssetServiceGetDagAssetQueuedEventDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetDagAssetQueuedEventKey = "AssetServiceGetDagAssetQueuedEvent";
-export const UseAssetServiceGetDagAssetQueuedEventKeyFn = ({ assetId, before, dagId }: {
-  assetId: number;
-  before?: string | null | undefined;
-  dagId: string;
-}, queryKey?: Array<unknown>) => [useAssetServiceGetDagAssetQueuedEventKey, ...(queryKey ?? [{ assetId, before, dagId }])];
-export type AssetServiceGetAssetsUiDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetsUi>>;
-export type AssetServiceGetAssetsUiQueryResult<TData = AssetServiceGetAssetsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetAssetsUiKey = "AssetServiceGetAssetsUi";
-export const UseAssetServiceGetAssetsUiKeyFn = ({ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }: {
-  dagIds?: string[] | undefined;
-  groupPattern?: string | null | undefined;
-  groupPrefixPattern?: string | null | undefined;
-  hasEvents?: boolean | null | undefined;
-  lastAssetEventTimestampGt?: string | null | undefined;
-  lastAssetEventTimestampGte?: string | null | undefined;
-  lastAssetEventTimestampLt?: string | null | undefined;
-  lastAssetEventTimestampLte?: string | null | undefined;
-  limit?: number | undefined;
-  namePattern?: string | null | undefined;
-  namePrefixPattern?: string | null | undefined;
-  offset?: number | undefined;
-  onlyActive?: boolean | undefined;
-  orderBy?: string[] | undefined;
-  uri?: string[] | undefined;
-  uriPattern?: string | null | undefined;
-  uriPrefixPattern?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetsUiKey, ...(queryKey ?? [{ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }])];
-export type AssetServiceNextRunAssetsDefaultResponse = Awaited<ReturnType<typeof AssetService.nextRunAssets>>;
-export type AssetServiceNextRunAssetsQueryResult<TData = AssetServiceNextRunAssetsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceNextRunAssetsKey = "AssetServiceNextRunAssets";
-export const UseAssetServiceNextRunAssetsKeyFn = ({ dagId }: {
-  dagId: string;
-}, queryKey?: Array<unknown>) => [useAssetServiceNextRunAssetsKey, ...(queryKey ?? [{ dagId }])];
-export type AssetServiceGetAssetPartitionsDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssetPartitions>>;
-export type AssetServiceGetAssetPartitionsQueryResult<TData = AssetServiceGetAssetPartitionsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetServiceGetAssetPartitionsKey = "AssetServiceGetAssetPartitions";
-export const UseAssetServiceGetAssetPartitionsKeyFn = ({ assetId, limit, offset, orderBy, partitionKeyPattern, status }: {
-  assetId: number;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string | undefined;
-  partitionKeyPattern?: string | null | undefined;
-  status?: ("materialized" | "in_progress" | "failed")[] | null | undefined;
-}, queryKey?: Array<unknown>) => [useAssetServiceGetAssetPartitionsKey, ...(queryKey ?? [{ assetId, limit, offset, orderBy, partitionKeyPattern, status }])];
-export type BackfillServiceListBackfillsDefaultResponse = Awaited<ReturnType<typeof BackfillService.listBackfills>>;
-export type BackfillServiceListBackfillsQueryResult<TData = BackfillServiceListBackfillsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useBackfillServiceListBackfillsKey = "BackfillServiceListBackfills";
-export const UseBackfillServiceListBackfillsKeyFn = ({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }: {
-  active?: boolean | null | undefined;
-  completedAtGt?: string | null | undefined;
-  completedAtGte?: string | null | undefined;
-  completedAtLt?: string | null | undefined;
-  completedAtLte?: string | null | undefined;
-  createdAtGt?: string | null | undefined;
-  createdAtGte?: string | null | undefined;
-  createdAtLt?: string | null | undefined;
-  createdAtLte?: string | null | undefined;
-  dagId?: string | null | undefined;
-  durationGt?: number | null | undefined;
-  durationGte?: number | null | undefined;
-  durationLt?: number | null | undefined;
-  durationLte?: number | null | undefined;
-  fromDateGt?: string | null | undefined;
-  fromDateGte?: string | null | undefined;
-  fromDateLt?: string | null | undefined;
-  fromDateLte?: string | null | undefined;
-  limit?: number | undefined;
-  maxActiveRunsGt?: number | null | undefined;
-  maxActiveRunsGte?: number | null | undefined;
-  maxActiveRunsLt?: number | null | undefined;
-  maxActiveRunsLte?: number | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  reprocessBehavior?: ReprocessBehavior | null | undefined;
-  toDateGt?: string | null | undefined;
-  toDateGte?: string | null | undefined;
-  toDateLt?: string | null | undefined;
-  toDateLte?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useBackfillServiceListBackfillsKey, ...(queryKey ?? [{ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }])];
-export type BackfillServiceGetBackfillDefaultResponse = Awaited<ReturnType<typeof BackfillService.getBackfill>>;
-export type BackfillServiceGetBackfillQueryResult<TData = BackfillServiceGetBackfillDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useBackfillServiceGetBackfillKey = "BackfillServiceGetBackfill";
-export const UseBackfillServiceGetBackfillKeyFn = ({ backfillId }: {
-  backfillId: number;
-}, queryKey?: Array<unknown>) => [useBackfillServiceGetBackfillKey, ...(queryKey ?? [{ backfillId }])];
-export type BackfillServiceListBackfillDagRunsDefaultResponse = Awaited<ReturnType<typeof BackfillService.listBackfillDagRuns>>;
-export type BackfillServiceListBackfillDagRunsQueryResult<TData = BackfillServiceListBackfillDagRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useBackfillServiceListBackfillDagRunsKey = "BackfillServiceListBackfillDagRuns";
-export const UseBackfillServiceListBackfillDagRunsKeyFn = ({ backfillId, limit, offset, orderBy }: {
-  backfillId: number;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-}, queryKey?: Array<unknown>) => [useBackfillServiceListBackfillDagRunsKey, ...(queryKey ?? [{ backfillId, limit, offset, orderBy }])];
-export type BackfillServiceGetBackfillProgressDefaultResponse = Awaited<ReturnType<typeof BackfillService.getBackfillProgress>>;
-export type BackfillServiceGetBackfillProgressQueryResult<TData = BackfillServiceGetBackfillProgressDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useBackfillServiceGetBackfillProgressKey = "BackfillServiceGetBackfillProgress";
-export const UseBackfillServiceGetBackfillProgressKeyFn = ({ backfillId }: {
-  backfillId: number;
-}, queryKey?: Array<unknown>) => [useBackfillServiceGetBackfillProgressKey, ...(queryKey ?? [{ backfillId }])];
-export type ConnectionServiceGetConnectionDefaultResponse = Awaited<ReturnType<typeof ConnectionService.getConnection>>;
-export type ConnectionServiceGetConnectionQueryResult<TData = ConnectionServiceGetConnectionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useConnectionServiceGetConnectionKey = "ConnectionServiceGetConnection";
-export const UseConnectionServiceGetConnectionKeyFn = ({ connectionId }: {
-  connectionId: string;
-}, queryKey?: Array<unknown>) => [useConnectionServiceGetConnectionKey, ...(queryKey ?? [{ connectionId }])];
-export type ConnectionServiceGetConnectionTestDefaultResponse = Awaited<ReturnType<typeof ConnectionService.getConnectionTest>>;
-export type ConnectionServiceGetConnectionTestQueryResult<TData = ConnectionServiceGetConnectionTestDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useConnectionServiceGetConnectionTestKey = "ConnectionServiceGetConnectionTest";
-export const UseConnectionServiceGetConnectionTestKeyFn = ({ airflowConnectionTestToken }: {
-  airflowConnectionTestToken: string;
-}, queryKey?: Array<unknown>) => [useConnectionServiceGetConnectionTestKey, ...(queryKey ?? [{ airflowConnectionTestToken }])];
-export type ConnectionServiceGetConnectionsDefaultResponse = Awaited<ReturnType<typeof ConnectionService.getConnections>>;
-export type ConnectionServiceGetConnectionsQueryResult<TData = ConnectionServiceGetConnectionsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useConnectionServiceGetConnectionsKey = "ConnectionServiceGetConnections";
-export const UseConnectionServiceGetConnectionsKeyFn = ({ connectionIdPattern, connectionIdPrefixPattern, limit, offset, orderBy }: {
-  connectionIdPattern?: string | null | undefined;
-  connectionIdPrefixPattern?: string | null | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useConnectionServiceGetConnectionsKey, ...(queryKey ?? [{ connectionIdPattern, connectionIdPrefixPattern, limit, offset, orderBy }])];
-export type ConnectionServiceHookMetaDataDefaultResponse = Awaited<ReturnType<typeof ConnectionService.hookMetaData>>;
-export type ConnectionServiceHookMetaDataQueryResult<TData = ConnectionServiceHookMetaDataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useConnectionServiceHookMetaDataKey = "ConnectionServiceHookMetaData";
-export const UseConnectionServiceHookMetaDataKeyFn = (queryKey?: Array<unknown>) => [useConnectionServiceHookMetaDataKey, ...(queryKey ?? [])];
-export type DagRunServiceGetDagRunDefaultResponse = Awaited<ReturnType<typeof DagRunService.getDagRun>>;
-export type DagRunServiceGetDagRunQueryResult<TData = DagRunServiceGetDagRunDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagRunServiceGetDagRunKey = "DagRunServiceGetDagRun";
-export const UseDagRunServiceGetDagRunKeyFn = ({ dagId, dagRunId }: {
-  dagId: string;
-  dagRunId: string;
-}, queryKey?: Array<unknown>) => [useDagRunServiceGetDagRunKey, ...(queryKey ?? [{ dagId, dagRunId }])];
-export type DagRunServiceGetDagRunsDefaultResponse = Awaited<ReturnType<typeof DagRunService.getDagRuns>>;
-export type DagRunServiceGetDagRunsQueryResult<TData = DagRunServiceGetDagRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagRunServiceGetDagRunsKey = "DagRunServiceGetDagRuns";
-export const UseDagRunServiceGetDagRunsKeyFn = ({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }: {
-  bundleVersion?: string | null | undefined;
-  confContains?: string | undefined;
-  consumingAssetPattern?: string | null | undefined;
-  cursor?: string | null | undefined;
-  dagId: string;
-  dagIdPattern?: string | null | undefined;
-  dagIdPrefixPattern?: string | null | undefined;
-  dagVersion?: number[] | undefined;
-  durationGt?: number | null | undefined;
-  durationGte?: number | null | undefined;
-  durationLt?: number | null | undefined;
-  durationLte?: number | null | undefined;
-  endDateGt?: string | null | undefined;
-  endDateGte?: string | null | undefined;
-  endDateLt?: string | null | undefined;
-  endDateLte?: string | null | undefined;
-  limit?: number | undefined;
-  logicalDateGt?: string | null | undefined;
-  logicalDateGte?: string | null | undefined;
-  logicalDateLt?: string | null | undefined;
-  logicalDateLte?: string | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  partitionDateGte?: string | null | undefined;
-  partitionDateLte?: string | null | undefined;
-  partitionKeyPattern?: string | null | undefined;
-  partitionKeyPrefixPattern?: string | null | undefined;
-  runAfterGt?: string | null | undefined;
-  runAfterGte?: string | null | undefined;
-  runAfterLt?: string | null | undefined;
-  runAfterLte?: string | null | undefined;
-  runIdPattern?: string | null | undefined;
-  runIdPrefixPattern?: string | null | undefined;
-  runType?: string[] | undefined;
-  startDateGt?: string | null | undefined;
-  startDateGte?: string | null | undefined;
-  startDateLt?: string | null | undefined;
-  startDateLte?: string | null | undefined;
-  state?: string[] | undefined;
-  tags?: string[] | undefined;
-  tagsMatchMode?: "any" | "all" | null | undefined;
-  teams?: string[] | undefined;
-  triggeringUserNamePattern?: string | null | undefined;
-  triggeringUserNamePrefixPattern?: string | null | undefined;
-  updatedAtGt?: string | null | undefined;
-  updatedAtGte?: string | null | undefined;
-  updatedAtLt?: string | null | undefined;
-  updatedAtLte?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useDagRunServiceGetDagRunsKey, ...(queryKey ?? [{ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }])];
-export type DagRunServiceGetUpstreamAssetEventsDefaultResponse = Awaited<ReturnType<typeof DagRunService.getUpstreamAssetEvents>>;
-export type DagRunServiceGetUpstreamAssetEventsQueryResult<TData = DagRunServiceGetUpstreamAssetEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagRunServiceGetUpstreamAssetEventsKey = "DagRunServiceGetUpstreamAssetEvents";
-export const UseDagRunServiceGetUpstreamAssetEventsKeyFn = ({ dagId, dagRunId }: {
-  dagId: string;
-  dagRunId: string;
-}, queryKey?: Array<unknown>) => [useDagRunServiceGetUpstreamAssetEventsKey, ...(queryKey ?? [{ dagId, dagRunId }])];
-export type DagRunServiceWaitDagRunUntilFinishedDefaultResponse = Awaited<ReturnType<typeof DagRunService.waitDagRunUntilFinished>>;
-export type DagRunServiceWaitDagRunUntilFinishedQueryResult<TData = DagRunServiceWaitDagRunUntilFinishedDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagRunServiceWaitDagRunUntilFinishedKey = "DagRunServiceWaitDagRunUntilFinished";
-export const UseDagRunServiceWaitDagRunUntilFinishedKeyFn = ({ dagId, dagRunId, interval, result }: {
-  dagId: string;
-  dagRunId: string;
-  interval: number;
-  result?: string[] | null | undefined;
-}, queryKey?: Array<unknown>) => [useDagRunServiceWaitDagRunUntilFinishedKey, ...(queryKey ?? [{ dagId, dagRunId, interval, result }])];
-export type DagRunServiceGetDagRunStatsDefaultResponse = Awaited<ReturnType<typeof DagRunService.getDagRunStats>>;
-export type DagRunServiceGetDagRunStatsQueryResult<TData = DagRunServiceGetDagRunStatsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagRunServiceGetDagRunStatsKey = "DagRunServiceGetDagRunStats";
-export const UseDagRunServiceGetDagRunStatsKeyFn = ({ dagId, dagRunId }: {
-  dagId: string;
-  dagRunId: string;
-}, queryKey?: Array<unknown>) => [useDagRunServiceGetDagRunStatsKey, ...(queryKey ?? [{ dagId, dagRunId }])];
-export type DagRunServiceGetExecutionDefaultResponse = Awaited<ReturnType<typeof DagRunService.getExecution>>;
-export type DagRunServiceGetExecutionQueryResult<TData = DagRunServiceGetExecutionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagRunServiceGetExecutionKey = "DagRunServiceGetExecution";
-export const UseDagRunServiceGetExecutionKeyFn = ({ dagId, dagRunId, limit, offset, regionId, regionIndex, taskId, tryNumber }: {
-  dagId: string;
-  dagRunId: string;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId?: string | null | undefined;
-  tryNumber?: number | null | undefined;
-}, queryKey?: Array<unknown>) => [useDagRunServiceGetExecutionKey, ...(queryKey ?? [{ dagId, dagRunId, limit, offset, regionId, regionIndex, taskId, tryNumber }])];
-export type ExperimentalServiceWaitDagRunUntilFinishedDefaultResponse = Awaited<ReturnType<typeof ExperimentalService.waitDagRunUntilFinished>>;
-export type ExperimentalServiceWaitDagRunUntilFinishedQueryResult<TData = ExperimentalServiceWaitDagRunUntilFinishedDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useExperimentalServiceWaitDagRunUntilFinishedKey = "ExperimentalServiceWaitDagRunUntilFinished";
-export const UseExperimentalServiceWaitDagRunUntilFinishedKeyFn = ({ dagId, dagRunId, interval, result }: {
-  dagId: string;
-  dagRunId: string;
-  interval: number;
-  result?: string[] | null | undefined;
-}, queryKey?: Array<unknown>) => [useExperimentalServiceWaitDagRunUntilFinishedKey, ...(queryKey ?? [{ dagId, dagRunId, interval, result }])];
-export type ExperimentalServiceGetDagVersionDiffDefaultResponse = Awaited<ReturnType<typeof ExperimentalService.getDagVersionDiff>>;
-export type ExperimentalServiceGetDagVersionDiffQueryResult<TData = ExperimentalServiceGetDagVersionDiffDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useExperimentalServiceGetDagVersionDiffKey = "ExperimentalServiceGetDagVersionDiff";
-export const UseExperimentalServiceGetDagVersionDiffKeyFn = ({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }: {
-  baseVersionNumber: number;
-  dagId: string;
-  maxChanges?: number | undefined;
-  targetVersionNumber: number;
-}, queryKey?: Array<unknown>) => [useExperimentalServiceGetDagVersionDiffKey, ...(queryKey ?? [{ baseVersionNumber, dagId, maxChanges, targetVersionNumber }])];
-export type DagSourceServiceGetDagSourceDefaultResponse = Awaited<ReturnType<typeof DagSourceService.getDagSource>>;
-export type DagSourceServiceGetDagSourceQueryResult<TData = DagSourceServiceGetDagSourceDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagSourceServiceGetDagSourceKey = "DagSourceServiceGetDagSource";
-export const UseDagSourceServiceGetDagSourceKeyFn = ({ accept, dagId, versionNumber }: {
-  accept?: "application/json" | "text/plain" | "*/*" | undefined;
-  dagId: string;
-  versionNumber?: number | null | undefined;
-}, queryKey?: Array<unknown>) => [useDagSourceServiceGetDagSourceKey, ...(queryKey ?? [{ accept, dagId, versionNumber }])];
-export type DagBundleServiceGetDagBundlesDefaultResponse = Awaited<ReturnType<typeof DagBundleService.getDagBundles>>;
-export type DagBundleServiceGetDagBundlesQueryResult<TData = DagBundleServiceGetDagBundlesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagBundleServiceGetDagBundlesKey = "DagBundleServiceGetDagBundles";
-export const UseDagBundleServiceGetDagBundlesKeyFn = ({ limit, offset, orderBy }: {
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDagBundleServiceGetDagBundlesKey, ...(queryKey ?? [{ limit, offset, orderBy }])];
-export type DagBundleServiceGetDagBundleDefaultResponse = Awaited<ReturnType<typeof DagBundleService.getDagBundle>>;
-export type DagBundleServiceGetDagBundleQueryResult<TData = DagBundleServiceGetDagBundleDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagBundleServiceGetDagBundleKey = "DagBundleServiceGetDagBundle";
-export const UseDagBundleServiceGetDagBundleKeyFn = ({ bundleName }: {
-  bundleName: string;
-}, queryKey?: Array<unknown>) => [useDagBundleServiceGetDagBundleKey, ...(queryKey ?? [{ bundleName }])];
-export type DagBundleServiceGetDagBundleFilesDefaultResponse = Awaited<ReturnType<typeof DagBundleService.getDagBundleFiles>>;
-export type DagBundleServiceGetDagBundleFilesQueryResult<TData = DagBundleServiceGetDagBundleFilesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagBundleServiceGetDagBundleFilesKey = "DagBundleServiceGetDagBundleFiles";
-export const UseDagBundleServiceGetDagBundleFilesKeyFn = ({ bundleName, limit, offset }: {
-  bundleName: string;
-  limit?: number | undefined;
-  offset?: number | undefined;
-}, queryKey?: Array<unknown>) => [useDagBundleServiceGetDagBundleFilesKey, ...(queryKey ?? [{ bundleName, limit, offset }])];
-export type DagBundleServiceGetDagBundleCountDefaultResponse = Awaited<ReturnType<typeof DagBundleService.getDagBundleCount>>;
-export type DagBundleServiceGetDagBundleCountQueryResult<TData = DagBundleServiceGetDagBundleCountDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagBundleServiceGetDagBundleCountKey = "DagBundleServiceGetDagBundleCount";
-export const UseDagBundleServiceGetDagBundleCountKeyFn = (queryKey?: Array<unknown>) => [useDagBundleServiceGetDagBundleCountKey, ...(queryKey ?? [])];
-export type DagStatsServiceGetDagStatsDefaultResponse = Awaited<ReturnType<typeof DagStatsService.getDagStats>>;
-export type DagStatsServiceGetDagStatsQueryResult<TData = DagStatsServiceGetDagStatsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagStatsServiceGetDagStatsKey = "DagStatsServiceGetDagStats";
-export const UseDagStatsServiceGetDagStatsKeyFn = ({ dagIds }: {
-  dagIds?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDagStatsServiceGetDagStatsKey, ...(queryKey ?? [{ dagIds }])];
-export type ConfigServiceGetConfigDefaultResponse = Awaited<ReturnType<typeof ConfigService.getConfig>>;
-export type ConfigServiceGetConfigQueryResult<TData = ConfigServiceGetConfigDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useConfigServiceGetConfigKey = "ConfigServiceGetConfig";
-export const UseConfigServiceGetConfigKeyFn = ({ accept, section }: {
-  accept?: "application/json" | "text/plain" | "*/*" | undefined;
-  section?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useConfigServiceGetConfigKey, ...(queryKey ?? [{ accept, section }])];
-export type ConfigServiceGetConfigValueDefaultResponse = Awaited<ReturnType<typeof ConfigService.getConfigValue>>;
-export type ConfigServiceGetConfigValueQueryResult<TData = ConfigServiceGetConfigValueDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useConfigServiceGetConfigValueKey = "ConfigServiceGetConfigValue";
-export const UseConfigServiceGetConfigValueKeyFn = ({ accept, option, section }: {
-  accept?: "application/json" | "text/plain" | "*/*" | undefined;
-  option: string;
-  section: string;
-}, queryKey?: Array<unknown>) => [useConfigServiceGetConfigValueKey, ...(queryKey ?? [{ accept, option, section }])];
-export type ConfigServiceGetConfigsDefaultResponse = Awaited<ReturnType<typeof ConfigService.getConfigs>>;
-export type ConfigServiceGetConfigsQueryResult<TData = ConfigServiceGetConfigsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useConfigServiceGetConfigsKey = "ConfigServiceGetConfigs";
-export const UseConfigServiceGetConfigsKeyFn = (queryKey?: Array<unknown>) => [useConfigServiceGetConfigsKey, ...(queryKey ?? [])];
-export type DagWarningServiceListDagWarningsDefaultResponse = Awaited<ReturnType<typeof DagWarningService.listDagWarnings>>;
-export type DagWarningServiceListDagWarningsQueryResult<TData = DagWarningServiceListDagWarningsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagWarningServiceListDagWarningsKey = "DagWarningServiceListDagWarnings";
-export const UseDagWarningServiceListDagWarningsKeyFn = ({ dagId, limit, offset, orderBy, warningType }: {
-  dagId?: string | null | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  warningType?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDagWarningServiceListDagWarningsKey, ...(queryKey ?? [{ dagId, limit, offset, orderBy, warningType }])];
-export type DagServiceGetDagsDefaultResponse = Awaited<ReturnType<typeof DagService.getDags>>;
-export type DagServiceGetDagsQueryResult<TData = DagServiceGetDagsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetDagsKey = "DagServiceGetDags";
-export const UseDagServiceGetDagsKeyFn = ({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagRunEndDateGt, dagRunEndDateGte, dagRunEndDateLt, dagRunEndDateLte, dagRunStartDateGt, dagRunStartDateGte, dagRunStartDateLt, dagRunStartDateLte, dagRunState, excludeStale, hasAssetSchedule, hasImportErrors, isFavorite, isScheduled, lastDagRunState, limit, offset, orderBy, owners, paused, tags, tagsMatchMode, timetableType }: {
-  assetDependency?: string | null | undefined;
-  bundleName?: string | null | undefined;
-  bundleVersion?: string | null | undefined;
-  dagDisplayNamePattern?: string | null | undefined;
-  dagDisplayNamePrefixPattern?: string | null | undefined;
-  dagIdPattern?: string | null | undefined;
-  dagIdPrefixPattern?: string | null | undefined;
-  dagRunEndDateGt?: string | null | undefined;
-  dagRunEndDateGte?: string | null | undefined;
-  dagRunEndDateLt?: string | null | undefined;
-  dagRunEndDateLte?: string | null | undefined;
-  dagRunStartDateGt?: string | null | undefined;
-  dagRunStartDateGte?: string | null | undefined;
-  dagRunStartDateLt?: string | null | undefined;
-  dagRunStartDateLte?: string | null | undefined;
-  dagRunState?: string[] | undefined;
-  excludeStale?: boolean | undefined;
-  hasAssetSchedule?: boolean | null | undefined;
-  hasImportErrors?: boolean | null | undefined;
-  isFavorite?: boolean | null | undefined;
-  isScheduled?: boolean | null | undefined;
-  lastDagRunState?: DagRunState | null | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  owners?: string[] | undefined;
-  paused?: boolean | null | undefined;
-  tags?: string[] | undefined;
-  tagsMatchMode?: "any" | "all" | null | undefined;
-  timetableType?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDagServiceGetDagsKey, ...(queryKey ?? [{ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagRunEndDateGt, dagRunEndDateGte, dagRunEndDateLt, dagRunEndDateLte, dagRunStartDateGt, dagRunStartDateGte, dagRunStartDateLt, dagRunStartDateLte, dagRunState, excludeStale, hasAssetSchedule, hasImportErrors, isFavorite, isScheduled, lastDagRunState, limit, offset, orderBy, owners, paused, tags, tagsMatchMode, timetableType }])];
-export type DagServiceGetDagDefaultResponse = Awaited<ReturnType<typeof DagService.getDag>>;
-export type DagServiceGetDagQueryResult<TData = DagServiceGetDagDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetDagKey = "DagServiceGetDag";
-export const UseDagServiceGetDagKeyFn = ({ dagId }: {
-  dagId: string;
-}, queryKey?: Array<unknown>) => [useDagServiceGetDagKey, ...(queryKey ?? [{ dagId }])];
-export type DagServiceGetDagDetailsDefaultResponse = Awaited<ReturnType<typeof DagService.getDagDetails>>;
-export type DagServiceGetDagDetailsQueryResult<TData = DagServiceGetDagDetailsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetDagDetailsKey = "DagServiceGetDagDetails";
-export const UseDagServiceGetDagDetailsKeyFn = ({ dagId }: {
-  dagId: string;
-}, queryKey?: Array<unknown>) => [useDagServiceGetDagDetailsKey, ...(queryKey ?? [{ dagId }])];
-export type DagServiceGetDagTagsDefaultResponse = Awaited<ReturnType<typeof DagService.getDagTags>>;
-export type DagServiceGetDagTagsQueryResult<TData = DagServiceGetDagTagsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetDagTagsKey = "DagServiceGetDagTags";
-export const UseDagServiceGetDagTagsKeyFn = ({ limit, offset, orderBy, tagNamePattern, tagNamePrefixPattern }: {
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  tagNamePattern?: string | null | undefined;
-  tagNamePrefixPattern?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDagServiceGetDagTagsKey, ...(queryKey ?? [{ limit, offset, orderBy, tagNamePattern, tagNamePrefixPattern }])];
-export type DagServiceGetDagsUiDefaultResponse = Awaited<ReturnType<typeof DagService.getDagsUi>>;
-export type DagServiceGetDagsUiQueryResult<TData = DagServiceGetDagsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetDagsUiKey = "DagServiceGetDagsUi";
-export const UseDagServiceGetDagsUiKeyFn = ({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagIds, dagRunsLimit, dagRunState, dagRunStateWithinHours, excludeStale, hasAssetSchedule, hasImportErrors, hasPendingActions, isFavorite, lastDagRunState, limit, offset, orderBy, owners, paused, relativeFilelocPrefix, schedulingState, tags, tagsMatchMode, teams, timetableType }: {
-  assetDependency?: string | null | undefined;
-  bundleName?: string | null | undefined;
-  bundleVersion?: string | null | undefined;
-  dagDisplayNamePattern?: string | null | undefined;
-  dagDisplayNamePrefixPattern?: string | null | undefined;
-  dagIdPattern?: string | null | undefined;
-  dagIdPrefixPattern?: string | null | undefined;
-  dagIds?: string[] | null | undefined;
-  dagRunsLimit?: number | undefined;
-  dagRunState?: DagRunState | null | undefined;
-  dagRunStateWithinHours?: number | null | undefined;
-  excludeStale?: boolean | undefined;
-  hasAssetSchedule?: boolean | null | undefined;
-  hasImportErrors?: boolean | null | undefined;
-  hasPendingActions?: boolean | null | undefined;
-  isFavorite?: boolean | null | undefined;
-  lastDagRunState?: DagRunState | null | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  owners?: string[] | undefined;
-  paused?: boolean | null | undefined;
-  relativeFilelocPrefix?: string | null | undefined;
-  schedulingState?: DagSchedulingState | null | undefined;
-  tags?: string[] | undefined;
-  tagsMatchMode?: "any" | "all" | null | undefined;
-  teams?: string[] | undefined;
-  timetableType?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDagServiceGetDagsUiKey, ...(queryKey ?? [{ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagIds, dagRunsLimit, dagRunState, dagRunStateWithinHours, excludeStale, hasAssetSchedule, hasImportErrors, hasPendingActions, isFavorite, lastDagRunState, limit, offset, orderBy, owners, paused, relativeFilelocPrefix, schedulingState, tags, tagsMatchMode, teams, timetableType }])];
-export type DagServiceGetDagTimetableTypesUiDefaultResponse = Awaited<ReturnType<typeof DagService.getDagTimetableTypesUi>>;
-export type DagServiceGetDagTimetableTypesUiQueryResult<TData = DagServiceGetDagTimetableTypesUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetDagTimetableTypesUiKey = "DagServiceGetDagTimetableTypesUi";
-export const UseDagServiceGetDagTimetableTypesUiKeyFn = ({ limit, offset, timetableTypePrefixPattern }: {
-  limit?: number | undefined;
-  offset?: number | undefined;
-  timetableTypePrefixPattern?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDagServiceGetDagTimetableTypesUiKey, ...(queryKey ?? [{ limit, offset, timetableTypePrefixPattern }])];
-export type DagServiceGetDagFoldersDefaultResponse = Awaited<ReturnType<typeof DagService.getDagFolders>>;
-export type DagServiceGetDagFoldersQueryResult<TData = DagServiceGetDagFoldersDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetDagFoldersKey = "DagServiceGetDagFolders";
-export const UseDagServiceGetDagFoldersKeyFn = (queryKey?: Array<unknown>) => [useDagServiceGetDagFoldersKey, ...(queryKey ?? [])];
-export type DagServiceGetLatestRunInfoDefaultResponse = Awaited<ReturnType<typeof DagService.getLatestRunInfo>>;
-export type DagServiceGetLatestRunInfoQueryResult<TData = DagServiceGetLatestRunInfoDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetLatestRunInfoKey = "DagServiceGetLatestRunInfo";
-export const UseDagServiceGetLatestRunInfoKeyFn = ({ dagId }: {
-  dagId: string;
-}, queryKey?: Array<unknown>) => [useDagServiceGetLatestRunInfoKey, ...(queryKey ?? [{ dagId }])];
-export type DagServiceGetDagRunStateCountsUiDefaultResponse = Awaited<ReturnType<typeof DagService.getDagRunStateCountsUi>>;
-export type DagServiceGetDagRunStateCountsUiQueryResult<TData = DagServiceGetDagRunStateCountsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetDagRunStateCountsUiKey = "DagServiceGetDagRunStateCountsUi";
-export const UseDagServiceGetDagRunStateCountsUiKeyFn = ({ dagIds }: {
-  dagIds: string[];
-}, queryKey?: Array<unknown>) => [useDagServiceGetDagRunStateCountsUiKey, ...(queryKey ?? [{ dagIds }])];
-export type DagServiceGetRecentTaskInstanceStateCountsUiDefaultResponse = Awaited<ReturnType<typeof DagService.getRecentTaskInstanceStateCountsUi>>;
-export type DagServiceGetRecentTaskInstanceStateCountsUiQueryResult<TData = DagServiceGetRecentTaskInstanceStateCountsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagServiceGetRecentTaskInstanceStateCountsUiKey = "DagServiceGetRecentTaskInstanceStateCountsUi";
-export const UseDagServiceGetRecentTaskInstanceStateCountsUiKeyFn = ({ dagRunIds }: {
-  dagRunIds: number[];
-}, queryKey?: Array<unknown>) => [useDagServiceGetRecentTaskInstanceStateCountsUiKey, ...(queryKey ?? [{ dagRunIds }])];
-export type EventLogServiceGetEventLogDefaultResponse = Awaited<ReturnType<typeof EventLogService.getEventLog>>;
-export type EventLogServiceGetEventLogQueryResult<TData = EventLogServiceGetEventLogDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useEventLogServiceGetEventLogKey = "EventLogServiceGetEventLog";
-export const UseEventLogServiceGetEventLogKeyFn = ({ eventLogId }: {
-  eventLogId: number;
-}, queryKey?: Array<unknown>) => [useEventLogServiceGetEventLogKey, ...(queryKey ?? [{ eventLogId }])];
-export type EventLogServiceGetEventLogsDefaultResponse = Awaited<ReturnType<typeof EventLogService.getEventLogs>>;
-export type EventLogServiceGetEventLogsQueryResult<TData = EventLogServiceGetEventLogsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useEventLogServiceGetEventLogsKey = "EventLogServiceGetEventLogs";
-export const UseEventLogServiceGetEventLogsKeyFn = ({ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }: {
-  after?: string | null | undefined;
-  before?: string | null | undefined;
-  cursor?: string | null | undefined;
-  dagId?: string | null | undefined;
-  dagIdPattern?: string | null | undefined;
-  dagIdPrefixPattern?: string | null | undefined;
-  event?: string | null | undefined;
-  eventPattern?: string | null | undefined;
-  eventPrefixPattern?: string | null | undefined;
-  excludedEvents?: string[] | null | undefined;
-  includedEvents?: string[] | null | undefined;
-  limit?: number | undefined;
-  mapIndex?: number | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  owner?: string | null | undefined;
-  ownerDisplayNamePattern?: string | null | undefined;
-  ownerDisplayNamePrefixPattern?: string | null | undefined;
-  ownerPattern?: string | null | undefined;
-  ownerPrefixPattern?: string | null | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  runId?: string | null | undefined;
-  runIdPattern?: string | null | undefined;
-  runIdPrefixPattern?: string | null | undefined;
-  taskId?: string | null | undefined;
-  taskIdPattern?: string | null | undefined;
-  taskIdPrefixPattern?: string | null | undefined;
-  taskInstanceId?: string | null | undefined;
-  teams?: string[] | undefined;
-  tryNumber?: number | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useEventLogServiceGetEventLogsKey, ...(queryKey ?? [{ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }])];
-export type ExtraLinksServiceGetExtraLinksDefaultResponse = Awaited<ReturnType<typeof ExtraLinksService.getExtraLinks>>;
-export type ExtraLinksServiceGetExtraLinksQueryResult<TData = ExtraLinksServiceGetExtraLinksDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useExtraLinksServiceGetExtraLinksKey = "ExtraLinksServiceGetExtraLinks";
-export const UseExtraLinksServiceGetExtraLinksKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-  tryNumber?: number | null | undefined;
-}, queryKey?: Array<unknown>) => [useExtraLinksServiceGetExtraLinksKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }])];
-export type TaskInstanceServiceGetExtraLinksDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getExtraLinks>>;
-export type TaskInstanceServiceGetExtraLinksQueryResult<TData = TaskInstanceServiceGetExtraLinksDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetExtraLinksKey = "TaskInstanceServiceGetExtraLinks";
-export const UseTaskInstanceServiceGetExtraLinksKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-  tryNumber?: number | null | undefined;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetExtraLinksKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }])];
-export type TaskInstanceServiceGetTaskInstanceDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getTaskInstance>>;
-export type TaskInstanceServiceGetTaskInstanceQueryResult<TData = TaskInstanceServiceGetTaskInstanceDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetTaskInstanceKey = "TaskInstanceServiceGetTaskInstance";
-export const UseTaskInstanceServiceGetTaskInstanceKeyFn = ({ dagId, dagRunId, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetTaskInstanceKey, ...(queryKey ?? [{ dagId, dagRunId, regionId, regionIndex, taskId }])];
-export type TaskInstanceServiceGetMappedTaskInstancesDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getMappedTaskInstances>>;
-export type TaskInstanceServiceGetMappedTaskInstancesQueryResult<TData = TaskInstanceServiceGetMappedTaskInstancesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetMappedTaskInstancesKey = "TaskInstanceServiceGetMappedTaskInstances";
-export const UseTaskInstanceServiceGetMappedTaskInstancesKeyFn = ({ dagId, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, startDateGt, startDateGte, startDateLt, startDateLte, state, taskId, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }: {
-  dagId: string;
-  dagRunId: string;
-  durationGt?: number | null | undefined;
-  durationGte?: number | null | undefined;
-  durationLt?: number | null | undefined;
-  durationLte?: number | null | undefined;
-  endDateGt?: string | null | undefined;
-  endDateGte?: string | null | undefined;
-  endDateLt?: string | null | undefined;
-  endDateLte?: string | null | undefined;
-  executor?: string[] | undefined;
-  limit?: number | undefined;
-  logicalDateGt?: string | null | undefined;
-  logicalDateGte?: string | null | undefined;
-  logicalDateLt?: string | null | undefined;
-  logicalDateLte?: string | null | undefined;
-  mapIndex?: number[] | undefined;
-  offset?: number | undefined;
-  operator?: string[] | undefined;
-  operatorNamePattern?: string | null | undefined;
-  operatorNamePrefixPattern?: string | null | undefined;
-  orderBy?: string[] | undefined;
-  pool?: string[] | undefined;
-  poolNamePattern?: string | null | undefined;
-  poolNamePrefixPattern?: string | null | undefined;
-  queue?: string[] | undefined;
-  queueNamePattern?: string | null | undefined;
-  queueNamePrefixPattern?: string | null | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  renderedMapIndexPattern?: string | null | undefined;
-  renderedMapIndexPrefixPattern?: string | null | undefined;
-  runAfterGt?: string | null | undefined;
-  runAfterGte?: string | null | undefined;
-  runAfterLt?: string | null | undefined;
-  runAfterLte?: string | null | undefined;
-  startDateGt?: string | null | undefined;
-  startDateGte?: string | null | undefined;
-  startDateLt?: string | null | undefined;
-  startDateLte?: string | null | undefined;
-  state?: string[] | undefined;
-  taskId: string;
-  tryNumber?: number[] | undefined;
-  updatedAtGt?: string | null | undefined;
-  updatedAtGte?: string | null | undefined;
-  updatedAtLt?: string | null | undefined;
-  updatedAtLte?: string | null | undefined;
-  versionNumber?: number[] | undefined;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetMappedTaskInstancesKey, ...(queryKey ?? [{ dagId, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, startDateGt, startDateGte, startDateLt, startDateLte, state, taskId, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }])];
-export type TaskInstanceServiceGetTaskInstanceDependenciesByMapIndexDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getTaskInstanceDependenciesByMapIndex>>;
-export type TaskInstanceServiceGetTaskInstanceDependenciesByMapIndexQueryResult<TData = TaskInstanceServiceGetTaskInstanceDependenciesByMapIndexDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetTaskInstanceDependenciesByMapIndexKey = "TaskInstanceServiceGetTaskInstanceDependenciesByMapIndex";
-export const UseTaskInstanceServiceGetTaskInstanceDependenciesByMapIndexKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex: number;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetTaskInstanceDependenciesByMapIndexKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
-export type TaskInstanceServiceGetTaskInstanceDependenciesDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getTaskInstanceDependencies>>;
-export type TaskInstanceServiceGetTaskInstanceDependenciesQueryResult<TData = TaskInstanceServiceGetTaskInstanceDependenciesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetTaskInstanceDependenciesKey = "TaskInstanceServiceGetTaskInstanceDependencies";
-export const UseTaskInstanceServiceGetTaskInstanceDependenciesKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetTaskInstanceDependenciesKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
-export type TaskInstanceServiceGetTaskInstanceTriesDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getTaskInstanceTries>>;
-export type TaskInstanceServiceGetTaskInstanceTriesQueryResult<TData = TaskInstanceServiceGetTaskInstanceTriesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetTaskInstanceTriesKey = "TaskInstanceServiceGetTaskInstanceTries";
-export const UseTaskInstanceServiceGetTaskInstanceTriesKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetTaskInstanceTriesKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
-export type TaskInstanceServiceGetMappedTaskInstanceTriesDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getMappedTaskInstanceTries>>;
-export type TaskInstanceServiceGetMappedTaskInstanceTriesQueryResult<TData = TaskInstanceServiceGetMappedTaskInstanceTriesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetMappedTaskInstanceTriesKey = "TaskInstanceServiceGetMappedTaskInstanceTries";
-export const UseTaskInstanceServiceGetMappedTaskInstanceTriesKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex: number;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetMappedTaskInstanceTriesKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
-export type TaskInstanceServiceGetMappedTaskInstanceDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getMappedTaskInstance>>;
-export type TaskInstanceServiceGetMappedTaskInstanceQueryResult<TData = TaskInstanceServiceGetMappedTaskInstanceDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetMappedTaskInstanceKey = "TaskInstanceServiceGetMappedTaskInstance";
-export const UseTaskInstanceServiceGetMappedTaskInstanceKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex: number;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetMappedTaskInstanceKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
-export type TaskInstanceServiceGetTaskInstancesDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getTaskInstances>>;
-export type TaskInstanceServiceGetTaskInstancesQueryResult<TData = TaskInstanceServiceGetTaskInstancesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetTaskInstancesKey = "TaskInstanceServiceGetTaskInstances";
-export const UseTaskInstanceServiceGetTaskInstancesKeyFn = ({ cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, iteration, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, loopId, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, startDateGt, startDateGte, startDateLt, startDateLte, state, taskDisplayNamePattern, taskDisplayNamePrefixPattern, taskGroupId, taskId, teams, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }: {
-  cursor?: string | null | undefined;
-  dagId: string;
-  dagIdPattern?: string | null | undefined;
-  dagIdPrefixPattern?: string | null | undefined;
-  dagRunId: string;
-  durationGt?: number | null | undefined;
-  durationGte?: number | null | undefined;
-  durationLt?: number | null | undefined;
-  durationLte?: number | null | undefined;
-  endDateGt?: string | null | undefined;
-  endDateGte?: string | null | undefined;
-  endDateLt?: string | null | undefined;
-  endDateLte?: string | null | undefined;
-  executor?: string[] | undefined;
-  iteration?: number | null | undefined;
-  limit?: number | undefined;
-  logicalDateGt?: string | null | undefined;
-  logicalDateGte?: string | null | undefined;
-  logicalDateLt?: string | null | undefined;
-  logicalDateLte?: string | null | undefined;
-  loopId?: string | null | undefined;
-  mapIndex?: number[] | undefined;
-  offset?: number | undefined;
-  operator?: string[] | undefined;
-  operatorNamePattern?: string | null | undefined;
-  operatorNamePrefixPattern?: string | null | undefined;
-  orderBy?: string[] | undefined;
-  pool?: string[] | undefined;
-  poolNamePattern?: string | null | undefined;
-  poolNamePrefixPattern?: string | null | undefined;
-  queue?: string[] | undefined;
-  queueNamePattern?: string | null | undefined;
-  queueNamePrefixPattern?: string | null | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  renderedMapIndexPattern?: string | null | undefined;
-  renderedMapIndexPrefixPattern?: string | null | undefined;
-  runAfterGt?: string | null | undefined;
-  runAfterGte?: string | null | undefined;
-  runAfterLt?: string | null | undefined;
-  runAfterLte?: string | null | undefined;
-  runIdPattern?: string | null | undefined;
-  runIdPrefixPattern?: string | null | undefined;
-  startDateGt?: string | null | undefined;
-  startDateGte?: string | null | undefined;
-  startDateLt?: string | null | undefined;
-  startDateLte?: string | null | undefined;
-  state?: string[] | undefined;
-  taskDisplayNamePattern?: string | null | undefined;
-  taskDisplayNamePrefixPattern?: string | null | undefined;
-  taskGroupId?: string | null | undefined;
-  taskId?: string | null | undefined;
-  teams?: string[] | undefined;
-  tryNumber?: number[] | undefined;
-  updatedAtGt?: string | null | undefined;
-  updatedAtGte?: string | null | undefined;
-  updatedAtLt?: string | null | undefined;
-  updatedAtLte?: string | null | undefined;
-  versionNumber?: number[] | undefined;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetTaskInstancesKey, ...(queryKey ?? [{ cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, iteration, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, loopId, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, startDateGt, startDateGte, startDateLt, startDateLte, state, taskDisplayNamePattern, taskDisplayNamePrefixPattern, taskGroupId, taskId, teams, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }])];
-export type TaskInstanceServiceGetTaskInstanceTryDetailsDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getTaskInstanceTryDetails>>;
-export type TaskInstanceServiceGetTaskInstanceTryDetailsQueryResult<TData = TaskInstanceServiceGetTaskInstanceTryDetailsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetTaskInstanceTryDetailsKey = "TaskInstanceServiceGetTaskInstanceTryDetails";
-export const UseTaskInstanceServiceGetTaskInstanceTryDetailsKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-  taskTryNumber: number;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetTaskInstanceTryDetailsKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }])];
-export type TaskInstanceServiceGetMappedTaskInstanceTryDetailsDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getMappedTaskInstanceTryDetails>>;
-export type TaskInstanceServiceGetMappedTaskInstanceTryDetailsQueryResult<TData = TaskInstanceServiceGetMappedTaskInstanceTryDetailsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetMappedTaskInstanceTryDetailsKey = "TaskInstanceServiceGetMappedTaskInstanceTryDetails";
-export const UseTaskInstanceServiceGetMappedTaskInstanceTryDetailsKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex: number;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-  taskTryNumber: number;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetMappedTaskInstanceTryDetailsKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }])];
-export type TaskInstanceServiceGetLogDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getLog>>;
-export type TaskInstanceServiceGetLogQueryResult<TData = TaskInstanceServiceGetLogDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetLogKey = "TaskInstanceServiceGetLog";
-export const UseTaskInstanceServiceGetLogKeyFn = ({ accept, dagId, dagRunId, fullContent, mapIndex, regionId, regionIndex, taskId, token, tryNumber }: {
-  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
-  dagId: string;
-  dagRunId: string;
-  fullContent?: boolean | undefined;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-  token?: string | null | undefined;
-  tryNumber: number;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetLogKey, ...(queryKey ?? [{ accept, dagId, dagRunId, fullContent, mapIndex, regionId, regionIndex, taskId, token, tryNumber }])];
-export type TaskInstanceServiceGetExternalLogUrlDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getExternalLogUrl>>;
-export type TaskInstanceServiceGetExternalLogUrlQueryResult<TData = TaskInstanceServiceGetExternalLogUrlDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetExternalLogUrlKey = "TaskInstanceServiceGetExternalLogUrl";
-export const UseTaskInstanceServiceGetExternalLogUrlKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-  tryNumber: number;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetExternalLogUrlKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }])];
-export type TaskInstanceServiceGetHitlDetailDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getHitlDetail>>;
-export type TaskInstanceServiceGetHitlDetailQueryResult<TData = TaskInstanceServiceGetHitlDetailDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetHitlDetailKey = "TaskInstanceServiceGetHitlDetail";
-export const UseTaskInstanceServiceGetHitlDetailKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex: number;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetHitlDetailKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
-export type TaskInstanceServiceGetHitlDetailTryDetailDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getHitlDetailTryDetail>>;
-export type TaskInstanceServiceGetHitlDetailTryDetailQueryResult<TData = TaskInstanceServiceGetHitlDetailTryDetailDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetHitlDetailTryDetailKey = "TaskInstanceServiceGetHitlDetailTryDetail";
-export const UseTaskInstanceServiceGetHitlDetailTryDetailKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex: number;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-  tryNumber: number | null;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetHitlDetailTryDetailKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }])];
-export type TaskInstanceServiceGetHitlDetailsDefaultResponse = Awaited<ReturnType<typeof TaskInstanceService.getHitlDetails>>;
-export type TaskInstanceServiceGetHitlDetailsQueryResult<TData = TaskInstanceServiceGetHitlDetailsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskInstanceServiceGetHitlDetailsKey = "TaskInstanceServiceGetHitlDetails";
-export const UseTaskInstanceServiceGetHitlDetailsKeyFn = ({ bodySearch, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, respondedByUserId, respondedByUserName, responseReceived, state, subjectSearch, taskId, taskIdPattern, taskIdPrefixPattern, teams }: {
-  bodySearch?: string | null | undefined;
-  createdAtGt?: string | null | undefined;
-  createdAtGte?: string | null | undefined;
-  createdAtLt?: string | null | undefined;
-  createdAtLte?: string | null | undefined;
-  dagId: string;
-  dagIdPattern?: string | null | undefined;
-  dagIdPrefixPattern?: string | null | undefined;
-  dagRunId: string;
-  limit?: number | undefined;
-  mapIndex?: number | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  respondedByUserId?: string[] | undefined;
-  respondedByUserName?: string[] | undefined;
-  responseReceived?: boolean | null | undefined;
-  state?: string[] | undefined;
-  subjectSearch?: string | null | undefined;
-  taskId?: string | null | undefined;
-  taskIdPattern?: string | null | undefined;
-  taskIdPrefixPattern?: string | null | undefined;
-  teams?: string[] | undefined;
-}, queryKey?: Array<unknown>) => [useTaskInstanceServiceGetHitlDetailsKey, ...(queryKey ?? [{ bodySearch, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, respondedByUserId, respondedByUserName, responseReceived, state, subjectSearch, taskId, taskIdPattern, taskIdPrefixPattern, teams }])];
-export type ImportErrorServiceGetImportErrorDefaultResponse = Awaited<ReturnType<typeof ImportErrorService.getImportError>>;
-export type ImportErrorServiceGetImportErrorQueryResult<TData = ImportErrorServiceGetImportErrorDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useImportErrorServiceGetImportErrorKey = "ImportErrorServiceGetImportError";
-export const UseImportErrorServiceGetImportErrorKeyFn = ({ importErrorId }: {
-  importErrorId: number;
-}, queryKey?: Array<unknown>) => [useImportErrorServiceGetImportErrorKey, ...(queryKey ?? [{ importErrorId }])];
-export type ImportErrorServiceGetImportErrorsDefaultResponse = Awaited<ReturnType<typeof ImportErrorService.getImportErrors>>;
-export type ImportErrorServiceGetImportErrorsQueryResult<TData = ImportErrorServiceGetImportErrorsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useImportErrorServiceGetImportErrorsKey = "ImportErrorServiceGetImportErrors";
-export const UseImportErrorServiceGetImportErrorsKeyFn = ({ bundleName, filename, filenameFolder, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }: {
-  bundleName?: string | null | undefined;
-  filename?: string | null | undefined;
-  filenameFolder?: string | null | undefined;
-  filenamePattern?: string | null | undefined;
-  filenamePrefixPattern?: string | null | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useImportErrorServiceGetImportErrorsKey, ...(queryKey ?? [{ bundleName, filename, filenameFolder, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }])];
-export type JobServiceGetJobsDefaultResponse = Awaited<ReturnType<typeof JobService.getJobs>>;
-export type JobServiceGetJobsQueryResult<TData = JobServiceGetJobsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useJobServiceGetJobsKey = "JobServiceGetJobs";
-export const UseJobServiceGetJobsKeyFn = ({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, executorClass, hostname, isAlive, jobState, jobType, limit, offset, orderBy, startDateGt, startDateGte, startDateLt, startDateLte, teams }: {
-  dagId?: string | null | undefined;
-  endDateGt?: string | null | undefined;
-  endDateGte?: string | null | undefined;
-  endDateLt?: string | null | undefined;
-  endDateLte?: string | null | undefined;
-  executorClass?: string | null | undefined;
-  hostname?: string | null | undefined;
-  isAlive?: boolean | null | undefined;
-  jobState?: string | null | undefined;
-  jobType?: string | null | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  startDateGt?: string | null | undefined;
-  startDateGte?: string | null | undefined;
-  startDateLt?: string | null | undefined;
-  startDateLte?: string | null | undefined;
-  teams?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useJobServiceGetJobsKey, ...(queryKey ?? [{ dagId, endDateGt, endDateGte, endDateLt, endDateLte, executorClass, hostname, isAlive, jobState, jobType, limit, offset, orderBy, startDateGt, startDateGte, startDateLt, startDateLte, teams }])];
-export type PluginServiceGetPluginsDefaultResponse = Awaited<ReturnType<typeof PluginService.getPlugins>>;
-export type PluginServiceGetPluginsQueryResult<TData = PluginServiceGetPluginsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const usePluginServiceGetPluginsKey = "PluginServiceGetPlugins";
-export const UsePluginServiceGetPluginsKeyFn = ({ limit, offset }: {
-  limit?: number | undefined;
-  offset?: number | undefined;
-} = {}, queryKey?: Array<unknown>) => [usePluginServiceGetPluginsKey, ...(queryKey ?? [{ limit, offset }])];
-export type PluginServiceImportErrorsDefaultResponse = Awaited<ReturnType<typeof PluginService.importErrors>>;
-export type PluginServiceImportErrorsQueryResult<TData = PluginServiceImportErrorsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const usePluginServiceImportErrorsKey = "PluginServiceImportErrors";
-export const UsePluginServiceImportErrorsKeyFn = (queryKey?: Array<unknown>) => [usePluginServiceImportErrorsKey, ...(queryKey ?? [])];
-export type PoolServiceGetPoolDefaultResponse = Awaited<ReturnType<typeof PoolService.getPool>>;
-export type PoolServiceGetPoolQueryResult<TData = PoolServiceGetPoolDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const usePoolServiceGetPoolKey = "PoolServiceGetPool";
-export const UsePoolServiceGetPoolKeyFn = ({ poolName }: {
-  poolName: string;
-}, queryKey?: Array<unknown>) => [usePoolServiceGetPoolKey, ...(queryKey ?? [{ poolName }])];
-export type PoolServiceGetPoolsDefaultResponse = Awaited<ReturnType<typeof PoolService.getPools>>;
-export type PoolServiceGetPoolsQueryResult<TData = PoolServiceGetPoolsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const usePoolServiceGetPoolsKey = "PoolServiceGetPools";
-export const UsePoolServiceGetPoolsKeyFn = ({ limit, offset, orderBy, poolNamePattern, poolNamePrefixPattern }: {
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  poolNamePattern?: string | null | undefined;
-  poolNamePrefixPattern?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [usePoolServiceGetPoolsKey, ...(queryKey ?? [{ limit, offset, orderBy, poolNamePattern, poolNamePrefixPattern }])];
-export type ProviderServiceGetProvidersDefaultResponse = Awaited<ReturnType<typeof ProviderService.getProviders>>;
-export type ProviderServiceGetProvidersQueryResult<TData = ProviderServiceGetProvidersDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useProviderServiceGetProvidersKey = "ProviderServiceGetProviders";
-export const UseProviderServiceGetProvidersKeyFn = ({ limit, offset }: {
-  limit?: number | undefined;
-  offset?: number | undefined;
-} = {}, queryKey?: Array<unknown>) => [useProviderServiceGetProvidersKey, ...(queryKey ?? [{ limit, offset }])];
-export type ProviderServiceGetProviderDefaultResponse = Awaited<ReturnType<typeof ProviderService.getProvider>>;
-export type ProviderServiceGetProviderQueryResult<TData = ProviderServiceGetProviderDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useProviderServiceGetProviderKey = "ProviderServiceGetProvider";
-export const UseProviderServiceGetProviderKeyFn = ({ providerName }: {
-  providerName: string;
-}, queryKey?: Array<unknown>) => [useProviderServiceGetProviderKey, ...(queryKey ?? [{ providerName }])];
-export type AssetStateStoreServiceListAssetStateStoreDefaultResponse = Awaited<ReturnType<typeof AssetStateStoreService.listAssetStateStore>>;
-export type AssetStateStoreServiceListAssetStateStoreQueryResult<TData = AssetStateStoreServiceListAssetStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetStateStoreServiceListAssetStateStoreKey = "AssetStateStoreServiceListAssetStateStore";
-export const UseAssetStateStoreServiceListAssetStateStoreKeyFn = ({ assetId, limit, offset }: {
-  assetId: number;
-  limit?: number | undefined;
-  offset?: number | undefined;
-}, queryKey?: Array<unknown>) => [useAssetStateStoreServiceListAssetStateStoreKey, ...(queryKey ?? [{ assetId, limit, offset }])];
-export type AssetStateStoreServiceGetAssetStateStoreDefaultResponse = Awaited<ReturnType<typeof AssetStateStoreService.getAssetStateStore>>;
-export type AssetStateStoreServiceGetAssetStateStoreQueryResult<TData = AssetStateStoreServiceGetAssetStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAssetStateStoreServiceGetAssetStateStoreKey = "AssetStateStoreServiceGetAssetStateStore";
-export const UseAssetStateStoreServiceGetAssetStateStoreKeyFn = ({ assetId, key }: {
-  assetId: number;
-  key: string;
-}, queryKey?: Array<unknown>) => [useAssetStateStoreServiceGetAssetStateStoreKey, ...(queryKey ?? [{ assetId, key }])];
-export type TaskStateStoreServiceListTaskStateStoreDefaultResponse = Awaited<ReturnType<typeof TaskStateStoreService.listTaskStateStore>>;
-export type TaskStateStoreServiceListTaskStateStoreQueryResult<TData = TaskStateStoreServiceListTaskStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskStateStoreServiceListTaskStateStoreKey = "TaskStateStoreServiceListTaskStateStore";
-export const UseTaskStateStoreServiceListTaskStateStoreKeyFn = ({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  includeReserved?: boolean | undefined;
-  limit?: number | undefined;
-  mapIndex?: number | undefined;
-  offset?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskStateStoreServiceListTaskStateStoreKey, ...(queryKey ?? [{ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }])];
-export type TaskStateStoreServiceGetTaskStateStoreDefaultResponse = Awaited<ReturnType<typeof TaskStateStoreService.getTaskStateStore>>;
-export type TaskStateStoreServiceGetTaskStateStoreQueryResult<TData = TaskStateStoreServiceGetTaskStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskStateStoreServiceGetTaskStateStoreKey = "TaskStateStoreServiceGetTaskStateStore";
-export const UseTaskStateStoreServiceGetTaskStateStoreKeyFn = ({ dagId, dagRunId, key, mapIndex, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  key: string;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskStateStoreServiceGetTaskStateStoreKey, ...(queryKey ?? [{ dagId, dagRunId, key, mapIndex, regionId, regionIndex, taskId }])];
-export type XcomServiceGetXcomEntryDefaultResponse = Awaited<ReturnType<typeof XcomService.getXcomEntry>>;
-export type XcomServiceGetXcomEntryQueryResult<TData = XcomServiceGetXcomEntryDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useXcomServiceGetXcomEntryKey = "XcomServiceGetXcomEntry";
-export const UseXcomServiceGetXcomEntryKeyFn = ({ dagId, dagRunId, deserialize, mapIndex, regionId, regionIndex, stringify, taskId, xcomKey }: {
-  dagId: string;
-  dagRunId: string;
-  deserialize?: boolean | undefined;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  stringify?: boolean | undefined;
-  taskId: string;
-  xcomKey: string;
-}, queryKey?: Array<unknown>) => [useXcomServiceGetXcomEntryKey, ...(queryKey ?? [{ dagId, dagRunId, deserialize, mapIndex, regionId, regionIndex, stringify, taskId, xcomKey }])];
-export type XcomServiceGetXcomEntriesDefaultResponse = Awaited<ReturnType<typeof XcomService.getXcomEntries>>;
-export type XcomServiceGetXcomEntriesQueryResult<TData = XcomServiceGetXcomEntriesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useXcomServiceGetXcomEntriesKey = "XcomServiceGetXcomEntries";
-export const UseXcomServiceGetXcomEntriesKeyFn = ({ dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagId, dagRunId, excludeInternalKeys, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, mapIndexFilter, offset, orderBy, regionId, regionIndex, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, teams, xcomKey, xcomKeyPattern, xcomKeyPrefixPattern }: {
-  dagDisplayNamePattern?: string | null | undefined;
-  dagDisplayNamePrefixPattern?: string | null | undefined;
-  dagId: string;
-  dagRunId: string;
-  excludeInternalKeys?: boolean | undefined;
-  limit?: number | undefined;
-  logicalDateGt?: string | null | undefined;
-  logicalDateGte?: string | null | undefined;
-  logicalDateLt?: string | null | undefined;
-  logicalDateLte?: string | null | undefined;
-  mapIndex?: number | null | undefined;
-  mapIndexFilter?: number | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  runAfterGt?: string | null | undefined;
-  runAfterGte?: string | null | undefined;
-  runAfterLt?: string | null | undefined;
-  runAfterLte?: string | null | undefined;
-  runIdPattern?: string | null | undefined;
-  runIdPrefixPattern?: string | null | undefined;
-  taskId: string;
-  taskIdPattern?: string | null | undefined;
-  taskIdPrefixPattern?: string | null | undefined;
-  teams?: string[] | undefined;
-  xcomKey?: string | null | undefined;
-  xcomKeyPattern?: string | null | undefined;
-  xcomKeyPrefixPattern?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useXcomServiceGetXcomEntriesKey, ...(queryKey ?? [{ dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagId, dagRunId, excludeInternalKeys, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, mapIndexFilter, offset, orderBy, regionId, regionIndex, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, teams, xcomKey, xcomKeyPattern, xcomKeyPrefixPattern }])];
-export type TaskServiceGetTasksDefaultResponse = Awaited<ReturnType<typeof TaskService.getTasks>>;
-export type TaskServiceGetTasksQueryResult<TData = TaskServiceGetTasksDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskServiceGetTasksKey = "TaskServiceGetTasks";
-export const UseTaskServiceGetTasksKeyFn = ({ dagId, orderBy }: {
-  dagId: string;
-  orderBy?: string | undefined;
-}, queryKey?: Array<unknown>) => [useTaskServiceGetTasksKey, ...(queryKey ?? [{ dagId, orderBy }])];
-export type TaskServiceGetTaskDefaultResponse = Awaited<ReturnType<typeof TaskService.getTask>>;
-export type TaskServiceGetTaskQueryResult<TData = TaskServiceGetTaskDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTaskServiceGetTaskKey = "TaskServiceGetTask";
-export const UseTaskServiceGetTaskKeyFn = ({ dagId, taskId, versionNumber }: {
-  dagId: string;
-  taskId: unknown;
-  versionNumber?: number | null | undefined;
-}, queryKey?: Array<unknown>) => [useTaskServiceGetTaskKey, ...(queryKey ?? [{ dagId, taskId, versionNumber }])];
-export type TriggerServiceGetTriggersDefaultResponse = Awaited<ReturnType<typeof TriggerService.getTriggers>>;
-export type TriggerServiceGetTriggersQueryResult<TData = TriggerServiceGetTriggersDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTriggerServiceGetTriggersKey = "TriggerServiceGetTriggers";
-export const UseTriggerServiceGetTriggersKeyFn = ({ assetId, dagId, kind, limit, offset, orderBy, scheduledDagId, status, teams, triggererHostname }: {
-  assetId?: number | null | undefined;
-  dagId?: string | null | undefined;
-  kind?: TriggerKind[] | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  scheduledDagId?: string | null | undefined;
-  status?: TriggerStatus[] | undefined;
-  teams?: string[] | undefined;
-  triggererHostname?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useTriggerServiceGetTriggersKey, ...(queryKey ?? [{ assetId, dagId, kind, limit, offset, orderBy, scheduledDagId, status, teams, triggererHostname }])];
-export type TriggerServiceGetTriggerDefaultResponse = Awaited<ReturnType<typeof TriggerService.getTrigger>>;
-export type TriggerServiceGetTriggerQueryResult<TData = TriggerServiceGetTriggerDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTriggerServiceGetTriggerKey = "TriggerServiceGetTrigger";
-export const UseTriggerServiceGetTriggerKeyFn = ({ triggerId }: {
-  triggerId: number;
-}, queryKey?: Array<unknown>) => [useTriggerServiceGetTriggerKey, ...(queryKey ?? [{ triggerId }])];
-export type TriggerServiceGetTriggerLogsDefaultResponse = Awaited<ReturnType<typeof TriggerService.getTriggerLogs>>;
-export type TriggerServiceGetTriggerLogsQueryResult<TData = TriggerServiceGetTriggerLogsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTriggerServiceGetTriggerLogsKey = "TriggerServiceGetTriggerLogs";
-export const UseTriggerServiceGetTriggerLogsKeyFn = ({ accept, tailLines, token, triggerId }: {
-  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
-  tailLines?: number | undefined;
-  token?: string | null | undefined;
-  triggerId: number;
-}, queryKey?: Array<unknown>) => [useTriggerServiceGetTriggerLogsKey, ...(queryKey ?? [{ accept, tailLines, token, triggerId }])];
-export type VariableServiceGetVariableDefaultResponse = Awaited<ReturnType<typeof VariableService.getVariable>>;
-export type VariableServiceGetVariableQueryResult<TData = VariableServiceGetVariableDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useVariableServiceGetVariableKey = "VariableServiceGetVariable";
-export const UseVariableServiceGetVariableKeyFn = ({ variableKey }: {
-  variableKey: string;
-}, queryKey?: Array<unknown>) => [useVariableServiceGetVariableKey, ...(queryKey ?? [{ variableKey }])];
-export type VariableServiceGetVariablesDefaultResponse = Awaited<ReturnType<typeof VariableService.getVariables>>;
-export type VariableServiceGetVariablesQueryResult<TData = VariableServiceGetVariablesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useVariableServiceGetVariablesKey = "VariableServiceGetVariables";
-export const UseVariableServiceGetVariablesKeyFn = ({ limit, offset, orderBy, variableKeyPattern, variableKeyPrefixPattern }: {
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  variableKeyPattern?: string | null | undefined;
-  variableKeyPrefixPattern?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useVariableServiceGetVariablesKey, ...(queryKey ?? [{ limit, offset, orderBy, variableKeyPattern, variableKeyPrefixPattern }])];
-export type DagVersionServiceGetDagVersionDiffDefaultResponse = Awaited<ReturnType<typeof DagVersionService.getDagVersionDiff>>;
-export type DagVersionServiceGetDagVersionDiffQueryResult<TData = DagVersionServiceGetDagVersionDiffDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagVersionServiceGetDagVersionDiffKey = "DagVersionServiceGetDagVersionDiff";
-export const UseDagVersionServiceGetDagVersionDiffKeyFn = ({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }: {
-  baseVersionNumber: number;
-  dagId: string;
-  maxChanges?: number | undefined;
-  targetVersionNumber: number;
-}, queryKey?: Array<unknown>) => [useDagVersionServiceGetDagVersionDiffKey, ...(queryKey ?? [{ baseVersionNumber, dagId, maxChanges, targetVersionNumber }])];
-export type DagVersionServiceGetDagVersionDefaultResponse = Awaited<ReturnType<typeof DagVersionService.getDagVersion>>;
-export type DagVersionServiceGetDagVersionQueryResult<TData = DagVersionServiceGetDagVersionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagVersionServiceGetDagVersionKey = "DagVersionServiceGetDagVersion";
-export const UseDagVersionServiceGetDagVersionKeyFn = ({ dagId, versionNumber }: {
-  dagId: string;
-  versionNumber: number;
-}, queryKey?: Array<unknown>) => [useDagVersionServiceGetDagVersionKey, ...(queryKey ?? [{ dagId, versionNumber }])];
-export type DagVersionServiceGetDagVersionsDefaultResponse = Awaited<ReturnType<typeof DagVersionService.getDagVersions>>;
-export type DagVersionServiceGetDagVersionsQueryResult<TData = DagVersionServiceGetDagVersionsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDagVersionServiceGetDagVersionsKey = "DagVersionServiceGetDagVersions";
-export const UseDagVersionServiceGetDagVersionsKeyFn = ({ bundleName, bundleVersion, dagId, limit, offset, orderBy, versionNumber }: {
-  bundleName?: string | undefined;
-  bundleVersion?: string | null | undefined;
-  dagId: string;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  versionNumber?: number | undefined;
-}, queryKey?: Array<unknown>) => [useDagVersionServiceGetDagVersionsKey, ...(queryKey ?? [{ bundleName, bundleVersion, dagId, limit, offset, orderBy, versionNumber }])];
-export type MonitorServiceGetHealthDefaultResponse = Awaited<ReturnType<typeof MonitorService.getHealth>>;
-export type MonitorServiceGetHealthQueryResult<TData = MonitorServiceGetHealthDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useMonitorServiceGetHealthKey = "MonitorServiceGetHealth";
-export const UseMonitorServiceGetHealthKeyFn = (queryKey?: Array<unknown>) => [useMonitorServiceGetHealthKey, ...(queryKey ?? [])];
-export type VersionServiceGetVersionDefaultResponse = Awaited<ReturnType<typeof VersionService.getVersion>>;
-export type VersionServiceGetVersionQueryResult<TData = VersionServiceGetVersionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useVersionServiceGetVersionKey = "VersionServiceGetVersion";
-export const UseVersionServiceGetVersionKeyFn = (queryKey?: Array<unknown>) => [useVersionServiceGetVersionKey, ...(queryKey ?? [])];
-export type LoginServiceLoginDefaultResponse = Awaited<ReturnType<typeof LoginService.login>>;
-export type LoginServiceLoginQueryResult<TData = LoginServiceLoginDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useLoginServiceLoginKey = "LoginServiceLogin";
-export const UseLoginServiceLoginKeyFn = ({ next }: {
-  next?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useLoginServiceLoginKey, ...(queryKey ?? [{ next }])];
-export type LoginServiceGetCliLoginMetadataDefaultResponse = Awaited<ReturnType<typeof LoginService.getCliLoginMetadata>>;
-export type LoginServiceGetCliLoginMetadataQueryResult<TData = LoginServiceGetCliLoginMetadataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useLoginServiceGetCliLoginMetadataKey = "LoginServiceGetCliLoginMetadata";
-export const UseLoginServiceGetCliLoginMetadataKeyFn = (queryKey?: Array<unknown>) => [useLoginServiceGetCliLoginMetadataKey, ...(queryKey ?? [])];
-export type LoginServiceLogoutDefaultResponse = Awaited<ReturnType<typeof LoginService.logout>>;
-export type LoginServiceLogoutQueryResult<TData = LoginServiceLogoutDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useLoginServiceLogoutKey = "LoginServiceLogout";
-export const UseLoginServiceLogoutKeyFn = (queryKey?: Array<unknown>) => [useLoginServiceLogoutKey, ...(queryKey ?? [])];
-export type AuthLinksServiceGetAuthMenusDefaultResponse = Awaited<ReturnType<typeof AuthLinksService.getAuthMenus>>;
-export type AuthLinksServiceGetAuthMenusQueryResult<TData = AuthLinksServiceGetAuthMenusDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAuthLinksServiceGetAuthMenusKey = "AuthLinksServiceGetAuthMenus";
-export const UseAuthLinksServiceGetAuthMenusKeyFn = (queryKey?: Array<unknown>) => [useAuthLinksServiceGetAuthMenusKey, ...(queryKey ?? [])];
-export type AuthLinksServiceGetCurrentUserInfoDefaultResponse = Awaited<ReturnType<typeof AuthLinksService.getCurrentUserInfo>>;
-export type AuthLinksServiceGetCurrentUserInfoQueryResult<TData = AuthLinksServiceGetCurrentUserInfoDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useAuthLinksServiceGetCurrentUserInfoKey = "AuthLinksServiceGetCurrentUserInfo";
-export const UseAuthLinksServiceGetCurrentUserInfoKeyFn = (queryKey?: Array<unknown>) => [useAuthLinksServiceGetCurrentUserInfoKey, ...(queryKey ?? [])];
-export type PartitionedDagRunServiceGetPartitionedDagRunsDefaultResponse = Awaited<ReturnType<typeof PartitionedDagRunService.getPartitionedDagRuns>>;
-export type PartitionedDagRunServiceGetPartitionedDagRunsQueryResult<TData = PartitionedDagRunServiceGetPartitionedDagRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const usePartitionedDagRunServiceGetPartitionedDagRunsKey = "PartitionedDagRunServiceGetPartitionedDagRuns";
-export const UsePartitionedDagRunServiceGetPartitionedDagRunsKeyFn = ({ dagId, hasCreatedDagRunId, limit, offset }: {
-  dagId?: string | null | undefined;
-  hasCreatedDagRunId?: boolean | null | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-} = {}, queryKey?: Array<unknown>) => [usePartitionedDagRunServiceGetPartitionedDagRunsKey, ...(queryKey ?? [{ dagId, hasCreatedDagRunId, limit, offset }])];
-export type PartitionedDagRunServiceGetPendingPartitionedDagRunDefaultResponse = Awaited<ReturnType<typeof PartitionedDagRunService.getPendingPartitionedDagRun>>;
-export type PartitionedDagRunServiceGetPendingPartitionedDagRunQueryResult<TData = PartitionedDagRunServiceGetPendingPartitionedDagRunDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const usePartitionedDagRunServiceGetPendingPartitionedDagRunKey = "PartitionedDagRunServiceGetPendingPartitionedDagRun";
-export const UsePartitionedDagRunServiceGetPendingPartitionedDagRunKeyFn = ({ dagId, partitionedDagRunId, partitionKey }: {
-  dagId: string;
-  partitionedDagRunId?: number | null | undefined;
-  partitionKey: string;
-}, queryKey?: Array<unknown>) => [usePartitionedDagRunServiceGetPendingPartitionedDagRunKey, ...(queryKey ?? [{ dagId, partitionedDagRunId, partitionKey }])];
-export type DependenciesServiceGetDependenciesDefaultResponse = Awaited<ReturnType<typeof DependenciesService.getDependencies>>;
-export type DependenciesServiceGetDependenciesQueryResult<TData = DependenciesServiceGetDependenciesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDependenciesServiceGetDependenciesKey = "DependenciesServiceGetDependencies";
-export const UseDependenciesServiceGetDependenciesKeyFn = ({ dependencyType, nodeId }: {
-  dependencyType?: "scheduling" | "data" | undefined;
-  nodeId?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useDependenciesServiceGetDependenciesKey, ...(queryKey ?? [{ dependencyType, nodeId }])];
-export type DashboardServiceHistoricalMetricsDefaultResponse = Awaited<ReturnType<typeof DashboardService.historicalMetrics>>;
-export type DashboardServiceHistoricalMetricsQueryResult<TData = DashboardServiceHistoricalMetricsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDashboardServiceHistoricalMetricsKey = "DashboardServiceHistoricalMetrics";
-export const UseDashboardServiceHistoricalMetricsKeyFn = ({ endDate, startDate }: {
-  endDate?: string | null | undefined;
-  startDate: string;
-}, queryKey?: Array<unknown>) => [useDashboardServiceHistoricalMetricsKey, ...(queryKey ?? [{ endDate, startDate }])];
-export type DashboardServiceDagStatsDefaultResponse = Awaited<ReturnType<typeof DashboardService.dagStats>>;
-export type DashboardServiceDagStatsQueryResult<TData = DashboardServiceDagStatsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDashboardServiceDagStatsKey = "DashboardServiceDagStats";
-export const UseDashboardServiceDagStatsKeyFn = (queryKey?: Array<unknown>) => [useDashboardServiceDagStatsKey, ...(queryKey ?? [])];
-export type DeadlinesServiceGetDeadlinesDefaultResponse = Awaited<ReturnType<typeof DeadlinesService.getDeadlines>>;
-export type DeadlinesServiceGetDeadlinesQueryResult<TData = DeadlinesServiceGetDeadlinesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDeadlinesServiceGetDeadlinesKey = "DeadlinesServiceGetDeadlines";
-export const UseDeadlinesServiceGetDeadlinesKeyFn = ({ dagId, dagRunId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, lastUpdatedAtGt, lastUpdatedAtGte, lastUpdatedAtLt, lastUpdatedAtLte, limit, missed, offset, orderBy, teams }: {
-  dagId: string;
-  dagRunId: string;
-  deadlineTimeGt?: string | null | undefined;
-  deadlineTimeGte?: string | null | undefined;
-  deadlineTimeLt?: string | null | undefined;
-  deadlineTimeLte?: string | null | undefined;
-  lastUpdatedAtGt?: string | null | undefined;
-  lastUpdatedAtGte?: string | null | undefined;
-  lastUpdatedAtLt?: string | null | undefined;
-  lastUpdatedAtLte?: string | null | undefined;
-  limit?: number | undefined;
-  missed?: boolean | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  teams?: string[] | undefined;
-}, queryKey?: Array<unknown>) => [useDeadlinesServiceGetDeadlinesKey, ...(queryKey ?? [{ dagId, dagRunId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, lastUpdatedAtGt, lastUpdatedAtGte, lastUpdatedAtLt, lastUpdatedAtLte, limit, missed, offset, orderBy, teams }])];
-export type DeadlinesServiceGetDagDeadlineAlertsDefaultResponse = Awaited<ReturnType<typeof DeadlinesService.getDagDeadlineAlerts>>;
-export type DeadlinesServiceGetDagDeadlineAlertsQueryResult<TData = DeadlinesServiceGetDagDeadlineAlertsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDeadlinesServiceGetDagDeadlineAlertsKey = "DeadlinesServiceGetDagDeadlineAlerts";
-export const UseDeadlinesServiceGetDagDeadlineAlertsKeyFn = ({ dagId, limit, namePattern, offset, orderBy, versionNumber }: {
-  dagId: string;
-  limit?: number | undefined;
-  namePattern?: string | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  versionNumber?: number | null | undefined;
-}, queryKey?: Array<unknown>) => [useDeadlinesServiceGetDagDeadlineAlertsKey, ...(queryKey ?? [{ dagId, limit, namePattern, offset, orderBy, versionNumber }])];
-export type DeadlinesServiceGetCallbackLogsDefaultResponse = Awaited<ReturnType<typeof DeadlinesService.getCallbackLogs>>;
-export type DeadlinesServiceGetCallbackLogsQueryResult<TData = DeadlinesServiceGetCallbackLogsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDeadlinesServiceGetCallbackLogsKey = "DeadlinesServiceGetCallbackLogs";
-export const UseDeadlinesServiceGetCallbackLogsKeyFn = ({ accept, callbackId, dagId, dagRunId }: {
-  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
-  callbackId: string;
-  dagId: string;
-  dagRunId: string;
-}, queryKey?: Array<unknown>) => [useDeadlinesServiceGetCallbackLogsKey, ...(queryKey ?? [{ accept, callbackId, dagId, dagRunId }])];
-export type DurableExecutionServiceGetDurableExecutionDefaultResponse = Awaited<ReturnType<typeof DurableExecutionService.getDurableExecution>>;
-export type DurableExecutionServiceGetDurableExecutionQueryResult<TData = DurableExecutionServiceGetDurableExecutionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useDurableExecutionServiceGetDurableExecutionKey = "DurableExecutionServiceGetDurableExecution";
-export const UseDurableExecutionServiceGetDurableExecutionKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
-  dagId: string;
-  dagRunId: string;
-  mapIndex?: number | undefined;
-  regionId?: string | null | undefined;
-  regionIndex?: number | null | undefined;
-  taskId: string;
-}, queryKey?: Array<unknown>) => [useDurableExecutionServiceGetDurableExecutionKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
-export type StructureServiceStructureDataDefaultResponse = Awaited<ReturnType<typeof StructureService.structureData>>;
-export type StructureServiceStructureDataQueryResult<TData = StructureServiceStructureDataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useStructureServiceStructureDataKey = "StructureServiceStructureData";
-export const UseStructureServiceStructureDataKeyFn = ({ dagId, depth, includeDownstream, includeUpstream, root, versionNumber }: {
-  dagId: string;
-  depth?: number | null | undefined;
-  includeDownstream?: boolean | undefined;
-  includeUpstream?: boolean | undefined;
-  root?: string | null | undefined;
-  versionNumber?: number | null | undefined;
-}, queryKey?: Array<unknown>) => [useStructureServiceStructureDataKey, ...(queryKey ?? [{ dagId, depth, includeDownstream, includeUpstream, root, versionNumber }])];
-export type GridServiceGetDagStructureDefaultResponse = Awaited<ReturnType<typeof GridService.getDagStructure>>;
-export type GridServiceGetDagStructureQueryResult<TData = GridServiceGetDagStructureDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useGridServiceGetDagStructureKey = "GridServiceGetDagStructure";
-export const UseGridServiceGetDagStructureKeyFn = ({ dagId, depth, includeDownstream, includeUpstream, limit, offset, orderBy, root, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }: {
-  dagId: string;
-  depth?: number | null | undefined;
-  includeDownstream?: boolean | undefined;
-  includeUpstream?: boolean | undefined;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  root?: string | null | undefined;
-  runAfterGt?: string | null | undefined;
-  runAfterGte?: string | null | undefined;
-  runAfterLt?: string | null | undefined;
-  runAfterLte?: string | null | undefined;
-  runIdPattern?: string | null | undefined;
-  runIdPrefixPattern?: string | null | undefined;
-  runType?: string[] | undefined;
-  state?: string[] | undefined;
-  triggeringUser?: string | null | undefined;
-  triggeringUserPrefix?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useGridServiceGetDagStructureKey, ...(queryKey ?? [{ dagId, depth, includeDownstream, includeUpstream, limit, offset, orderBy, root, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }])];
-export type GridServiceGetGridRunsDefaultResponse = Awaited<ReturnType<typeof GridService.getGridRuns>>;
-export type GridServiceGetGridRunsQueryResult<TData = GridServiceGetGridRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useGridServiceGetGridRunsKey = "GridServiceGetGridRuns";
-export const UseGridServiceGetGridRunsKeyFn = ({ dagId, limit, offset, orderBy, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }: {
-  dagId: string;
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  runAfterGt?: string | null | undefined;
-  runAfterGte?: string | null | undefined;
-  runAfterLt?: string | null | undefined;
-  runAfterLte?: string | null | undefined;
-  runIdPattern?: string | null | undefined;
-  runIdPrefixPattern?: string | null | undefined;
-  runType?: string[] | undefined;
-  state?: string[] | undefined;
-  triggeringUser?: string | null | undefined;
-  triggeringUserPrefix?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useGridServiceGetGridRunsKey, ...(queryKey ?? [{ dagId, limit, offset, orderBy, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }])];
-export type GridServiceGetGridTiSummariesStreamDefaultResponse = Awaited<ReturnType<typeof GridService.getGridTiSummariesStream>>;
-export type GridServiceGetGridTiSummariesStreamQueryResult<TData = GridServiceGetGridTiSummariesStreamDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useGridServiceGetGridTiSummariesStreamKey = "GridServiceGetGridTiSummariesStream";
-export const UseGridServiceGetGridTiSummariesStreamKeyFn = ({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runIds, startDateGt, startDateGte, startDateLt, startDateLte }: {
-  dagId: string;
-  endDateGt?: string | null | undefined;
-  endDateGte?: string | null | undefined;
-  endDateLt?: string | null | undefined;
-  endDateLte?: string | null | undefined;
-  runIds?: string[] | null | undefined;
-  startDateGt?: string | null | undefined;
-  startDateGte?: string | null | undefined;
-  startDateLt?: string | null | undefined;
-  startDateLte?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useGridServiceGetGridTiSummariesStreamKey, ...(queryKey ?? [{ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runIds, startDateGt, startDateGte, startDateLt, startDateLte }])];
-export type GridServiceGetLoopSummaryDefaultResponse = Awaited<ReturnType<typeof GridService.getLoopSummary>>;
-export type GridServiceGetLoopSummaryQueryResult<TData = GridServiceGetLoopSummaryDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useGridServiceGetLoopSummaryKey = "GridServiceGetLoopSummary";
-export const UseGridServiceGetLoopSummaryKeyFn = ({ dagId, groupId, loopRegionId, runId }: {
-  dagId: string;
-  groupId: string;
-  loopRegionId?: string | null | undefined;
-  runId: string;
-}, queryKey?: Array<unknown>) => [useGridServiceGetLoopSummaryKey, ...(queryKey ?? [{ dagId, groupId, loopRegionId, runId }])];
-export type GridServiceGetLoopHistoryDefaultResponse = Awaited<ReturnType<typeof GridService.getLoopHistory>>;
-export type GridServiceGetLoopHistoryQueryResult<TData = GridServiceGetLoopHistoryDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useGridServiceGetLoopHistoryKey = "GridServiceGetLoopHistory";
-export const UseGridServiceGetLoopHistoryKeyFn = ({ dagId, groupId, limit }: {
-  dagId: string;
-  groupId: string;
-  limit?: number | undefined;
-}, queryKey?: Array<unknown>) => [useGridServiceGetLoopHistoryKey, ...(queryKey ?? [{ dagId, groupId, limit }])];
-export type GanttServiceGetGanttDataDefaultResponse = Awaited<ReturnType<typeof GanttService.getGanttData>>;
-export type GanttServiceGetGanttDataQueryResult<TData = GanttServiceGetGanttDataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useGanttServiceGetGanttDataKey = "GanttServiceGetGanttData";
-export const UseGanttServiceGetGanttDataKeyFn = ({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }: {
-  dagId: string;
-  endDateGt?: string | null | undefined;
-  endDateGte?: string | null | undefined;
-  endDateLt?: string | null | undefined;
-  endDateLte?: string | null | undefined;
-  mapIndexGte?: number | null | undefined;
-  mapIndexLte?: number | null | undefined;
-  mappedTaskIds?: string[] | null | undefined;
-  runId: string;
-  startDateGt?: string | null | undefined;
-  startDateGte?: string | null | undefined;
-  startDateLt?: string | null | undefined;
-  startDateLte?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useGanttServiceGetGanttDataKey, ...(queryKey ?? [{ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }])];
-export type CalendarServiceGetCalendarDefaultResponse = Awaited<ReturnType<typeof CalendarService.getCalendar>>;
-export type CalendarServiceGetCalendarQueryResult<TData = CalendarServiceGetCalendarDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useCalendarServiceGetCalendarKey = "CalendarServiceGetCalendar";
-export const UseCalendarServiceGetCalendarKeyFn = ({ dagId, granularity, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, partitionDateGt, partitionDateGte, partitionDateLt, partitionDateLte }: {
-  dagId: string;
-  granularity?: "hourly" | "daily" | undefined;
-  logicalDateGt?: string | null | undefined;
-  logicalDateGte?: string | null | undefined;
-  logicalDateLt?: string | null | undefined;
-  logicalDateLte?: string | null | undefined;
-  partitionDateGt?: string | null | undefined;
-  partitionDateGte?: string | null | undefined;
-  partitionDateLt?: string | null | undefined;
-  partitionDateLte?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useCalendarServiceGetCalendarKey, ...(queryKey ?? [{ dagId, granularity, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, partitionDateGt, partitionDateGte, partitionDateLt, partitionDateLte }])];
-export type CalendarServiceGetCalendarDeadlinesDefaultResponse = Awaited<ReturnType<typeof CalendarService.getCalendarDeadlines>>;
-export type CalendarServiceGetCalendarDeadlinesQueryResult<TData = CalendarServiceGetCalendarDeadlinesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useCalendarServiceGetCalendarDeadlinesKey = "CalendarServiceGetCalendarDeadlines";
-export const UseCalendarServiceGetCalendarDeadlinesKeyFn = ({ dagId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, granularity }: {
-  dagId: string;
-  deadlineTimeGt?: string | null | undefined;
-  deadlineTimeGte?: string | null | undefined;
-  deadlineTimeLt?: string | null | undefined;
-  deadlineTimeLte?: string | null | undefined;
-  granularity?: "hourly" | "daily" | undefined;
-}, queryKey?: Array<unknown>) => [useCalendarServiceGetCalendarDeadlinesKey, ...(queryKey ?? [{ dagId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, granularity }])];
-export type TeamsServiceListTeamsDefaultResponse = Awaited<ReturnType<typeof TeamsService.listTeams>>;
-export type TeamsServiceListTeamsQueryResult<TData = TeamsServiceListTeamsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useTeamsServiceListTeamsKey = "TeamsServiceListTeams";
-export const UseTeamsServiceListTeamsKeyFn = ({ limit, offset, orderBy }: {
-  limit?: number | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useTeamsServiceListTeamsKey, ...(queryKey ?? [{ limit, offset, orderBy }])];
-export type AssetServiceCreateAssetEventMutationResult = Awaited<ReturnType<typeof AssetService.createAssetEvent>>;
-export type AssetServiceMaterializeAssetMutationResult = Awaited<ReturnType<typeof AssetService.materializeAsset>>;
-export type BackfillServiceCreateBackfillMutationResult = Awaited<ReturnType<typeof BackfillService.createBackfill>>;
-export type BackfillServiceCreateBackfillDryRunMutationResult = Awaited<ReturnType<typeof BackfillService.createBackfillDryRun>>;
-export type ConnectionServiceEnqueueConnectionTestMutationResult = Awaited<ReturnType<typeof ConnectionService.enqueueConnectionTest>>;
-export type ConnectionServicePostConnectionMutationResult = Awaited<ReturnType<typeof ConnectionService.postConnection>>;
-export type ConnectionServiceTestConnectionMutationResult = Awaited<ReturnType<typeof ConnectionService.testConnection>>;
-export type ConnectionServiceCreateDefaultConnectionsMutationResult = Awaited<ReturnType<typeof ConnectionService.createDefaultConnections>>;
-export type DagRunServiceTriggerDagRunMutationResult = Awaited<ReturnType<typeof DagRunService.triggerDagRun>>;
-export type DagRunServiceClearDagRunMutationResult = Awaited<ReturnType<typeof DagRunService.clearDagRun>>;
-export type DagRunServiceGetListDagRunsBatchMutationResult = Awaited<ReturnType<typeof DagRunService.getListDagRunsBatch>>;
-export type DagRunServiceClearDagRunsMutationResult = Awaited<ReturnType<typeof DagRunService.clearDagRuns>>;
-export type DagRunServiceClearDagRunPartitionsMutationResult = Awaited<ReturnType<typeof DagRunService.clearDagRunPartitions>>;
-export type DagServiceFavoriteDagMutationResult = Awaited<ReturnType<typeof DagService.favoriteDag>>;
-export type DagServiceUnfavoriteDagMutationResult = Awaited<ReturnType<typeof DagService.unfavoriteDag>>;
-export type TaskInstanceServiceGetTaskInstancesBatchMutationResult = Awaited<ReturnType<typeof TaskInstanceService.getTaskInstancesBatch>>;
-export type TaskInstanceServicePostClearTaskInstancesMutationResult = Awaited<ReturnType<typeof TaskInstanceService.postClearTaskInstances>>;
-export type PoolServicePostPoolMutationResult = Awaited<ReturnType<typeof PoolService.postPool>>;
-export type XcomServiceCreateXcomEntryMutationResult = Awaited<ReturnType<typeof XcomService.createXcomEntry>>;
-export type VariableServicePostVariableMutationResult = Awaited<ReturnType<typeof VariableService.postVariable>>;
-export type AuthLinksServiceGenerateTokenMutationResult = Awaited<ReturnType<typeof AuthLinksService.generateToken>>;
-export type BackfillServicePauseBackfillMutationResult = Awaited<ReturnType<typeof BackfillService.pauseBackfill>>;
-export type BackfillServiceUnpauseBackfillMutationResult = Awaited<ReturnType<typeof BackfillService.unpauseBackfill>>;
-export type BackfillServiceCancelBackfillMutationResult = Awaited<ReturnType<typeof BackfillService.cancelBackfill>>;
-export type AssetStateStoreServiceSetAssetStateStoreMutationResult = Awaited<ReturnType<typeof AssetStateStoreService.setAssetStateStore>>;
-export type TaskStateStoreServiceSetTaskStateStoreMutationResult = Awaited<ReturnType<typeof TaskStateStoreService.setTaskStateStore>>;
-export type DagParsingServiceReparseDagFileMutationResult = Awaited<ReturnType<typeof DagParsingService.reparseDagFile>>;
-export type AssetServicePatchAssetWatcherMutationResult = Awaited<ReturnType<typeof AssetService.patchAssetWatcher>>;
-export type ConnectionServicePatchConnectionMutationResult = Awaited<ReturnType<typeof ConnectionService.patchConnection>>;
-export type ConnectionServiceBulkConnectionsMutationResult = Awaited<ReturnType<typeof ConnectionService.bulkConnections>>;
-export type DagRunServicePatchDagRunMutationResult = Awaited<ReturnType<typeof DagRunService.patchDagRun>>;
-export type DagRunServiceBulkDagRunsMutationResult = Awaited<ReturnType<typeof DagRunService.bulkDagRuns>>;
-export type DagServicePatchDagsMutationResult = Awaited<ReturnType<typeof DagService.patchDags>>;
-export type DagServicePatchDagMutationResult = Awaited<ReturnType<typeof DagService.patchDag>>;
-export type DagServiceBulkDagsMutationResult = Awaited<ReturnType<typeof DagService.bulkDags>>;
-export type TaskInstanceServicePatchTaskInstanceMutationResult = Awaited<ReturnType<typeof TaskInstanceService.patchTaskInstance>>;
-export type TaskInstanceServicePatchTaskInstanceByMapIndexMutationResult = Awaited<ReturnType<typeof TaskInstanceService.patchTaskInstanceByMapIndex>>;
-export type TaskInstanceServiceBulkTaskInstancesMutationResult = Awaited<ReturnType<typeof TaskInstanceService.bulkTaskInstances>>;
-export type TaskInstanceServicePatchTaskGroupInstancesMutationResult = Awaited<ReturnType<typeof TaskInstanceService.patchTaskGroupInstances>>;
-export type TaskInstanceServicePatchTaskGroupInstancesDryRunMutationResult = Awaited<ReturnType<typeof TaskInstanceService.patchTaskGroupInstancesDryRun>>;
-export type TaskInstanceServicePatchTaskInstanceDryRunByMapIndexMutationResult = Awaited<ReturnType<typeof TaskInstanceService.patchTaskInstanceDryRunByMapIndex>>;
-export type TaskInstanceServicePatchTaskInstanceDryRunMutationResult = Awaited<ReturnType<typeof TaskInstanceService.patchTaskInstanceDryRun>>;
-export type TaskInstanceServiceUpdateHitlDetailMutationResult = Awaited<ReturnType<typeof TaskInstanceService.updateHitlDetail>>;
-export type PoolServicePatchPoolMutationResult = Awaited<ReturnType<typeof PoolService.patchPool>>;
-export type PoolServiceBulkPoolsMutationResult = Awaited<ReturnType<typeof PoolService.bulkPools>>;
-export type TaskStateStoreServicePatchTaskStateStoreMutationResult = Awaited<ReturnType<typeof TaskStateStoreService.patchTaskStateStore>>;
-export type XcomServiceUpdateXcomEntryMutationResult = Awaited<ReturnType<typeof XcomService.updateXcomEntry>>;
-export type VariableServicePatchVariableMutationResult = Awaited<ReturnType<typeof VariableService.patchVariable>>;
-export type VariableServiceBulkVariablesMutationResult = Awaited<ReturnType<typeof VariableService.bulkVariables>>;
-export type AssetServiceDeleteAssetQueuedEventsMutationResult = Awaited<ReturnType<typeof AssetService.deleteAssetQueuedEvents>>;
-export type AssetServiceDeleteDagAssetQueuedEventsMutationResult = Awaited<ReturnType<typeof AssetService.deleteDagAssetQueuedEvents>>;
-export type AssetServiceDeleteDagAssetQueuedEventMutationResult = Awaited<ReturnType<typeof AssetService.deleteDagAssetQueuedEvent>>;
-export type ConnectionServiceDeleteConnectionMutationResult = Awaited<ReturnType<typeof ConnectionService.deleteConnection>>;
-export type DagRunServiceDeleteDagRunMutationResult = Awaited<ReturnType<typeof DagRunService.deleteDagRun>>;
-export type DagServiceDeleteDagMutationResult = Awaited<ReturnType<typeof DagService.deleteDag>>;
-export type TaskInstanceServiceDeleteTaskInstanceMutationResult = Awaited<ReturnType<typeof TaskInstanceService.deleteTaskInstance>>;
-export type PoolServiceDeletePoolMutationResult = Awaited<ReturnType<typeof PoolService.deletePool>>;
-export type AssetStateStoreServiceClearAssetStateStoreMutationResult = Awaited<ReturnType<typeof AssetStateStoreService.clearAssetStateStore>>;
-export type AssetStateStoreServiceDeleteAssetStateStoreMutationResult = Awaited<ReturnType<typeof AssetStateStoreService.deleteAssetStateStore>>;
-export type TaskStateStoreServiceClearTaskStateStoreMutationResult = Awaited<ReturnType<typeof TaskStateStoreService.clearTaskStateStore>>;
-export type TaskStateStoreServiceDeleteTaskStateStoreMutationResult = Awaited<ReturnType<typeof TaskStateStoreService.deleteTaskStateStore>>;
-export type XcomServiceDeleteXcomEntryMutationResult = Awaited<ReturnType<typeof XcomService.deleteXcomEntry>>;
-export type VariableServiceDeleteVariableMutationResult = Awaited<ReturnType<typeof VariableService.deleteVariable>>;
+import { type UseQueryResult } from "@tanstack/react-query";
+import { bulkConnections, bulkDagRuns, bulkDags, bulkPools, bulkTaskInstances, bulkVariables, cancelBackfill, clearAssetStateStore, clearDagRun, clearDagRunPartitions, clearDagRuns, clearTaskStateStore, createAssetEvent, createBackfill, createBackfillDryRun, createDefaultConnections, createXcomEntry, dagStats, deleteAssetQueuedEvents, deleteAssetStateStore, deleteConnection, deleteDag, deleteDagAssetQueuedEvent, deleteDagAssetQueuedEvents, deleteDagRun, deletePool, deleteTaskInstance, deleteTaskStateStore, deleteVariable, deleteXcomEntry, enqueueConnectionTest, favoriteDag, generateToken, getAsset, getAssetAlias, getAssetAliases, getAssetEvents, getAssetPartitions, getAssetQueuedEvents, getAssetStateStore, getAssets, getAssetsUi, getAuthMenus, getBackfill, getBackfillProgress, getCalendar, getCalendarDeadlines, getCallbackLogs, getCliLoginMetadata, getConfig, getConfigValue, getConfigs, getConnection, getConnectionTest, getConnections, getCurrentUserInfo, getDag, getDagAssetQueuedEvent, getDagAssetQueuedEvents, getDagBundle, getDagBundleCount, getDagBundleFiles, getDagBundles, getDagDeadlineAlerts, getDagDetails, getDagFolders, getDagRun, getDagRunStateCountsUi, getDagRunStats, getDagRuns, getDagSource, getDagStats, getDagStructure, getDagTags, getDagTimetableTypesUi, getDagVersion, getDagVersionDiff, getDagVersions, getDags, getDagsUi, getDeadlines, getDependencies, getDurableExecution, getEventLog, getEventLogs, getExecution, getExternalLogUrl, getExtraLinks, getGanttData, getGridRuns, getGridTiSummariesStream, getHealth, getHitlDetail, getHitlDetailTryDetail, getHitlDetails, getImportError, getImportErrors, getJobs, getLatestRunInfo, getListDagRunsBatch, getLog, getLoopHistory, getLoopSummary, getMappedTaskInstance, getMappedTaskInstanceTries, getMappedTaskInstanceTryDetails, getMappedTaskInstances, getPartitionedDagRuns, getPendingPartitionedDagRun, getPlugins, getPool, getPools, getProvider, getProviders, getRecentTaskInstanceStateCountsUi, getTask, getTaskInstance, getTaskInstanceDependencies, getTaskInstanceDependenciesByMapIndex, getTaskInstanceTries, getTaskInstanceTryDetails, getTaskInstances, getTaskInstancesBatch, getTaskStateStore, getTasks, getTrigger, getTriggerLogs, getTriggers, getUpstreamAssetEvents, getVariable, getVariables, getVersion, getXcomEntries, getXcomEntry, historicalMetrics, hookMetaData, importErrors, listAssetStateStore, listBackfillDagRuns, listBackfills, listDagWarnings, listTaskStateStore, listTeams, login, logout, materializeAsset, nextRunAssets, patchAssetWatcher, patchConnection, patchDag, patchDagRun, patchDags, patchPool, patchTaskGroupInstances, patchTaskGroupInstancesDryRun, patchTaskInstance, patchTaskInstanceByMapIndex, patchTaskInstanceDryRun, patchTaskInstanceDryRunByMapIndex, patchTaskStateStore, patchVariable, pauseBackfill, postClearTaskInstances, postConnection, postPool, postVariable, reparseDagFile, setAssetStateStore, setTaskStateStore, structureData, testConnection, triggerDagRun, unfavoriteDag, unpauseBackfill, updateHitlDetail, updateXcomEntry, waitDagRunUntilFinished, type Options } from "../requests/sdk.gen";
+import type { DagStatsData, GetAssetAliasData, GetAssetAliasesData, GetAssetData, GetAssetEventsData, GetAssetPartitionsData, GetAssetQueuedEventsData, GetAssetStateStoreData, GetAssetsData, GetAssetsUiData, GetAuthMenusData, GetBackfillData, GetBackfillProgressData, GetCalendarData, GetCalendarDeadlinesData, GetCallbackLogsData, GetCliLoginMetadataData, GetConfigData, GetConfigValueData, GetConfigsData, GetConnectionData, GetConnectionTestData, GetConnectionsData, GetCurrentUserInfoData, GetDagAssetQueuedEventData, GetDagAssetQueuedEventsData, GetDagBundleCountData, GetDagBundleData, GetDagBundleFilesData, GetDagBundlesData, GetDagData, GetDagDeadlineAlertsData, GetDagDetailsData, GetDagFoldersData, GetDagRunData, GetDagRunStateCountsUiData, GetDagRunStatsData, GetDagRunsData, GetDagSourceData, GetDagStatsData, GetDagStructureData, GetDagTagsData, GetDagTimetableTypesUiData, GetDagVersionData, GetDagVersionDiffData, GetDagVersionsData, GetDagsData, GetDagsUiData, GetDeadlinesData, GetDependenciesData, GetDurableExecutionData, GetEventLogData, GetEventLogsData, GetExecutionData, GetExternalLogUrlData, GetExtraLinksData, GetGanttDataData, GetGridRunsData, GetGridTiSummariesStreamData, GetHealthData, GetHitlDetailData, GetHitlDetailTryDetailData, GetHitlDetailsData, GetImportErrorData, GetImportErrorsData, GetJobsData, GetLatestRunInfoData, GetLogData, GetLoopHistoryData, GetLoopSummaryData, GetMappedTaskInstanceData, GetMappedTaskInstanceTriesData, GetMappedTaskInstanceTryDetailsData, GetMappedTaskInstancesData, GetPartitionedDagRunsData, GetPendingPartitionedDagRunData, GetPluginsData, GetPoolData, GetPoolsData, GetProviderData, GetProvidersData, GetRecentTaskInstanceStateCountsUiData, GetTaskData, GetTaskInstanceData, GetTaskInstanceDependenciesByMapIndexData, GetTaskInstanceDependenciesData, GetTaskInstanceTriesData, GetTaskInstanceTryDetailsData, GetTaskInstancesData, GetTaskStateStoreData, GetTasksData, GetTriggerData, GetTriggerLogsData, GetTriggersData, GetUpstreamAssetEventsData, GetVariableData, GetVariablesData, GetVersionData, GetXcomEntriesData, GetXcomEntryData, HistoricalMetricsData, HookMetaDataData, ImportErrorsData, ListAssetStateStoreData, ListBackfillDagRunsData, ListBackfillsData, ListDagWarningsData, ListTaskStateStoreData, ListTeamsData, LoginData, LogoutData, NextRunAssetsData, StructureDataData, WaitDagRunUntilFinishedData } from "../requests/types.gen";
+
+export type GetAssetsDefaultResponse = Awaited<ReturnType<typeof getAssets>>["data"];
+export type GetAssetsQueryResult<TData = GetAssetsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetsKey = "GetAssets";
+export const UseGetAssetsKeyFn = (clientOptions: Options<GetAssetsData, true> = {}, queryKey?: Array<unknown>) => [useGetAssetsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAssetAliasesDefaultResponse = Awaited<ReturnType<typeof getAssetAliases>>["data"];
+export type GetAssetAliasesQueryResult<TData = GetAssetAliasesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetAliasesKey = "GetAssetAliases";
+export const UseGetAssetAliasesKeyFn = (clientOptions: Options<GetAssetAliasesData, true> = {}, queryKey?: Array<unknown>) => [useGetAssetAliasesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAssetAliasDefaultResponse = Awaited<ReturnType<typeof getAssetAlias>>["data"];
+export type GetAssetAliasQueryResult<TData = GetAssetAliasDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetAliasKey = "GetAssetAlias";
+export const UseGetAssetAliasKeyFn = (clientOptions: Options<GetAssetAliasData, true>, queryKey?: Array<unknown>) => [useGetAssetAliasKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAssetEventsDefaultResponse = Awaited<ReturnType<typeof getAssetEvents>>["data"];
+export type GetAssetEventsQueryResult<TData = GetAssetEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetEventsKey = "GetAssetEvents";
+export const UseGetAssetEventsKeyFn = (clientOptions: Options<GetAssetEventsData, true> = {}, queryKey?: Array<unknown>) => [useGetAssetEventsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAssetQueuedEventsDefaultResponse = Awaited<ReturnType<typeof getAssetQueuedEvents>>["data"];
+export type GetAssetQueuedEventsQueryResult<TData = GetAssetQueuedEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetQueuedEventsKey = "GetAssetQueuedEvents";
+export const UseGetAssetQueuedEventsKeyFn = (clientOptions: Options<GetAssetQueuedEventsData, true>, queryKey?: Array<unknown>) => [useGetAssetQueuedEventsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAssetDefaultResponse = Awaited<ReturnType<typeof getAsset>>["data"];
+export type GetAssetQueryResult<TData = GetAssetDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetKey = "GetAsset";
+export const UseGetAssetKeyFn = (clientOptions: Options<GetAssetData, true>, queryKey?: Array<unknown>) => [useGetAssetKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagAssetQueuedEventsDefaultResponse = Awaited<ReturnType<typeof getDagAssetQueuedEvents>>["data"];
+export type GetDagAssetQueuedEventsQueryResult<TData = GetDagAssetQueuedEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagAssetQueuedEventsKey = "GetDagAssetQueuedEvents";
+export const UseGetDagAssetQueuedEventsKeyFn = (clientOptions: Options<GetDagAssetQueuedEventsData, true>, queryKey?: Array<unknown>) => [useGetDagAssetQueuedEventsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagAssetQueuedEventDefaultResponse = Awaited<ReturnType<typeof getDagAssetQueuedEvent>>["data"];
+export type GetDagAssetQueuedEventQueryResult<TData = GetDagAssetQueuedEventDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagAssetQueuedEventKey = "GetDagAssetQueuedEvent";
+export const UseGetDagAssetQueuedEventKeyFn = (clientOptions: Options<GetDagAssetQueuedEventData, true>, queryKey?: Array<unknown>) => [useGetDagAssetQueuedEventKey, ...(queryKey ?? [clientOptions])];
+
+export type ListBackfillsDefaultResponse = Awaited<ReturnType<typeof listBackfills>>["data"];
+export type ListBackfillsQueryResult<TData = ListBackfillsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useListBackfillsKey = "ListBackfills";
+export const UseListBackfillsKeyFn = (clientOptions: Options<ListBackfillsData, true> = {}, queryKey?: Array<unknown>) => [useListBackfillsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetBackfillDefaultResponse = Awaited<ReturnType<typeof getBackfill>>["data"];
+export type GetBackfillQueryResult<TData = GetBackfillDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetBackfillKey = "GetBackfill";
+export const UseGetBackfillKeyFn = (clientOptions: Options<GetBackfillData, true>, queryKey?: Array<unknown>) => [useGetBackfillKey, ...(queryKey ?? [clientOptions])];
+
+export type ListBackfillDagRunsDefaultResponse = Awaited<ReturnType<typeof listBackfillDagRuns>>["data"];
+export type ListBackfillDagRunsQueryResult<TData = ListBackfillDagRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useListBackfillDagRunsKey = "ListBackfillDagRuns";
+export const UseListBackfillDagRunsKeyFn = (clientOptions: Options<ListBackfillDagRunsData, true>, queryKey?: Array<unknown>) => [useListBackfillDagRunsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetConnectionDefaultResponse = Awaited<ReturnType<typeof getConnection>>["data"];
+export type GetConnectionQueryResult<TData = GetConnectionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetConnectionKey = "GetConnection";
+export const UseGetConnectionKeyFn = (clientOptions: Options<GetConnectionData, true>, queryKey?: Array<unknown>) => [useGetConnectionKey, ...(queryKey ?? [clientOptions])];
+
+export type GetConnectionTestDefaultResponse = Awaited<ReturnType<typeof getConnectionTest>>["data"];
+export type GetConnectionTestQueryResult<TData = GetConnectionTestDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetConnectionTestKey = "GetConnectionTest";
+export const UseGetConnectionTestKeyFn = (clientOptions: Options<GetConnectionTestData, true>, queryKey?: Array<unknown>) => [useGetConnectionTestKey, ...(queryKey ?? [clientOptions])];
+
+export type GetConnectionsDefaultResponse = Awaited<ReturnType<typeof getConnections>>["data"];
+export type GetConnectionsQueryResult<TData = GetConnectionsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetConnectionsKey = "GetConnections";
+export const UseGetConnectionsKeyFn = (clientOptions: Options<GetConnectionsData, true> = {}, queryKey?: Array<unknown>) => [useGetConnectionsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagRunDefaultResponse = Awaited<ReturnType<typeof getDagRun>>["data"];
+export type GetDagRunQueryResult<TData = GetDagRunDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagRunKey = "GetDagRun";
+export const UseGetDagRunKeyFn = (clientOptions: Options<GetDagRunData, true>, queryKey?: Array<unknown>) => [useGetDagRunKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagRunsDefaultResponse = Awaited<ReturnType<typeof getDagRuns>>["data"];
+export type GetDagRunsQueryResult<TData = GetDagRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagRunsKey = "GetDagRuns";
+export const UseGetDagRunsKeyFn = (clientOptions: Options<GetDagRunsData, true>, queryKey?: Array<unknown>) => [useGetDagRunsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetUpstreamAssetEventsDefaultResponse = Awaited<ReturnType<typeof getUpstreamAssetEvents>>["data"];
+export type GetUpstreamAssetEventsQueryResult<TData = GetUpstreamAssetEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetUpstreamAssetEventsKey = "GetUpstreamAssetEvents";
+export const UseGetUpstreamAssetEventsKeyFn = (clientOptions: Options<GetUpstreamAssetEventsData, true>, queryKey?: Array<unknown>) => [useGetUpstreamAssetEventsKey, ...(queryKey ?? [clientOptions])];
+
+export type WaitDagRunUntilFinishedDefaultResponse = Awaited<ReturnType<typeof waitDagRunUntilFinished>>["data"];
+export type WaitDagRunUntilFinishedQueryResult<TData = WaitDagRunUntilFinishedDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useWaitDagRunUntilFinishedKey = "WaitDagRunUntilFinished";
+export const UseWaitDagRunUntilFinishedKeyFn = (clientOptions: Options<WaitDagRunUntilFinishedData, true>, queryKey?: Array<unknown>) => [useWaitDagRunUntilFinishedKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagSourceDefaultResponse = Awaited<ReturnType<typeof getDagSource>>["data"];
+export type GetDagSourceQueryResult<TData = GetDagSourceDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagSourceKey = "GetDagSource";
+export const UseGetDagSourceKeyFn = (clientOptions: Options<GetDagSourceData, true>, queryKey?: Array<unknown>) => [useGetDagSourceKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagBundlesDefaultResponse = Awaited<ReturnType<typeof getDagBundles>>["data"];
+export type GetDagBundlesQueryResult<TData = GetDagBundlesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagBundlesKey = "GetDagBundles";
+export const UseGetDagBundlesKeyFn = (clientOptions: Options<GetDagBundlesData, true> = {}, queryKey?: Array<unknown>) => [useGetDagBundlesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagBundleDefaultResponse = Awaited<ReturnType<typeof getDagBundle>>["data"];
+export type GetDagBundleQueryResult<TData = GetDagBundleDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagBundleKey = "GetDagBundle";
+export const UseGetDagBundleKeyFn = (clientOptions: Options<GetDagBundleData, true>, queryKey?: Array<unknown>) => [useGetDagBundleKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagBundleFilesDefaultResponse = Awaited<ReturnType<typeof getDagBundleFiles>>["data"];
+export type GetDagBundleFilesQueryResult<TData = GetDagBundleFilesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagBundleFilesKey = "GetDagBundleFiles";
+export const UseGetDagBundleFilesKeyFn = (clientOptions: Options<GetDagBundleFilesData, true>, queryKey?: Array<unknown>) => [useGetDagBundleFilesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagStatsDefaultResponse = Awaited<ReturnType<typeof getDagStats>>["data"];
+export type GetDagStatsQueryResult<TData = GetDagStatsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagStatsKey = "GetDagStats";
+export const UseGetDagStatsKeyFn = (clientOptions: Options<GetDagStatsData, true> = {}, queryKey?: Array<unknown>) => [useGetDagStatsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetConfigDefaultResponse = Awaited<ReturnType<typeof getConfig>>["data"];
+export type GetConfigQueryResult<TData = GetConfigDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetConfigKey = "GetConfig";
+export const UseGetConfigKeyFn = (clientOptions: Options<GetConfigData, true> = {}, queryKey?: Array<unknown>) => [useGetConfigKey, ...(queryKey ?? [clientOptions])];
+
+export type GetConfigValueDefaultResponse = Awaited<ReturnType<typeof getConfigValue>>["data"];
+export type GetConfigValueQueryResult<TData = GetConfigValueDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetConfigValueKey = "GetConfigValue";
+export const UseGetConfigValueKeyFn = (clientOptions: Options<GetConfigValueData, true>, queryKey?: Array<unknown>) => [useGetConfigValueKey, ...(queryKey ?? [clientOptions])];
+
+export type ListDagWarningsDefaultResponse = Awaited<ReturnType<typeof listDagWarnings>>["data"];
+export type ListDagWarningsQueryResult<TData = ListDagWarningsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useListDagWarningsKey = "ListDagWarnings";
+export const UseListDagWarningsKeyFn = (clientOptions: Options<ListDagWarningsData, true> = {}, queryKey?: Array<unknown>) => [useListDagWarningsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagsDefaultResponse = Awaited<ReturnType<typeof getDags>>["data"];
+export type GetDagsQueryResult<TData = GetDagsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagsKey = "GetDags";
+export const UseGetDagsKeyFn = (clientOptions: Options<GetDagsData, true> = {}, queryKey?: Array<unknown>) => [useGetDagsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagDefaultResponse = Awaited<ReturnType<typeof getDag>>["data"];
+export type GetDagQueryResult<TData = GetDagDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagKey = "GetDag";
+export const UseGetDagKeyFn = (clientOptions: Options<GetDagData, true>, queryKey?: Array<unknown>) => [useGetDagKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagDetailsDefaultResponse = Awaited<ReturnType<typeof getDagDetails>>["data"];
+export type GetDagDetailsQueryResult<TData = GetDagDetailsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagDetailsKey = "GetDagDetails";
+export const UseGetDagDetailsKeyFn = (clientOptions: Options<GetDagDetailsData, true>, queryKey?: Array<unknown>) => [useGetDagDetailsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetEventLogDefaultResponse = Awaited<ReturnType<typeof getEventLog>>["data"];
+export type GetEventLogQueryResult<TData = GetEventLogDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetEventLogKey = "GetEventLog";
+export const UseGetEventLogKeyFn = (clientOptions: Options<GetEventLogData, true>, queryKey?: Array<unknown>) => [useGetEventLogKey, ...(queryKey ?? [clientOptions])];
+
+export type GetEventLogsDefaultResponse = Awaited<ReturnType<typeof getEventLogs>>["data"];
+export type GetEventLogsQueryResult<TData = GetEventLogsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetEventLogsKey = "GetEventLogs";
+export const UseGetEventLogsKeyFn = (clientOptions: Options<GetEventLogsData, true> = {}, queryKey?: Array<unknown>) => [useGetEventLogsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetExtraLinksDefaultResponse = Awaited<ReturnType<typeof getExtraLinks>>["data"];
+export type GetExtraLinksQueryResult<TData = GetExtraLinksDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetExtraLinksKey = "GetExtraLinks";
+export const UseGetExtraLinksKeyFn = (clientOptions: Options<GetExtraLinksData, true>, queryKey?: Array<unknown>) => [useGetExtraLinksKey, ...(queryKey ?? [clientOptions])];
+
+export type GetImportErrorDefaultResponse = Awaited<ReturnType<typeof getImportError>>["data"];
+export type GetImportErrorQueryResult<TData = GetImportErrorDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetImportErrorKey = "GetImportError";
+export const UseGetImportErrorKeyFn = (clientOptions: Options<GetImportErrorData, true>, queryKey?: Array<unknown>) => [useGetImportErrorKey, ...(queryKey ?? [clientOptions])];
+
+export type GetImportErrorsDefaultResponse = Awaited<ReturnType<typeof getImportErrors>>["data"];
+export type GetImportErrorsQueryResult<TData = GetImportErrorsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetImportErrorsKey = "GetImportErrors";
+export const UseGetImportErrorsKeyFn = (clientOptions: Options<GetImportErrorsData, true> = {}, queryKey?: Array<unknown>) => [useGetImportErrorsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetJobsDefaultResponse = Awaited<ReturnType<typeof getJobs>>["data"];
+export type GetJobsQueryResult<TData = GetJobsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetJobsKey = "GetJobs";
+export const UseGetJobsKeyFn = (clientOptions: Options<GetJobsData, true> = {}, queryKey?: Array<unknown>) => [useGetJobsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetPluginsDefaultResponse = Awaited<ReturnType<typeof getPlugins>>["data"];
+export type GetPluginsQueryResult<TData = GetPluginsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetPluginsKey = "GetPlugins";
+export const UseGetPluginsKeyFn = (clientOptions: Options<GetPluginsData, true> = {}, queryKey?: Array<unknown>) => [useGetPluginsKey, ...(queryKey ?? [clientOptions])];
+
+export type ImportErrorsDefaultResponse = Awaited<ReturnType<typeof importErrors>>["data"];
+export type ImportErrorsQueryResult<TData = ImportErrorsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useImportErrorsKey = "ImportErrors";
+export const UseImportErrorsKeyFn = (clientOptions: Options<ImportErrorsData, true> = {}, queryKey?: Array<unknown>) => [useImportErrorsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetPoolDefaultResponse = Awaited<ReturnType<typeof getPool>>["data"];
+export type GetPoolQueryResult<TData = GetPoolDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetPoolKey = "GetPool";
+export const UseGetPoolKeyFn = (clientOptions: Options<GetPoolData, true>, queryKey?: Array<unknown>) => [useGetPoolKey, ...(queryKey ?? [clientOptions])];
+
+export type GetPoolsDefaultResponse = Awaited<ReturnType<typeof getPools>>["data"];
+export type GetPoolsQueryResult<TData = GetPoolsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetPoolsKey = "GetPools";
+export const UseGetPoolsKeyFn = (clientOptions: Options<GetPoolsData, true> = {}, queryKey?: Array<unknown>) => [useGetPoolsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetProvidersDefaultResponse = Awaited<ReturnType<typeof getProviders>>["data"];
+export type GetProvidersQueryResult<TData = GetProvidersDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetProvidersKey = "GetProviders";
+export const UseGetProvidersKeyFn = (clientOptions: Options<GetProvidersData, true> = {}, queryKey?: Array<unknown>) => [useGetProvidersKey, ...(queryKey ?? [clientOptions])];
+
+export type GetProviderDefaultResponse = Awaited<ReturnType<typeof getProvider>>["data"];
+export type GetProviderQueryResult<TData = GetProviderDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetProviderKey = "GetProvider";
+export const UseGetProviderKeyFn = (clientOptions: Options<GetProviderData, true>, queryKey?: Array<unknown>) => [useGetProviderKey, ...(queryKey ?? [clientOptions])];
+
+export type ListAssetStateStoreDefaultResponse = Awaited<ReturnType<typeof listAssetStateStore>>["data"];
+export type ListAssetStateStoreQueryResult<TData = ListAssetStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useListAssetStateStoreKey = "ListAssetStateStore";
+export const UseListAssetStateStoreKeyFn = (clientOptions: Options<ListAssetStateStoreData, true>, queryKey?: Array<unknown>) => [useListAssetStateStoreKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAssetStateStoreDefaultResponse = Awaited<ReturnType<typeof getAssetStateStore>>["data"];
+export type GetAssetStateStoreQueryResult<TData = GetAssetStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetStateStoreKey = "GetAssetStateStore";
+export const UseGetAssetStateStoreKeyFn = (clientOptions: Options<GetAssetStateStoreData, true>, queryKey?: Array<unknown>) => [useGetAssetStateStoreKey, ...(queryKey ?? [clientOptions])];
+
+export type ListTaskStateStoreDefaultResponse = Awaited<ReturnType<typeof listTaskStateStore>>["data"];
+export type ListTaskStateStoreQueryResult<TData = ListTaskStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useListTaskStateStoreKey = "ListTaskStateStore";
+export const UseListTaskStateStoreKeyFn = (clientOptions: Options<ListTaskStateStoreData, true>, queryKey?: Array<unknown>) => [useListTaskStateStoreKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTaskStateStoreDefaultResponse = Awaited<ReturnType<typeof getTaskStateStore>>["data"];
+export type GetTaskStateStoreQueryResult<TData = GetTaskStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTaskStateStoreKey = "GetTaskStateStore";
+export const UseGetTaskStateStoreKeyFn = (clientOptions: Options<GetTaskStateStoreData, true>, queryKey?: Array<unknown>) => [useGetTaskStateStoreKey, ...(queryKey ?? [clientOptions])];
+
+export type GetXcomEntryDefaultResponse = Awaited<ReturnType<typeof getXcomEntry>>["data"];
+export type GetXcomEntryQueryResult<TData = GetXcomEntryDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetXcomEntryKey = "GetXcomEntry";
+export const UseGetXcomEntryKeyFn = (clientOptions: Options<GetXcomEntryData, true>, queryKey?: Array<unknown>) => [useGetXcomEntryKey, ...(queryKey ?? [clientOptions])];
+
+export type GetXcomEntriesDefaultResponse = Awaited<ReturnType<typeof getXcomEntries>>["data"];
+export type GetXcomEntriesQueryResult<TData = GetXcomEntriesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetXcomEntriesKey = "GetXcomEntries";
+export const UseGetXcomEntriesKeyFn = (clientOptions: Options<GetXcomEntriesData, true>, queryKey?: Array<unknown>) => [useGetXcomEntriesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTaskInstanceDefaultResponse = Awaited<ReturnType<typeof getTaskInstance>>["data"];
+export type GetTaskInstanceQueryResult<TData = GetTaskInstanceDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTaskInstanceKey = "GetTaskInstance";
+export const UseGetTaskInstanceKeyFn = (clientOptions: Options<GetTaskInstanceData, true>, queryKey?: Array<unknown>) => [useGetTaskInstanceKey, ...(queryKey ?? [clientOptions])];
+
+export type GetMappedTaskInstancesDefaultResponse = Awaited<ReturnType<typeof getMappedTaskInstances>>["data"];
+export type GetMappedTaskInstancesQueryResult<TData = GetMappedTaskInstancesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetMappedTaskInstancesKey = "GetMappedTaskInstances";
+export const UseGetMappedTaskInstancesKeyFn = (clientOptions: Options<GetMappedTaskInstancesData, true>, queryKey?: Array<unknown>) => [useGetMappedTaskInstancesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTaskInstanceDependenciesByMapIndexDefaultResponse = Awaited<ReturnType<typeof getTaskInstanceDependenciesByMapIndex>>["data"];
+export type GetTaskInstanceDependenciesByMapIndexQueryResult<TData = GetTaskInstanceDependenciesByMapIndexDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTaskInstanceDependenciesByMapIndexKey = "GetTaskInstanceDependenciesByMapIndex";
+export const UseGetTaskInstanceDependenciesByMapIndexKeyFn = (clientOptions: Options<GetTaskInstanceDependenciesByMapIndexData, true>, queryKey?: Array<unknown>) => [useGetTaskInstanceDependenciesByMapIndexKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTaskInstanceDependenciesDefaultResponse = Awaited<ReturnType<typeof getTaskInstanceDependencies>>["data"];
+export type GetTaskInstanceDependenciesQueryResult<TData = GetTaskInstanceDependenciesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTaskInstanceDependenciesKey = "GetTaskInstanceDependencies";
+export const UseGetTaskInstanceDependenciesKeyFn = (clientOptions: Options<GetTaskInstanceDependenciesData, true>, queryKey?: Array<unknown>) => [useGetTaskInstanceDependenciesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTaskInstanceTriesDefaultResponse = Awaited<ReturnType<typeof getTaskInstanceTries>>["data"];
+export type GetTaskInstanceTriesQueryResult<TData = GetTaskInstanceTriesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTaskInstanceTriesKey = "GetTaskInstanceTries";
+export const UseGetTaskInstanceTriesKeyFn = (clientOptions: Options<GetTaskInstanceTriesData, true>, queryKey?: Array<unknown>) => [useGetTaskInstanceTriesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetMappedTaskInstanceTriesDefaultResponse = Awaited<ReturnType<typeof getMappedTaskInstanceTries>>["data"];
+export type GetMappedTaskInstanceTriesQueryResult<TData = GetMappedTaskInstanceTriesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetMappedTaskInstanceTriesKey = "GetMappedTaskInstanceTries";
+export const UseGetMappedTaskInstanceTriesKeyFn = (clientOptions: Options<GetMappedTaskInstanceTriesData, true>, queryKey?: Array<unknown>) => [useGetMappedTaskInstanceTriesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetMappedTaskInstanceDefaultResponse = Awaited<ReturnType<typeof getMappedTaskInstance>>["data"];
+export type GetMappedTaskInstanceQueryResult<TData = GetMappedTaskInstanceDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetMappedTaskInstanceKey = "GetMappedTaskInstance";
+export const UseGetMappedTaskInstanceKeyFn = (clientOptions: Options<GetMappedTaskInstanceData, true>, queryKey?: Array<unknown>) => [useGetMappedTaskInstanceKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTaskInstancesDefaultResponse = Awaited<ReturnType<typeof getTaskInstances>>["data"];
+export type GetTaskInstancesQueryResult<TData = GetTaskInstancesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTaskInstancesKey = "GetTaskInstances";
+export const UseGetTaskInstancesKeyFn = (clientOptions: Options<GetTaskInstancesData, true>, queryKey?: Array<unknown>) => [useGetTaskInstancesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTaskInstanceTryDetailsDefaultResponse = Awaited<ReturnType<typeof getTaskInstanceTryDetails>>["data"];
+export type GetTaskInstanceTryDetailsQueryResult<TData = GetTaskInstanceTryDetailsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTaskInstanceTryDetailsKey = "GetTaskInstanceTryDetails";
+export const UseGetTaskInstanceTryDetailsKeyFn = (clientOptions: Options<GetTaskInstanceTryDetailsData, true>, queryKey?: Array<unknown>) => [useGetTaskInstanceTryDetailsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetMappedTaskInstanceTryDetailsDefaultResponse = Awaited<ReturnType<typeof getMappedTaskInstanceTryDetails>>["data"];
+export type GetMappedTaskInstanceTryDetailsQueryResult<TData = GetMappedTaskInstanceTryDetailsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetMappedTaskInstanceTryDetailsKey = "GetMappedTaskInstanceTryDetails";
+export const UseGetMappedTaskInstanceTryDetailsKeyFn = (clientOptions: Options<GetMappedTaskInstanceTryDetailsData, true>, queryKey?: Array<unknown>) => [useGetMappedTaskInstanceTryDetailsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTasksDefaultResponse = Awaited<ReturnType<typeof getTasks>>["data"];
+export type GetTasksQueryResult<TData = GetTasksDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTasksKey = "GetTasks";
+export const UseGetTasksKeyFn = (clientOptions: Options<GetTasksData, true>, queryKey?: Array<unknown>) => [useGetTasksKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTaskDefaultResponse = Awaited<ReturnType<typeof getTask>>["data"];
+export type GetTaskQueryResult<TData = GetTaskDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTaskKey = "GetTask";
+export const UseGetTaskKeyFn = (clientOptions: Options<GetTaskData, true>, queryKey?: Array<unknown>) => [useGetTaskKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTriggersDefaultResponse = Awaited<ReturnType<typeof getTriggers>>["data"];
+export type GetTriggersQueryResult<TData = GetTriggersDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTriggersKey = "GetTriggers";
+export const UseGetTriggersKeyFn = (clientOptions: Options<GetTriggersData, true> = {}, queryKey?: Array<unknown>) => [useGetTriggersKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTriggerDefaultResponse = Awaited<ReturnType<typeof getTrigger>>["data"];
+export type GetTriggerQueryResult<TData = GetTriggerDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTriggerKey = "GetTrigger";
+export const UseGetTriggerKeyFn = (clientOptions: Options<GetTriggerData, true>, queryKey?: Array<unknown>) => [useGetTriggerKey, ...(queryKey ?? [clientOptions])];
+
+export type GetTriggerLogsDefaultResponse = Awaited<ReturnType<typeof getTriggerLogs>>["data"];
+export type GetTriggerLogsQueryResult<TData = GetTriggerLogsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetTriggerLogsKey = "GetTriggerLogs";
+export const UseGetTriggerLogsKeyFn = (clientOptions: Options<GetTriggerLogsData, true>, queryKey?: Array<unknown>) => [useGetTriggerLogsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetVariableDefaultResponse = Awaited<ReturnType<typeof getVariable>>["data"];
+export type GetVariableQueryResult<TData = GetVariableDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetVariableKey = "GetVariable";
+export const UseGetVariableKeyFn = (clientOptions: Options<GetVariableData, true>, queryKey?: Array<unknown>) => [useGetVariableKey, ...(queryKey ?? [clientOptions])];
+
+export type GetVariablesDefaultResponse = Awaited<ReturnType<typeof getVariables>>["data"];
+export type GetVariablesQueryResult<TData = GetVariablesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetVariablesKey = "GetVariables";
+export const UseGetVariablesKeyFn = (clientOptions: Options<GetVariablesData, true> = {}, queryKey?: Array<unknown>) => [useGetVariablesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetLogDefaultResponse = Awaited<ReturnType<typeof getLog>>["data"];
+export type GetLogQueryResult<TData = GetLogDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetLogKey = "GetLog";
+export const UseGetLogKeyFn = (clientOptions: Options<GetLogData, true>, queryKey?: Array<unknown>) => [useGetLogKey, ...(queryKey ?? [clientOptions])];
+
+export type GetExternalLogUrlDefaultResponse = Awaited<ReturnType<typeof getExternalLogUrl>>["data"];
+export type GetExternalLogUrlQueryResult<TData = GetExternalLogUrlDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetExternalLogUrlKey = "GetExternalLogUrl";
+export const UseGetExternalLogUrlKeyFn = (clientOptions: Options<GetExternalLogUrlData, true>, queryKey?: Array<unknown>) => [useGetExternalLogUrlKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagTagsDefaultResponse = Awaited<ReturnType<typeof getDagTags>>["data"];
+export type GetDagTagsQueryResult<TData = GetDagTagsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagTagsKey = "GetDagTags";
+export const UseGetDagTagsKeyFn = (clientOptions: Options<GetDagTagsData, true> = {}, queryKey?: Array<unknown>) => [useGetDagTagsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagVersionDiffDefaultResponse = Awaited<ReturnType<typeof getDagVersionDiff>>["data"];
+export type GetDagVersionDiffQueryResult<TData = GetDagVersionDiffDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagVersionDiffKey = "GetDagVersionDiff";
+export const UseGetDagVersionDiffKeyFn = (clientOptions: Options<GetDagVersionDiffData, true>, queryKey?: Array<unknown>) => [useGetDagVersionDiffKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagVersionDefaultResponse = Awaited<ReturnType<typeof getDagVersion>>["data"];
+export type GetDagVersionQueryResult<TData = GetDagVersionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagVersionKey = "GetDagVersion";
+export const UseGetDagVersionKeyFn = (clientOptions: Options<GetDagVersionData, true>, queryKey?: Array<unknown>) => [useGetDagVersionKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagVersionsDefaultResponse = Awaited<ReturnType<typeof getDagVersions>>["data"];
+export type GetDagVersionsQueryResult<TData = GetDagVersionsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagVersionsKey = "GetDagVersions";
+export const UseGetDagVersionsKeyFn = (clientOptions: Options<GetDagVersionsData, true>, queryKey?: Array<unknown>) => [useGetDagVersionsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetHitlDetailDefaultResponse = Awaited<ReturnType<typeof getHitlDetail>>["data"];
+export type GetHitlDetailQueryResult<TData = GetHitlDetailDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetHitlDetailKey = "GetHitlDetail";
+export const UseGetHitlDetailKeyFn = (clientOptions: Options<GetHitlDetailData, true>, queryKey?: Array<unknown>) => [useGetHitlDetailKey, ...(queryKey ?? [clientOptions])];
+
+export type GetHitlDetailTryDetailDefaultResponse = Awaited<ReturnType<typeof getHitlDetailTryDetail>>["data"];
+export type GetHitlDetailTryDetailQueryResult<TData = GetHitlDetailTryDetailDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetHitlDetailTryDetailKey = "GetHitlDetailTryDetail";
+export const UseGetHitlDetailTryDetailKeyFn = (clientOptions: Options<GetHitlDetailTryDetailData, true>, queryKey?: Array<unknown>) => [useGetHitlDetailTryDetailKey, ...(queryKey ?? [clientOptions])];
+
+export type GetHitlDetailsDefaultResponse = Awaited<ReturnType<typeof getHitlDetails>>["data"];
+export type GetHitlDetailsQueryResult<TData = GetHitlDetailsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetHitlDetailsKey = "GetHitlDetails";
+export const UseGetHitlDetailsKeyFn = (clientOptions: Options<GetHitlDetailsData, true>, queryKey?: Array<unknown>) => [useGetHitlDetailsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetHealthDefaultResponse = Awaited<ReturnType<typeof getHealth>>["data"];
+export type GetHealthQueryResult<TData = GetHealthDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetHealthKey = "GetHealth";
+export const UseGetHealthKeyFn = (clientOptions: Options<GetHealthData, true> = {}, queryKey?: Array<unknown>) => [useGetHealthKey, ...(queryKey ?? [clientOptions])];
+
+export type GetVersionDefaultResponse = Awaited<ReturnType<typeof getVersion>>["data"];
+export type GetVersionQueryResult<TData = GetVersionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetVersionKey = "GetVersion";
+export const UseGetVersionKeyFn = (clientOptions: Options<GetVersionData, true> = {}, queryKey?: Array<unknown>) => [useGetVersionKey, ...(queryKey ?? [clientOptions])];
+
+export type LoginDefaultResponse = Awaited<ReturnType<typeof login>>["data"];
+export type LoginQueryResult<TData = LoginDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useLoginKey = "Login";
+export const UseLoginKeyFn = (clientOptions: Options<LoginData, true> = {}, queryKey?: Array<unknown>) => [useLoginKey, ...(queryKey ?? [clientOptions])];
+
+export type GetCliLoginMetadataDefaultResponse = Awaited<ReturnType<typeof getCliLoginMetadata>>["data"];
+export type GetCliLoginMetadataQueryResult<TData = GetCliLoginMetadataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetCliLoginMetadataKey = "GetCliLoginMetadata";
+export const UseGetCliLoginMetadataKeyFn = (clientOptions: Options<GetCliLoginMetadataData, true> = {}, queryKey?: Array<unknown>) => [useGetCliLoginMetadataKey, ...(queryKey ?? [clientOptions])];
+
+export type LogoutDefaultResponse = Awaited<ReturnType<typeof logout>>["data"];
+export type LogoutQueryResult<TData = LogoutDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useLogoutKey = "Logout";
+export const UseLogoutKeyFn = (clientOptions: Options<LogoutData, true> = {}, queryKey?: Array<unknown>) => [useLogoutKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAuthMenusDefaultResponse = Awaited<ReturnType<typeof getAuthMenus>>["data"];
+export type GetAuthMenusQueryResult<TData = GetAuthMenusDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAuthMenusKey = "GetAuthMenus";
+export const UseGetAuthMenusKeyFn = (clientOptions: Options<GetAuthMenusData, true> = {}, queryKey?: Array<unknown>) => [useGetAuthMenusKey, ...(queryKey ?? [clientOptions])];
+
+export type GetCurrentUserInfoDefaultResponse = Awaited<ReturnType<typeof getCurrentUserInfo>>["data"];
+export type GetCurrentUserInfoQueryResult<TData = GetCurrentUserInfoDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetCurrentUserInfoKey = "GetCurrentUserInfo";
+export const UseGetCurrentUserInfoKeyFn = (clientOptions: Options<GetCurrentUserInfoData, true> = {}, queryKey?: Array<unknown>) => [useGetCurrentUserInfoKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAssetsUiDefaultResponse = Awaited<ReturnType<typeof getAssetsUi>>["data"];
+export type GetAssetsUiQueryResult<TData = GetAssetsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetsUiKey = "GetAssetsUi";
+export const UseGetAssetsUiKeyFn = (clientOptions: Options<GetAssetsUiData, true> = {}, queryKey?: Array<unknown>) => [useGetAssetsUiKey, ...(queryKey ?? [clientOptions])];
+
+export type NextRunAssetsDefaultResponse = Awaited<ReturnType<typeof nextRunAssets>>["data"];
+export type NextRunAssetsQueryResult<TData = NextRunAssetsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useNextRunAssetsKey = "NextRunAssets";
+export const UseNextRunAssetsKeyFn = (clientOptions: Options<NextRunAssetsData, true>, queryKey?: Array<unknown>) => [useNextRunAssetsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetAssetPartitionsDefaultResponse = Awaited<ReturnType<typeof getAssetPartitions>>["data"];
+export type GetAssetPartitionsQueryResult<TData = GetAssetPartitionsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetAssetPartitionsKey = "GetAssetPartitions";
+export const UseGetAssetPartitionsKeyFn = (clientOptions: Options<GetAssetPartitionsData, true>, queryKey?: Array<unknown>) => [useGetAssetPartitionsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagRunStatsDefaultResponse = Awaited<ReturnType<typeof getDagRunStats>>["data"];
+export type GetDagRunStatsQueryResult<TData = GetDagRunStatsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagRunStatsKey = "GetDagRunStats";
+export const UseGetDagRunStatsKeyFn = (clientOptions: Options<GetDagRunStatsData, true>, queryKey?: Array<unknown>) => [useGetDagRunStatsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetExecutionDefaultResponse = Awaited<ReturnType<typeof getExecution>>["data"];
+export type GetExecutionQueryResult<TData = GetExecutionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetExecutionKey = "GetExecution";
+export const UseGetExecutionKeyFn = (clientOptions: Options<GetExecutionData, true>, queryKey?: Array<unknown>) => [useGetExecutionKey, ...(queryKey ?? [clientOptions])];
+
+export type GetPartitionedDagRunsDefaultResponse = Awaited<ReturnType<typeof getPartitionedDagRuns>>["data"];
+export type GetPartitionedDagRunsQueryResult<TData = GetPartitionedDagRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetPartitionedDagRunsKey = "GetPartitionedDagRuns";
+export const UseGetPartitionedDagRunsKeyFn = (clientOptions: Options<GetPartitionedDagRunsData, true> = {}, queryKey?: Array<unknown>) => [useGetPartitionedDagRunsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetPendingPartitionedDagRunDefaultResponse = Awaited<ReturnType<typeof getPendingPartitionedDagRun>>["data"];
+export type GetPendingPartitionedDagRunQueryResult<TData = GetPendingPartitionedDagRunDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetPendingPartitionedDagRunKey = "GetPendingPartitionedDagRun";
+export const UseGetPendingPartitionedDagRunKeyFn = (clientOptions: Options<GetPendingPartitionedDagRunData, true>, queryKey?: Array<unknown>) => [useGetPendingPartitionedDagRunKey, ...(queryKey ?? [clientOptions])];
+
+export type GetConfigsDefaultResponse = Awaited<ReturnType<typeof getConfigs>>["data"];
+export type GetConfigsQueryResult<TData = GetConfigsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetConfigsKey = "GetConfigs";
+export const UseGetConfigsKeyFn = (clientOptions: Options<GetConfigsData, true> = {}, queryKey?: Array<unknown>) => [useGetConfigsKey, ...(queryKey ?? [clientOptions])];
+
+export type HookMetaDataDefaultResponse = Awaited<ReturnType<typeof hookMetaData>>["data"];
+export type HookMetaDataQueryResult<TData = HookMetaDataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useHookMetaDataKey = "HookMetaData";
+export const UseHookMetaDataKeyFn = (clientOptions: Options<HookMetaDataData, true> = {}, queryKey?: Array<unknown>) => [useHookMetaDataKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagBundleCountDefaultResponse = Awaited<ReturnType<typeof getDagBundleCount>>["data"];
+export type GetDagBundleCountQueryResult<TData = GetDagBundleCountDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagBundleCountKey = "GetDagBundleCount";
+export const UseGetDagBundleCountKeyFn = (clientOptions: Options<GetDagBundleCountData, true> = {}, queryKey?: Array<unknown>) => [useGetDagBundleCountKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagsUiDefaultResponse = Awaited<ReturnType<typeof getDagsUi>>["data"];
+export type GetDagsUiQueryResult<TData = GetDagsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagsUiKey = "GetDagsUi";
+export const UseGetDagsUiKeyFn = (clientOptions: Options<GetDagsUiData, true> = {}, queryKey?: Array<unknown>) => [useGetDagsUiKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagTimetableTypesUiDefaultResponse = Awaited<ReturnType<typeof getDagTimetableTypesUi>>["data"];
+export type GetDagTimetableTypesUiQueryResult<TData = GetDagTimetableTypesUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagTimetableTypesUiKey = "GetDagTimetableTypesUi";
+export const UseGetDagTimetableTypesUiKeyFn = (clientOptions: Options<GetDagTimetableTypesUiData, true> = {}, queryKey?: Array<unknown>) => [useGetDagTimetableTypesUiKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagFoldersDefaultResponse = Awaited<ReturnType<typeof getDagFolders>>["data"];
+export type GetDagFoldersQueryResult<TData = GetDagFoldersDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagFoldersKey = "GetDagFolders";
+export const UseGetDagFoldersKeyFn = (clientOptions: Options<GetDagFoldersData, true> = {}, queryKey?: Array<unknown>) => [useGetDagFoldersKey, ...(queryKey ?? [clientOptions])];
+
+export type GetLatestRunInfoDefaultResponse = Awaited<ReturnType<typeof getLatestRunInfo>>["data"];
+export type GetLatestRunInfoQueryResult<TData = GetLatestRunInfoDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetLatestRunInfoKey = "GetLatestRunInfo";
+export const UseGetLatestRunInfoKeyFn = (clientOptions: Options<GetLatestRunInfoData, true>, queryKey?: Array<unknown>) => [useGetLatestRunInfoKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagRunStateCountsUiDefaultResponse = Awaited<ReturnType<typeof getDagRunStateCountsUi>>["data"];
+export type GetDagRunStateCountsUiQueryResult<TData = GetDagRunStateCountsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagRunStateCountsUiKey = "GetDagRunStateCountsUi";
+export const UseGetDagRunStateCountsUiKeyFn = (clientOptions: Options<GetDagRunStateCountsUiData, true>, queryKey?: Array<unknown>) => [useGetDagRunStateCountsUiKey, ...(queryKey ?? [clientOptions])];
+
+export type GetRecentTaskInstanceStateCountsUiDefaultResponse = Awaited<ReturnType<typeof getRecentTaskInstanceStateCountsUi>>["data"];
+export type GetRecentTaskInstanceStateCountsUiQueryResult<TData = GetRecentTaskInstanceStateCountsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetRecentTaskInstanceStateCountsUiKey = "GetRecentTaskInstanceStateCountsUi";
+export const UseGetRecentTaskInstanceStateCountsUiKeyFn = (clientOptions: Options<GetRecentTaskInstanceStateCountsUiData, true>, queryKey?: Array<unknown>) => [useGetRecentTaskInstanceStateCountsUiKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDependenciesDefaultResponse = Awaited<ReturnType<typeof getDependencies>>["data"];
+export type GetDependenciesQueryResult<TData = GetDependenciesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDependenciesKey = "GetDependencies";
+export const UseGetDependenciesKeyFn = (clientOptions: Options<GetDependenciesData, true> = {}, queryKey?: Array<unknown>) => [useGetDependenciesKey, ...(queryKey ?? [clientOptions])];
+
+export type HistoricalMetricsDefaultResponse = Awaited<ReturnType<typeof historicalMetrics>>["data"];
+export type HistoricalMetricsQueryResult<TData = HistoricalMetricsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useHistoricalMetricsKey = "HistoricalMetrics";
+export const UseHistoricalMetricsKeyFn = (clientOptions: Options<HistoricalMetricsData, true>, queryKey?: Array<unknown>) => [useHistoricalMetricsKey, ...(queryKey ?? [clientOptions])];
+
+export type DagStatsDefaultResponse = Awaited<ReturnType<typeof dagStats>>["data"];
+export type DagStatsQueryResult<TData = DagStatsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useDagStatsKey = "DagStats";
+export const UseDagStatsKeyFn = (clientOptions: Options<DagStatsData, true> = {}, queryKey?: Array<unknown>) => [useDagStatsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDeadlinesDefaultResponse = Awaited<ReturnType<typeof getDeadlines>>["data"];
+export type GetDeadlinesQueryResult<TData = GetDeadlinesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDeadlinesKey = "GetDeadlines";
+export const UseGetDeadlinesKeyFn = (clientOptions: Options<GetDeadlinesData, true>, queryKey?: Array<unknown>) => [useGetDeadlinesKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagDeadlineAlertsDefaultResponse = Awaited<ReturnType<typeof getDagDeadlineAlerts>>["data"];
+export type GetDagDeadlineAlertsQueryResult<TData = GetDagDeadlineAlertsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagDeadlineAlertsKey = "GetDagDeadlineAlerts";
+export const UseGetDagDeadlineAlertsKeyFn = (clientOptions: Options<GetDagDeadlineAlertsData, true>, queryKey?: Array<unknown>) => [useGetDagDeadlineAlertsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetCallbackLogsDefaultResponse = Awaited<ReturnType<typeof getCallbackLogs>>["data"];
+export type GetCallbackLogsQueryResult<TData = GetCallbackLogsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetCallbackLogsKey = "GetCallbackLogs";
+export const UseGetCallbackLogsKeyFn = (clientOptions: Options<GetCallbackLogsData, true>, queryKey?: Array<unknown>) => [useGetCallbackLogsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDurableExecutionDefaultResponse = Awaited<ReturnType<typeof getDurableExecution>>["data"];
+export type GetDurableExecutionQueryResult<TData = GetDurableExecutionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDurableExecutionKey = "GetDurableExecution";
+export const UseGetDurableExecutionKeyFn = (clientOptions: Options<GetDurableExecutionData, true>, queryKey?: Array<unknown>) => [useGetDurableExecutionKey, ...(queryKey ?? [clientOptions])];
+
+export type StructureDataDefaultResponse = Awaited<ReturnType<typeof structureData>>["data"];
+export type StructureDataQueryResult<TData = StructureDataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useStructureDataKey = "StructureData";
+export const UseStructureDataKeyFn = (clientOptions: Options<StructureDataData, true>, queryKey?: Array<unknown>) => [useStructureDataKey, ...(queryKey ?? [clientOptions])];
+
+export type GetBackfillProgressDefaultResponse = Awaited<ReturnType<typeof getBackfillProgress>>["data"];
+export type GetBackfillProgressQueryResult<TData = GetBackfillProgressDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetBackfillProgressKey = "GetBackfillProgress";
+export const UseGetBackfillProgressKeyFn = (clientOptions: Options<GetBackfillProgressData, true>, queryKey?: Array<unknown>) => [useGetBackfillProgressKey, ...(queryKey ?? [clientOptions])];
+
+export type GetDagStructureDefaultResponse = Awaited<ReturnType<typeof getDagStructure>>["data"];
+export type GetDagStructureQueryResult<TData = GetDagStructureDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetDagStructureKey = "GetDagStructure";
+export const UseGetDagStructureKeyFn = (clientOptions: Options<GetDagStructureData, true>, queryKey?: Array<unknown>) => [useGetDagStructureKey, ...(queryKey ?? [clientOptions])];
+
+export type GetGridRunsDefaultResponse = Awaited<ReturnType<typeof getGridRuns>>["data"];
+export type GetGridRunsQueryResult<TData = GetGridRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetGridRunsKey = "GetGridRuns";
+export const UseGetGridRunsKeyFn = (clientOptions: Options<GetGridRunsData, true>, queryKey?: Array<unknown>) => [useGetGridRunsKey, ...(queryKey ?? [clientOptions])];
+
+export type GetGridTiSummariesStreamDefaultResponse = Awaited<ReturnType<typeof getGridTiSummariesStream>>["data"];
+export type GetGridTiSummariesStreamQueryResult<TData = GetGridTiSummariesStreamDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetGridTiSummariesStreamKey = "GetGridTiSummariesStream";
+export const UseGetGridTiSummariesStreamKeyFn = (clientOptions: Options<GetGridTiSummariesStreamData, true>, queryKey?: Array<unknown>) => [useGetGridTiSummariesStreamKey, ...(queryKey ?? [clientOptions])];
+
+export type GetLoopSummaryDefaultResponse = Awaited<ReturnType<typeof getLoopSummary>>["data"];
+export type GetLoopSummaryQueryResult<TData = GetLoopSummaryDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetLoopSummaryKey = "GetLoopSummary";
+export const UseGetLoopSummaryKeyFn = (clientOptions: Options<GetLoopSummaryData, true>, queryKey?: Array<unknown>) => [useGetLoopSummaryKey, ...(queryKey ?? [clientOptions])];
+
+export type GetLoopHistoryDefaultResponse = Awaited<ReturnType<typeof getLoopHistory>>["data"];
+export type GetLoopHistoryQueryResult<TData = GetLoopHistoryDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetLoopHistoryKey = "GetLoopHistory";
+export const UseGetLoopHistoryKeyFn = (clientOptions: Options<GetLoopHistoryData, true>, queryKey?: Array<unknown>) => [useGetLoopHistoryKey, ...(queryKey ?? [clientOptions])];
+
+export type GetGanttDataDefaultResponse = Awaited<ReturnType<typeof getGanttData>>["data"];
+export type GetGanttDataQueryResult<TData = GetGanttDataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetGanttDataKey = "GetGanttData";
+export const UseGetGanttDataKeyFn = (clientOptions: Options<GetGanttDataData, true>, queryKey?: Array<unknown>) => [useGetGanttDataKey, ...(queryKey ?? [clientOptions])];
+
+export type GetCalendarDefaultResponse = Awaited<ReturnType<typeof getCalendar>>["data"];
+export type GetCalendarQueryResult<TData = GetCalendarDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetCalendarKey = "GetCalendar";
+export const UseGetCalendarKeyFn = (clientOptions: Options<GetCalendarData, true>, queryKey?: Array<unknown>) => [useGetCalendarKey, ...(queryKey ?? [clientOptions])];
+
+export type GetCalendarDeadlinesDefaultResponse = Awaited<ReturnType<typeof getCalendarDeadlines>>["data"];
+export type GetCalendarDeadlinesQueryResult<TData = GetCalendarDeadlinesDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useGetCalendarDeadlinesKey = "GetCalendarDeadlines";
+export const UseGetCalendarDeadlinesKeyFn = (clientOptions: Options<GetCalendarDeadlinesData, true>, queryKey?: Array<unknown>) => [useGetCalendarDeadlinesKey, ...(queryKey ?? [clientOptions])];
+
+export type ListTeamsDefaultResponse = Awaited<ReturnType<typeof listTeams>>["data"];
+export type ListTeamsQueryResult<TData = ListTeamsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+
+export const useListTeamsKey = "ListTeams";
+export const UseListTeamsKeyFn = (clientOptions: Options<ListTeamsData, true> = {}, queryKey?: Array<unknown>) => [useListTeamsKey, ...(queryKey ?? [clientOptions])];
+
+export type CreateAssetEventMutationResult = Awaited<ReturnType<typeof createAssetEvent>>;
+
+export const useCreateAssetEventKey = "CreateAssetEvent";
+export const UseCreateAssetEventKeyFn = (mutationKey?: Array<unknown>) => [useCreateAssetEventKey, ...(mutationKey ?? [])];
+
+export type MaterializeAssetMutationResult = Awaited<ReturnType<typeof materializeAsset>>;
+
+export const useMaterializeAssetKey = "MaterializeAsset";
+export const UseMaterializeAssetKeyFn = (mutationKey?: Array<unknown>) => [useMaterializeAssetKey, ...(mutationKey ?? [])];
+
+export type DeleteAssetQueuedEventsMutationResult = Awaited<ReturnType<typeof deleteAssetQueuedEvents>>;
+
+export const useDeleteAssetQueuedEventsKey = "DeleteAssetQueuedEvents";
+export const UseDeleteAssetQueuedEventsKeyFn = (mutationKey?: Array<unknown>) => [useDeleteAssetQueuedEventsKey, ...(mutationKey ?? [])];
+
+export type DeleteDagAssetQueuedEventsMutationResult = Awaited<ReturnType<typeof deleteDagAssetQueuedEvents>>;
+
+export const useDeleteDagAssetQueuedEventsKey = "DeleteDagAssetQueuedEvents";
+export const UseDeleteDagAssetQueuedEventsKeyFn = (mutationKey?: Array<unknown>) => [useDeleteDagAssetQueuedEventsKey, ...(mutationKey ?? [])];
+
+export type DeleteDagAssetQueuedEventMutationResult = Awaited<ReturnType<typeof deleteDagAssetQueuedEvent>>;
+
+export const useDeleteDagAssetQueuedEventKey = "DeleteDagAssetQueuedEvent";
+export const UseDeleteDagAssetQueuedEventKeyFn = (mutationKey?: Array<unknown>) => [useDeleteDagAssetQueuedEventKey, ...(mutationKey ?? [])];
+
+export type PatchAssetWatcherMutationResult = Awaited<ReturnType<typeof patchAssetWatcher>>;
+
+export const usePatchAssetWatcherKey = "PatchAssetWatcher";
+export const UsePatchAssetWatcherKeyFn = (mutationKey?: Array<unknown>) => [usePatchAssetWatcherKey, ...(mutationKey ?? [])];
+
+export type CreateBackfillMutationResult = Awaited<ReturnType<typeof createBackfill>>;
+
+export const useCreateBackfillKey = "CreateBackfill";
+export const UseCreateBackfillKeyFn = (mutationKey?: Array<unknown>) => [useCreateBackfillKey, ...(mutationKey ?? [])];
+
+export type PauseBackfillMutationResult = Awaited<ReturnType<typeof pauseBackfill>>;
+
+export const usePauseBackfillKey = "PauseBackfill";
+export const UsePauseBackfillKeyFn = (mutationKey?: Array<unknown>) => [usePauseBackfillKey, ...(mutationKey ?? [])];
+
+export type UnpauseBackfillMutationResult = Awaited<ReturnType<typeof unpauseBackfill>>;
+
+export const useUnpauseBackfillKey = "UnpauseBackfill";
+export const UseUnpauseBackfillKeyFn = (mutationKey?: Array<unknown>) => [useUnpauseBackfillKey, ...(mutationKey ?? [])];
+
+export type CancelBackfillMutationResult = Awaited<ReturnType<typeof cancelBackfill>>;
+
+export const useCancelBackfillKey = "CancelBackfill";
+export const UseCancelBackfillKeyFn = (mutationKey?: Array<unknown>) => [useCancelBackfillKey, ...(mutationKey ?? [])];
+
+export type CreateBackfillDryRunMutationResult = Awaited<ReturnType<typeof createBackfillDryRun>>;
+
+export const useCreateBackfillDryRunKey = "CreateBackfillDryRun";
+export const UseCreateBackfillDryRunKeyFn = (mutationKey?: Array<unknown>) => [useCreateBackfillDryRunKey, ...(mutationKey ?? [])];
+
+export type DeleteConnectionMutationResult = Awaited<ReturnType<typeof deleteConnection>>;
+
+export const useDeleteConnectionKey = "DeleteConnection";
+export const UseDeleteConnectionKeyFn = (mutationKey?: Array<unknown>) => [useDeleteConnectionKey, ...(mutationKey ?? [])];
+
+export type PatchConnectionMutationResult = Awaited<ReturnType<typeof patchConnection>>;
+
+export const usePatchConnectionKey = "PatchConnection";
+export const UsePatchConnectionKeyFn = (mutationKey?: Array<unknown>) => [usePatchConnectionKey, ...(mutationKey ?? [])];
+
+export type EnqueueConnectionTestMutationResult = Awaited<ReturnType<typeof enqueueConnectionTest>>;
+
+export const useEnqueueConnectionTestKey = "EnqueueConnectionTest";
+export const UseEnqueueConnectionTestKeyFn = (mutationKey?: Array<unknown>) => [useEnqueueConnectionTestKey, ...(mutationKey ?? [])];
+
+export type BulkConnectionsMutationResult = Awaited<ReturnType<typeof bulkConnections>>;
+
+export const useBulkConnectionsKey = "BulkConnections";
+export const UseBulkConnectionsKeyFn = (mutationKey?: Array<unknown>) => [useBulkConnectionsKey, ...(mutationKey ?? [])];
+
+export type PostConnectionMutationResult = Awaited<ReturnType<typeof postConnection>>;
+
+export const usePostConnectionKey = "PostConnection";
+export const UsePostConnectionKeyFn = (mutationKey?: Array<unknown>) => [usePostConnectionKey, ...(mutationKey ?? [])];
+
+export type TestConnectionMutationResult = Awaited<ReturnType<typeof testConnection>>;
+
+export const useTestConnectionKey = "TestConnection";
+export const UseTestConnectionKeyFn = (mutationKey?: Array<unknown>) => [useTestConnectionKey, ...(mutationKey ?? [])];
+
+export type CreateDefaultConnectionsMutationResult = Awaited<ReturnType<typeof createDefaultConnections>>;
+
+export const useCreateDefaultConnectionsKey = "CreateDefaultConnections";
+export const UseCreateDefaultConnectionsKeyFn = (mutationKey?: Array<unknown>) => [useCreateDefaultConnectionsKey, ...(mutationKey ?? [])];
+
+export type DeleteDagRunMutationResult = Awaited<ReturnType<typeof deleteDagRun>>;
+
+export const useDeleteDagRunKey = "DeleteDagRun";
+export const UseDeleteDagRunKeyFn = (mutationKey?: Array<unknown>) => [useDeleteDagRunKey, ...(mutationKey ?? [])];
+
+export type PatchDagRunMutationResult = Awaited<ReturnType<typeof patchDagRun>>;
+
+export const usePatchDagRunKey = "PatchDagRun";
+export const UsePatchDagRunKeyFn = (mutationKey?: Array<unknown>) => [usePatchDagRunKey, ...(mutationKey ?? [])];
+
+export type BulkDagRunsMutationResult = Awaited<ReturnType<typeof bulkDagRuns>>;
+
+export const useBulkDagRunsKey = "BulkDagRuns";
+export const UseBulkDagRunsKeyFn = (mutationKey?: Array<unknown>) => [useBulkDagRunsKey, ...(mutationKey ?? [])];
+
+export type TriggerDagRunMutationResult = Awaited<ReturnType<typeof triggerDagRun>>;
+
+export const useTriggerDagRunKey = "TriggerDagRun";
+export const UseTriggerDagRunKeyFn = (mutationKey?: Array<unknown>) => [useTriggerDagRunKey, ...(mutationKey ?? [])];
+
+export type ClearDagRunMutationResult = Awaited<ReturnType<typeof clearDagRun>>;
+
+export const useClearDagRunKey = "ClearDagRun";
+export const UseClearDagRunKeyFn = (mutationKey?: Array<unknown>) => [useClearDagRunKey, ...(mutationKey ?? [])];
+
+export type GetListDagRunsBatchMutationResult = Awaited<ReturnType<typeof getListDagRunsBatch>>;
+
+export const useGetListDagRunsBatchKey = "GetListDagRunsBatch";
+export const UseGetListDagRunsBatchKeyFn = (mutationKey?: Array<unknown>) => [useGetListDagRunsBatchKey, ...(mutationKey ?? [])];
+
+export type ClearDagRunsMutationResult = Awaited<ReturnType<typeof clearDagRuns>>;
+
+export const useClearDagRunsKey = "ClearDagRuns";
+export const UseClearDagRunsKeyFn = (mutationKey?: Array<unknown>) => [useClearDagRunsKey, ...(mutationKey ?? [])];
+
+export type ClearDagRunPartitionsMutationResult = Awaited<ReturnType<typeof clearDagRunPartitions>>;
+
+export const useClearDagRunPartitionsKey = "ClearDagRunPartitions";
+export const UseClearDagRunPartitionsKeyFn = (mutationKey?: Array<unknown>) => [useClearDagRunPartitionsKey, ...(mutationKey ?? [])];
+
+export type PatchDagsMutationResult = Awaited<ReturnType<typeof patchDags>>;
+
+export const usePatchDagsKey = "PatchDags";
+export const UsePatchDagsKeyFn = (mutationKey?: Array<unknown>) => [usePatchDagsKey, ...(mutationKey ?? [])];
+
+export type DeleteDagMutationResult = Awaited<ReturnType<typeof deleteDag>>;
+
+export const useDeleteDagKey = "DeleteDag";
+export const UseDeleteDagKeyFn = (mutationKey?: Array<unknown>) => [useDeleteDagKey, ...(mutationKey ?? [])];
+
+export type PatchDagMutationResult = Awaited<ReturnType<typeof patchDag>>;
+
+export const usePatchDagKey = "PatchDag";
+export const UsePatchDagKeyFn = (mutationKey?: Array<unknown>) => [usePatchDagKey, ...(mutationKey ?? [])];
+
+export type BulkDagsMutationResult = Awaited<ReturnType<typeof bulkDags>>;
+
+export const useBulkDagsKey = "BulkDags";
+export const UseBulkDagsKeyFn = (mutationKey?: Array<unknown>) => [useBulkDagsKey, ...(mutationKey ?? [])];
+
+export type FavoriteDagMutationResult = Awaited<ReturnType<typeof favoriteDag>>;
+
+export const useFavoriteDagKey = "FavoriteDag";
+export const UseFavoriteDagKeyFn = (mutationKey?: Array<unknown>) => [useFavoriteDagKey, ...(mutationKey ?? [])];
+
+export type UnfavoriteDagMutationResult = Awaited<ReturnType<typeof unfavoriteDag>>;
+
+export const useUnfavoriteDagKey = "UnfavoriteDag";
+export const UseUnfavoriteDagKeyFn = (mutationKey?: Array<unknown>) => [useUnfavoriteDagKey, ...(mutationKey ?? [])];
+
+export type DeletePoolMutationResult = Awaited<ReturnType<typeof deletePool>>;
+
+export const useDeletePoolKey = "DeletePool";
+export const UseDeletePoolKeyFn = (mutationKey?: Array<unknown>) => [useDeletePoolKey, ...(mutationKey ?? [])];
+
+export type PatchPoolMutationResult = Awaited<ReturnType<typeof patchPool>>;
+
+export const usePatchPoolKey = "PatchPool";
+export const UsePatchPoolKeyFn = (mutationKey?: Array<unknown>) => [usePatchPoolKey, ...(mutationKey ?? [])];
+
+export type BulkPoolsMutationResult = Awaited<ReturnType<typeof bulkPools>>;
+
+export const useBulkPoolsKey = "BulkPools";
+export const UseBulkPoolsKeyFn = (mutationKey?: Array<unknown>) => [useBulkPoolsKey, ...(mutationKey ?? [])];
+
+export type PostPoolMutationResult = Awaited<ReturnType<typeof postPool>>;
+
+export const usePostPoolKey = "PostPool";
+export const UsePostPoolKeyFn = (mutationKey?: Array<unknown>) => [usePostPoolKey, ...(mutationKey ?? [])];
+
+export type ClearAssetStateStoreMutationResult = Awaited<ReturnType<typeof clearAssetStateStore>>;
+
+export const useClearAssetStateStoreKey = "ClearAssetStateStore";
+export const UseClearAssetStateStoreKeyFn = (mutationKey?: Array<unknown>) => [useClearAssetStateStoreKey, ...(mutationKey ?? [])];
+
+export type DeleteAssetStateStoreMutationResult = Awaited<ReturnType<typeof deleteAssetStateStore>>;
+
+export const useDeleteAssetStateStoreKey = "DeleteAssetStateStore";
+export const UseDeleteAssetStateStoreKeyFn = (mutationKey?: Array<unknown>) => [useDeleteAssetStateStoreKey, ...(mutationKey ?? [])];
+
+export type SetAssetStateStoreMutationResult = Awaited<ReturnType<typeof setAssetStateStore>>;
+
+export const useSetAssetStateStoreKey = "SetAssetStateStore";
+export const UseSetAssetStateStoreKeyFn = (mutationKey?: Array<unknown>) => [useSetAssetStateStoreKey, ...(mutationKey ?? [])];
+
+export type ClearTaskStateStoreMutationResult = Awaited<ReturnType<typeof clearTaskStateStore>>;
+
+export const useClearTaskStateStoreKey = "ClearTaskStateStore";
+export const UseClearTaskStateStoreKeyFn = (mutationKey?: Array<unknown>) => [useClearTaskStateStoreKey, ...(mutationKey ?? [])];
+
+export type DeleteTaskStateStoreMutationResult = Awaited<ReturnType<typeof deleteTaskStateStore>>;
+
+export const useDeleteTaskStateStoreKey = "DeleteTaskStateStore";
+export const UseDeleteTaskStateStoreKeyFn = (mutationKey?: Array<unknown>) => [useDeleteTaskStateStoreKey, ...(mutationKey ?? [])];
+
+export type PatchTaskStateStoreMutationResult = Awaited<ReturnType<typeof patchTaskStateStore>>;
+
+export const usePatchTaskStateStoreKey = "PatchTaskStateStore";
+export const UsePatchTaskStateStoreKeyFn = (mutationKey?: Array<unknown>) => [usePatchTaskStateStoreKey, ...(mutationKey ?? [])];
+
+export type SetTaskStateStoreMutationResult = Awaited<ReturnType<typeof setTaskStateStore>>;
+
+export const useSetTaskStateStoreKey = "SetTaskStateStore";
+export const UseSetTaskStateStoreKeyFn = (mutationKey?: Array<unknown>) => [useSetTaskStateStoreKey, ...(mutationKey ?? [])];
+
+export type DeleteXcomEntryMutationResult = Awaited<ReturnType<typeof deleteXcomEntry>>;
+
+export const useDeleteXcomEntryKey = "DeleteXcomEntry";
+export const UseDeleteXcomEntryKeyFn = (mutationKey?: Array<unknown>) => [useDeleteXcomEntryKey, ...(mutationKey ?? [])];
+
+export type UpdateXcomEntryMutationResult = Awaited<ReturnType<typeof updateXcomEntry>>;
+
+export const useUpdateXcomEntryKey = "UpdateXcomEntry";
+export const UseUpdateXcomEntryKeyFn = (mutationKey?: Array<unknown>) => [useUpdateXcomEntryKey, ...(mutationKey ?? [])];
+
+export type CreateXcomEntryMutationResult = Awaited<ReturnType<typeof createXcomEntry>>;
+
+export const useCreateXcomEntryKey = "CreateXcomEntry";
+export const UseCreateXcomEntryKeyFn = (mutationKey?: Array<unknown>) => [useCreateXcomEntryKey, ...(mutationKey ?? [])];
+
+export type DeleteTaskInstanceMutationResult = Awaited<ReturnType<typeof deleteTaskInstance>>;
+
+export const useDeleteTaskInstanceKey = "DeleteTaskInstance";
+export const UseDeleteTaskInstanceKeyFn = (mutationKey?: Array<unknown>) => [useDeleteTaskInstanceKey, ...(mutationKey ?? [])];
+
+export type PatchTaskInstanceMutationResult = Awaited<ReturnType<typeof patchTaskInstance>>;
+
+export const usePatchTaskInstanceKey = "PatchTaskInstance";
+export const UsePatchTaskInstanceKeyFn = (mutationKey?: Array<unknown>) => [usePatchTaskInstanceKey, ...(mutationKey ?? [])];
+
+export type PatchTaskInstanceByMapIndexMutationResult = Awaited<ReturnType<typeof patchTaskInstanceByMapIndex>>;
+
+export const usePatchTaskInstanceByMapIndexKey = "PatchTaskInstanceByMapIndex";
+export const UsePatchTaskInstanceByMapIndexKeyFn = (mutationKey?: Array<unknown>) => [usePatchTaskInstanceByMapIndexKey, ...(mutationKey ?? [])];
+
+export type BulkTaskInstancesMutationResult = Awaited<ReturnType<typeof bulkTaskInstances>>;
+
+export const useBulkTaskInstancesKey = "BulkTaskInstances";
+export const UseBulkTaskInstancesKeyFn = (mutationKey?: Array<unknown>) => [useBulkTaskInstancesKey, ...(mutationKey ?? [])];
+
+export type GetTaskInstancesBatchMutationResult = Awaited<ReturnType<typeof getTaskInstancesBatch>>;
+
+export const useGetTaskInstancesBatchKey = "GetTaskInstancesBatch";
+export const UseGetTaskInstancesBatchKeyFn = (mutationKey?: Array<unknown>) => [useGetTaskInstancesBatchKey, ...(mutationKey ?? [])];
+
+export type PostClearTaskInstancesMutationResult = Awaited<ReturnType<typeof postClearTaskInstances>>;
+
+export const usePostClearTaskInstancesKey = "PostClearTaskInstances";
+export const UsePostClearTaskInstancesKeyFn = (mutationKey?: Array<unknown>) => [usePostClearTaskInstancesKey, ...(mutationKey ?? [])];
+
+export type PatchTaskGroupInstancesMutationResult = Awaited<ReturnType<typeof patchTaskGroupInstances>>;
+
+export const usePatchTaskGroupInstancesKey = "PatchTaskGroupInstances";
+export const UsePatchTaskGroupInstancesKeyFn = (mutationKey?: Array<unknown>) => [usePatchTaskGroupInstancesKey, ...(mutationKey ?? [])];
+
+export type PatchTaskGroupInstancesDryRunMutationResult = Awaited<ReturnType<typeof patchTaskGroupInstancesDryRun>>;
+
+export const usePatchTaskGroupInstancesDryRunKey = "PatchTaskGroupInstancesDryRun";
+export const UsePatchTaskGroupInstancesDryRunKeyFn = (mutationKey?: Array<unknown>) => [usePatchTaskGroupInstancesDryRunKey, ...(mutationKey ?? [])];
+
+export type PatchTaskInstanceDryRunByMapIndexMutationResult = Awaited<ReturnType<typeof patchTaskInstanceDryRunByMapIndex>>;
+
+export const usePatchTaskInstanceDryRunByMapIndexKey = "PatchTaskInstanceDryRunByMapIndex";
+export const UsePatchTaskInstanceDryRunByMapIndexKeyFn = (mutationKey?: Array<unknown>) => [usePatchTaskInstanceDryRunByMapIndexKey, ...(mutationKey ?? [])];
+
+export type PatchTaskInstanceDryRunMutationResult = Awaited<ReturnType<typeof patchTaskInstanceDryRun>>;
+
+export const usePatchTaskInstanceDryRunKey = "PatchTaskInstanceDryRun";
+export const UsePatchTaskInstanceDryRunKeyFn = (mutationKey?: Array<unknown>) => [usePatchTaskInstanceDryRunKey, ...(mutationKey ?? [])];
+
+export type DeleteVariableMutationResult = Awaited<ReturnType<typeof deleteVariable>>;
+
+export const useDeleteVariableKey = "DeleteVariable";
+export const UseDeleteVariableKeyFn = (mutationKey?: Array<unknown>) => [useDeleteVariableKey, ...(mutationKey ?? [])];
+
+export type PatchVariableMutationResult = Awaited<ReturnType<typeof patchVariable>>;
+
+export const usePatchVariableKey = "PatchVariable";
+export const UsePatchVariableKeyFn = (mutationKey?: Array<unknown>) => [usePatchVariableKey, ...(mutationKey ?? [])];
+
+export type BulkVariablesMutationResult = Awaited<ReturnType<typeof bulkVariables>>;
+
+export const useBulkVariablesKey = "BulkVariables";
+export const UseBulkVariablesKeyFn = (mutationKey?: Array<unknown>) => [useBulkVariablesKey, ...(mutationKey ?? [])];
+
+export type PostVariableMutationResult = Awaited<ReturnType<typeof postVariable>>;
+
+export const usePostVariableKey = "PostVariable";
+export const UsePostVariableKeyFn = (mutationKey?: Array<unknown>) => [usePostVariableKey, ...(mutationKey ?? [])];
+
+export type ReparseDagFileMutationResult = Awaited<ReturnType<typeof reparseDagFile>>;
+
+export const useReparseDagFileKey = "ReparseDagFile";
+export const UseReparseDagFileKeyFn = (mutationKey?: Array<unknown>) => [useReparseDagFileKey, ...(mutationKey ?? [])];
+
+export type UpdateHitlDetailMutationResult = Awaited<ReturnType<typeof updateHitlDetail>>;
+
+export const useUpdateHitlDetailKey = "UpdateHitlDetail";
+export const UseUpdateHitlDetailKeyFn = (mutationKey?: Array<unknown>) => [useUpdateHitlDetailKey, ...(mutationKey ?? [])];
+
+export type GenerateTokenMutationResult = Awaited<ReturnType<typeof generateToken>>;
+
+export const useGenerateTokenKey = "GenerateToken";
+export const UseGenerateTokenKeyFn = (mutationKey?: Array<unknown>) => [useGenerateTokenKey, ...(mutationKey ?? [])];

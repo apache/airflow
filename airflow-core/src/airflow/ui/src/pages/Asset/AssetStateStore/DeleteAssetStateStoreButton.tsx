@@ -21,9 +21,9 @@ import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
 
 import {
-  useAssetStateStoreServiceDeleteAssetStateStore,
-  useAssetStateStoreServiceGetAssetStateStoreKey,
-  useAssetStateStoreServiceListAssetStateStoreKey,
+  useDeleteAssetStateStore,
+  useGetAssetStateStoreKey,
+  useListAssetStateStoreKey,
 } from "openapi/queries";
 
 import { IconButton } from "src/system-components";
@@ -41,12 +41,10 @@ export const DeleteAssetStateStoreButton = ({ assetId, storeKey }: Props) => {
   const { t: translate } = useTranslation("assets");
   const { onClose, onOpen, open } = useDisclosure();
 
-  const { isPending, mutate } = useAssetStateStoreServiceDeleteAssetStateStore(
+  const { isPending, mutate } = useDeleteAssetStateStore(
+    undefined,
     useStoreMutation({
-      invalidationKeys: [
-        useAssetStateStoreServiceListAssetStateStoreKey,
-        useAssetStateStoreServiceGetAssetStateStoreKey,
-      ],
+      invalidationKeys: [useListAssetStateStoreKey, useGetAssetStateStoreKey],
       onSuccessConfirm: onClose,
       operation: "delete",
       resourceName: translate("assetStateStore.title"),
@@ -62,7 +60,7 @@ export const DeleteAssetStateStoreButton = ({ assetId, storeKey }: Props) => {
       <DeleteDialog
         isDeleting={isPending}
         onClose={onClose}
-        onDelete={() => mutate({ assetId, key: storeKey })}
+        onDelete={() => mutate({ path: { asset_id: assetId, key: storeKey } })}
         open={open}
         resourceName={storeKey}
         title={translate("assetStateStore.delete")}

@@ -22,7 +22,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetTaskInstances } from "openapi/queries";
+import { useGetTaskInstances } from "openapi/queries";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { RouterLink, ActionBar } from "src/system-components";
@@ -366,35 +366,40 @@ export const TaskInstances = () => {
 
   const { prefixSearch, searchArgs } = useTaskInstanceSearchArgs({ runId, searchParams });
 
-  const { data, error, isLoading } = useTaskInstanceServiceGetTaskInstances(
+  const { data, error, isLoading } = useGetTaskInstances(
     {
-      cursor: cursor ?? "",
-      dagId: dagId ?? "~",
-      ...searchArgs,
-      dagRunId: runId ?? "~",
-      durationGte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
-      durationLte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
-      endDateLte: endDate ?? undefined,
-      // The loop is named by the author; the server turns that into the regions behind it.
-      // A pass number is meaningless without the loop that counts it, and the endpoint rejects
-      // the pair outright, so a stale iteration left in the URL is dropped rather than sent.
-      iteration: loopInScope && Number.isInteger(parsedIteration) ? parsedIteration : undefined,
-      limit: pagination.pageSize,
-      logicalDateGte: logicalDateGte ?? undefined,
-      logicalDateLte: logicalDateLte ?? undefined,
-      loopId: loopInScope ? loopFilter : undefined,
-      mapIndex: mapIndexFilter !== null && mapIndexFilter !== "" ? [Number(mapIndexFilter)] : undefined,
-      orderBy,
-      runAfterGte: runAfterGte ?? undefined,
-      runAfterLte: runAfterLte ?? undefined,
-      startDateGte: startDate ?? undefined,
-      state: hasFilteredState ? filteredState : undefined,
-      taskGroupId: groupId ?? undefined,
-      taskId: groupId ? undefined : taskId,
-      teams: teams.length > 0 ? teams : undefined,
-      tryNumber: tryNumberFilter !== null && tryNumberFilter !== "" ? [Number(tryNumberFilter)] : undefined,
-      versionNumber:
-        filteredDagVersion !== null && filteredDagVersion !== "" ? [Number(filteredDagVersion)] : undefined,
+      path: {
+        dag_id: dagId ?? "~",
+        dag_run_id: runId ?? "~",
+      },
+      query: {
+        cursor: cursor ?? "",
+        ...searchArgs,
+        duration_gte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
+        duration_lte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
+        end_date_lte: endDate ?? undefined,
+        // The loop is named by the author; the server turns that into the regions behind it.
+        // A pass number is meaningless without the loop that counts it, and the endpoint rejects
+        // the pair outright, so a stale iteration left in the URL is dropped rather than sent.
+        iteration: loopInScope && Number.isInteger(parsedIteration) ? parsedIteration : undefined,
+        limit: pagination.pageSize,
+        logical_date_gte: logicalDateGte ?? undefined,
+        logical_date_lte: logicalDateLte ?? undefined,
+        loop_id: loopInScope ? loopFilter : undefined,
+        map_index: mapIndexFilter !== null && mapIndexFilter !== "" ? [Number(mapIndexFilter)] : undefined,
+        order_by: orderBy,
+        run_after_gte: runAfterGte ?? undefined,
+        run_after_lte: runAfterLte ?? undefined,
+        start_date_gte: startDate ?? undefined,
+        state: hasFilteredState ? filteredState : undefined,
+        task_group_id: groupId ?? undefined,
+        task_id: groupId ? undefined : taskId,
+        teams: teams.length > 0 ? teams : undefined,
+        try_number:
+          tryNumberFilter !== null && tryNumberFilter !== "" ? [Number(tryNumberFilter)] : undefined,
+        version_number:
+          filteredDagVersion !== null && filteredDagVersion !== "" ? [Number(filteredDagVersion)] : undefined,
+      },
     },
     undefined,
     {

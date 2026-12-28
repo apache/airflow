@@ -23,7 +23,7 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiCheck, FiClock } from "react-icons/fi";
 
-import { useDeadlinesServiceGetDagDeadlineAlerts, useDeadlinesServiceGetDeadlines } from "openapi/queries";
+import { useGetDagDeadlineAlerts, useGetDeadlines } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
 
 import { Tooltip } from "src/system-components";
@@ -46,17 +46,15 @@ export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps
   const { locale, renderDuration } = useDurationFormat();
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  const { data: deadlineData, isLoading: isLoadingDeadlines } = useDeadlinesServiceGetDeadlines({
-    dagId,
-    dagRunId,
-    limit: 10,
-    orderBy: ["deadline_time"],
+  const { data: deadlineData, isLoading: isLoadingDeadlines } = useGetDeadlines({
+    path: { dag_id: dagId, dag_run_id: dagRunId },
+    query: { limit: 10, order_by: ["deadline_time"] },
   });
 
   // Used to detect whether the DAG has any deadline alerts at all, so we can show "Met" when there are alerts configured but no active deadline instances.
-  const { data: alertData, isLoading: isLoadingAlerts } = useDeadlinesServiceGetDagDeadlineAlerts({
-    dagId,
-    limit: 100,
+  const { data: alertData, isLoading: isLoadingAlerts } = useGetDagDeadlineAlerts({
+    path: { dag_id: dagId },
+    query: { limit: 100 },
   });
 
   const alertMap = new Map<string, DeadlineAlertResponse>();

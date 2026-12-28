@@ -19,7 +19,7 @@
 import { createInstance, type i18n, type Resource } from "i18next";
 import { describe, expect, it } from "vitest";
 
-import { $DagRunType } from "openapi/requests/schemas.gen";
+import { DagRunTypeSchema } from "openapi/requests/schemas.gen";
 
 import { i18nBaseOptions } from "./config";
 
@@ -248,7 +248,7 @@ describe("run type labels", () => {
     // These are rendered as translate(`common:runTypes.${run_type}`), which the static key check
     // above cannot see, so a run type with no key reaches the user as the raw key text.
     const labels = (resources.en?.common as { runTypes: Record<string, string> } | undefined)?.runTypes ?? {};
-    const unlabelled = $DagRunType.enum.filter((runType) => !(runType in labels));
+    const unlabelled = DagRunTypeSchema.enum.filter((runType) => !(runType in labels));
 
     expect(unlabelled).toEqual([]);
   });

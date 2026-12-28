@@ -38,7 +38,7 @@ export const ParseDagButton = ({ dagId, fileToken, ...rest }: Props) => {
       {...rest}
       label={translate("reparseDag")}
       loading={isPending}
-      onClick={() => mutate({ fileToken })}
+      onClick={() => mutate({ path: { file_token: fileToken } })}
     >
       <AiOutlineFileSync />
     </IconButton>

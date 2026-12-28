@@ -22,12 +22,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  UseDagServiceGetDagDetailsKeyFn,
-  UseDagServiceGetDagKeyFn,
-  useBackfillServiceCreateBackfill,
-  useBackfillServiceListBackfillsKey,
+  type CreateBackfillMutationResult,
+  UseGetDagDetailsKeyFn,
+  UseGetDagKeyFn,
+  useCreateBackfill as useCreateBackfillMutation,
+  useListBackfillsKey,
 } from "openapi/queries";
-import type { BackfillResponse, CreateBackfillData } from "openapi/requests/types.gen";
+import type { Options } from "openapi/requests/sdk.gen";
+import type { CreateBackfillData } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -38,17 +40,17 @@ export const useCreateBackfill = ({ onSuccessConfirm }: { onSuccessConfirm: () =
   const queryClient = useQueryClient();
   const { t: translate } = useTranslation("components");
 
-  const onSuccess = async (backfill: BackfillResponse, variables: CreateBackfillData) => {
-    const { dag_id: dagId } = backfill;
-    const drainKeys = variables.requestBody.drain_dag
-      ? [
-          UseDagServiceGetDagKeyFn({ dagId }, [{ dagId }]),
-          UseDagServiceGetDagDetailsKeyFn({ dagId }, [{ dagId }]),
-        ]
+  const onSuccess = async (
+    response: CreateBackfillMutationResult,
+    variables: Options<CreateBackfillData, true>,
+  ) => {
+    const dagId = response.data?.dag_id ?? variables.body.dag_id;
+    const drainKeys = variables.body.drain_dag
+      ? [UseGetDagKeyFn({ path: { dag_id: dagId } }), UseGetDagDetailsKeyFn({ path: { dag_id: dagId } })]
       : [];
 
     await Promise.all(
-      [[useBackfillServiceListBackfillsKey], ...dagListQueryKeys, ...drainKeys].map((queryKey) =>
+      [[useListBackfillsKey], ...dagListQueryKeys, ...drainKeys].map((queryKey) =>
         queryClient.invalidateQueries({ queryKey }),
       ),
     );
@@ -60,10 +62,10 @@ export const useCreateBackfill = ({ onSuccessConfirm }: { onSuccessConfirm: () =
     onSuccessConfirm();
   };
 
-  const { error, isPending, mutate, reset: resetError } = useBackfillServiceCreateBackfill({ onSuccess });
+  const { error, isPending, mutate, reset: resetError } = useCreateBackfillMutation(undefined, { onSuccess });
 
-  const createBackfill = (data: CreateBackfillData) => {
-    if (data.requestBody.from_date === "" || data.requestBody.to_date === "") {
+  const createBackfill = (data: Pick<CreateBackfillData, "body">) => {
+    if (data.body.from_date === "" || data.body.to_date === "") {
       setDateValidationError({
         body: {
           detail: translate("backfill.validation.datesRequired"),
@@ -73,9 +75,9 @@ export const useCreateBackfill = ({ onSuccessConfirm }: { onSuccessConfirm: () =
       return;
     }
 
-    const dataIntervalStart = new Date(data.requestBody.from_date);
-    const dataIntervalEnd = new Date(data.requestBody.to_date);
-    const dagId = data.requestBody.dag_id;
+    const dataIntervalStart = new Date(data.body.from_date);
+    const dataIntervalEnd = new Date(data.body.to_date);
+    const dagId = data.body.dag_id;
 
     if (dataIntervalStart > dataIntervalEnd) {
       setDateValidationError({
@@ -91,15 +93,15 @@ export const useCreateBackfill = ({ onSuccessConfirm }: { onSuccessConfirm: () =
     const formattedDataIntervalEnd = dataIntervalEnd.toISOString();
 
     mutate({
-      requestBody: {
+      body: {
         dag_id: dagId,
-        dag_run_conf: data.requestBody.dag_run_conf,
-        drain_dag: data.requestBody.drain_dag,
+        dag_run_conf: data.body.dag_run_conf,
+        drain_dag: data.body.drain_dag,
         from_date: formattedDataIntervalStart,
-        max_active_runs: data.requestBody.max_active_runs,
-        reprocess_behavior: data.requestBody.reprocess_behavior,
-        run_backwards: data.requestBody.run_backwards,
-        run_on_latest_version: data.requestBody.run_on_latest_version,
+        max_active_runs: data.body.max_active_runs,
+        reprocess_behavior: data.body.reprocess_behavior,
+        run_backwards: data.body.run_backwards,
+        run_on_latest_version: data.body.run_on_latest_version,
         to_date: formattedDataIntervalEnd,
       },
     });

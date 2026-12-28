@@ -18,7 +18,7 @@
  */
 import { useQuery, type UseQueryOptions } from "@tanstack/react-query";
 
-import { TaskInstanceService } from "openapi/requests/services.gen";
+import { patchTaskGroupInstancesDryRun } from "openapi/requests/sdk.gen";
 import type {
   PatchTaskGroupInstancesDryRunResponse,
   PatchTaskInstanceBody,
@@ -43,13 +43,13 @@ export const usePatchTaskGroupDryRun = <TData = PatchTaskGroupInstancesDryRunRes
 }: Props<TData, TError>) =>
   useQuery<TData, TError>({
     ...options,
-    queryFn: () =>
-      TaskInstanceService.patchTaskGroupInstancesDryRun({
-        dagId,
-        dagRunId,
-        groupId,
-        requestBody,
-      }) as TData,
+    queryFn: ({ signal }) =>
+      patchTaskGroupInstancesDryRun({
+        body: requestBody,
+        path: { dag_id: dagId, dag_run_id: dagRunId, group_id: groupId },
+        signal,
+        throwOnError: true,
+      }).then((res) => res.data as TData),
     queryKey: [
       usePatchTaskGroupDryRunKey,
       dagId,

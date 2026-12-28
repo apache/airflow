@@ -16,6 +16,6 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
-export const getRowKey = (dag: DAGWithLatestDagRunsResponse) => dag.dag_id;
+export const getRowKey = (dag: DagWithLatestDagRunsResponse) => dag.dag_id;

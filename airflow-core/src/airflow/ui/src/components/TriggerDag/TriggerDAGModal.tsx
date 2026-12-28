@@ -21,7 +21,7 @@ import { useState } from "react";
 import { Center, HStack, Spinner, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import { useDagServiceGetDag } from "openapi/queries";
+import { useGetDag } from "openapi/queries";
 
 import { Modal, Tooltip, RadioCardItem, RadioCardRoot } from "src/system-components";
 
@@ -60,17 +60,11 @@ const TriggerDAGModal = ({ dagDisplayName, dagId, onClose, open, prefillConfig }
     isError,
     isFetching,
     isLoading,
-  } = useDagServiceGetDag(
-    {
-      dagId,
-    },
-    undefined,
-    {
-      enabled: open,
-      // The paused state decides whether a drain is requested, so it must not come from a stale cache.
-      staleTime: 0,
-    },
-  );
+  } = useGetDag({ path: { dag_id: dagId } }, undefined, {
+    enabled: open,
+    // The paused state decides whether a drain is requested, so it must not come from a stale cache.
+    staleTime: 0,
+  });
 
   const isBackfillable = dag?.is_backfillable ?? false;
   const isPaused = dag?.is_paused ?? false;

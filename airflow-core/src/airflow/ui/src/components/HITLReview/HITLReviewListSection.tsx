@@ -19,7 +19,7 @@
 import { Heading, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { HITLDetail } from "openapi/requests/types.gen.ts";
+import type { HitlDetail } from "openapi/requests/types.gen.ts";
 
 import { HITLReviewList } from "./HITLReviewList.tsx";
 
@@ -31,12 +31,12 @@ export const HITLReviewListSection = ({
   onSelect,
   selectedDetail,
 }: {
-  readonly details?: Array<HITLDetail>;
+  readonly details?: Array<HitlDetail>;
   readonly heading: string;
   readonly isError?: boolean;
   readonly isLoading?: boolean;
-  readonly onSelect: (selection: HITLDetail) => void;
-  readonly selectedDetail?: HITLDetail;
+  readonly onSelect: (selection: HitlDetail) => void;
+  readonly selectedDetail?: HitlDetail;
 }) => {
   const { t: translate } = useTranslation("hitl");
 

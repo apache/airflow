@@ -19,7 +19,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { usePoolServiceDeletePool, usePoolServiceGetPoolsKey } from "openapi/queries";
+import { useDeletePool as useDeletePoolMutation, useGetPoolsKey } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -42,7 +42,7 @@ export const useDeletePool = ({ onSuccessConfirm }: { onSuccessConfirm: () => vo
 
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [usePoolServiceGetPoolsKey],
+      queryKey: [useGetPoolsKey],
     });
 
     toaster.create({
@@ -58,7 +58,7 @@ export const useDeletePool = ({ onSuccessConfirm }: { onSuccessConfirm: () => vo
     onSuccessConfirm();
   };
 
-  return usePoolServiceDeletePool({
+  return useDeletePoolMutation(undefined, {
     onError,
     onSuccess,
   });

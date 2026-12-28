@@ -22,7 +22,7 @@ import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { IconButton } from "src/system-components";
 
@@ -31,7 +31,7 @@ import DeleteDialog from "src/components/DeleteDialog";
 import { useDeleteDagRun } from "src/queries/useDeleteDagRun";
 
 type DeleteRunButtonProps = {
-  readonly dagRun: DAGRunResponse;
+  readonly dagRun: DagRunResponse;
 } & ButtonProps;
 
 const DeleteRunButton = ({ dagRun, ...rest }: DeleteRunButtonProps) => {
@@ -68,10 +68,7 @@ const DeleteRunButton = ({ dagRun, ...rest }: DeleteRunButtonProps) => {
         isDeleting={isPending}
         onClose={onClose}
         onDelete={() => {
-          deleteDagRun({
-            dagId: dagRun.dag_id,
-            dagRunId: dagRun.dag_run_id,
-          });
+          deleteDagRun({ path: { dag_id: dagRun.dag_id, dag_run_id: dagRun.dag_run_id } });
         }}
         open={open}
         resourceName={translate("dags:runAndTaskActions.delete.dialog.resourceName", {

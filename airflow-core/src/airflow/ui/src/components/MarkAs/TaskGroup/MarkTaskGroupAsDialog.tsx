@@ -101,10 +101,7 @@ const MarkTaskGroupAsDialog = ({ groupTaskInstance, onClose, open, state }: Prop
           loading={isPending || isPendingDryRun}
           onClick={() => {
             mutate({
-              dagId,
-              dagRunId: runId,
-              groupId,
-              requestBody: {
+              body: {
                 include_downstream: downstream,
                 include_future: future,
                 include_past: past,
@@ -112,6 +109,7 @@ const MarkTaskGroupAsDialog = ({ groupTaskInstance, onClose, open, state }: Prop
                 new_state: state,
                 note,
               },
+              path: { dag_id: dagId, dag_run_id: runId, group_id: groupId },
             });
           }}
         >

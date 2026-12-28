@@ -18,7 +18,7 @@
  */
 import { useEffect, useState } from "react";
 
-import { useDagRunServiceGetDagRun } from "openapi/queries";
+import { useGetDagRun } from "openapi/queries";
 import type { GridRunsResponse } from "openapi/requests/types.gen";
 
 type Props = {
@@ -60,9 +60,13 @@ export const useSelectedRunCeiling = ({
     initialGridRuns !== undefined &&
     !initialGridRuns.some((dagRun) => dagRun.run_id === runId);
 
-  const { data: selectedDagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId ?? "" }, undefined, {
-    enabled: runMissingFromGrid,
-  });
+  const { data: selectedDagRun } = useGetDagRun(
+    { path: { dag_id: dagId, dag_run_id: runId ?? "" } },
+    undefined,
+    {
+      enabled: runMissingFromGrid,
+    },
+  );
 
   // Both deps are needed: dag_run_id so we react when the fetch resolves,
   // runMissingFromGrid so we react when initialGridRuns loads and confirms

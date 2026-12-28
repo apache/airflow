@@ -66,7 +66,7 @@ describe("ImportVariablesForm", () => {
     fireEvent.click(button);
 
     expect(mutate).toHaveBeenCalledWith({
-      requestBody: {
+      body: {
         actions: [
           {
             action: "create",

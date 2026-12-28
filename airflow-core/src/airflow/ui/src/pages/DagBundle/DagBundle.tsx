@@ -19,7 +19,7 @@
 import { Box } from "@chakra-ui/react";
 import { useParams } from "react-router-dom";
 
-import { useDagBundleServiceGetDagBundle } from "openapi/queries";
+import { useGetDagBundle } from "openapi/queries";
 
 import { ProgressBar } from "src/system-components";
 
@@ -36,7 +36,7 @@ export const DagBundle = () => {
   const { bundleName = "" } = useParams();
   const refetchInterval = useDagBundleRefetchInterval();
 
-  const { data, error, isLoading } = useDagBundleServiceGetDagBundle({ bundleName }, undefined, {
+  const { data, error, isLoading } = useGetDagBundle({ path: { bundle_name: bundleName } }, undefined, {
     refetchInterval,
     // "Has my deploy landed yet" is exactly what a returning tab is asking, and the version and
     // last-refreshed fields that answer it live on this query.

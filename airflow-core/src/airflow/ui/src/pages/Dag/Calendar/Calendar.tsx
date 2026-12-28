@@ -25,11 +25,7 @@ import { useTranslation } from "react-i18next";
 import { FiChevronLeft, FiChevronRight } from "react-icons/fi";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import {
-  useCalendarServiceGetCalendar,
-  useCalendarServiceGetCalendarDeadlines,
-  useDagServiceGetDagDetails,
-} from "openapi/queries";
+import { useGetCalendar, useGetCalendarDeadlines, useGetDagDetails } from "openapi/queries";
 
 import { IconButton, ButtonGroupToggle } from "src/system-components";
 
@@ -99,7 +95,7 @@ export const Calendar = () => {
 
   const { selectedTimezone } = useTimezone();
 
-  const { data: dag } = useDagServiceGetDagDetails({ dagId });
+  const { data: dag } = useGetDagDetails({ path: { dag_id: dagId } });
   const isPartitioned = dag?.timetable_partitioned ?? false;
 
   // Compute the date range in the selected timezone, then convert to UTC for API
@@ -110,25 +106,22 @@ export const Calendar = () => {
   const gte = startDate.utc().format("YYYY-MM-DDTHH:mm:ss.SSS[Z]");
   const lte = endDate.utc().format("YYYY-MM-DDTHH:mm:ss.SSS[Z]");
 
-  const { data, error, isLoading } = useCalendarServiceGetCalendar(
+  const { data, error, isLoading } = useGetCalendar(
     {
-      dagId,
-      granularity,
-      ...(isPartitioned
-        ? { partitionDateGte: gte, partitionDateLte: lte }
-        : { logicalDateGte: gte, logicalDateLte: lte }),
+      path: { dag_id: dagId },
+      query: {
+        granularity,
+        ...(isPartitioned
+          ? { partition_date_gte: gte, partition_date_lte: lte }
+          : { logical_date_gte: gte, logical_date_lte: lte }),
+      },
     },
     undefined,
     { enabled: Boolean(dagId) },
   );
 
-  const { data: deadlineData } = useCalendarServiceGetCalendarDeadlines(
-    {
-      dagId,
-      deadlineTimeGte: gte,
-      deadlineTimeLte: lte,
-      granularity,
-    },
+  const { data: deadlineData } = useGetCalendarDeadlines(
+    { path: { dag_id: dagId }, query: { deadline_time_gte: gte, deadline_time_lte: lte, granularity } },
     undefined,
     { enabled: Boolean(dagId) },
   );

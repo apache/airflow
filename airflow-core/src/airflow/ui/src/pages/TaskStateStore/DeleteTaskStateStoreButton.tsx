@@ -20,11 +20,7 @@ import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
 
-import {
-  useTaskStateStoreServiceDeleteTaskStateStore,
-  useTaskStateStoreServiceGetTaskStateStoreKey,
-  useTaskStateStoreServiceListTaskStateStoreKey,
-} from "openapi/queries";
+import { useDeleteTaskStateStore, useGetTaskStateStoreKey, useListTaskStateStoreKey } from "openapi/queries";
 
 import { IconButton } from "src/system-components";
 
@@ -46,12 +42,10 @@ export const DeleteTaskStateStoreButton = ({ dagId, mapIndex, runId, storeKey, t
   const { t: translate } = useTranslation("dag");
   const { onClose, onOpen, open } = useDisclosure();
 
-  const { isPending, mutate } = useTaskStateStoreServiceDeleteTaskStateStore(
+  const { isPending, mutate } = useDeleteTaskStateStore(
+    undefined,
     useStoreMutation({
-      invalidationKeys: [
-        useTaskStateStoreServiceListTaskStateStoreKey,
-        useTaskStateStoreServiceGetTaskStateStoreKey,
-      ],
+      invalidationKeys: [useListTaskStateStoreKey, useGetTaskStateStoreKey],
       onSuccessConfirm: onClose,
       operation: "delete",
       resourceName: translate("taskStateStore.title"),
@@ -67,7 +61,16 @@ export const DeleteTaskStateStoreButton = ({ dagId, mapIndex, runId, storeKey, t
       <DeleteDialog
         isDeleting={isPending}
         onClose={onClose}
-        onDelete={() => mutate({ ...coordinates, dagId, dagRunId: runId, key: storeKey, mapIndex, taskId })}
+        onDelete={() =>
+          mutate({
+            path: { dag_id: dagId, dag_run_id: runId, key: storeKey, task_id: taskId },
+            query: {
+              map_index: mapIndex,
+              region_id: coordinates.regionId,
+              region_index: coordinates.regionIndex,
+            },
+          })
+        }
         open={open}
         resourceName={storeKey}
         title={translate("taskStateStore.delete")}

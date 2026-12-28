@@ -21,7 +21,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { CLEAR_KEEP_TASK_STATE_KEY } from "src/constants/localStorage";
 import { server } from "src/mocks/server";
@@ -32,7 +32,7 @@ import BulkClearDagRunsButton from "./BulkClearDagRunsButton";
 const dagRuns = [
   { dag_id: "test_dag", dag_run_id: "run_1" },
   { dag_id: "test_dag", dag_run_id: "run_2" },
-] as unknown as Array<DAGRunResponse>;
+] as unknown as Array<DagRunResponse>;
 
 vi.mock("src/queries/useBulkClearDagRunsDryRun", () => ({
   useBulkClearDagRunsDryRun: () => ({

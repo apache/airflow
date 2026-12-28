@@ -20,17 +20,19 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceGetExecutionKey,
-  useTaskInstanceServiceGetMappedTaskInstanceKey,
-  UseDagRunServiceGetDagRunKeyFn,
-  useDagRunServiceGetDagRunsKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
-  useTaskInstanceServicePostClearTaskInstances,
+  useGetExecutionKey,
+  useGetMappedTaskInstanceKey,
+  UseGetDagRunKeyFn,
+  useGetDagRunsKey,
+  useGetTaskInstancesKey,
+  usePostClearTaskInstances,
 } from "openapi/queries";
-import type { ApiError } from "openapi/requests";
-import type { ClearTaskInstancesBody, TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
+import type { Options } from "openapi/requests/sdk.gen";
+import type { PostClearTaskInstancesData } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
+
+import { getApiErrorDetail, getErrorMessage, getErrorStatus } from "src/utils";
 
 import { dagListQueryKeys, ganttQueryKey, gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
 import { useClearTaskInstancesDryRunKey } from "./useClearTaskInstancesDryRun";
@@ -47,32 +49,24 @@ export const useClearTaskInstances = ({
   const { t: translate } = useTranslation("dags");
 
   const onError = (error: unknown) => {
-    let detail: string;
-    let description: string;
-
-    // Get status from error
-    const status =
-      (error as { status?: number }).status ?? (error as { response?: { status?: number } }).response?.status;
+    const status = getErrorStatus(error);
 
     // Skip 403 errors as they are handled by MutationCache
     if (status === 403) {
       return;
     }
 
-    // Narrow the type safely
+    let description: string;
+
     if (typeof error === "object" && error !== null) {
-      const apiError = error as ApiError;
-
-      description = typeof apiError.message === "string" ? apiError.message : "";
-      const apiErrorWithDetail = apiError as unknown as { body?: { detail?: unknown } };
-
-      detail = typeof apiErrorWithDetail.body?.detail === "string" ? apiErrorWithDetail.body.detail : "";
+      description = getErrorMessage(error) ?? "";
+      const rawDetail = getApiErrorDetail(error);
+      const detail = typeof rawDetail === "string" ? rawDetail : "";
 
       if (detail.includes("AirflowClearRunningTaskException")) {
         description = detail;
       }
     } else {
-      // Fallback for completely unknown errors
       description = translate("common:error.defaultMessage");
     }
 
@@ -85,19 +79,16 @@ export const useClearTaskInstances = ({
     });
   };
 
-  const onSuccess = async (
-    _: TaskInstanceCollectionResponse,
-    variables: { dagId: string; requestBody: ClearTaskInstancesBody },
-  ) => {
-    const { dagId } = variables;
-    const runId = variables.requestBody.dag_run_id ?? dagRunId;
+  const onSuccess = async (_: unknown, variables: Options<PostClearTaskInstancesData, true>) => {
+    const dagId = variables.path.dag_id;
+    const runId = variables.body.dag_run_id ?? dagRunId;
 
     const queryKeys = [
-      [useDagRunServiceGetExecutionKey, { dagId, dagRunId: runId }],
-      [useTaskInstanceServiceGetMappedTaskInstanceKey, { dagId, dagRunId: runId }],
-      UseDagRunServiceGetDagRunKeyFn({ dagId, dagRunId: runId }),
-      [useDagRunServiceGetDagRunsKey],
-      [useTaskInstanceServiceGetTaskInstancesKey],
+      [useGetExecutionKey, { path: { dag_id: dagId, dag_run_id: runId } }],
+      [useGetMappedTaskInstanceKey, { path: { dag_id: dagId, dag_run_id: runId } }],
+      UseGetDagRunKeyFn({ path: { dag_id: dagId, dag_run_id: runId } }),
+      [useGetDagRunsKey],
+      [useGetTaskInstancesKey],
       [useClearTaskInstancesDryRunKey, dagId],
       [usePatchTaskInstanceDryRunKey, dagId, runId],
       ganttQueryKey(dagId, runId),
@@ -113,7 +104,7 @@ export const useClearTaskInstances = ({
     onSuccessConfirm();
   };
 
-  return useTaskInstanceServicePostClearTaskInstances({
+  return usePostClearTaskInstances(undefined, {
     onError,
     onSuccess,
     // This function uses the mutation function of React

@@ -27,7 +27,7 @@ import { Group, Panel, Separator, useDefaultLayout, useGroupRef } from "react-re
 import { Outlet, useParams, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
-import { useDagRunServiceGetDagRuns, useDagServiceGetDag } from "openapi/queries";
+import { useGetDagRuns, useGetDag } from "openapi/queries";
 import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
 
 import { IconButton, Toaster } from "src/system-components";
@@ -94,13 +94,13 @@ export const DetailsLayout = ({ error }: Props) => {
   const { t: translate } = useTranslation("dags");
   const { dagId = "", runId } = useParams();
   const refetchInterval = useAutoRefresh({ dagId });
-  const { data: dag } = useDagServiceGetDag({ dagId }, undefined, {
+  const { data: dag } = useGetDag({ path: { dag_id: dagId } }, undefined, {
     refetchInterval: (query) => query.state.data?.scheduling_state === "draining" && refetchInterval,
   });
   // Only asked while the Dag can still be drained; the answer decides whether
   // pausing needs to offer the drain choice at all.
-  const { data: unfinishedRuns } = useDagRunServiceGetDagRuns(
-    { dagId, limit: 1, state: ["queued", "running"] },
+  const { data: unfinishedRuns } = useGetDagRuns(
+    { path: { dag_id: dagId }, query: { limit: 1, state: ["queued", "running"] } },
     undefined,
     { enabled: dag?.scheduling_state === "active" },
   );

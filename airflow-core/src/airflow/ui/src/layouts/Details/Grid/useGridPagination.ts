@@ -18,7 +18,7 @@
  */
 import { useParams } from "react-router-dom";
 
-import { useDagServiceGetLatestRunInfo } from "openapi/queries";
+import { useGetLatestRunInfo } from "openapi/queries";
 import type { GridRunsResponse } from "openapi/requests";
 
 type Params = {
@@ -69,7 +69,7 @@ export const computePaginationState = ({
  */
 export const useGridPagination = ({ gridRuns, limit, offset, setOffset }: Params): Result => {
   const { dagId = "" } = useParams();
-  const { data: latestRun } = useDagServiceGetLatestRunInfo({ dagId }, undefined, {
+  const { data: latestRun } = useGetLatestRunInfo({ path: { dag_id: dagId } }, undefined, {
     enabled: Boolean(dagId),
   });
   const latestRunId = latestRun?.run_id;

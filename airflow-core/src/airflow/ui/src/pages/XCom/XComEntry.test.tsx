@@ -22,12 +22,14 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { XcomService } from "openapi/requests";
+import { getXcomEntry } from "openapi/requests/sdk.gen";
 
 import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { XComEntry } from "./XComEntry";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 const entryUrl = "/api/v2/dags/test_dag/dagRuns/test_run/taskInstances/test_task/xcomEntries/:xcomKey";
 const entryProps = { dagId: "test_dag", mapIndex: -1, runId: "test_run", taskId: "test_task" };
@@ -271,16 +273,18 @@ it("fetches a retained value by its own region even when the public map index co
     run_id: "run",
     task_id: "member",
   };
-  const fetch = vi.spyOn(XcomService, "getXcomEntry").mockResolvedValue({
-    ...coordinates,
-    dag_display_name: "dag",
-    key: "return_value",
-    logical_date: null,
-    run_after: "2026-01-01T00:00:00Z",
-    task_display_name: "member",
-    timestamp: "2026-01-01T00:00:00Z",
-    value: "third pass",
-  });
+  const fetch = vi.mocked(getXcomEntry).mockResolvedValue({
+    data: {
+      ...coordinates,
+      dag_display_name: "dag",
+      key: "return_value",
+      logical_date: null,
+      run_after: "2026-01-01T00:00:00Z",
+      task_display_name: "member",
+      timestamp: "2026-01-01T00:00:00Z",
+      value: "third pass",
+    },
+  } as unknown as Awaited<ReturnType<typeof getXcomEntry>>);
 
   render(
     <XComEntry
@@ -297,8 +301,8 @@ it("fetches a retained value by its own region even when the public map index co
 
   expect(await screen.findByText("third pass")).toBeVisible();
   await waitFor(() =>
-    expect(fetch).toHaveBeenCalledWith(
-      expect.objectContaining({ mapIndex: -1, regionId: coordinates.region_id, regionIndex: 3 }),
-    ),
+    expect(fetch.mock.lastCall?.[0]).toMatchObject({
+      query: { map_index: -1, region_id: coordinates.region_id, region_index: 3 },
+    }),
   );
 });

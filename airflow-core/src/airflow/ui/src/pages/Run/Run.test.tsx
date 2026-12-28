@@ -37,8 +37,8 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useDagRunServiceGetDagRun: vi.fn(() => ({ data: undefined, error: null, isLoading: false })),
-    useDeadlinesServiceGetDeadlines: vi.fn(),
+    useGetDagRun: vi.fn(() => ({ data: undefined, error: null, isLoading: false })),
+    useGetDeadlines: vi.fn(),
   };
 });
 vi.mock("src/hooks/usePluginTabs", () => ({ usePluginTabs: vi.fn(() => []) }));
@@ -56,7 +56,7 @@ vi.mock("src/utils", async () => {
   return { ...actual, useAutoRefresh: vi.fn(() => false), useDocumentTitle: vi.fn() };
 });
 
-const { useDagRunServiceGetDagRun, useDeadlinesServiceGetDeadlines } = await import("openapi/queries");
+const { useGetDagRun, useGetDeadlines } = await import("openapi/queries");
 
 describe("Run", () => {
   it.each([
@@ -65,9 +65,9 @@ describe("Run", () => {
   ])(
     "shows the Callbacks tab only when the run has callbacks ($totalEntries)",
     ({ tabCount, totalEntries }) => {
-      vi.mocked(useDeadlinesServiceGetDeadlines).mockReturnValue({
+      vi.mocked(useGetDeadlines).mockReturnValue({
         data: { deadlines: [], total_entries: totalEntries },
-      } as unknown as ReturnType<typeof useDeadlinesServiceGetDeadlines>);
+      } as unknown as ReturnType<typeof useGetDeadlines>);
 
       render(
         <BaseWrapper>
@@ -86,9 +86,9 @@ describe("Run", () => {
 });
 
 const renderRun = () => {
-  vi.mocked(useDeadlinesServiceGetDeadlines).mockReturnValue({
+  vi.mocked(useGetDeadlines).mockReturnValue({
     data: { deadlines: [], total_entries: 0 },
-  } as unknown as ReturnType<typeof useDeadlinesServiceGetDeadlines>);
+  } as unknown as ReturnType<typeof useGetDeadlines>);
 
   render(
     <BaseWrapper>
@@ -105,11 +105,11 @@ describe("Run header", () => {
   // Without this the card is absent while loading and appears beneath the tabs when the run
   // arrives, pushing everything below it down.
   it("holds the card's space while the run loads", () => {
-    vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    vi.mocked(useGetDagRun).mockReturnValue({
       data: undefined,
       error: null,
       isLoading: true,
-    } as unknown as ReturnType<typeof useDagRunServiceGetDagRun>);
+    } as unknown as ReturnType<typeof useGetDagRun>);
 
     renderRun();
 
@@ -118,11 +118,11 @@ describe("Run header", () => {
   });
 
   it("says why the run could not be loaded, keeping the id from the URL", () => {
-    vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    vi.mocked(useGetDagRun).mockReturnValue({
       data: undefined,
       error: new Error("request failed"),
       isLoading: false,
-    } as unknown as ReturnType<typeof useDagRunServiceGetDagRun>);
+    } as unknown as ReturnType<typeof useGetDagRun>);
 
     renderRun();
 
@@ -136,17 +136,15 @@ describe("Run header", () => {
     // React Query keeps one error object until the next fetch; a fresh one per render never settles.
     const runOneError = new Error("run_1 not found");
 
-    vi.mocked(useDagRunServiceGetDagRun).mockImplementation(
-      ({ dagRunId }) =>
+    vi.mocked(useGetDagRun).mockImplementation(
+      ({ path: { dag_run_id: dagRunId } }) =>
         (dagRunId === "run_1"
           ? { data: undefined, error: runOneError, isLoading: false }
-          : { data: undefined, error: null, isLoading: true }) as unknown as ReturnType<
-          typeof useDagRunServiceGetDagRun
-        >,
+          : { data: undefined, error: null, isLoading: true }) as unknown as ReturnType<typeof useGetDagRun>,
     );
-    vi.mocked(useDeadlinesServiceGetDeadlines).mockReturnValue({
+    vi.mocked(useGetDeadlines).mockReturnValue({
       data: { deadlines: [], total_entries: 0 },
-    } as unknown as ReturnType<typeof useDeadlinesServiceGetDeadlines>);
+    } as unknown as ReturnType<typeof useGetDeadlines>);
 
     render(
       <BaseWrapper>
@@ -168,11 +166,11 @@ describe("Run header", () => {
   });
 
   it("leaves the tabs reachable when the run fails, since its data may outlive it", () => {
-    vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    vi.mocked(useGetDagRun).mockReturnValue({
       data: undefined,
       error: new Error("request failed"),
       isLoading: false,
-    } as unknown as ReturnType<typeof useDagRunServiceGetDagRun>);
+    } as unknown as ReturnType<typeof useGetDagRun>);
 
     renderRun();
 
@@ -183,11 +181,11 @@ describe("Run header", () => {
   // what the header already said. useStickyError.test.ts covers holding that failure across the
   // refetch that clears it.
   it("keeps the failure visible while a retry is in flight", () => {
-    vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    vi.mocked(useGetDagRun).mockReturnValue({
       data: undefined,
       error: new Error("request failed"),
       isLoading: true,
-    } as unknown as ReturnType<typeof useDagRunServiceGetDagRun>);
+    } as unknown as ReturnType<typeof useGetDagRun>);
 
     renderRun();
 

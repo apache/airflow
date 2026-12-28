@@ -31,10 +31,12 @@ import { Overview } from "./Overview";
 
 const { mockUseGridServiceGetDagStructure, mockUseTaskInstanceServiceGetTaskInstances } = vi.hoisted(() => ({
   mockUseGridServiceGetDagStructure: vi.fn((): { data: Array<unknown> | undefined } => ({ data: undefined })),
-  mockUseTaskInstanceServiceGetTaskInstances: vi.fn(() => ({
-    data: { task_instances: [], total_entries: 0 },
-    isLoading: false,
-  })),
+  mockUseTaskInstanceServiceGetTaskInstances: vi.fn(
+    (_params?: unknown, _key?: unknown, _options?: unknown) => ({
+      data: { task_instances: [], total_entries: 0 },
+      isLoading: false,
+    }),
+  ),
 }));
 
 const wrapperWithSearch = (search: string) => {
@@ -48,10 +50,10 @@ const wrapperWithSearch = (search: string) => {
 };
 
 vi.mock("openapi/queries", () => ({
-  useConfigServiceGetConfigs: () => ({ data: undefined }),
-  useGridServiceGetDagStructure: mockUseGridServiceGetDagStructure,
-  useGridServiceGetLoopHistory: () => ({ data: undefined }),
-  usePluginServiceGetPlugins: () => ({
+  useGetConfigs: () => ({ data: undefined }),
+  useGetDagStructure: mockUseGridServiceGetDagStructure,
+  useGetLoopHistory: () => ({ data: undefined }),
+  useGetPlugins: () => ({
     data: {
       plugins: [
         {
@@ -69,7 +71,7 @@ vi.mock("openapi/queries", () => ({
       ],
     },
   }),
-  useTaskInstanceServiceGetTaskInstances: mockUseTaskInstanceServiceGetTaskInstances,
+  useGetTaskInstances: mockUseTaskInstanceServiceGetTaskInstances,
 }));
 
 vi.mock("./LoopHistoryChart", () => ({ LoopHistoryChart: () => <div>loop history chart</div> }));
@@ -111,21 +113,17 @@ describe("Task overview duration chart limit", () => {
   it("requests the default number of task instances when no limit is set", () => {
     render(<Overview />, { wrapper: wrapperWithSearch("") });
 
-    expect(mockUseTaskInstanceServiceGetTaskInstances).toHaveBeenCalledWith(
-      expect.objectContaining({ limit: 10, orderBy: ["-run_after"] }),
-      undefined,
-      expect.anything(),
-    );
+    expect(mockUseTaskInstanceServiceGetTaskInstances.mock.lastCall?.[0]).toMatchObject({
+      query: { limit: 10, order_by: ["-run_after"] },
+    });
   });
 
   it("requests the number of task instances given by the limit search param", () => {
     render(<Overview />, { wrapper: wrapperWithSearch("?limit=50") });
 
-    expect(mockUseTaskInstanceServiceGetTaskInstances).toHaveBeenCalledWith(
-      expect.objectContaining({ limit: 50, orderBy: ["-run_after"] }),
-      undefined,
-      expect.anything(),
-    );
+    expect(mockUseTaskInstanceServiceGetTaskInstances.mock.lastCall?.[0]).toMatchObject({
+      query: { limit: 50, order_by: ["-run_after"] },
+    });
   });
 });
 

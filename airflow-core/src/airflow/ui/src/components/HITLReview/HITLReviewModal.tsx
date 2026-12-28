@@ -23,7 +23,7 @@ import { Box, HStack, Icon, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiInfo } from "react-icons/fi";
 
-import type { HITLDetail } from "openapi/requests/types.gen.ts";
+import type { HitlDetail } from "openapi/requests/types.gen.ts";
 
 import { Modal, Tooltip, ButtonGroupToggle, Dialog } from "src/system-components";
 
@@ -38,7 +38,7 @@ enum HITLReviewFilterMode {
 }
 
 type HITLReviewListState = {
-  readonly data: Array<HITLDetail>;
+  readonly data: Array<HitlDetail>;
   readonly isError?: boolean;
   readonly isLoading?: boolean;
   readonly total?: number;

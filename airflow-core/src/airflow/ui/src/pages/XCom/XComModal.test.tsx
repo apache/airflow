@@ -21,12 +21,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { XcomService } from "openapi/requests";
+import { getXcomEntry, updateXcomEntry } from "openapi/requests/sdk.gen";
 
 import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import XComModal from "./XComModal";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/components/JsonEditor", () => ({
   JsonEditor: ({ value }: { readonly value: string }) => <div data-testid="editor">{value}</div>,
@@ -50,8 +52,12 @@ it("edits the selected regional XCom without using the colliding public map coor
     timestamp: "2026-01-01T00:00:00Z",
     value: "third pass",
   };
-  const fetch = vi.spyOn(XcomService, "getXcomEntry").mockResolvedValue(value);
-  const update = vi.spyOn(XcomService, "updateXcomEntry").mockResolvedValue(value);
+  const fetch = vi
+    .mocked(getXcomEntry)
+    .mockResolvedValue({ data: value } as unknown as Awaited<ReturnType<typeof getXcomEntry>>);
+  const update = vi
+    .mocked(updateXcomEntry)
+    .mockResolvedValue({ data: value } as unknown as Awaited<ReturnType<typeof updateXcomEntry>>);
 
   render(
     <XComModal
@@ -72,15 +78,17 @@ it("edits the selected regional XCom without using the colliding public map coor
   await waitFor(() => expect(screen.getByTestId("editor")).toHaveTextContent("third pass"));
   fireEvent.click(screen.getByRole("button", { name: "common:modal.save" }));
   await waitFor(() =>
-    expect(update).toHaveBeenCalledWith({
-      dagId: "dag",
-      dagRunId: "run",
-      requestBody: { map_index: -1, region_id: regionId, region_index: 3, value: "third pass" },
-      taskId: "member",
-      xcomKey: "return_value",
+    expect(update.mock.lastCall?.[0]).toMatchObject({
+      body: { map_index: -1, region_id: regionId, region_index: 3, value: "third pass" },
+      path: {
+        dag_id: "dag",
+        dag_run_id: "run",
+        task_id: "member",
+        xcom_key: "return_value",
+      },
     }),
   );
-  expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ regionId, regionIndex: 3 }));
+  expect(fetch.mock.lastCall?.[0]).toMatchObject({ query: { region_id: regionId, region_index: 3 } });
 });
 
 it.each([

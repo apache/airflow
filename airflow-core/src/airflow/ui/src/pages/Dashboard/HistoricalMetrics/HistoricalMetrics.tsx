@@ -22,7 +22,7 @@ import { Box, VStack, SimpleGrid, GridItem, Flex, Heading } from "@chakra-ui/rea
 import { useTranslation } from "react-i18next";
 import { PiBooks } from "react-icons/pi";
 
-import { useAssetServiceGetAssetEvents, useDashboardServiceHistoricalMetrics } from "openapi/queries";
+import { useGetAssetEvents, useHistoricalMetrics } from "openapi/queries";
 
 import { AssetEvents } from "src/components/Assets/AssetEvents";
 import { ErrorAlert } from "src/components/ErrorAlert";
@@ -48,17 +48,11 @@ export const HistoricalMetrics = ({ endDate, startDate }: HistoricalMetricsProps
 
   const refetchInterval = useAutoRefresh({ checkPendingRuns: true });
 
-  const { data, error, isLoading } = useDashboardServiceHistoricalMetrics(
-    {
-      startDate,
-    },
-    undefined,
-    {
-      refetchInterval,
-    },
-  );
+  const { data, error, isLoading } = useHistoricalMetrics({ query: { start_date: startDate } }, undefined, {
+    refetchInterval,
+  });
 
-  const { data: assetEventsData, isLoading: isLoadingAssetEvents } = useAssetServiceGetAssetEvents(
+  const { data: assetEventsData, isLoading: isLoadingAssetEvents } = useGetAssetEvents(
     getDashboardAssetEventsParams({ endDate, orderBy: assetSortBy, startDate }),
   );
 

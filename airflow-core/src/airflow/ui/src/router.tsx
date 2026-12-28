@@ -18,11 +18,9 @@
  */
 import type { ComponentType } from "react";
 
-import { queryOptions } from "@tanstack/react-query";
 import { createBrowserRouter } from "react-router-dom";
 
-import { UseConfigServiceGetConfigsKeyFn } from "openapi/queries";
-import { ConfigService } from "openapi/requests/services.gen";
+import { getConfigsOptions } from "openapi/queries";
 
 import { BaseLayout } from "src/layouts/BaseLayout";
 
@@ -427,17 +425,7 @@ export const routerConfig = [
       </BaseLayout>
     ),
     // Use react router loader to ensure we have the config before any other requests are made
-    loader: async () => {
-      const data = await client.query({
-        ...queryOptions({
-          queryFn: () => ConfigService.getConfigs(),
-          queryKey: UseConfigServiceGetConfigsKeyFn(),
-        }),
-        staleTime: "static",
-      });
-
-      return data;
-    },
+    loader: () => client.query({ ...getConfigsOptions(), staleTime: "static" }),
     path: "/",
   },
 ];

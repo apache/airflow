@@ -41,8 +41,8 @@ import {
 } from "react-icons/md";
 import { PiQueue } from "react-icons/pi";
 
-import { useTeamsServiceListTeams } from "openapi/queries";
-import { $TriggerKind, $TriggerStatus } from "openapi/requests/schemas.gen";
+import { useListTeams } from "openapi/queries";
+import { TriggerKindSchema, TriggerStatusSchema } from "openapi/requests/schemas.gen";
 import type { DagRunState, DagRunType, TaskInstanceState } from "openapi/requests/types.gen";
 
 import type { FilterConfig } from "src/components/FilterBar";
@@ -107,7 +107,7 @@ export const useFilterConfigs = () => {
     "hitl",
   ]);
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
-  const { data: teamsData } = useTeamsServiceListTeams({ orderBy: ["name"] }, undefined, {
+  const { data: teamsData } = useListTeams({ query: { order_by: ["name"] } }, undefined, {
     enabled: multiTeamEnabled,
   });
 
@@ -631,7 +631,7 @@ export const useFilterConfigs = () => {
     [SearchParamsKeys.TRIGGER_KIND]: {
       icon: <MdBuild />,
       label: translate("browse:triggers.columns.kind"),
-      options: $TriggerKind.enum.map((kind) => ({
+      options: TriggerKindSchema.enum.map((kind) => ({
         label: translate(`browse:triggers.kind.${kind}`),
         value: kind,
       })),
@@ -640,7 +640,7 @@ export const useFilterConfigs = () => {
     [SearchParamsKeys.TRIGGER_STATUS]: {
       icon: <MdCheckCircle />,
       label: translate("browse:triggers.columns.status"),
-      options: $TriggerStatus.enum.map((status) => ({
+      options: TriggerStatusSchema.enum.map((status) => ({
         label: <TriggerStatusBadge status={status} />,
         value: status,
       })),

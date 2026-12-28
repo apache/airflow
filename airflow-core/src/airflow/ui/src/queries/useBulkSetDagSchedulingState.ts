@@ -20,13 +20,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagServiceBulkDags,
-  useDagServiceGetDagDetailsKey,
-  useDagServiceGetDagKey,
-  useDagServiceGetDagsKey,
-  useDagServiceGetDagsUiKey,
+  type BulkDagsMutationResult,
+  useBulkDags,
+  useGetDagDetailsKey,
+  useGetDagKey,
+  useGetDagsKey,
+  useGetDagsUiKey,
 } from "openapi/queries";
-import type { BulkBody_BulkDAGBody_, BulkResponse } from "openapi/requests/types.gen";
+import type { BulkBodyBulkDagBody } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -39,15 +40,17 @@ export const useBulkSetDagSchedulingState = ({ deselectKeys, onSuccessConfirm }:
   const queryClient = useQueryClient();
   const { t: translate } = useTranslation(["common", "dags"]);
 
-  const onSuccess = async (responseData: BulkResponse) => {
+  const onSuccess = async (response: BulkDagsMutationResult) => {
+    const responseData = response.data;
+
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagsKey] }),
-      queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagsUiKey] }),
-      queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagKey] }),
-      queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagDetailsKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagsKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagsUiKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagDetailsKey] }),
     ]);
 
-    const updateResult = responseData.update;
+    const updateResult = responseData?.update;
 
     if (!updateResult) {
       return;
@@ -78,12 +81,12 @@ export const useBulkSetDagSchedulingState = ({ deselectKeys, onSuccessConfirm }:
     }
   };
 
-  const { data, error, isPending, mutate, reset } = useDagServiceBulkDags({ onSuccess });
+  const { data, error, isPending, mutate, reset } = useBulkDags(undefined, { onSuccess });
 
-  const bulkAction = (requestBody: BulkBody_BulkDAGBody_) => {
+  const bulkAction = (requestBody: BulkBodyBulkDagBody) => {
     reset();
-    mutate({ requestBody });
+    mutate({ body: requestBody });
   };
 
-  return { bulkAction, data, error, isPending, reset };
+  return { bulkAction, data: data?.data, error, isPending, reset };
 };

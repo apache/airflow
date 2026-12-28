@@ -106,7 +106,7 @@ const confirmAndGetRequestBody = async () => {
   fireEvent.click(confirmButton);
   await waitFor(() => expect(mutateMock).toHaveBeenCalled());
 
-  return (mutateMock.mock.calls[0] as [{ requestBody: Record<string, unknown> }])[0].requestBody;
+  return (mutateMock.mock.calls[0] as [{ body: Record<string, unknown> }])[0].body;
 };
 
 describe("ClearTaskInstanceDialog with dependent Dags", () => {

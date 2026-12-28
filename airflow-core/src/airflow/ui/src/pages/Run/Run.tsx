@@ -21,7 +21,7 @@ import { FiCode, FiDatabase, FiPhoneCall } from "react-icons/fi";
 import { MdDetails, MdOutlineEventNote, MdOutlineTask } from "react-icons/md";
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useDeadlinesServiceGetDeadlines } from "openapi/queries";
+import { useGetDagRun, useGetDeadlines } from "openapi/queries";
 
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 
@@ -44,20 +44,13 @@ export const Run = () => {
 
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const { data: dagRun, error } = useDagRunServiceGetDagRun(
-    {
-      dagId,
-      dagRunId: runId,
-    },
-    undefined,
-    {
-      refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval,
-    },
-  );
+  const { data: dagRun, error } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } }, undefined, {
+    refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval,
+  });
 
   // Like Required Actions, the Callbacks tab only shows when the run has callbacks (one per deadline).
-  const { data: deadlines } = useDeadlinesServiceGetDeadlines(
-    { dagId, dagRunId: runId, limit: 1 },
+  const { data: deadlines } = useGetDeadlines(
+    { path: { dag_id: dagId, dag_run_id: runId }, query: { limit: 1 } },
     undefined,
     {
       refetchInterval: isStatePending(dagRun?.state) && refetchInterval,

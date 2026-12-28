@@ -18,7 +18,7 @@
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { UIAlert } from "openapi/requests/types.gen";
+import type { UiAlert } from "openapi/requests/types.gen";
 
 import { HITLReviewModal } from "tests/e2e/components/HITLReviewModal";
 import { BasePage } from "tests/e2e/pages/BasePage";
@@ -123,7 +123,7 @@ export class HomePage extends BasePage {
   /**
    * Stub the /ui/config response so the dashboard renders the given alerts.
    */
-  public async mockDashboardAlerts(alerts: Array<UIAlert>): Promise<void> {
+  public async mockDashboardAlerts(alerts: Array<UiAlert>): Promise<void> {
     await this.page.route("**/ui/config", async (route) => {
       const response = await route.fetch();
       const body = (await response.json()) as Record<string, unknown>;

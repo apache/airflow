@@ -17,9 +17,10 @@
  * under the License.
  */
 import { Box, Separator, Heading, HStack, Stack } from "@chakra-ui/react";
-import type { TaskInstanceState, TaskInstanceStateCount } from "openapi-gen/requests/types.gen";
 import { useTranslation } from "react-i18next";
 import { MdOutlineTask } from "react-icons/md";
+
+import type { TaskInstanceState, TaskInstanceStateCount } from "openapi/requests/types.gen";
 
 import { MetricSection } from "./MetricSection";
 

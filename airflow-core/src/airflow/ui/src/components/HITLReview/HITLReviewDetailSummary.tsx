@@ -21,7 +21,7 @@ import type { ReactNode } from "react";
 import { Table, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { HITLDetail } from "openapi/requests/types.gen.ts";
+import type { HitlDetail } from "openapi/requests/types.gen.ts";
 
 import { RouterLink } from "src/system-components";
 
@@ -41,7 +41,7 @@ export const HITLReviewDetailSummary = ({
   detail,
   onOpenTask,
 }: {
-  readonly detail: HITLDetail;
+  readonly detail: HitlDetail;
   readonly onOpenTask: () => void;
 }) => {
   const { t: translate } = useTranslation(["hitl", "common"]);

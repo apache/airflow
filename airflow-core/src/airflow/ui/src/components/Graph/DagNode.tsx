@@ -20,7 +20,7 @@ import { Flex, HStack, LinkOverlay, Text } from "@chakra-ui/react";
 import type { NodeProps, Node as NodeType } from "@xyflow/react";
 import { Link as RouterLink } from "react-router-dom";
 
-import { useDagRunServiceGetDagRuns, useDagServiceGetDag } from "openapi/queries";
+import { useGetDagRuns, useGetDag } from "openapi/queries";
 
 import { TogglePause } from "src/components/TogglePause";
 
@@ -34,11 +34,11 @@ export const DagNode = ({
   data: { height, isOpen, isSelected, label, team, width },
 }: NodeProps<NodeType<CustomNodeProps, "dag">>) => {
   const refetchInterval = useAutoRefresh({ dagId: label });
-  const { data: dag } = useDagServiceGetDag({ dagId: label }, undefined, {
+  const { data: dag } = useGetDag({ path: { dag_id: label } }, undefined, {
     refetchInterval: (query) => query.state.data?.scheduling_state === "draining" && refetchInterval,
   });
-  const { data: unfinishedRuns } = useDagRunServiceGetDagRuns(
-    { dagId: label, limit: 1, state: ["queued", "running"] },
+  const { data: unfinishedRuns } = useGetDagRuns(
+    { path: { dag_id: label }, query: { limit: 1, state: ["queued", "running"] } },
     undefined,
     { enabled: dag?.scheduling_state === "active" },
   );

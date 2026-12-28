@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDagServiceGetDagFolders } from "openapi/queries";
+import { useGetDagFolders } from "openapi/queries";
 
 /**
  * Fetch the distinct folders of all readable Dags, each paired with its bundle.
@@ -25,7 +25,7 @@ import { useDagServiceGetDagFolders } from "openapi/queries";
  * reconstructed client-side by splitting each path on ``/`` and grouping by bundle.
  */
 export const useDagFolders = () => {
-  const { data, error, isLoading } = useDagServiceGetDagFolders();
+  const { data, error, isLoading } = useGetDagFolders();
 
   return {
     error,

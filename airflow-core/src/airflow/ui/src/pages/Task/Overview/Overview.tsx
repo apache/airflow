@@ -23,7 +23,7 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { usePluginServiceGetPlugins, useTaskInstanceServiceGetTaskInstances } from "openapi/queries";
+import { useGetPlugins, useGetTaskInstances } from "openapi/queries";
 
 import { ReactPlugin } from "src/pages/ReactPlugin";
 
@@ -54,28 +54,29 @@ export const Overview = () => {
 
   const refetchInterval = useAutoRefresh({});
 
-  const { data: failedTaskInstancesData, isLoading: isFailedTaskInstancesLoading } =
-    useTaskInstanceServiceGetTaskInstances({
-      dagId,
-      dagRunId: "~",
+  const { data: failedTaskInstancesData, isLoading: isFailedTaskInstancesLoading } = useGetTaskInstances({
+    path: { dag_id: dagId, dag_run_id: "~" },
+    query: {
       limit: 14,
-      runAfterGte: startDate,
-      runAfterLte: endDate,
+      run_after_gte: startDate,
+      run_after_lte: endDate,
       state: ["failed"],
-      taskGroupId: groupId ?? undefined,
-      taskId: groupId ? undefined : taskId,
-    });
+      task_group_id: groupId ?? undefined,
+      task_id: groupId ? undefined : taskId,
+    },
+  });
 
   const failedTaskCount = failedTaskInstancesData?.total_entries ?? 0;
 
-  const { data: tiData, isLoading: isLoadingTaskInstances } = useTaskInstanceServiceGetTaskInstances(
+  const { data: tiData, isLoading: isLoadingTaskInstances } = useGetTaskInstances(
     {
-      dagId,
-      dagRunId: "~",
-      limit,
-      orderBy: ["-run_after"],
-      taskGroupId: groupId ?? undefined,
-      taskId: groupId ? undefined : taskId,
+      path: { dag_id: dagId, dag_run_id: "~" },
+      query: {
+        limit,
+        order_by: ["-run_after"],
+        task_group_id: groupId ?? undefined,
+        task_id: groupId ? undefined : taskId,
+      },
     },
     undefined,
     {
@@ -88,7 +89,7 @@ export const Overview = () => {
   const groupNode = useLoopGroupNode(groupId ?? "");
   const loopNode = groupNode?.is_loop === true ? groupNode : undefined;
 
-  const { data: pluginData } = usePluginServiceGetPlugins();
+  const { data: pluginData } = useGetPlugins();
   const reactApps = pluginData?.plugins.flatMap((plugin) => plugin.react_apps) ?? [];
   const taskOverviewReactPlugins = useScopedPluginViews(reactApps, "task_overview");
 

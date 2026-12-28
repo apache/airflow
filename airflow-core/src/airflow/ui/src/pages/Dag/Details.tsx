@@ -20,7 +20,7 @@ import { Box, Code, HStack, Table } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import { useDagServiceGetDagDetails } from "openapi/queries";
+import { useGetDagDetails } from "openapi/queries";
 
 import { ClipboardRoot, ClipboardIconButton } from "src/system-components";
 
@@ -37,9 +37,7 @@ export const Details = () => {
   const { renderDuration } = useDurationFormat();
   const { dagId = "" } = useParams();
 
-  const { data: dag } = useDagServiceGetDagDetails({
-    dagId,
-  });
+  const { data: dag } = useGetDagDetails({ path: { dag_id: dagId } });
 
   const showTeam = useShowTeam(dag?.team_name);
 

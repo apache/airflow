@@ -23,8 +23,8 @@ import dayjs from "dayjs";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
-import { useDagServiceGetDagDetails } from "openapi/queries";
-import type { BackfillPostBody, DAGResponse, DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import { useGetDagDetails } from "openapi/queries";
+import type { BackfillPostBody, DagResponse, DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { Alert, Checkbox, RadioCardItem, RadioCardLabel, RadioCardRoot } from "src/system-components";
 
@@ -36,16 +36,17 @@ import { useCreateBackfillDryRun } from "src/queries/useCreateBackfillDryRun";
 import { useDagParams } from "src/queries/useDagParams";
 import { useParamStore } from "src/queries/useParamStore";
 import { useTogglePause } from "src/queries/useTogglePause";
+import { getErrorStatus } from "src/utils";
 
 import ConfigForm from "../ConfigForm";
 import { DateTimeInput } from "../DateTimeInput";
-import { ErrorAlert, type ExpandedApiError } from "../ErrorAlert";
+import { ErrorAlert } from "../ErrorAlert";
 import PausedDagOptions from "../TriggerDag/PausedDagOptions";
 import type { DagRunTriggerParams, PausedDagAction } from "../TriggerDag/types";
 import { getInlineMessage } from "./inlineMessage";
 
 type RunBackfillFormProps = {
-  readonly dag: DAGResponse | DAGWithLatestDagRunsResponse;
+  readonly dag: DagResponse | DagWithLatestDagRunsResponse;
   readonly disabled?: boolean;
   readonly onClose: () => void;
 };
@@ -59,7 +60,7 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
   const [formError, setFormError] = useState(false);
   const initialParamsDict = useDagParams(dag.dag_id, true);
   const { conf } = useParamStore();
-  const { data: dagDetails } = useDagServiceGetDagDetails({ dagId: dag.dag_id });
+  const { data: dagDetails } = useGetDagDetails({ path: { dag_id: dag.dag_id } });
   const { value: resolvedRunOnLatest } = useRerunWithLatestVersion({
     dagLevelConfig: dagDetails?.rerun_with_latest_version,
     fallback: true,
@@ -87,7 +88,7 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
     isPending: isPendingDryRun,
   } = useCreateBackfillDryRun({
     requestBody: {
-      requestBody: {
+      body: {
         dag_id: dag.dag_id,
         dag_run_conf: undefined,
         from_date: values.from_date ?? "",
@@ -125,14 +126,14 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
     }
     if (pausedDagAction === "unpause" && dag.is_paused) {
       togglePause({
-        dagId: dag.dag_id,
-        requestBody: {
+        body: {
           is_paused: false,
         },
+        path: { dag_id: dag.dag_id },
       });
     }
     createBackfill({
-      requestBody: {
+      body: {
         ...fdata,
         dag_run_conf: overrideParams ? (JSON.parse(fdata.conf) as Record<string, unknown>) : null,
         drain_dag: dag.is_paused && pausedDagAction === "drain",
@@ -150,8 +151,7 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
   const isPartitioned = dag.timetable_partitioned;
 
   // Check if the dry run error is a permission error (403)
-  const isPermissionError =
-    dryRunError !== undefined && dryRunError !== null && (dryRunError as ExpandedApiError).status === 403;
+  const isPermissionError = getErrorStatus(dryRunError) === 403;
 
   const inlineMessage = getInlineMessage({
     backfills: affectedTasks.backfills,

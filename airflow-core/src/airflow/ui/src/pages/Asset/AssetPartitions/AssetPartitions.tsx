@@ -21,7 +21,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useAssetServiceGetAssetPartitions } from "openapi/queries";
+import { useGetAssetPartitions } from "openapi/queries";
 import type { AssetPartitionResponse } from "openapi/requests/types.gen";
 
 import { RouterLink, Tooltip } from "src/system-components";
@@ -123,14 +123,16 @@ export const AssetPartitions = () => {
 
   const selectedStatuses = searchParams.getAll(SearchParamsKeys.PARTITION_STATUS).filter(isPartitionStatus);
 
-  const { data, error, isLoading } = useAssetServiceGetAssetPartitions(
+  const { data, error, isLoading } = useGetAssetPartitions(
     {
-      assetId,
-      limit: pagination.pageSize,
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy,
-      partitionKeyPattern: searchParams.get(SearchParamsKeys.PARTITION_KEY) ?? undefined,
-      status: selectedStatuses.length === 0 ? undefined : selectedStatuses,
+      path: { asset_id: assetId },
+      query: {
+        limit: pagination.pageSize,
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: orderBy,
+        partition_key_pattern: searchParams.get(SearchParamsKeys.PARTITION_KEY) ?? undefined,
+        status: selectedStatuses.length === 0 ? undefined : selectedStatuses,
+      },
     },
     undefined,
     {

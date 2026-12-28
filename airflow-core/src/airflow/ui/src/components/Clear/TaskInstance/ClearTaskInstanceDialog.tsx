@@ -22,7 +22,7 @@ import { Button, Flex, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { CgRedo } from "react-icons/cg";
 
-import { useDagRunServiceGetDagRun, useDagServiceGetDagDetails } from "openapi/queries";
+import { useGetDagRun, useGetDagDetails } from "openapi/queries";
 import type {
   ClearTaskInstancesBody,
   DagVersionResponse,
@@ -204,11 +204,11 @@ const ClearTaskInstanceDialog = (props: Props) => {
     closeDialog();
   };
 
-  const { data: dagDetails } = useDagServiceGetDagDetails({ dagId: dagId ?? "" }, undefined, {
+  const { data: dagDetails } = useGetDagDetails({ path: { dag_id: dagId ?? "" } }, undefined, {
     enabled: singleRun,
   });
 
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId: dagId ?? "", dagRunId }, undefined, {
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId ?? "", dag_run_id: dagRunId } }, undefined, {
     enabled: openDialog && singleRun,
   });
 
@@ -368,14 +368,14 @@ const ClearTaskInstanceDialog = (props: Props) => {
 
     for (const { dagId: requestDagId, requestBody } of confirmRequests) {
       mutate({
-        dagId: requestDagId,
-        requestBody: {
+        body: {
           ...requestBody,
           dry_run: false,
           note: noteChanged ? note : undefined,
           ...(keepTaskState ? { keep_task_state: true } : {}),
           ...(preventRunningTask ? { prevent_running_task: true } : {}),
         },
+        path: { dag_id: requestDagId },
       });
     }
     onCloseDialog();

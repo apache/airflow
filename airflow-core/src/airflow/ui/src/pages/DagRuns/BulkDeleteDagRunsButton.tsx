@@ -22,7 +22,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { Accordion, Modal } from "src/system-components";
 
@@ -37,10 +37,10 @@ import { formatNumber } from "src/utils";
 
 type Props = {
   readonly deselectKeys: (keys: Array<string>) => void;
-  readonly selectedDagRuns: Array<DAGRunResponse>;
+  readonly selectedDagRuns: Array<DagRunResponse>;
 };
 
-const getColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures, DAGRunResponse>> => [
+const getColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures, DagRunResponse>> => [
   {
     accessorKey: "dag_run_id",
     cell: ({ row: { original } }) => <Text>{original.dag_run_id}</Text>,
@@ -73,7 +73,7 @@ const BulkDeleteDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
 
   const columns = getColumns(translate);
 
-  const byDagId = new Map<string, Array<DAGRunResponse>>();
+  const byDagId = new Map<string, Array<DagRunResponse>>();
 
   for (const dagRun of selectedDagRuns) {
     const group = byDagId.get(dagRun.dag_id) ?? [];

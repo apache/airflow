@@ -18,43 +18,33 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 
-import {
-  useDagServiceGetDagsUiKey,
-  useDagServiceFavoriteDag,
-  useDagServiceUnfavoriteDag,
-  UseDagServiceGetDagDetailsKeyFn,
-} from "openapi/queries";
+import { useGetDagsUiKey, useFavoriteDag, useUnfavoriteDag, UseGetDagDetailsKeyFn } from "openapi/queries";
 
 export const useToggleFavoriteDag = (dagId: string) => {
   const queryClient = useQueryClient();
 
   const onSuccess = async () => {
-    // Invalidate the DAGs list query
-    await queryClient.invalidateQueries({
-      queryKey: [useDagServiceGetDagsUiKey, UseDagServiceGetDagDetailsKeyFn({ dagId }, [{ dagId }])],
-    });
-
     const queryKeys = [
       // Invalidate the specific DAG details query for this DAG and DAGs list query.
-      UseDagServiceGetDagDetailsKeyFn({ dagId }, [{ dagId }]),
-      [useDagServiceGetDagsUiKey],
+      UseGetDagDetailsKeyFn({ path: { dag_id: dagId } }),
+      [useGetDagsUiKey],
     ];
 
     await Promise.all(queryKeys.map((key) => queryClient.invalidateQueries({ queryKey: key })));
   };
 
-  const favoriteMutation = useDagServiceFavoriteDag({
+  const favoriteMutation = useFavoriteDag(undefined, {
     onSuccess,
   });
 
-  const unfavoriteMutation = useDagServiceUnfavoriteDag({
+  const unfavoriteMutation = useUnfavoriteDag(undefined, {
     onSuccess,
   });
 
   const toggleFavorite = (isFavorite: boolean) => {
     const mutation = isFavorite ? unfavoriteMutation : favoriteMutation;
 
-    mutation.mutate({ dagId });
+    mutation.mutate({ path: { dag_id: dagId } });
   };
 
   return {

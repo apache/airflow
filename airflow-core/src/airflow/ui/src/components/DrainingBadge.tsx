@@ -61,7 +61,7 @@ export const DrainingBadge = ({ dagId, ...props }: Props) => {
               <Button
                 data-testid="banner-cancel-drain"
                 loading={isPending}
-                onClick={() => mutate({ dagId, requestBody: { scheduling_state: "active" } })}
+                onClick={() => mutate({ body: { scheduling_state: "active" }, path: { dag_id: dagId } })}
                 size="xs"
                 variant="outline"
               >
@@ -70,7 +70,7 @@ export const DrainingBadge = ({ dagId, ...props }: Props) => {
               <Button
                 data-testid="banner-pause-now"
                 loading={isPending}
-                onClick={() => mutate({ dagId, requestBody: { scheduling_state: "paused" } })}
+                onClick={() => mutate({ body: { scheduling_state: "paused" }, path: { dag_id: dagId } })}
                 size="xs"
                 variant="outline"
               >

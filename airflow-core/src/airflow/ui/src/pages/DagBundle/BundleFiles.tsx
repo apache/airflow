@@ -24,7 +24,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { LuFileWarning } from "react-icons/lu";
 
-import { useDagBundleServiceGetDagBundleFiles } from "openapi/queries";
+import { useGetDagBundleFiles } from "openapi/queries";
 import type { DagBundleFileResponse } from "openapi/requests/types.gen";
 
 import { Tooltip } from "src/system-components";
@@ -122,11 +122,10 @@ export const BundleFiles = ({ bundleName }: { readonly bundleName: string }) => 
   const { pagination } = tableURLState;
   const [errorFileloc, setErrorFileloc] = useState<string | undefined>(undefined);
 
-  const { data, error, isLoading, refetch } = useDagBundleServiceGetDagBundleFiles(
+  const { data, error, isLoading, refetch } = useGetDagBundleFiles(
     {
-      bundleName,
-      limit: pagination.pageSize,
-      offset: pagination.pageIndex * pagination.pageSize,
+      path: { bundle_name: bundleName },
+      query: { limit: pagination.pageSize, offset: pagination.pageIndex * pagination.pageSize },
     },
     undefined,
     { refetchInterval, refetchOnWindowFocus: refetchInterval !== false },

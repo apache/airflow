@@ -22,8 +22,13 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { UseTaskInstanceServiceGetMappedTaskInstanceKeyFn } from "openapi/queries";
-import { TaskInstanceService, type TaskInstanceResponse } from "openapi/requests";
+import { UseGetMappedTaskInstanceKeyFn } from "openapi/queries";
+import {
+  getMappedTaskInstance,
+  getMappedTaskInstanceTries,
+  getTaskInstanceTryDetails,
+} from "openapi/requests/sdk.gen";
+import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { useLogs } from "src/queries/useLogs";
 import { BaseWrapper } from "src/utils/Wrapper";
@@ -31,6 +36,8 @@ import { BaseWrapper } from "src/utils/Wrapper";
 import { DurableBanner } from "./DurableBanner";
 import { Logs } from "./Logs";
 import type { TaskLogHeaderProps } from "./TaskLogHeader";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/queries/useConfig", () => ({ useConfig: () => false }));
 vi.mock("src/hooks/useShortcut", () => ({ useShortcut: vi.fn() }));
@@ -65,19 +72,23 @@ const SearchParams = () => <div data-testid="search-params">{useLocation().searc
 const renderLogs = (state: TaskInstanceResponse["state"], search = "", tryNumber = 3) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
 
-  vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue({
-    dag_id: "dag",
-    dag_run_id: "run",
-    map_index: -1,
-    state,
-    task_id: "task",
-    try_number: tryNumber,
-  } as TaskInstanceResponse);
+  vi.mocked(getMappedTaskInstance).mockResolvedValue({
+    data: {
+      dag_id: "dag",
+      dag_run_id: "run",
+      map_index: -1,
+      state,
+      task_id: "task",
+      try_number: tryNumber,
+    } as TaskInstanceResponse,
+  } as unknown as Awaited<ReturnType<typeof getMappedTaskInstance>>);
 
-  vi.spyOn(TaskInstanceService, "getMappedTaskInstanceTries").mockResolvedValue({
-    task_instances: [],
-    total_entries: 0,
-  });
+  vi.mocked(getMappedTaskInstanceTries).mockResolvedValue({
+    data: {
+      task_instances: [],
+      total_entries: 0,
+    },
+  } as unknown as Awaited<ReturnType<typeof getMappedTaskInstanceTries>>);
   render(
     <BaseWrapper>
       <QueryClientProvider client={queryClient}>
@@ -102,17 +113,19 @@ describe("Task log try selection", () => {
   it("keeps exact coordinates when selecting a retained try", async () => {
     const regionId = "11111111-1111-4111-8111-111111111111";
 
-    vi.spyOn(TaskInstanceService, "getTaskInstanceTryDetails").mockResolvedValue({
-      dag_id: "dag",
-      dag_run_id: "run",
-      id: "retained",
-      map_index: -1,
-      region_id: regionId,
-      region_index: 3,
-      state: "success",
-      task_id: "task",
-      try_number: 2,
-    } as TaskInstanceResponse);
+    vi.mocked(getTaskInstanceTryDetails).mockResolvedValue({
+      data: {
+        dag_id: "dag",
+        dag_run_id: "run",
+        id: "retained",
+        map_index: -1,
+        region_id: regionId,
+        region_index: 3,
+        state: "success",
+        task_id: "task",
+        try_number: 2,
+      } as TaskInstanceResponse,
+    } as unknown as Awaited<ReturnType<typeof getTaskInstanceTryDetails>>);
     renderLogs("success", `?region_id=${regionId}&region_index=3&try_number=2`);
     await expectLogTry(2);
     await waitFor(() =>
@@ -128,17 +141,19 @@ describe("Task log try selection", () => {
   it("shows the durable banner for a retained try", async () => {
     const regionId = "11111111-1111-4111-8111-111111111111";
 
-    vi.spyOn(TaskInstanceService, "getTaskInstanceTryDetails").mockResolvedValue({
-      dag_id: "dag",
-      dag_run_id: "run",
-      id: "retained",
-      map_index: -1,
-      region_id: regionId,
-      region_index: 3,
-      state: "success",
-      task_id: "task",
-      try_number: 2,
-    } as TaskInstanceResponse);
+    vi.mocked(getTaskInstanceTryDetails).mockResolvedValue({
+      data: {
+        dag_id: "dag",
+        dag_run_id: "run",
+        id: "retained",
+        map_index: -1,
+        region_id: regionId,
+        region_index: 3,
+        state: "success",
+        task_id: "task",
+        try_number: 2,
+      } as TaskInstanceResponse,
+    } as unknown as Awaited<ReturnType<typeof getTaskInstanceTryDetails>>);
     renderLogs("success", `?region_id=${regionId}&region_index=3&try_number=2`);
 
     await waitFor(() =>
@@ -201,12 +216,7 @@ describe("Task log try selection", () => {
 
     await act(() =>
       queryClient.setQueryData(
-        UseTaskInstanceServiceGetMappedTaskInstanceKeyFn({
-          dagId: "",
-          dagRunId: "",
-          mapIndex: -1,
-          taskId: "",
-        }),
+        UseGetMappedTaskInstanceKeyFn({ path: { dag_id: "", dag_run_id: "", map_index: -1, task_id: "" } }),
         { dag_id: "dag", dag_run_id: "run", map_index: -1, state: "running", task_id: "task", try_number: 3 },
       ),
     );

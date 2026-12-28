@@ -69,8 +69,8 @@ describe("TriggerDAGForm", () => {
       );
       if (unpauses) {
         expect(togglePauseMock).toHaveBeenCalledWith({
-          dagId: "paused_dag",
-          requestBody: { is_paused: false },
+          body: { is_paused: false },
+          path: { dag_id: "paused_dag" },
         });
       } else {
         expect(togglePauseMock).not.toHaveBeenCalled();

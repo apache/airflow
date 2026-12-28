@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { $DagRunType } from "openapi/requests/schemas.gen";
+import { DagRunTypeSchema } from "openapi/requests/schemas.gen";
 
 import { RUN_TYPE_LEGEND_ORDER } from "./runTypeLegendOrder";
 
@@ -26,7 +26,7 @@ describe("RunTypeLegend", () => {
   it("explains every run type the API can return", () => {
     // RunTypeIcon draws an icon for each of these, so one missing from the legend is an icon
     // in the grid with nothing to say what it means.
-    const missing = $DagRunType.enum.filter((runType) => !RUN_TYPE_LEGEND_ORDER.includes(runType));
+    const missing = DagRunTypeSchema.enum.filter((runType) => !RUN_TYPE_LEGEND_ORDER.includes(runType));
 
     expect(missing).toEqual([]);
   });

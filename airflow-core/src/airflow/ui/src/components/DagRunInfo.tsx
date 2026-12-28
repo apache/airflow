@@ -19,7 +19,7 @@
 import { VStack, Text, Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { Tooltip } from "src/system-components";
 
@@ -33,7 +33,7 @@ type Props = {
   readonly logicalDate?: string | null;
   readonly runAfter: string;
   readonly startDate?: string | null;
-  readonly state?: DAGRunResponse["state"];
+  readonly state?: DagRunResponse["state"];
 };
 
 const DagRunInfo = ({ endDate, logicalDate, runAfter, startDate, state }: Props) => {

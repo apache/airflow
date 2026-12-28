@@ -20,7 +20,7 @@ import { useEffect, useRef } from "react";
 
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useGridServiceGetLoopSummary } from "openapi/queries";
+import { useGetDagRun, useGetLoopSummary } from "openapi/queries";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { isStatePending, useAutoRefresh } from "src/utils";
@@ -41,24 +41,19 @@ export const useLoopSummary = ({
   const [searchParams] = useSearchParams();
   const { taskId } = useParams();
   const isLoopGroup = useIsLoopGroup(groupId);
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } }, undefined, {
     enabled: Boolean(dagId) && Boolean(runId),
     refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval,
   });
   const isRunPending = isStatePending(dagRun?.state);
   const enabled = Boolean(dagId) && Boolean(groupId) && Boolean(runId) && isLoopGroup;
 
-  const summaryQuery = useGridServiceGetLoopSummary(
-    {
-      dagId,
-      groupId,
-      // Only a group page's region names a loop invocation. A task instance page carries its
-      // own row's region, and summarising a run by one of those is rejected -- an expansion or
-      // a pass a clear forked is not a family root -- so the server picks the invocation there.
-      loopRegionId:
-        taskId === undefined ? (searchParams.get(SearchParamsKeys.REGION_ID) ?? undefined) : undefined,
-      runId,
-    },
+  // A task's region identifies its row. Only a group page can pin a loop invocation.
+  const loopRegionId = taskId === undefined ? searchParams.get(SearchParamsKeys.REGION_ID) : null;
+  const path = { dag_id: dagId, group_id: groupId, run_id: runId };
+
+  const summaryQuery = useGetLoopSummary(
+    loopRegionId === null ? { path } : { path, query: { loop_region_id: loopRegionId } },
     undefined,
     {
       enabled,

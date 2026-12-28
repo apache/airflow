@@ -23,16 +23,17 @@ import { useTranslation } from "react-i18next";
 import { FiAlertCircle } from "react-icons/fi";
 import { MdOutlineOpenInFull } from "react-icons/md";
 
-import { useXcomServiceGetXcomEntry } from "openapi/queries";
+import { useGetXcomEntry } from "openapi/queries";
 import type { XComResponseNative } from "openapi/requests/types.gen";
 
 import { ClipboardIconButton, ClipboardRoot, Dialog, IconButton, Modal } from "src/system-components";
 
-import { ErrorAlert, type ExpandedApiError } from "src/components/ErrorAlert";
+import { ErrorAlert } from "src/components/ErrorAlert";
 import { ErrorModal } from "src/components/ErrorModal";
 import RenderedJsonField from "src/components/RenderedJsonField";
 
 import { urlRegex } from "src/constants/urlRegex";
+import { getErrorStatus } from "src/utils";
 
 type XComEntryProps = {
   readonly dagId: string;
@@ -82,7 +83,7 @@ const renderTextWithLinks = (text: string) => {
 const XComError = ({ error }: { readonly error: unknown }) => {
   const { t: translate } = useTranslation("common");
   const [errorOpen, setErrorOpen] = useState(false);
-  const { status } = error as Partial<ExpandedApiError>;
+  const status = getErrorStatus(error);
   const errorTitle = translate("error.title");
 
   return (
@@ -169,16 +170,15 @@ export const XComEntry = ({
   taskId,
   xcomKey,
 }: XComEntryProps) => {
-  const { data, error, isLoading } = useXcomServiceGetXcomEntry<XComResponseNative>({
-    dagId,
-    dagRunId: runId,
-    deserialize: true,
-    mapIndex,
-    regionId,
-    regionIndex,
-    stringify: false,
-    taskId,
-    xcomKey,
+  const { data, error, isLoading } = useGetXcomEntry<XComResponseNative>({
+    path: { dag_id: dagId, dag_run_id: runId, task_id: taskId, xcom_key: xcomKey },
+    query: {
+      deserialize: true,
+      map_index: mapIndex,
+      region_id: regionId,
+      region_index: regionIndex,
+      stringify: false,
+    },
   });
 
   if (error) {

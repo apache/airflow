@@ -20,8 +20,8 @@ import type { ComponentType } from "react";
 
 import type {
   AssetResponse,
-  DAGDetailsResponse,
-  DAGRunResponse,
+  DagDetailsResponse,
+  DagRunResponse,
   ReactAppResponse,
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
@@ -32,9 +32,9 @@ export type PluginProps = {
   asset?: AssetResponse;
   assetId?: string;
   assetUri?: string;
-  dag?: DAGDetailsResponse;
+  dag?: DagDetailsResponse;
   dagId?: string;
-  dagRun?: DAGRunResponse;
+  dagRun?: DagRunResponse;
   mapIndex?: string;
   runId?: string;
   taskId?: string;

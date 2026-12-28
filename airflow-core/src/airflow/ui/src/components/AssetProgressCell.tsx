@@ -20,7 +20,7 @@ import { Button, HStack, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiDatabase, FiLock } from "react-icons/fi";
 
-import { usePartitionedDagRunServiceGetPendingPartitionedDagRun } from "openapi/queries";
+import { useGetPendingPartitionedDagRun } from "openapi/queries";
 import type { NextRunAssetEventResponse, PartitionedDagRunAssetResponse } from "openapi/requests/types.gen";
 
 import { Popover, RouterLink } from "src/system-components";
@@ -46,10 +46,9 @@ export const AssetProgressCell = ({
   totalRequired,
 }: Props) => {
   const { i18n, t: translate } = useTranslation();
-  const { data, isLoading } = usePartitionedDagRunServiceGetPendingPartitionedDagRun({
-    dagId,
-    partitionedDagRunId,
-    partitionKey,
+  const { data, isLoading } = useGetPendingPartitionedDagRun({
+    path: { dag_id: dagId },
+    query: { partition_key: partitionKey, partitioned_dag_run_id: partitionedDagRunId },
   });
 
   const assetExpression = data?.asset_expression ?? undefined;

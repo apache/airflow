@@ -20,7 +20,7 @@ import { Box, Flex, Heading, HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdOutlineHealthAndSafety } from "react-icons/md";
 
-import { useMonitorServiceGetHealth } from "openapi/queries";
+import { useGetHealth } from "openapi/queries";
 import type {
   DagProcessorInstanceInfoResponse,
   SchedulerInstanceInfoResponse,
@@ -57,7 +57,7 @@ const dagProcessorInstances = (instances?: Array<DagProcessorInstanceInfoRespons
 export const Health = () => {
   const refetchInterval = useAutoRefresh({ checkPendingRuns: true });
 
-  const { data, error, isLoading } = useMonitorServiceGetHealth(undefined, {
+  const { data, error, isLoading } = useGetHealth(undefined, undefined, {
     refetchInterval,
   });
   const { t: translate } = useTranslation("dashboard");

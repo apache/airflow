@@ -53,9 +53,7 @@ const DeleteConnectionButton = ({ connectionId, disabled }: Props) => {
             colorPalette="danger"
             loading={isPending}
             onClick={() => {
-              mutate({
-                connectionId,
-              });
+              mutate({ path: { connection_id: connectionId } });
             }}
           >
             <FiTrash2 /> <Text fontWeight="bold">{translate("deleteActions.modal.confirmButton")}</Text>

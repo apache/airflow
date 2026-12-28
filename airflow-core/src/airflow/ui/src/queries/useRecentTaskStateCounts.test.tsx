@@ -19,20 +19,20 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi, type Mock } from "vitest";
 
-import { useDagServiceGetRecentTaskInstanceStateCountsUi } from "openapi/queries";
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import { useGetRecentTaskInstanceStateCountsUi } from "openapi/queries";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { useRecentTaskStateCounts } from "./useRecentTaskStateCounts";
 
 vi.mock("openapi/queries", () => ({
-  useDagServiceGetRecentTaskInstanceStateCountsUi: vi.fn(() => ({ data: undefined, isLoading: false })),
+  useGetRecentTaskInstanceStateCountsUi: vi.fn(() => ({ data: undefined, isLoading: false })),
 }));
 
 vi.mock("src/utils", () => ({
   useAutoRefresh: () => 3000,
 }));
 
-const makeDag = (overrides: Partial<DAGWithLatestDagRunsResponse>) =>
+const makeDag = (overrides: Partial<DagWithLatestDagRunsResponse>) =>
   ({
     dag_id: "my_dag",
     has_unfinished_runs: false,
@@ -40,16 +40,16 @@ const makeDag = (overrides: Partial<DAGWithLatestDagRunsResponse>) =>
     // The latest run already finished; any unfinished run is an older one.
     latest_dag_runs: [{ id: 1, state: "success" }],
     ...overrides,
-  }) as DAGWithLatestDagRunsResponse;
+  }) as DagWithLatestDagRunsResponse;
 
 describe("useRecentTaskStateCounts", () => {
   it.each([false, true])("discards deleted-run counts when another Dag has runs: %s", (hasOtherDag) => {
     const cachedResponse = {
       data: { dags: [{ dag_id: "my_dag", run_ids: ["run"], state_counts: { success: 60 } }] },
       isLoading: false,
-    } as ReturnType<typeof useDagServiceGetRecentTaskInstanceStateCountsUi>;
+    } as ReturnType<typeof useGetRecentTaskInstanceStateCountsUi>;
 
-    vi.mocked(useDagServiceGetRecentTaskInstanceStateCountsUi)
+    vi.mocked(useGetRecentTaskInstanceStateCountsUi)
       .mockReturnValueOnce(cachedResponse)
       .mockReturnValueOnce(cachedResponse);
     const { rerender, result } = renderHook(({ dags }) => useRecentTaskStateCounts(dags), {
@@ -72,7 +72,7 @@ describe("useRecentTaskStateCounts", () => {
     ({ expected, ...dag }) => {
       renderHook(() => useRecentTaskStateCounts([makeDag(dag)]));
 
-      const [, , options] = (useDagServiceGetRecentTaskInstanceStateCountsUi as Mock).mock.lastCall as [
+      const [, , options] = (useGetRecentTaskInstanceStateCountsUi as Mock).mock.lastCall as [
         unknown,
         unknown,
         { refetchInterval: number | false },

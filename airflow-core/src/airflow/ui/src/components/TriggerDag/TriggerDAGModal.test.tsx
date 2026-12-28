@@ -23,16 +23,17 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { UseDagServiceGetDagKeyFn } from "openapi/queries";
-import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
-import { BackfillService, DagRunService, DagService } from "openapi/requests/services.gen";
-import type { DAGResponse, TriggerDagRunResponse } from "openapi/requests/types.gen";
+import { UseGetDagKeyFn } from "openapi/queries";
+import { getDag, getDagRuns, listBackfills, triggerDagRun } from "openapi/requests/sdk.gen";
+import type { DagResponse, TriggerDagRunResponse } from "openapi/requests/types.gen";
 
 import type * as SystemComponents from "src/system-components";
 
 import { Wrapper } from "src/utils/Wrapper";
 
 import TriggerDAGModal from "./TriggerDAGModal";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/system-components", async (importOriginal) => {
   const actual = await importOriginal<typeof SystemComponents>();
@@ -77,7 +78,7 @@ const dag = {
   is_paused: true,
   timetable_partitioned: false,
   timetable_summary: null,
-} as DAGResponse;
+} as DagResponse;
 
 const renderModal = (queryClient: QueryClient, onClose = vi.fn()) =>
   render(
@@ -94,35 +95,41 @@ const createQueryClient = () =>
 
 describe("TriggerDAGModal", () => {
   beforeEach(() => {
-    vi.spyOn(DagService, "getDag").mockResolvedValue(dag);
-    vi.spyOn(BackfillService, "listBackfills").mockResolvedValue({ backfills: [], total_entries: 0 });
-    vi.spyOn(DagRunService, "getDagRuns").mockResolvedValue({ dag_runs: [], total_entries: 0 });
-    vi.spyOn(DagRunService, "triggerDagRun").mockResolvedValue({
-      dag_id: DAG_ID,
-      dag_run_id: "manual__run",
-    } as TriggerDagRunResponse);
+    vi.mocked(getDag).mockResolvedValue({ data: dag } as unknown as Awaited<ReturnType<typeof getDag>>);
+    vi.mocked(listBackfills).mockResolvedValue({
+      data: { backfills: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof listBackfills>>);
+    vi.mocked(getDagRuns).mockResolvedValue({
+      data: { dag_runs: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getDagRuns>>);
+    vi.mocked(triggerDagRun).mockResolvedValue({
+      data: {
+        dag_id: DAG_ID,
+        dag_run_id: "manual__run",
+      } as TriggerDagRunResponse,
+    } as unknown as Awaited<ReturnType<typeof triggerDagRun>>);
   });
   afterEach(() => vi.restoreAllMocks());
 
   it("passes the paused state it fetches on open to the form", async () => {
     renderModal(createQueryClient());
     expect(await screen.findByText("pausedDag.title")).toBeVisible();
-    expect(DagService.getDag).toHaveBeenCalledWith({ dagId: DAG_ID });
+    expect(getDag).toHaveBeenCalledWith(expect.objectContaining({ path: { dag_id: DAG_ID } }));
   });
 
   it.each([false, true])(
     "blocks submission until the cached paused=%s state is refreshed",
     async (cachedPaused) => {
-      let resolveDag: ((value: DAGResponse) => void) | undefined;
+      let resolveDag: ((value: { data: DagResponse }) => void) | undefined;
 
-      vi.mocked(DagService.getDag).mockReturnValue(
-        new CancelablePromise((resolve) => {
+      vi.mocked(getDag).mockReturnValue(
+        new Promise((resolve) => {
           resolveDag = resolve;
-        }),
+        }) as unknown as ReturnType<typeof getDag>,
       );
       const queryClient = createQueryClient();
 
-      queryClient.setQueryData(UseDagServiceGetDagKeyFn({ dagId: DAG_ID }), {
+      queryClient.setQueryData(UseGetDagKeyFn({ path: { dag_id: DAG_ID } }), {
         ...dag,
         is_paused: cachedPaused,
       });
@@ -135,10 +142,10 @@ describe("TriggerDAGModal", () => {
       }
       expect(submit).toBeDisabled();
       fireEvent.click(submit);
-      expect(DagRunService.triggerDagRun).not.toHaveBeenCalled();
+      expect(triggerDagRun).not.toHaveBeenCalled();
 
       act(() => {
-        resolveDag?.({ ...dag, is_paused: !cachedPaused });
+        resolveDag?.({ data: { ...dag, is_paused: !cachedPaused } });
       });
       await waitFor(() => expect(submit).toBeEnabled());
       expect(screen.getByLabelText("Logical Date")).toBe(logicalDate);
@@ -148,9 +155,9 @@ describe("TriggerDAGModal", () => {
       }
       fireEvent.click(submit);
       await waitFor(() =>
-        expect(DagRunService.triggerDagRun).toHaveBeenCalledWith(
+        expect(triggerDagRun).toHaveBeenCalledWith(
           expect.objectContaining({
-            requestBody: expect.objectContaining({ drain_dag: !cachedPaused }) as unknown,
+            body: expect.objectContaining({ drain_dag: !cachedPaused }) as unknown,
           }),
         ),
       );
@@ -158,43 +165,43 @@ describe("TriggerDAGModal", () => {
   );
 
   it("also blocks backfill submission while refreshing the Dag", async () => {
-    let resolveDag: ((value: DAGResponse) => void) | undefined;
+    let resolveDag: ((value: { data: DagResponse }) => void) | undefined;
 
-    vi.mocked(DagService.getDag).mockReturnValue(
-      new CancelablePromise((resolve) => {
+    vi.mocked(getDag).mockReturnValue(
+      new Promise((resolve) => {
         resolveDag = resolve;
-      }),
+      }) as unknown as ReturnType<typeof getDag>,
     );
     const queryClient = createQueryClient();
 
-    queryClient.setQueryData(UseDagServiceGetDagKeyFn({ dagId: DAG_ID }), dag);
+    queryClient.setQueryData(UseGetDagKeyFn({ path: { dag_id: DAG_ID } }), dag);
     renderModal(queryClient);
     fireEvent.click(screen.getByText("backfill.selectLabel"));
     expect(await screen.findByText("submit backfill")).toBeDisabled();
     act(() => {
-      resolveDag?.(dag);
+      resolveDag?.({ data: dag });
     });
     await waitFor(() => expect(screen.getByText("submit backfill")).toBeEnabled());
   });
 
   it("does not allow a cached Dag to be submitted after its refresh fails", async () => {
-    vi.mocked(DagService.getDag).mockRejectedValue(new Error("Unavailable"));
+    vi.mocked(getDag).mockRejectedValue(new Error("Unavailable"));
     const queryClient = createQueryClient();
 
-    queryClient.setQueryData(UseDagServiceGetDagKeyFn({ dagId: DAG_ID }), dag);
+    queryClient.setQueryData(UseGetDagKeyFn({ path: { dag_id: DAG_ID } }), dag);
     renderModal(queryClient);
     expect(await screen.findByText("triggerDag.loadingFailed")).toBeVisible();
     expect(screen.queryByTestId("trigger-dag-submit")).not.toBeInTheDocument();
-    expect(DagRunService.triggerDagRun).not.toHaveBeenCalled();
+    expect(triggerDagRun).not.toHaveBeenCalled();
   });
 
   it("keeps a pending request disabled when the paused Dag choice changes", async () => {
-    let resolveRun: ((value: TriggerDagRunResponse) => void) | undefined;
+    let resolveRun: ((value: { data: TriggerDagRunResponse }) => void) | undefined;
 
-    vi.mocked(DagRunService.triggerDagRun).mockReturnValue(
-      new CancelablePromise((resolve) => {
+    vi.mocked(triggerDagRun).mockReturnValue(
+      new Promise((resolve) => {
         resolveRun = resolve;
-      }),
+      }) as unknown as ReturnType<typeof triggerDagRun>,
     );
     const onClose = vi.fn();
 
@@ -202,12 +209,12 @@ describe("TriggerDAGModal", () => {
     fireEvent.click(await screen.findByText("pausedDag.drain"));
     await waitFor(() => expect(screen.getByRole("radio", { name: "pausedDag.drain" })).toBeChecked());
     fireEvent.click(screen.getByTestId("trigger-dag-submit"));
-    await waitFor(() => expect(DagRunService.triggerDagRun).toHaveBeenCalledOnce());
+    await waitFor(() => expect(triggerDagRun).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByText("pausedDag.keepPaused"));
     await waitFor(() => expect(screen.getByRole("radio", { name: "pausedDag.keepPaused" })).toBeChecked());
     expect(screen.getByTestId("trigger-dag-submit")).toBeDisabled();
     act(() => {
-      resolveRun?.({ dag_id: DAG_ID, dag_run_id: "manual__run" } as TriggerDagRunResponse);
+      resolveRun?.({ data: { dag_id: DAG_ID, dag_run_id: "manual__run" } as TriggerDagRunResponse });
     });
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
@@ -215,7 +222,7 @@ describe("TriggerDAGModal", () => {
   it("recovers from a denied drain by choosing Keep paused without reopening", async () => {
     const detail = "Draining requires permission to edit Dag: paused_dag";
 
-    vi.mocked(DagRunService.triggerDagRun).mockRejectedValueOnce({ body: { detail }, status: 403 });
+    vi.mocked(triggerDagRun).mockRejectedValueOnce({ body: { detail }, status: 403 });
     const onClose = vi.fn();
 
     renderModal(createQueryClient(), onClose);
@@ -230,8 +237,8 @@ describe("TriggerDAGModal", () => {
     expect(screen.queryByText(detail)).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("trigger-dag-submit"));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(DagRunService.triggerDagRun).toHaveBeenLastCalledWith(
-      expect.objectContaining({ requestBody: expect.objectContaining({ drain_dag: false }) as unknown }),
-    );
+    expect(vi.mocked(triggerDagRun).mock.lastCall?.[0]).toMatchObject({
+      body: { drain_dag: false },
+    });
   });
 });

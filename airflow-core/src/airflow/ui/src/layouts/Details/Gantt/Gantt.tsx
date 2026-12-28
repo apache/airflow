@@ -22,7 +22,7 @@ import type { RefObject } from "react";
 import { Box, Flex } from "@chakra-ui/react";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useGanttServiceGetGanttData } from "openapi/queries";
+import { useGetGanttData } from "openapi/queries";
 import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
 
 import {
@@ -148,21 +148,25 @@ export const Gantt = ({
   const mappedTaskIds = [...new Set(mappedRows.map((row) => row.mapParent ?? ""))];
   const listedMapIndexes = mappedRows.map((row) => row.mapIndex ?? 0);
 
-  const { data: ganttData, isLoading: ganttLoading } = useGanttServiceGetGanttData(
+  const { data: ganttData, isLoading: ganttLoading } = useGetGanttData(
     {
-      dagId,
-      endDateGte,
-      endDateLte,
-      ...(mappedTaskIds.length > 0
-        ? {
-            mapIndexGte: Math.min(...listedMapIndexes),
-            mapIndexLte: Math.max(...listedMapIndexes),
-            mappedTaskIds,
-          }
-        : {}),
-      runId,
-      startDateGte,
-      startDateLte,
+      path: {
+        dag_id: dagId,
+        run_id: runId,
+      },
+      query: {
+        end_date_gte: endDateGte,
+        end_date_lte: endDateLte,
+        ...(mappedTaskIds.length > 0
+          ? {
+              map_index_gte: Math.min(...listedMapIndexes),
+              map_index_lte: Math.max(...listedMapIndexes),
+              mapped_task_ids: mappedTaskIds,
+            }
+          : {}),
+        start_date_gte: startDateGte,
+        start_date_lte: startDateLte,
+      },
     },
     undefined,
     {

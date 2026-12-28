@@ -22,7 +22,7 @@ import { useParams } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 import { useLocalStorage } from "usehooks-ts";
 
-import { useStructureServiceStructureData } from "openapi/queries";
+import { useStructureData } from "openapi/queries";
 
 import { findGroupAncestorIds, flattenGraphNodes } from "src/layouts/Details/Grid/utils";
 
@@ -58,11 +58,8 @@ export const GroupsProvider = ({ children, dagId }: Props) => {
 
   const selectedVersion = useSelectedVersion();
 
-  const { data: structure = { edges: [], nodes: [] } } = useStructureServiceStructureData(
-    {
-      dagId,
-      versionNumber: selectedVersion,
-    },
+  const { data: structure = { edges: [], nodes: [] } } = useStructureData(
+    { query: { dag_id: dagId, version_number: selectedVersion } },
     undefined,
     { enabled: Boolean(dagId) && selectedVersion !== undefined },
   );

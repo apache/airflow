@@ -24,7 +24,7 @@ import { http, HttpResponse } from "msw";
 import { MemoryRouter, Route, Routes, matchRoutes, useLocation, useMatches } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DagRunService, DagService, GridService, TaskInstanceService } from "openapi/requests/services.gen";
+import { getDagRun, getDagRuns, getDagStructure, getDagsUi, getTaskInstance } from "openapi/requests/sdk.gen";
 
 import { StateIcon } from "src/components/StateIcon";
 
@@ -33,6 +33,8 @@ import { routerConfig } from "src/router";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { DagBreadcrumb } from "./DagBreadcrumb";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 // The Dag search reads the active tab from the router's matches, which needs a data router; these
 // tests mount a plain MemoryRouter, so stub it out. `mockReset` clears the implementation between
@@ -165,9 +167,7 @@ describe("DagBreadcrumb", () => {
   });
 
   it("keeps the state badge's room while the state is still loading", async () => {
-    vi.spyOn(DagRunService, "getDagRun").mockReturnValue(
-      new Promise(() => undefined) as ReturnType<typeof DagRunService.getDagRun>,
-    );
+    vi.mocked(getDagRun).mockReturnValue(new Promise(() => undefined) as ReturnType<typeof getDagRun>);
 
     render(<DagBreadcrumb />, {
       wrapper: createWrapper(`/dags/${DAG_ID}/runs/run_1`, "/dags/:dagId/runs/:runId"),
@@ -213,17 +213,22 @@ describe("DagBreadcrumb", () => {
   });
 
   it("loads what both dropdowns list before either one is opened", async () => {
-    const getDagsUi = vi.spyOn(DagService, "getDagsUi").mockResolvedValue({ dags: [], total_entries: 0 });
-    const getDagRuns = vi
-      .spyOn(DagRunService, "getDagRuns")
-      .mockResolvedValue({ dag_runs: [], total_entries: 0 });
+    const getDagsUiMock = vi.mocked(getDagsUi).mockResolvedValue({
+      data: { dags: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getDagsUi>>);
+    const getDagRunsMock = vi.mocked(getDagRuns).mockResolvedValue({
+      data: { dag_runs: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getDagRuns>>);
 
     render(<DagBreadcrumb />, { wrapper: createWrapper(`/dags/${DAG_ID}`, "/dags/:dagId") });
 
-    await waitFor(() => expect(getDagsUi).toHaveBeenCalled());
+    await waitFor(() => expect(getDagsUiMock).toHaveBeenCalled());
     await waitFor(() =>
-      expect(getDagRuns).toHaveBeenCalledWith(
-        expect.objectContaining({ dagId: DAG_ID, limit: 10, orderBy: ["-run_after"] }),
+      expect(getDagRunsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: { dag_id: DAG_ID },
+          query: expect.objectContaining({ limit: 10, order_by: ["-run_after"] }) as unknown,
+        }),
       ),
     );
 
@@ -234,14 +239,16 @@ describe("DagBreadcrumb", () => {
   });
 
   it("asks for fresh runs when the panel opens, having listed them without polling for them", async () => {
-    const getDagRuns = vi
-      .spyOn(DagRunService, "getDagRuns")
-      .mockResolvedValue({ dag_runs: [], total_entries: 0 });
+    const getDagRunsMock = vi.mocked(getDagRuns).mockResolvedValue({
+      data: { dag_runs: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getDagRuns>>);
 
     render(<DagBreadcrumb />, { wrapper: createWrapper(`/dags/${DAG_ID}`, "/dags/:dagId") });
 
     const listCalls = () =>
-      getDagRuns.mock.calls.filter(([params]) => params.limit === 10 && params.orderBy !== undefined).length;
+      getDagRunsMock.mock.calls.filter(
+        ([params]) => params.query?.limit === 10 && params.query.order_by !== undefined,
+      ).length;
 
     // Loaded up front, so the panel never opens onto an empty list.
     await waitFor(() => expect(listCalls()).toBe(1));
@@ -272,7 +279,7 @@ describe("DagBreadcrumb", () => {
   });
 
   it("loads nothing for the task switcher until it is opened", async () => {
-    const getDagStructure = vi.spyOn(GridService, "getDagStructure");
+    const getDagStructureMock = vi.mocked(getDagStructure);
 
     render(<DagBreadcrumb />, { wrapper: createWrapper(TASK_PATH, TASK_ROUTE) });
 
@@ -281,11 +288,11 @@ describe("DagBreadcrumb", () => {
     await screen.findByTestId("switch-task");
     await screen.findByText("task_1");
 
-    expect(getDagStructure).not.toHaveBeenCalled();
+    expect(getDagStructureMock).not.toHaveBeenCalled();
 
     await openTaskSearch();
 
-    expect(getDagStructure).toHaveBeenCalledTimes(1);
+    expect(getDagStructureMock).toHaveBeenCalledTimes(1);
   });
 
   it("names the task level as the current page when it is the last one", async () => {
@@ -496,7 +503,7 @@ describe("DagBreadcrumb", () => {
 
   it("resolves the task instance by the region coordinates in the URL", async () => {
     const regionId = "11111111-1111-4111-8111-111111111111";
-    const getTaskInstance = vi.spyOn(TaskInstanceService, "getTaskInstance");
+    const getTaskInstanceMock = vi.mocked(getTaskInstance);
 
     render(<DagBreadcrumb />, {
       wrapper: createWrapper(
@@ -506,8 +513,11 @@ describe("DagBreadcrumb", () => {
     });
 
     await waitFor(() =>
-      expect(getTaskInstance).toHaveBeenCalledWith(
-        expect.objectContaining({ regionId, regionIndex: 2, taskId: "task_1" }),
+      expect(getTaskInstanceMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: expect.objectContaining({ task_id: "task_1" }) as unknown,
+          query: expect.objectContaining({ region_id: regionId, region_index: 2 }) as unknown,
+        }),
       ),
     );
   });

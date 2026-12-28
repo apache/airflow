@@ -20,7 +20,7 @@ import { createListCollection, Flex, Select, type SelectValueChangeDetails, Text
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import { useDagVersionServiceGetDagVersions } from "openapi/queries";
+import { useGetDagVersions } from "openapi/queries";
 import type { DagVersionResponse } from "openapi/requests/types.gen";
 
 import Time from "src/components/Time";
@@ -45,7 +45,10 @@ export const VersionCompareSelect = ({
 }: VersionCompareSelectProps) => {
   const { t: translate } = useTranslation("components");
   const { dagId = "" } = useParams();
-  const { data, isLoading } = useDagVersionServiceGetDagVersions({ dagId, orderBy: ["-version_number"] });
+  const { data, isLoading } = useGetDagVersions({
+    path: { dag_id: dagId },
+    query: { order_by: ["-version_number"] },
+  });
 
   const selectedVersion = data?.dag_versions.find(
     (version) => version.version_number === selectedVersionNumber,

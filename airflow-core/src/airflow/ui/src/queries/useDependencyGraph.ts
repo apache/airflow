@@ -18,10 +18,7 @@
  */
 import { useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 
-import {
-  useDependenciesServiceGetDependencies,
-  UseDependenciesServiceGetDependenciesKeyFn,
-} from "openapi/queries";
+import { useGetDependencies, UseGetDependenciesKeyFn } from "openapi/queries";
 import type { BaseGraphResponse } from "openapi/requests/types.gen";
 
 export const useDependencyGraph = (
@@ -33,11 +30,8 @@ export const useDependencyGraph = (
   const queryClient = useQueryClient();
   const { dependencyType, ...queryOptions } = options ?? {};
 
-  const query = useDependenciesServiceGetDependencies(
-    {
-      dependencyType,
-      nodeId,
-    },
+  const query = useGetDependencies(
+    { query: { dependency_type: dependencyType, node_id: nodeId } },
     undefined,
     queryOptions,
   );
@@ -45,7 +39,7 @@ export const useDependencyGraph = (
   // Update the queries for all connected assets and dags so we save an API request
   // Include dependencyType in the cache key to handle scheduling vs data dependencies separately
   query.data?.nodes.forEach((node) => {
-    const key = UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId: node.id });
+    const key = UseGetDependenciesKeyFn({ query: { dependency_type: dependencyType, node_id: node.id } });
     const queryData = queryClient.getQueryData(key);
 
     if (!queryData) {

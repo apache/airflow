@@ -20,7 +20,7 @@ import type { ReactNode } from "react";
 
 import { LuPlug } from "react-icons/lu";
 
-import { usePluginServiceGetPlugins } from "openapi/queries";
+import { useGetPlugins } from "openapi/queries";
 
 import { useColorMode } from "src/context/colorMode";
 import { useScopedPluginViews } from "src/hooks/useScopedPluginViews";
@@ -35,7 +35,7 @@ type TabPlugin = {
 
 export const usePluginTabs = (destination: string): Array<TabPlugin> => {
   const { colorMode } = useColorMode();
-  const { data: pluginData } = usePluginServiceGetPlugins();
+  const { data: pluginData } = useGetPlugins();
 
   const views =
     pluginData?.plugins.flatMap((plugin) => [...plugin.external_views, ...plugin.react_apps]) ?? [];

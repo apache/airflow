@@ -20,14 +20,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceClearDagRuns,
-  UseDagRunServiceGetDagRunKeyFn,
-  useDagRunServiceGetDagRunsKey,
-  useTaskInstanceServiceGetMappedTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
+  type ClearDagRunsMutationResult,
+  useClearDagRuns,
+  UseGetDagRunKeyFn,
+  useGetDagRunsKey,
+  useGetMappedTaskInstanceKey,
+  useGetTaskInstanceKey,
+  useGetTaskInstancesKey,
 } from "openapi/queries";
-import type { ClearDagRunsResponse, DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -51,21 +52,23 @@ export const useBulkClearDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) =
   const queryClient = useQueryClient();
   const { t: translate } = useTranslation(["common", "dags"]);
 
-  const onSuccess = async (responseData: ClearDagRunsResponse) => {
-    const clearedRuns = "dag_runs" in responseData ? [...responseData.dag_runs] : [];
+  const onSuccess = async (response: ClearDagRunsMutationResult) => {
+    const responseData = response.data;
+    const clearedRuns =
+      responseData !== undefined && "dag_runs" in responseData ? [...responseData.dag_runs] : [];
     const dagIds = new Set(clearedRuns.map((dagRun) => dagRun.dag_id));
 
     const keys = [
-      [useDagRunServiceGetDagRunsKey],
-      [useTaskInstanceServiceGetTaskInstancesKey],
-      [useTaskInstanceServiceGetTaskInstanceKey],
-      [useTaskInstanceServiceGetMappedTaskInstanceKey],
+      [useGetDagRunsKey],
+      [useGetTaskInstancesKey],
+      [useGetTaskInstanceKey],
+      [useGetMappedTaskInstanceKey],
       [useBulkClearDagRunsDryRunKey],
       ...tiPerAttemptQueryKeys,
       ...dagListQueryKeys,
       ...[...dagIds].flatMap((dagId) => [...gridQueryKeys(dagId), [useClearDagRunDryRunKey, dagId]]),
       ...clearedRuns.flatMap((dagRun) => [
-        UseDagRunServiceGetDagRunKeyFn({ dagId: dagRun.dag_id, dagRunId: dagRun.dag_run_id }),
+        UseGetDagRunKeyFn({ path: { dag_id: dagRun.dag_id, dag_run_id: dagRun.dag_run_id } }),
         ganttQueryKey(dagRun.dag_id, dagRun.dag_run_id),
       ]),
     ];
@@ -87,13 +90,12 @@ export const useBulkClearDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) =
     onSuccessConfirm();
   };
 
-  const clearDagRuns = useDagRunServiceClearDagRuns({ onSuccess });
+  const clearDagRuns = useClearDagRuns(undefined, { onSuccess });
 
-  const bulkClear = (dagRuns: Array<DAGRunResponse>, options: BulkClearDagRunsOptions) => {
+  const bulkClear = (dagRuns: Array<DagRunResponse>, options: BulkClearDagRunsOptions) => {
     clearDagRuns.reset();
     clearDagRuns.mutate({
-      dagId: "~",
-      requestBody: {
+      body: {
         dag_runs: dagRuns.map((dagRun) => ({ dag_id: dagRun.dag_id, dag_run_id: dagRun.dag_run_id })),
         dry_run: false,
         keep_task_state: options.keepTaskState,
@@ -101,6 +103,7 @@ export const useBulkClearDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) =
         only_failed: options.onlyFailed,
         only_new: options.onlyNew,
       },
+      path: { dag_id: "~" },
     });
   };
 

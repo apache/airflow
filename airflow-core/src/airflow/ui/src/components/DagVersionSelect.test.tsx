@@ -59,11 +59,11 @@ vi.mock("react-router-dom", async () => {
 });
 
 vi.mock("openapi/queries", () => ({
-  useDagRunServiceGetDagRun: vi.fn(() => ({
+  useGetDagRun: vi.fn(() => ({
     data: undefined,
     isLoading: false,
   })),
-  useDagVersionServiceGetDagVersions: vi.fn(() => ({
+  useGetDagVersions: vi.fn(() => ({
     data: { dag_versions: allVersions, total_entries: 3 },
     isLoading: false,
   })),
@@ -73,7 +73,7 @@ vi.mock("src/hooks/useSelectedVersion", () => ({
   default: vi.fn(() => undefined),
 }));
 
-const { useDagRunServiceGetDagRun } = await import("openapi/queries");
+const { useGetDagRun } = await import("openapi/queries");
 
 const mockRunData = {
   bundle_version: null,
@@ -108,10 +108,10 @@ describe("DagVersionSelect", () => {
 
   it("shows only the selected run's versions when a DagRun is selected", () => {
     mockParams = { dagId: "test_dag", runId: "run_1" };
-    vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    vi.mocked(useGetDagRun).mockReturnValue({
       data: mockRunData,
       isLoading: false,
-    } as ReturnType<typeof useDagRunServiceGetDagRun>);
+    } as ReturnType<typeof useGetDagRun>);
 
     const { container } = render(<DagVersionSelect />, { wrapper: Wrapper });
 

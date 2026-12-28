@@ -34,9 +34,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("openapi/queries", () => ({
-  useCalendarServiceGetCalendar: mocks.getCalendar,
-  useCalendarServiceGetCalendarDeadlines: mocks.getDeadlines,
-  useDagServiceGetDagDetails: mocks.getDagDetails,
+  useGetCalendar: mocks.getCalendar,
+  useGetCalendarDeadlines: mocks.getDeadlines,
+  useGetDagDetails: mocks.getDagDetails,
 }));
 
 // Return translation keys as-is so the tests can look elements up by key.
@@ -107,11 +107,7 @@ describe("Calendar", () => {
 
     expect(screen.getByTestId("daily-view")).toHaveTextContent("failed");
     expect(screen.getByTestId("calendar-current-period")).toHaveTextContent("2026");
-    expect(mocks.getCalendar).toHaveBeenLastCalledWith(
-      expect.objectContaining({ granularity: "daily" }),
-      undefined,
-      expect.anything(),
-    );
+    expect(mocks.getCalendar.mock.lastCall?.[0]).toMatchObject({ query: { granularity: "daily" } });
   });
 
   it("shows the month from calendar-date in hourly mode", () => {

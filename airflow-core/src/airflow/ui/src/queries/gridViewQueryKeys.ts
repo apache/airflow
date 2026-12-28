@@ -17,55 +17,66 @@
  * under the License.
  */
 import {
-  UseDagRunServiceGetDagRunsKeyFn,
-  UseDagServiceGetDagDetailsKeyFn,
-  useDagServiceGetDagRunStateCountsUiKey,
-  useDagServiceGetDagsUiKey,
-  UseDagServiceGetLatestRunInfoKeyFn,
-  UseGanttServiceGetGanttDataKeyFn,
-  useDagServiceGetRecentTaskInstanceStateCountsUiKey,
-  UseGridServiceGetDagStructureKeyFn,
-  UseGridServiceGetGridRunsKeyFn,
-  UseGridServiceGetLoopHistoryKeyFn,
-  UseGridServiceGetLoopSummaryKeyFn,
-  useTaskInstanceServiceGetExtraLinksKey,
-  useTaskInstanceServiceGetLogKey,
-  UseTaskInstanceServiceGetMappedTaskInstancesKeyFn,
-  UseTaskInstanceServiceGetTaskInstancesKeyFn,
-  useTaskInstanceServiceGetTaskInstanceTryDetailsKey,
+  UseGetDagDetailsKeyFn,
+  UseGetDagRunsKeyFn,
+  useGetDagRunStateCountsUiKey,
+  useGetDagsUiKey,
+  UseGetDagStructureKeyFn,
+  useGetExtraLinksKey,
+  UseGetGanttDataKeyFn,
+  UseGetGridRunsKeyFn,
+  UseGetLatestRunInfoKeyFn,
+  useGetLogKey,
+  useGetLoopHistoryKey,
+  useGetLoopSummaryKey,
+  UseGetMappedTaskInstanceKeyFn,
+  useGetMappedTaskInstancesKey,
+  useGetRecentTaskInstanceStateCountsUiKey,
+  UseGetTaskInstanceKeyFn,
+  UseGetTaskInstancesKeyFn,
+  useGetTaskInstanceTryDetailsKey,
 } from "openapi/queries";
+import type { GetTaskInstanceData } from "openapi/requests/types.gen";
 
-export const gridQueryKeys = (dagId: string) =>
-  [
-    UseGridServiceGetGridRunsKeyFn({ dagId }, [{ dagId }]),
-    UseGridServiceGetLoopSummaryKeyFn({ dagId, groupId: "", runId: "" }, [{ dagId }]),
-    UseGridServiceGetLoopHistoryKeyFn({ dagId, groupId: "" }, [{ dagId }]),
+export const gridQueryKeys = (dagId: string) => {
+  const path = { dag_id: dagId };
+
+  return [
+    UseGetGridRunsKeyFn({ path }),
+    // Partial paths match every group, run and task belonging to this Dag.
+    [useGetLoopSummaryKey, { path }],
+    [useGetLoopHistoryKey, { path }],
     // Structure is topology only, so it's invalidated on run changes here rather than polled.
-    UseGridServiceGetDagStructureKeyFn({ dagId }, [{ dagId }]),
-    UseDagServiceGetDagDetailsKeyFn({ dagId }, [{ dagId }]),
-    UseDagServiceGetLatestRunInfoKeyFn({ dagId }, [{ dagId }]),
-    UseDagRunServiceGetDagRunsKeyFn({ dagId }, [{ dagId }]),
-    UseTaskInstanceServiceGetTaskInstancesKeyFn({ dagId, dagRunId: "~" }, [{ dagId, dagRunId: "~" }]),
-    UseTaskInstanceServiceGetMappedTaskInstancesKeyFn({ dagId, dagRunId: "~", taskId: "~" }, [{ dagId }]),
+    UseGetDagStructureKeyFn({ path }),
+    UseGetDagDetailsKeyFn({ path }),
+    UseGetLatestRunInfoKeyFn({ path }),
+    UseGetDagRunsKeyFn({ path }),
+    UseGetTaskInstancesKeyFn({ path: { ...path, dag_run_id: "~" } }),
+    [useGetMappedTaskInstancesKey, { path }],
+  ] as const;
+};
+
+/** The breadcrumb and the task detail view cache the same instance under different endpoints. */
+export const taskInstanceQueryKeys = (path: GetTaskInstanceData["path"], mapIndex = -1) =>
+  [
+    UseGetTaskInstanceKeyFn({ path }),
+    UseGetMappedTaskInstanceKeyFn({ path: { ...path, map_index: mapIndex } }),
   ] as const;
 
-/**
- * Prefix key for every Gantt query of a run. The generated key lists each filter, and an
- * undefined filter never matches a query that sets it, such as one listing expanded map indexes.
- */
+/** Omit filters to match every Gantt query for the run, including expanded map indexes. */
 export const ganttQueryKey = (dagId: string, runId: string) =>
-  UseGanttServiceGetGanttDataKeyFn({ dagId, runId }, [{ dagId, runId }]);
+  UseGetGanttDataKeyFn({ path: { dag_id: dagId, run_id: runId } });
 
 /** Prefix keys for the Dag cards on the Dags list, which a change to a Dag run leaves stale. */
 export const dagListQueryKeys = [
-  [useDagServiceGetDagsUiKey],
-  [useDagServiceGetDagRunStateCountsUiKey],
-  [useDagServiceGetRecentTaskInstanceStateCountsUiKey],
+  [useGetDagsUiKey],
+  [useGetDagRunStateCountsUiKey],
+  [useGetRecentTaskInstanceStateCountsUiKey],
 ] as const;
 
 /** Prefix keys for per-attempt TI caches that become stale after any mutation. */
 export const tiPerAttemptQueryKeys = [
-  [useTaskInstanceServiceGetLogKey],
-  [useTaskInstanceServiceGetExtraLinksKey],
-  [useTaskInstanceServiceGetTaskInstanceTryDetailsKey],
+  [useGetLogKey],
+  [useGetExtraLinksKey],
+  [useGetTaskInstanceTryDetailsKey],
 ] as const;

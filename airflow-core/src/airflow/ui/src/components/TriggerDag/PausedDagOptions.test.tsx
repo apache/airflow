@@ -24,16 +24,17 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { UseBackfillServiceListBackfillsKeyFn, UseDagRunServiceGetDagRunsKeyFn } from "openapi/queries";
-import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
-import { BackfillService, DagRunService } from "openapi/requests/services.gen";
+import { UseListBackfillsKeyFn, UseGetDagRunsKeyFn } from "openapi/queries";
+import { getDagRuns, listBackfills } from "openapi/requests/sdk.gen";
 import type {
   BackfillCollectionResponse,
   BackfillResponse,
-  DAGRunCollectionResponse,
+  DagRunCollectionResponse,
 } from "openapi/requests/types.gen";
 
 import PausedDagOptions from "./PausedDagOptions";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -43,16 +44,25 @@ vi.mock("react-i18next", () => ({
 }));
 
 const DAG_ID = "paused_dag";
-const UNFINISHED_RUNS_QUERY = { dagId: DAG_ID, limit: 1, state: ["queued", "running"] };
+const UNFINISHED_RUNS_QUERY = {
+  path: { dag_id: DAG_ID },
+  query: { limit: 1, state: ["queued", "running"] },
+};
 
 const serveUnfinishedRuns = (totalEntries: number) =>
-  vi.spyOn(DagRunService, "getDagRuns").mockResolvedValue({ dag_runs: [], total_entries: totalEntries });
+  vi
+    .mocked(getDagRuns)
+    .mockResolvedValue({ data: { dag_runs: [], total_entries: totalEntries } } as unknown as Awaited<
+      ReturnType<typeof getDagRuns>
+    >);
 
 const serveActiveBackfills = (backfills: Array<Partial<BackfillResponse>>) =>
-  vi.spyOn(BackfillService, "listBackfills").mockResolvedValue({
-    backfills: backfills as Array<BackfillResponse>,
-    total_entries: backfills.length,
-  });
+  vi.mocked(listBackfills).mockResolvedValue({
+    data: {
+      backfills: backfills as Array<BackfillResponse>,
+      total_entries: backfills.length,
+    },
+  } as unknown as Awaited<ReturnType<typeof listBackfills>>);
 
 const createWrapper = (queryClient: QueryClient) => {
   const TestWrapper = ({ children }: { readonly children: ReactNode }) => (
@@ -111,14 +121,14 @@ describe("PausedDagOptions", () => {
   });
 
   it("shows the unfinished-run count on the options that let those runs proceed", async () => {
-    const getDagRuns = serveUnfinishedRuns(3);
+    const getDagRunsMock = serveUnfinishedRuns(3);
 
     render(<PausedDagOptions dagId={DAG_ID} onChange={vi.fn()} value="unpause" />, {
       wrapper: createWrapper(createQueryClient()),
     });
 
     await waitFor(() =>
-      expect(getDagRuns).toHaveBeenCalledWith(expect.objectContaining(UNFINISHED_RUNS_QUERY)),
+      expect(getDagRunsMock).toHaveBeenCalledWith(expect.objectContaining(UNFINISHED_RUNS_QUERY)),
     );
     expect(
       await within(getOptionCard("pausedDag.unpause")).findByText("pausedDag.unfinishedRunsWillRun:3"),
@@ -130,13 +140,13 @@ describe("PausedDagOptions", () => {
   });
 
   it("shows no count when the Dag has no unfinished runs", async () => {
-    const getDagRuns = serveUnfinishedRuns(0);
+    const getDagRunsMock = serveUnfinishedRuns(0);
 
     render(<PausedDagOptions dagId={DAG_ID} onChange={vi.fn()} value="drain" />, {
       wrapper: createWrapper(createQueryClient()),
     });
 
-    await waitFor(() => expect(getDagRuns).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getDagRunsMock).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(COUNT_TEXT)).not.toBeInTheDocument();
   });
 
@@ -156,37 +166,41 @@ describe("PausedDagOptions", () => {
     "leaves out backfill runs only while the backfill is paused (paused=$isPaused)",
     async ({ expectedRunType, isPaused }) => {
       serveActiveBackfills([{ dag_id: DAG_ID, id: 1, is_paused: isPaused }]);
-      const getDagRuns = serveUnfinishedRuns(2);
+      const getDagRunsMock = serveUnfinishedRuns(2);
 
       render(<PausedDagOptions dagId={DAG_ID} onChange={vi.fn()} value="drain" />, {
         wrapper: createWrapper(createQueryClient()),
       });
 
       await waitFor(() =>
-        expect(getDagRuns).toHaveBeenLastCalledWith(
-          expect.objectContaining({ ...UNFINISHED_RUNS_QUERY, runType: expectedRunType }),
-        ),
+        expect(getDagRunsMock.mock.lastCall?.[0]).toMatchObject({
+          path: UNFINISHED_RUNS_QUERY.path,
+          query: {
+            ...UNFINISHED_RUNS_QUERY.query,
+            run_type: expectedRunType,
+          },
+        }),
       );
       expect(await screen.findAllByText("pausedDag.unfinishedRunsWillRun:2")).toHaveLength(2);
     },
   );
 
   it("ignores an unfinished-run count cached before the earlier runs finished", async () => {
-    const getDagRuns = serveUnfinishedRuns(0);
+    const getDagRunsMock = serveUnfinishedRuns(0);
     const queryClient = createQueryClient();
-    const queryKey = UseDagRunServiceGetDagRunsKeyFn(UNFINISHED_RUNS_QUERY);
+    const queryKey = UseGetDagRunsKeyFn(UNFINISHED_RUNS_QUERY);
 
     // Left behind by an earlier drained trigger, while its run was still queued.
-    queryClient.setQueryData<DAGRunCollectionResponse>(queryKey, { dag_runs: [], total_entries: 1 });
+    queryClient.setQueryData<DagRunCollectionResponse>(queryKey, { dag_runs: [], total_entries: 1 });
 
     render(<PausedDagOptions dagId={DAG_ID} onChange={vi.fn()} value="drain" />, {
       wrapper: createWrapper(queryClient),
     });
 
     expect(screen.queryByText(COUNT_TEXT)).not.toBeInTheDocument();
-    await waitFor(() => expect(getDagRuns).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getDagRunsMock).toHaveBeenCalledTimes(1));
     await waitFor(() =>
-      expect(queryClient.getQueryData<DAGRunCollectionResponse>(queryKey)?.total_entries).toBe(0),
+      expect(queryClient.getQueryData<DagRunCollectionResponse>(queryKey)?.total_entries).toBe(0),
     );
     expect(screen.queryByText(COUNT_TEXT)).not.toBeInTheDocument();
   });
@@ -194,18 +208,18 @@ describe("PausedDagOptions", () => {
   it.each([false, true])(
     "waits for fresh backfill state before counting runs (cached=%s)",
     async (cached) => {
-      let resolveBackfills: ((value: BackfillCollectionResponse) => void) | undefined;
+      let resolveBackfills: ((value: { data: BackfillCollectionResponse }) => void) | undefined;
 
-      vi.mocked(BackfillService.listBackfills).mockReturnValue(
-        new CancelablePromise((resolve) => {
+      vi.mocked(listBackfills).mockReturnValue(
+        new Promise((resolve) => {
           resolveBackfills = resolve;
-        }),
+        }) as unknown as ReturnType<typeof listBackfills>,
       );
-      const getDagRuns = serveUnfinishedRuns(2);
+      const getDagRunsMock = serveUnfinishedRuns(2);
       const queryClient = createQueryClient();
 
       if (cached) {
-        queryClient.setQueryData(UseBackfillServiceListBackfillsKeyFn({ active: true, dagId: DAG_ID }), {
+        queryClient.setQueryData(UseListBackfillsKeyFn({ query: { active: true, dag_id: DAG_ID } }), {
           backfills: [{ dag_id: DAG_ID, id: 1, is_paused: false }],
           total_entries: 1,
         });
@@ -213,37 +227,39 @@ describe("PausedDagOptions", () => {
       render(<PausedDagOptions dagId={DAG_ID} onChange={vi.fn()} value="drain" />, {
         wrapper: createWrapper(queryClient),
       });
-      await waitFor(() => expect(BackfillService.listBackfills).toHaveBeenCalled());
-      expect(getDagRuns).not.toHaveBeenCalled();
+      await waitFor(() => expect(listBackfills).toHaveBeenCalled());
+      expect(getDagRunsMock).not.toHaveBeenCalled();
       expect(screen.queryByText(COUNT_TEXT)).not.toBeInTheDocument();
       act(() => {
         resolveBackfills?.({
-          backfills: [{ dag_id: DAG_ID, id: 1, is_paused: true } as BackfillResponse],
-          total_entries: 1,
+          data: {
+            backfills: [{ dag_id: DAG_ID, id: 1, is_paused: true } as BackfillResponse],
+            total_entries: 1,
+          },
         });
       });
       expect(await screen.findAllByText("pausedDag.unfinishedRunsWillRun:2")).toHaveLength(2);
-      expect(getDagRuns).toHaveBeenCalledTimes(1);
-      expect(getDagRuns).toHaveBeenCalledWith(
-        expect.objectContaining({
-          runType: ["scheduled", "manual", "operator_triggered", "asset_triggered", "asset_materialization"],
-        }),
-      );
+      expect(getDagRunsMock).toHaveBeenCalledTimes(1);
+      expect(getDagRunsMock.mock.lastCall?.[0]).toMatchObject({
+        query: {
+          run_type: ["scheduled", "manual", "operator_triggered", "asset_triggered", "asset_materialization"],
+        },
+      });
     },
   );
 
   it("does not count runs when the backfill refresh fails", async () => {
-    vi.mocked(BackfillService.listBackfills).mockRejectedValue(new Error("Unavailable"));
-    const getDagRuns = serveUnfinishedRuns(2);
+    vi.mocked(listBackfills).mockRejectedValue(new Error("Unavailable"));
+    const getDagRunsMock = serveUnfinishedRuns(2);
     const queryClient = createQueryClient();
-    const queryKey = UseBackfillServiceListBackfillsKeyFn({ active: true, dagId: DAG_ID });
+    const queryKey = UseListBackfillsKeyFn({ query: { active: true, dag_id: DAG_ID } });
 
     queryClient.setQueryData(queryKey, { backfills: [], total_entries: 0 });
     render(<PausedDagOptions dagId={DAG_ID} onChange={vi.fn()} value="drain" />, {
       wrapper: createWrapper(queryClient),
     });
     await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe("error"));
-    expect(getDagRuns).not.toHaveBeenCalled();
+    expect(getDagRunsMock).not.toHaveBeenCalled();
     expect(screen.queryByText(COUNT_TEXT)).not.toBeInTheDocument();
   });
 });

@@ -16,11 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useConfigServiceGetConfigs } from "openapi/queries";
+import { useGetConfigs } from "openapi/queries";
 import type { ConfigResponse } from "openapi/requests/types.gen";
 
 export const useConfig = (configKey: keyof ConfigResponse) => {
-  const { data: config } = useConfigServiceGetConfigs();
+  const { data: config } = useGetConfigs();
 
   return config?.[configKey];
 };

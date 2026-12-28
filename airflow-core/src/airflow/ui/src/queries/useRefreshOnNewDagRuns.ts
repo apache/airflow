@@ -20,11 +20,7 @@ import { useEffect, useRef } from "react";
 
 import { useQueryClient } from "@tanstack/react-query";
 
-import {
-  useDagServiceGetDagDetailsKey,
-  useDagServiceGetDagsUiKey,
-  useDagServiceGetLatestRunInfo,
-} from "openapi/queries";
+import { useGetDagDetailsKey, useGetDagsUiKey, useGetLatestRunInfo } from "openapi/queries";
 
 import { gridQueryKeys } from "./gridViewQueryKeys";
 import { useConfig } from "./useConfig";
@@ -41,7 +37,7 @@ export const useRefreshOnNewDagRuns = (
 
   const pollIntervalMs = autoRefreshInterval ? autoRefreshInterval * 1000 : 5000;
 
-  const { data: latestDagRun } = useDagServiceGetLatestRunInfo({ dagId }, undefined, {
+  const { data: latestDagRun } = useGetLatestRunInfo({ path: { dag_id: dagId } }, undefined, {
     enabled: Boolean(dagId),
     refetchInterval: Boolean(dagId) && !hasPendingRuns && !isPaused && pollIntervalMs,
   });
@@ -76,8 +72,8 @@ export const useRefreshOnNewDagRuns = (
     previousLatestRunSignatureRef.current = signature;
 
     void Promise.all([
-      queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagsUiKey] }),
-      queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagDetailsKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagsUiKey] }),
+      queryClient.invalidateQueries({ queryKey: [useGetDagDetailsKey] }),
       ...gridQueryKeys(dagId).map((key) => queryClient.invalidateQueries({ queryKey: key })),
     ]);
   }, [dagId, latestDagRun, queryClient]);

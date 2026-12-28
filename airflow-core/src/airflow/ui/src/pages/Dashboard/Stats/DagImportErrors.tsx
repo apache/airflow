@@ -20,7 +20,7 @@ import { Box, Button, Skeleton, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuFileWarning } from "react-icons/lu";
 
-import { useImportErrorServiceGetImportErrors } from "openapi/queries/queries";
+import { useGetImportErrors } from "openapi/queries/queries";
 
 import { StateBadge } from "src/components/StateBadge";
 import { StatsCard } from "src/components/StatsCard";
@@ -42,9 +42,7 @@ export const DagImportErrors = ({ bundleName, folder, iconOnly = false }: DagImp
 
   const isRTL = i18n.dir() === "rtl";
 
-  const { data, isLoading } = useImportErrorServiceGetImportErrors(
-    getDagImportErrorsSummaryParams({ bundleName, folder }),
-  );
+  const { data, isLoading } = useGetImportErrors(getDagImportErrorsSummaryParams({ bundleName, folder }));
   const importErrorsCount = data?.total_entries ?? 0;
 
   if (isLoading) {

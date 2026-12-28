@@ -24,7 +24,7 @@ import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { FiPlay } from "react-icons/fi";
 
-import { useDagServiceGetDagDetails } from "openapi/queries";
+import { useGetDagDetails } from "openapi/queries";
 
 import { RadioCardItem, RadioCardRoot } from "src/system-components";
 
@@ -33,11 +33,12 @@ import { useTimezone } from "src/context/timezone";
 import { useDagParams } from "src/queries/useDagParams";
 import { useParamStore } from "src/queries/useParamStore";
 import { useTogglePause } from "src/queries/useTogglePause";
+import { getErrorStatus } from "src/utils";
 import { DATE_FORMAT, DEFAULT_DATETIME_FORMAT, formatDate } from "src/utils/datetimeUtils";
 
 import ConfigForm from "../ConfigForm";
 import { DateTimeInput } from "../DateTimeInput";
-import { ErrorAlert, type ExpandedApiError } from "../ErrorAlert";
+import { ErrorAlert } from "../ErrorAlert";
 import PausedDagOptions from "./PausedDagOptions";
 import RecentConfigSelect from "./RecentConfigSelect";
 import TriggerDAGAdvancedOptions from "./TriggerDAGAdvancedOptions";
@@ -87,7 +88,7 @@ const TriggerDAGForm = ({
   const [errors, setErrors] = useState<{ conf?: string; date?: unknown }>({});
   const [formError, setFormError] = useState(false);
   const initialParamsDict = useDagParams(dagId, open);
-  const { data: dagDetails } = useDagServiceGetDagDetails({ dagId }, undefined, { enabled: open });
+  const { data: dagDetails } = useGetDagDetails({ path: { dag_id: dagId } }, undefined, { enabled: open });
   const { selectedTimezone } = useTimezone();
   const { conf, initialParamDict, paramsDict, setConf, setInitialParamDict } = useParamStore();
   const [objectDrafts, setObjectDrafts] = useState<ReadonlyMap<string, ObjectDraft>>(new Map());
@@ -230,7 +231,7 @@ const TriggerDAGForm = ({
       return;
     }
     if (pausedDagAction === "unpause" && isPaused) {
-      togglePause({ dagId, requestBody: { is_paused: false } });
+      togglePause({ body: { is_paused: false }, path: { dag_id: dagId } });
     }
     onSubmitTrigger?.({ ...data, drainDag: isPaused && pausedDagAction === "drain" });
   };
@@ -364,7 +365,7 @@ const TriggerDAGForm = ({
               hasInvalidObject ||
               isPending ||
               dataIntervalInvalid ||
-              (Boolean(error) && (error as ExpandedApiError).status === 403)
+              getErrorStatus(error) === 403
             }
             onClick={() => void handleSubmit(onSubmit)()}
           >

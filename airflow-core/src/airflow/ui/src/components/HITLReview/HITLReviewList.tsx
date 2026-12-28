@@ -19,7 +19,7 @@
 import { Table } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { HITLDetail } from "openapi/requests/types.gen.ts";
+import type { HitlDetail } from "openapi/requests/types.gen.ts";
 
 import Time from "src/components/Time.tsx";
 
@@ -29,7 +29,7 @@ const TableColumnHeader = ({ children, width }: { readonly children: string; rea
 
 const HITL_GROUP_COLORS = ["green.solid", "purple.solid"] as const;
 
-const getHitlGroupColor = (details: Array<HITLDetail>, index: number) => {
+const getHitlGroupColor = (details: Array<HitlDetail>, index: number) => {
   let groupIndex = 0;
 
   for (let currentIndex = 0; currentIndex <= index; currentIndex += 1) {
@@ -53,9 +53,9 @@ export const HITLReviewList = ({
   onSelect,
   selectedDetail,
 }: {
-  readonly details: Array<HITLDetail>;
-  readonly onSelect: (selection: HITLDetail) => void;
-  readonly selectedDetail?: HITLDetail;
+  readonly details: Array<HitlDetail>;
+  readonly onSelect: (selection: HitlDetail) => void;
+  readonly selectedDetail?: HitlDetail;
 }) => {
   const { t: translate } = useTranslation(["hitl", "common"]);
 

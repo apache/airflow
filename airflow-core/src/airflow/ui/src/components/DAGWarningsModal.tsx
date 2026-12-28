@@ -20,14 +20,13 @@ import { Heading, HStack, Spacer, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuFileWarning } from "react-icons/lu";
 
-import type { DAGWarningResponse, ImportErrorResponse } from "openapi/requests/types.gen";
+import type { DagWarningResponse, ImportErrorResponse } from "openapi/requests/types.gen";
 
 import { Modal } from "src/system-components";
 
-import { getApiErrorDetail } from "src/utils";
+import { getApiErrorDetail, getErrorMessage, getErrorStatus } from "src/utils";
 
 import { DagImportErrorDetails } from "./DagImportErrorDetails";
-import type { ExpandedApiError } from "./ErrorAlert";
 import { StatusMessage } from "./StatusMessage";
 import { WarningAlert } from "./WarningAlert";
 
@@ -40,7 +39,7 @@ type Props = {
   readonly importError?: ImportErrorResponse;
   readonly onClose: () => void;
   readonly open: boolean;
-  readonly warnings?: Array<DAGWarningResponse>;
+  readonly warnings?: Array<DagWarningResponse>;
 };
 
 export const DAGWarningsModal = ({
@@ -53,10 +52,11 @@ export const DAGWarningsModal = ({
   warnings,
 }: Props) => {
   const { t: translate } = useTranslation("common");
-  const apiError = error as ExpandedApiError | undefined;
   // What the request itself said, falling back to the bare word when it carried no status or message.
   const pageErrorHeading =
-    [apiError?.status, apiError?.message].filter(Boolean).join(" ") || translate("error.title");
+    [getErrorStatus(error), error === undefined ? undefined : getErrorMessage(error)]
+      .filter(Boolean)
+      .join(" ") || translate("error.title");
   const detail = getApiErrorDetail(error);
   const errorDetail = Array.isArray(detail) ? detail.join("\n") : detail;
 

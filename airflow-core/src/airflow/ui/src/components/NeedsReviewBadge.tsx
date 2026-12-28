@@ -20,13 +20,13 @@ import { Button, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
-import type { HITLDetail } from "openapi/requests/types.gen";
+import type { HitlDetail } from "openapi/requests/types.gen";
 
 import { HITLReviewModal } from "src/components/HITLReview/HITLReviewModal.tsx";
 import { NeedsReviewIndicator } from "src/components/NeedsReviewIndicator";
 
 type Props = {
-  readonly pendingActions: Array<HITLDetail>;
+  readonly pendingActions: Array<HitlDetail>;
 };
 
 export const NeedsReviewBadge = ({ pendingActions }: Props) => {

@@ -25,12 +25,8 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import innerText from "react-innertext";
 
-import {
-  useDeadlinesServiceGetCallbackLogs,
-  useTaskInstanceServiceGetLog,
-  UseTriggerServiceGetTriggerLogsKeyFn,
-} from "openapi/queries";
-import { TriggerService } from "openapi/requests/services.gen";
+import { useGetCallbackLogs, useGetLog, UseGetTriggerLogsKeyFn } from "openapi/queries";
+import { getTriggerLogs } from "openapi/requests/sdk.gen";
 import type {
   StructuredLogMessage,
   TaskInstanceResponse,
@@ -353,16 +349,20 @@ export const useLogs = (
   const { t: translate } = useTranslation();
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const { data, ...rest } = useTaskInstanceServiceGetLog(
+  const { data, ...rest } = useGetLog(
     {
-      accept,
-      dagId,
-      dagRunId: taskInstance?.dag_run_id ?? "",
-      mapIndex: taskInstance?.map_index ?? -1,
-      regionId: taskInstance?.region_id,
-      regionIndex: taskInstance?.region_index,
-      taskId: taskInstance?.task_id ?? "",
-      tryNumber,
+      headers: { accept },
+      path: {
+        dag_id: dagId,
+        dag_run_id: taskInstance?.dag_run_id ?? "",
+        task_id: taskInstance?.task_id ?? "",
+        try_number: tryNumber,
+      },
+      query: {
+        map_index: taskInstance?.map_index ?? -1,
+        region_id: taskInstance?.region_id,
+        region_index: taskInstance?.region_index,
+      },
     },
     undefined,
     {
@@ -401,11 +401,13 @@ type CallbackLogsProps = { callbackId: string; dagRunId: string } & Omit<
 export const useCallbackLogs = ({ callbackId, dagId, dagRunId, ...displayOptions }: CallbackLogsProps) => {
   const { t: translate } = useTranslation();
 
-  const { data, ...rest } = useDeadlinesServiceGetCallbackLogs({
-    accept: "application/x-ndjson",
-    callbackId,
-    dagId,
-    dagRunId,
+  const { data, ...rest } = useGetCallbackLogs({
+    headers: { accept: "application/x-ndjson" },
+    path: {
+      callback_id: callbackId,
+      dag_id: dagId,
+      dag_run_id: dagRunId,
+    },
   });
 
   const parsedData = parseLogs({
@@ -458,23 +460,29 @@ export const useTriggerLogs = ({ triggerId, ...displayOptions }: TriggerLogsProp
   const tokens = useRef(new Map<number, string>());
   const notices = useRef(0);
   const lastChange = useRef<{ data: unknown; updateCount: number }>({ data: undefined, updateCount: 0 });
-  const queryKey = UseTriggerServiceGetTriggerLogsKeyFn({ triggerId });
+  const queryKey = UseGetTriggerLogsKeyFn({ path: { trigger_id: triggerId } });
 
   const { data, ...rest } = useQuery({
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const sent = tokens.current.get(triggerId);
       const tokenRead =
         sent === undefined
           ? undefined
-          : await TriggerService.getTriggerLogs({ accept: "application/json", token: sent, triggerId }).catch(
-              (error: unknown) => {
+          : await getTriggerLogs({
+              headers: { accept: "application/json" },
+              path: { trigger_id: triggerId },
+              query: { token: sent },
+              signal,
+              throwOnError: true,
+            })
+              .then((res) => res.data)
+              .catch((error: unknown) => {
                 // A token the API server no longer accepts, as after its secret key changed: read everything again.
                 if (getErrorStatus(error) === 400) {
                   return undefined;
                 }
                 throw error;
-              },
-            );
+              });
       // A token read that stopped at the most one request reads is far behind: read the newest lines the page keeps
       // instead of every one since.
       const behind = tokenRead?.has_more === true;
@@ -484,11 +492,13 @@ export const useTriggerLogs = ({ triggerId, ...displayOptions }: TriggerLogsProp
       const response =
         tokenRead !== undefined && followed
           ? tokenRead
-          : await TriggerService.getTriggerLogs({
-              accept: "application/json",
-              tailLines: behind ? MAX_LINES : undefined,
-              triggerId,
-            });
+          : await getTriggerLogs({
+              headers: { accept: "application/json" },
+              path: { trigger_id: triggerId },
+              query: { tail_lines: behind ? MAX_LINES : undefined },
+              signal,
+              throwOnError: true,
+            }).then((res) => res.data);
       const next = getToken(response);
 
       if (next === undefined) {

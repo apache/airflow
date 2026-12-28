@@ -17,8 +17,8 @@
  * under the License.
  */
 import type {
-  DAGRunResponse,
-  DAGWithLatestDagRunsResponse,
+  DagRunResponse,
+  DagWithLatestDagRunsResponse,
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
 
@@ -34,11 +34,11 @@ export const BY_MAP_INDEX = ["map_index"];
 // reference, so rebuilding every option on each poll would drop the user back to the first row
 // mid-arrow-key. TanStack hands back the same row object for a row that did not change, so
 // caching against that object keeps the options for unchanged rows stable too.
-const dagOptions = new WeakMap<DAGWithLatestDagRunsResponse, DagSearchOption>();
-const dagRunOptions = new WeakMap<DAGRunResponse, DagRunSearchOption>();
+const dagOptions = new WeakMap<DagWithLatestDagRunsResponse, DagSearchOption>();
+const dagRunOptions = new WeakMap<DagRunResponse, DagRunSearchOption>();
 const mapIndexOptions = new WeakMap<TaskInstanceResponse, MapIndexSearchOption>();
 
-export const buildDagOption = (dag: DAGWithLatestDagRunsResponse): DagSearchOption => {
+export const buildDagOption = (dag: DagWithLatestDagRunsResponse): DagSearchOption => {
   const cached = dagOptions.get(dag);
 
   if (cached !== undefined) {
@@ -57,7 +57,7 @@ export const buildDagOption = (dag: DAGWithLatestDagRunsResponse): DagSearchOpti
   return option;
 };
 
-export const buildDagRunOption = (dagRun: DAGRunResponse): DagRunSearchOption => {
+export const buildDagRunOption = (dagRun: DagRunResponse): DagRunSearchOption => {
   const cached = dagRunOptions.get(dagRun);
 
   if (cached !== undefined) {

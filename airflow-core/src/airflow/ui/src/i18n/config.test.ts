@@ -17,9 +17,10 @@
  * under the License.
  */
 import { createInstance } from "i18next";
+import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { VersionService } from "openapi/requests/services.gen";
+import { server } from "src/mocks/server";
 
 import {
   convertDetectedLanguage,
@@ -99,15 +100,19 @@ describe("i18n language resolution", () => {
 
 describe("resolveI18nVersion", () => {
   it("resolves to the running version", async () => {
-    vi.spyOn(VersionService, "getVersion").mockResolvedValueOnce({ git_version: null, version: "3.2.2" });
+    server.use(http.get("/api/v2/version", () => HttpResponse.json({ git_version: null, version: "3.2.2" })));
 
     await expect(resolveI18nVersion()).resolves.toBe("3.2.2");
   });
 
-  it("falls back to a cache-busting value, not an empty string, when the version lookup fails", async () => {
-    vi.spyOn(VersionService, "getVersion").mockRejectedValueOnce(new Error("network error"));
+  it.each([
+    { failure: "network error", response: () => HttpResponse.error() },
+    { failure: "HTTP 503", response: () => HttpResponse.json({ detail: "Unavailable" }, { status: 503 }) },
+  ])("uses a timestamp when the version lookup fails with $failure", async ({ response }) => {
+    server.use(http.get("/api/v2/version", response));
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
 
-    await expect(resolveI18nVersion()).resolves.not.toBe("");
+    await expect(resolveI18nVersion()).resolves.toBe("1700000000000");
   });
 });
 

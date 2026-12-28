@@ -18,8 +18,7 @@
  */
 import { useQueries } from "@tanstack/react-query";
 
-import { UseTaskInstanceServiceGetMappedTaskInstancesKeyFn } from "openapi/queries/common";
-import { TaskInstanceService } from "openapi/requests/services.gen";
+import { getMappedTaskInstancesOptions } from "openapi/queries";
 import type { DagRunState, TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
 
 import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
@@ -52,18 +51,21 @@ export const useMappedTaskInstances = ({
   return useQueries({
     queries: requests.map(({ page, runId, runState, taskId }) => {
       const params = {
-        dagId,
-        dagRunId: runId,
-        limit: MAPPED_PAGE_SIZE,
-        offset: page * MAPPED_PAGE_SIZE,
-        orderBy: ["map_index"],
-        taskId,
+        path: {
+          dag_id: dagId,
+          dag_run_id: runId,
+          task_id: taskId,
+        },
+        query: {
+          limit: MAPPED_PAGE_SIZE,
+          offset: page * MAPPED_PAGE_SIZE,
+          order_by: ["map_index"],
+        },
       };
 
       return {
+        ...getMappedTaskInstancesOptions(params),
         placeholderData: (previous: TaskInstanceCollectionResponse | undefined) => previous,
-        queryFn: () => TaskInstanceService.getMappedTaskInstances(params),
-        queryKey: UseTaskInstanceServiceGetMappedTaskInstancesKeyFn(params),
         // A finished run's map indexes only change when cleared, and clearing invalidates them.
         refetchInterval: (query: { state: { data?: TaskInstanceCollectionResponse } }) =>
           isStatePending(runState) ||

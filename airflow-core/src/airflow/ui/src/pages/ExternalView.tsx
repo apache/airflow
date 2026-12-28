@@ -20,7 +20,7 @@ import { Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useParams } from "react-router-dom";
 
-import { usePluginServiceGetPlugins } from "openapi/queries";
+import { useGetPlugins } from "openapi/queries";
 
 import { ProgressBar } from "src/system-components";
 
@@ -31,7 +31,7 @@ import { ReactPlugin } from "./ReactPlugin";
 export const ExternalView = () => {
   const { t: translate } = useTranslation();
   const { page } = useParams();
-  const { data: pluginData, isLoading } = usePluginServiceGetPlugins();
+  const { data: pluginData, isLoading } = useGetPlugins();
 
   const { pathname } = useLocation();
 

@@ -21,17 +21,21 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { useDurableExecutionServiceGetDurableExecutionKey } from "openapi/queries";
-import { TaskStateStoreService } from "openapi/requests";
+import { useGetDurableExecutionKey } from "openapi/queries";
+import { clearTaskStateStore } from "openapi/requests/sdk.gen";
 
 import { Wrapper } from "src/utils/Wrapper";
 
 import { ClearAllTaskStateStoreButton } from "./ClearAllTaskStateStoreButton";
 
+vi.mock("openapi/requests/sdk.gen", { spy: true });
+
 afterEach(() => vi.restoreAllMocks());
 
 it("refreshes the durable execution banner after clearing", async () => {
-  vi.spyOn(TaskStateStoreService, "clearTaskStateStore").mockResolvedValue(undefined);
+  vi.mocked(clearTaskStateStore).mockResolvedValue({ data: undefined } as unknown as Awaited<
+    ReturnType<typeof clearTaskStateStore>
+  >);
   const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
 
   render(
@@ -44,7 +48,5 @@ it("refreshes the durable execution banner after clearing", async () => {
 
   fireEvent.click(within(dialog).getByRole("button", { name: /taskStateStore.clearAll.title/u }));
 
-  await waitFor(() =>
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: [useDurableExecutionServiceGetDurableExecutionKey] }),
-  );
+  await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: [useGetDurableExecutionKey] }));
 });

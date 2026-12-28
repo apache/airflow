@@ -16,10 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useGridServiceGetLoopHistory } from "openapi/queries";
+import { useGetLoopHistory } from "openapi/queries";
 
 /** How many iterations a looped Task Group took in each recent run. */
 export const useLoopHistory = ({ dagId, groupId }: { dagId: string; groupId: string }) =>
-  useGridServiceGetLoopHistory({ dagId, groupId }, undefined, {
+  useGetLoopHistory({ path: { dag_id: dagId, group_id: groupId } }, undefined, {
     enabled: Boolean(dagId) && Boolean(groupId),
   });

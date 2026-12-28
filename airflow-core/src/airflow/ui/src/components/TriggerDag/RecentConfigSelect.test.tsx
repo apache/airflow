@@ -54,7 +54,7 @@ let mockData: { dag_runs: Array<ReturnType<typeof buildRun>> } | undefined;
 let mockFetchedAfterMount = true;
 
 vi.mock("openapi/queries", () => ({
-  useDagRunServiceGetDagRuns: vi.fn(() => ({
+  useGetDagRuns: vi.fn(() => ({
     data: mockData,
     isFetchedAfterMount: mockFetchedAfterMount,
     isFetching: false,

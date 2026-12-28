@@ -24,10 +24,10 @@ import tz from "dayjs/plugin/timezone";
 import { useTranslation } from "react-i18next";
 
 import {
-  useTaskStateStoreServiceGetTaskStateStore,
-  useTaskStateStoreServiceGetTaskStateStoreKey,
-  useTaskStateStoreServiceListTaskStateStoreKey,
-  useTaskStateStoreServiceSetTaskStateStore,
+  useGetTaskStateStore,
+  useGetTaskStateStoreKey,
+  useListTaskStateStoreKey,
+  useSetTaskStateStore,
 } from "openapi/queries";
 
 import { Modal, ProgressBar } from "src/system-components";
@@ -93,8 +93,20 @@ export const TaskStateStoreModal = ({
     [selectedTimezone],
   );
 
-  const { data: existingState, isLoading: isFetchingExisting } = useTaskStateStoreServiceGetTaskStateStore(
-    { ...coordinates, dagId, dagRunId: runId, key: storeKey ?? "", mapIndex, taskId },
+  const { data: existingState, isLoading: isFetchingExisting } = useGetTaskStateStore(
+    {
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId,
+        key: storeKey ?? "",
+        task_id: taskId,
+      },
+      query: {
+        map_index: mapIndex,
+        region_id: coordinates.regionId,
+        region_index: coordinates.regionIndex,
+      },
+    },
     undefined,
     { enabled: isEditMode && Boolean(storeKey) },
   );
@@ -114,12 +126,10 @@ export const TaskStateStoreModal = ({
     }
   }, [existingState, isEditMode, selectedTimezone]);
 
-  const { isPending, mutate: setTaskStore } = useTaskStateStoreServiceSetTaskStateStore(
+  const { isPending, mutate: setTaskStore } = useSetTaskStateStore(
+    undefined,
     useStoreMutation({
-      invalidationKeys: [
-        useTaskStateStoreServiceListTaskStateStoreKey,
-        useTaskStateStoreServiceGetTaskStateStoreKey,
-      ],
+      invalidationKeys: [useListTaskStateStoreKey, useGetTaskStateStoreKey],
       onSuccessConfirm: onClose,
       operation: isEditMode ? "update" : "create",
       resourceName: translate("taskStateStore.title"),
@@ -136,16 +146,21 @@ export const TaskStateStoreModal = ({
 
   const onSave = () => {
     setTaskStore({
-      ...coordinates,
-      dagId,
-      dagRunId: runId,
-      key: isEditMode ? (storeKey ?? "") : key,
-      mapIndex,
-      requestBody: {
+      body: {
         expires_at: getExpiresAt(),
         value: JSON.parse(value),
       },
-      taskId,
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId,
+        key: isEditMode ? (storeKey ?? "") : key,
+        task_id: taskId,
+      },
+      query: {
+        map_index: mapIndex,
+        region_id: coordinates.regionId,
+        region_index: coordinates.regionIndex,
+      },
     });
   };
 

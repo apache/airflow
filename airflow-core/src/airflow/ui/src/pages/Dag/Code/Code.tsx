@@ -23,14 +23,7 @@ import { useTranslation } from "react-i18next";
 import { MdOutlineDifference, MdOutlineOpenInFull, MdWrapText } from "react-icons/md";
 import { useParams } from "react-router-dom";
 
-import {
-  useDagServiceGetDagDetails,
-  useDagSourceServiceGetDagSource,
-  useDagVersionServiceGetDagVersion,
-  useDagVersionServiceGetDagVersions,
-} from "openapi/queries";
-import type { ApiError } from "openapi/requests/core/ApiError";
-import type { DAGSourceResponse } from "openapi/requests/types.gen";
+import { useGetDagDetails, useGetDagSource, useGetDagVersion, useGetDagVersions } from "openapi/queries";
 
 import { IconButton, Modal, ProgressBar, LazyClipboard } from "src/system-components";
 
@@ -45,7 +38,7 @@ import { SHORTCUTS } from "src/context/keyboardShortcuts";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useShortcut } from "src/hooks/useShortcut";
 import { useConfig } from "src/queries/useConfig";
-import { useDurationFormat } from "src/utils";
+import { getErrorStatus, useDurationFormat } from "src/utils";
 
 import { CodeDiffViewer } from "./CodeDiffViewer";
 import { FileLocation } from "./FileLocation";
@@ -57,26 +50,15 @@ export const Code = () => {
 
   const selectedVersion = useSelectedVersion();
 
-  const {
-    data: dag,
-    error,
-    isLoading,
-  } = useDagServiceGetDagDetails({
-    dagId: dagId ?? "",
-  });
+  const { data: dag, error, isLoading } = useGetDagDetails({ path: { dag_id: dagId ?? "" } });
 
-  const { data: dagVersion } = useDagVersionServiceGetDagVersion(
-    {
-      dagId: dagId ?? "",
-      versionNumber: selectedVersion ?? 1,
-    },
+  const { data: dagVersion } = useGetDagVersion(
+    { path: { dag_id: dagId ?? "", version_number: selectedVersion ?? 1 } },
     undefined,
     { enabled: dag !== undefined && selectedVersion !== undefined },
   );
 
-  const { data: dagVersions } = useDagVersionServiceGetDagVersions({
-    dagId: dagId ?? "",
-  });
+  const { data: dagVersions } = useGetDagVersions({ path: { dag_id: dagId ?? "" } });
 
   const defaultWrap = Boolean(useConfig("default_wrap"));
 
@@ -91,20 +73,14 @@ export const Code = () => {
     data: code,
     error: codeError,
     isLoading: isCodeLoading,
-  } = useDagSourceServiceGetDagSource<DAGSourceResponse, ApiError | null>({
-    dagId: dagId ?? "",
-    versionNumber: selectedVersion,
-  });
+  } = useGetDagSource({ path: { dag_id: dagId ?? "" }, query: { version_number: selectedVersion } });
 
   const {
     data: compareCode,
     error: compareCodeError,
     isLoading: isCompareCodeLoading,
-  } = useDagSourceServiceGetDagSource<DAGSourceResponse, ApiError | null>(
-    {
-      dagId: dagId ?? "",
-      versionNumber: compareVersionNumber,
-    },
+  } = useGetDagSource(
+    { path: { dag_id: dagId ?? "" }, query: { version_number: compareVersionNumber } },
     undefined,
     { enabled: isDiffMode },
   );
@@ -155,9 +131,9 @@ export const Code = () => {
 
   // Show an empty state on 404 instead of an error
   const displayedCode =
-    codeError?.status === 404 && !code?.content ? translate("code.noCode") : (code?.content ?? "");
+    getErrorStatus(codeError) === 404 && !code?.content ? translate("code.noCode") : (code?.content ?? "");
   const displayedCompareCode =
-    compareCodeError?.status === 404 && !compareCode?.content
+    getErrorStatus(compareCodeError) === 404 && !compareCode?.content
       ? translate("code.noCode")
       : (compareCode?.content ?? "");
 
@@ -168,8 +144,8 @@ export const Code = () => {
       <ErrorAlert
         error={
           error ??
-          (codeError?.status === 404 ? undefined : codeError) ??
-          (compareCodeError?.status === 404 ? undefined : compareCodeError)
+          (getErrorStatus(codeError) === 404 ? undefined : codeError) ??
+          (getErrorStatus(compareCodeError) === 404 ? undefined : compareCodeError)
         }
       />
       <ProgressBar

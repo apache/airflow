@@ -21,7 +21,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { CLEAR_KEEP_TASK_STATE_KEY } from "src/constants/localStorage";
 import { server } from "src/mocks/server";
@@ -38,7 +38,7 @@ const dagRun = {
   dag_run_id: DAG_RUN_ID,
   dag_versions: [],
   note: null,
-} as unknown as DAGRunResponse;
+} as unknown as DagRunResponse;
 
 vi.mock("src/queries/useClearDagRunDryRun", () => ({
   useClearDagRunDryRun: () => ({ data: { task_instances: [{ task_id: "t" }], total_entries: 1 } }),

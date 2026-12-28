@@ -18,9 +18,10 @@
  */
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import type { DagTagResponse } from "openapi-gen/requests/types.gen";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
+
+import type { DagTagResponse } from "openapi/requests/types.gen";
 
 import { BaseWrapper } from "src/utils/Wrapper";
 

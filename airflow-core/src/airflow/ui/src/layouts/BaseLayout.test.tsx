@@ -30,7 +30,7 @@ const mockConfig: Record<string, unknown> = {
 const mockNavigation = vi.hoisted(() => ({ state: "idle" }));
 
 vi.mock("openapi/queries", () => ({
-  usePluginServiceGetPlugins: () => ({ data: { plugins: [] } }),
+  useGetPlugins: () => ({ data: { plugins: [] } }),
 }));
 
 vi.mock("src/queries/useConfig", () => ({

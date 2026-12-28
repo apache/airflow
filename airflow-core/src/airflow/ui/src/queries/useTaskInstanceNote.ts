@@ -39,11 +39,13 @@ export const useTaskInstanceNote = (taskInstance: TaskInstanceResponse) => {
     mutateNote: (note, options) =>
       mutate(
         {
-          dagId: taskInstance.dag_id,
-          dagRunId: taskInstance.dag_run_id,
-          mapIndex: taskInstance.map_index,
-          requestBody: { note, region_id: taskInstance.region_id, region_index: taskInstance.region_index },
-          taskId: taskInstance.task_id,
+          body: { note, region_id: taskInstance.region_id, region_index: taskInstance.region_index },
+          path: {
+            dag_id: taskInstance.dag_id,
+            dag_run_id: taskInstance.dag_run_id,
+            task_id: taskInstance.task_id,
+          },
+          query: { map_index: taskInstance.map_index },
         },
         options,
       ),

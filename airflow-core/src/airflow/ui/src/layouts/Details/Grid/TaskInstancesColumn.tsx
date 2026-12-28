@@ -22,7 +22,7 @@ import { Box, type BoxProps } from "@chakra-ui/react";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { useParams } from "react-router-dom";
 
-import type { GridRunsResponse, GridTISummaries } from "openapi/requests";
+import type { GridRunsResponse, GridTiSummaries } from "openapi/requests";
 import type { LightGridTaskInstanceSummary, TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
@@ -45,7 +45,7 @@ type Props = {
   // Keys of the selected cells and of the cells inside the selected groups.
   readonly selectedCellKeys?: ReadonlySet<string>;
   readonly showVersionIndicatorMode?: VersionIndicatorOptions;
-  readonly tiSummaries?: GridTISummaries;
+  readonly tiSummaries?: GridTiSummaries;
   readonly virtualItems?: Array<VirtualItem>;
 };
 

@@ -20,7 +20,7 @@ import { Box, Flex, Heading } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiClipboard, FiZap } from "react-icons/fi";
 
-import { useDashboardServiceDagStats } from "openapi/queries";
+import { useDagStats } from "openapi/queries";
 
 import { NeedsReviewButtonWithModal } from "src/components/NeedsReviewButton";
 import { StatsCard } from "src/components/StatsCard";
@@ -33,7 +33,7 @@ import { PluginImportErrors } from "./PluginImportErrors";
 
 export const Stats = () => {
   const refetchInterval = useAutoRefresh({ checkPendingRuns: true });
-  const { data: statsData, isLoading: isStatsLoading } = useDashboardServiceDagStats(undefined, {
+  const { data: statsData, isLoading: isStatsLoading } = useDagStats(undefined, undefined, {
     refetchInterval,
   });
 

@@ -23,7 +23,7 @@ import { createListCollection } from "@chakra-ui/react/collection";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
-import { usePoolServiceGetPools } from "openapi/queries";
+import { useGetPools } from "openapi/queries";
 import type { PoolResponse } from "openapi/requests/types.gen";
 
 import { Select } from "src/system-components";
@@ -73,14 +73,16 @@ export const Pools = () => {
 
   const refetchInterval = useAutoRefresh({});
 
-  const { data, error, isLoading } = usePoolServiceGetPools(
+  const { data, error, isLoading } = useGetPools(
     {
-      limit: pagination.pageSize,
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy,
-      ...(advancedSearch.enabled
-        ? { poolNamePattern: poolNamePattern ?? undefined }
-        : { poolNamePrefixPattern: poolNamePattern ?? undefined }),
+      query: {
+        limit: pagination.pageSize,
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: orderBy,
+        ...(advancedSearch.enabled
+          ? { pool_name_pattern: poolNamePattern ?? undefined }
+          : { pool_name_prefix_pattern: poolNamePattern ?? undefined }),
+      },
     },
     undefined,
     { refetchInterval: (query) => getPoolsRefetchInterval(query.state.data?.pools, refetchInterval) },

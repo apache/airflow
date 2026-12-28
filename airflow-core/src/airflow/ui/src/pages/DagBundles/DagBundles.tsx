@@ -21,7 +21,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
-import { useDagBundleServiceGetDagBundles } from "openapi/queries";
+import { useGetDagBundles } from "openapi/queries";
 import type { DagBundleResponse } from "openapi/requests/types.gen";
 
 import { RouterLink, Tooltip } from "src/system-components";
@@ -122,11 +122,13 @@ export const DagBundles = () => {
 
   const refetchInterval = useDagBundleRefetchInterval();
 
-  const { data, error, isLoading } = useDagBundleServiceGetDagBundles(
+  const { data, error, isLoading } = useGetDagBundles(
     {
-      limit: pagination.pageSize,
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy,
+      query: {
+        limit: pagination.pageSize,
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: orderBy,
+      },
     },
     undefined,
     // "Has my deploy landed yet" is exactly what a returning tab is asking, so refresh on focus

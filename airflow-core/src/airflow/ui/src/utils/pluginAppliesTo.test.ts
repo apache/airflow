@@ -20,8 +20,8 @@ import { describe, expect, it } from "vitest";
 
 import type {
   AssetResponse,
-  DAGResponse,
-  DAGRunResponse,
+  DagResponse,
+  DagRunResponse,
   ExternalViewResponse,
   PluginAppliesToResponse,
   TaskInstanceResponse,
@@ -41,15 +41,15 @@ import {
 const makeAsset = (name: string, group: string): AssetResponse =>
   ({ group, id: 1, name, uri: `s3://bucket/${name}` }) as unknown as AssetResponse;
 
-const makeDag = (dagId: string, tagNames: Array<string>): DAGResponse =>
+const makeDag = (dagId: string, tagNames: Array<string>): DagResponse =>
   ({
     dag_id: dagId,
     is_paused: false,
     tags: tagNames.map((name) => ({ dag_display_name: dagId, dag_id: dagId, name })),
-  }) as unknown as DAGResponse;
+  }) as unknown as DagResponse;
 
-const makeDagRun = (state: string | null): DAGRunResponse =>
-  ({ dag_id: "etl_sales", dag_run_id: "manual__1", state }) as unknown as DAGRunResponse;
+const makeDagRun = (state: string | null): DagRunResponse =>
+  ({ dag_id: "etl_sales", dag_run_id: "manual__1", state }) as unknown as DagRunResponse;
 
 const makeTask = (taskId: string, className: string): TaskResponse =>
   ({

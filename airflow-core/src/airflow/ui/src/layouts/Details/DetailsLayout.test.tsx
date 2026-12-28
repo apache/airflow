@@ -82,9 +82,9 @@ vi.mock("usehooks-ts", () => ({
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenApiQueries>()),
-  useDagRunServiceGetDagRun: mockUseDagRunServiceGetDagRun,
-  useDagRunServiceGetDagRuns: () => ({ data: undefined }),
-  useDagServiceGetDag: () => ({ data: undefined }),
+  useGetDag: () => ({ data: undefined }),
+  useGetDagRun: mockUseDagRunServiceGetDagRun,
+  useGetDagRuns: () => ({ data: undefined }),
 }));
 
 vi.mock("src/components/DagStatusChip", () => ({ DagStatusChip: () => null }));
@@ -132,7 +132,7 @@ it("positions a selected run that is only present as the page look-ahead row", (
     enabled: true,
   });
   expect(mockUseDagRunServiceGetDagRun).toHaveBeenCalledWith(
-    { dagId: "test_dag", dagRunId: "lookahead_run" },
+    { path: { dag_id: "test_dag", dag_run_id: "lookahead_run" } },
     undefined,
     { enabled: true },
   );
