@@ -1177,7 +1177,7 @@ class PythonRetryPolicyRef(BaseModel):
 
     path: str
     """Import path of a ``RetryPolicy`` instance or subclass, or of a function that returns a policy."""
-    kwargs: dict[str, JsonValue] = {}
+    kwargs: dict[str, JsonValue] = Field(default={}, repr=False)
     """Keyword arguments for the class or function. A policy instance takes none."""
 
 

@@ -36,7 +36,12 @@ def build_task_context(
 
     It has the keys that come from the task instance and its Dag run, such as ``ti``, ``dag_run``, ``run_id``,
     ``ds``, ``ts``, ``var`` and ``conn``. It has no ``task``, ``dag`` or ``params``, and ``ti.task`` is None.
+
+    So ``ti.xcom_pull(task_ids=...)`` needs an integer in ``map_indexes``, -1 for a task that is not mapped.
+    Without one, the pull asks the Dag whether the task is mapped, and raises here. ``ti.get_previous_ti()``
+    and ``ti.get_previous_dagrun()`` read the Dag too, so they always raise.
     """
+    from airflow.sdk.api.datamodels._generated import TaskInstanceState
     from airflow.sdk.execution_time.context import build_dag_run_context
     from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 
@@ -46,7 +51,7 @@ def build_task_context(
         bundle_instance=None,
         max_tries=max_tries,
         start_date=start_date,
-        state=None,
+        state=TaskInstanceState.RUNNING,
     )
     context = build_dag_run_context(dag_run, multi_team=multi_team)
     context["ti"] = runtime_ti  # type: ignore[typeddict-item]

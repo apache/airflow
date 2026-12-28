@@ -25,7 +25,6 @@ the supervisor answers with the next call once it has one. The sidecar answers a
 
 from __future__ import annotations
 
-import re
 from typing import Any, ClassVar, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
@@ -37,27 +36,12 @@ ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
 _POLICY_METHODS = frozenset({"get_timeout", "get_fallback"})
 
-CUT_SHORT_ERROR = "The Python sidecar call was cut short"
-"""The error of a call that the supervisor cancels because the task is about to be stopped."""
+SidecarFailureKind = Literal["error", "timed_out", "cut_short"]
+"""
+Why a call failed: it ran out of its own time, its task ran out of time, or anything else.
 
-_TIMED_OUT_ERROR = re.compile(
-    r"\w+ (?:did not finish within its timeout of \S+s|ran \S+s past its timeout of \S+s)"
-)
-
-
-def call_timed_out_error(call_name: str, timeout: float | None) -> str:
-    """Return the error of a call that the sidecar stopped, since it ran past ``timeout``."""
-    return f"{call_name} did not finish within its timeout of {timeout}s"
-
-
-def call_stuck_error(call_name: str, margin: float, timeout: float | None) -> str:
-    """Return the error of a call that outlived its ``timeout`` by ``margin``, so the supervisor killed the sidecar."""
-    return f"{call_name} ran {margin}s past its timeout of {timeout}s"
-
-
-def is_timeout_failure(error: str) -> bool:
-    """Say whether ``error`` is what ``call_timed_out_error`` or ``call_stuck_error`` returns."""
-    return _TIMED_OUT_ERROR.fullmatch(error) is not None
+Only the sidecar's call loop and the supervisor set it, so an exception of a job is always an ``error``.
+"""
 
 
 class SidecarCallError(RuntimeError):
@@ -87,8 +71,8 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
     - ``error_code`` is what the runtime is told when that failure fails its request.
     - ``get_timeout()`` returns how many seconds the sidecar lets the call run, which must be a positive
       number. A call has no limit by default.
-    - ``get_fallback(error)`` returns the reply that the supervisor uses when the call fails with
-      ``error``, instead of failing it. A call has no fallback by default.
+    - ``get_fallback(failure)`` returns the reply that the supervisor uses when the call fails with
+      ``failure``, instead of failing it. A call has no fallback by default.
     """
 
     reply_type: ClassVar[Any]
@@ -101,8 +85,8 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
         """Return the seconds the sidecar lets the call run before it fails the call, or None for no limit."""
         return None
 
-    def get_fallback(self, error: str) -> ReplyT | None:
-        """Return the reply to use when the call fails with ``error``, or None to fail the call."""
+    def get_fallback(self, failure: SidecarCallFailed) -> ReplyT | None:
+        """Return the reply to use when the call fails with ``failure``, or None to fail the call."""
         return None
 
     @classmethod
@@ -141,6 +125,7 @@ class SidecarCallFailed(BaseModel):
     """
 
     error: str
+    kind: SidecarFailureKind = "error"
     type: Literal["SidecarCallFailed"] = "SidecarCallFailed"
 
 

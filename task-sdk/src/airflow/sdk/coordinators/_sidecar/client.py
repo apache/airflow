@@ -44,7 +44,12 @@ from uuid import UUID
 import attrs
 
 from airflow.sdk.coordinators._sidecar.breaker import CircuitBreaker
-from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed, call_stuck_error
+from airflow.sdk.coordinators._sidecar.comms import (
+    ReplyT,
+    SidecarCall,
+    SidecarCallFailed,
+    SidecarFailureKind,
+)
 from airflow.sdk.coordinators._sidecar.process import EXIT_TIMEOUT, STOPPED_ERROR, PendingCall, PythonSidecar
 
 if TYPE_CHECKING:
@@ -120,7 +125,7 @@ class SidecarClient:
         self._queue.append(pending)
         self._dispatch()
 
-    def cancel(self, call: SidecarCall[Any], error: str) -> None:
+    def cancel(self, call: SidecarCall[Any], error: str, kind: SidecarFailureKind = "error") -> None:
         """
         Fail ``call`` with ``error`` if it has not been answered.
 
@@ -129,10 +134,10 @@ class SidecarClient:
         for pending in self._queue:
             if pending.call is call:
                 self._queue.remove(pending)
-                pending.fail(error)
+                pending.fail(error, kind)
                 return
         if self._current is not None and self._current.running_call is call:
-            self._replace(error)
+            self._replace(error, kind)
 
     def check_deadlines(self) -> None:
         """
@@ -156,9 +161,11 @@ class SidecarClient:
             return
         if time.monotonic() - since < limit:
             return
-        error = call_stuck_error(type(running).__name__, _TIMEOUT_MARGIN, running.get_timeout())
+        error = (
+            f"{type(running).__name__} ran {_TIMEOUT_MARGIN}s past its timeout of {running.get_timeout()}s"
+        )
         self.logger.warning("The Python sidecar is stuck in a call; replacing it", error=error)
-        self._replace(error)
+        self._replace(error, "timed_out")
 
     def close(self) -> None:
         """
@@ -233,7 +240,7 @@ class SidecarClient:
             return False
         return True
 
-    def _replace(self, error: str) -> None:
+    def _replace(self, error: str, kind: SidecarFailureKind = "error") -> None:
         """Kill the process, failing its running call with ``error``, and send the queued calls to a new one."""
         sidecar, self._current = self._current, None
         if sidecar is None:
@@ -246,7 +253,7 @@ class SidecarClient:
         finally:
             try:
                 if running is not None:
-                    running.fail(error)
+                    running.fail(error, kind)
             finally:
                 self._dispatch()
 
@@ -300,7 +307,7 @@ class SidecarClient:
     def _get_fallback(self, call: SidecarCall[ReplyT], failure: SidecarCallFailed) -> ReplyT | None:
         # A raising fallback would escape into the selector's dispatch, and stop the task's request loop.
         try:
-            return call.get_fallback(failure.error)
+            return call.get_fallback(failure)
         except Exception:
             self.logger.exception(
                 "Failed to get the fallback of a Python sidecar call", call=type(call).__name__

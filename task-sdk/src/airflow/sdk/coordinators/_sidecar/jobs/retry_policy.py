@@ -22,9 +22,9 @@ A Dag can name a Python retry policy by import path. When a task fails, the runt
 supervisor asks the sidecar to evaluate that policy on it, as ``LangSdkTaskError``. The sidecar builds each
 policy once, and keeps it for as long as it runs.
 
-Only a timeout gives a decision: a call that runs past its timeout, or past the cap of the task's
-``execution_timeout``, replies ``default``. Any other failure fails the call, so the runtime knows that no
-policy decided.
+Of the ways a call can fail, only running out of time still gives a decision: a call that passes its timeout,
+or the cap of the task's ``execution_timeout``, replies ``default``. Any other failure fails the call, so the
+runtime knows that no policy decided.
 """
 
 from __future__ import annotations
@@ -35,14 +35,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
+from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.datamodels._generated import DagRun, TaskInstance
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
-from airflow.sdk.coordinators._sidecar.comms import (
-    CUT_SHORT_ERROR,
-    SidecarCall,
-    SidecarCallError,
-    is_timeout_failure,
-)
+from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallError, SidecarCallFailed
 from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision, RetryPolicy
 from airflow.sdk.exceptions import LangSdkTaskError
 from airflow.sdk.execution_time.comms import LangSdkError, PythonRetryPolicyRef, RetryDecisionResult
@@ -85,14 +81,15 @@ class SidecarEvaluateRetryPolicy(SidecarCall[RetryDecisionResult]):
     def get_timeout(self) -> float:
         return self.timeout_seconds
 
-    def get_fallback(self, error: str) -> RetryDecisionResult | None:
-        if error == CUT_SHORT_ERROR:
-            return RetryDecisionResult(
-                action=RetryAction.DEFAULT, reason="retry policy cut short by execution_timeout"
-            )
-        if is_timeout_failure(error):
-            return RetryDecisionResult(action=RetryAction.DEFAULT, reason="retry policy timed out")
-        return None
+    def get_fallback(self, failure: SidecarCallFailed) -> RetryDecisionResult | None:
+        match failure.kind:
+            case "cut_short":
+                reason = "retry policy cut short by execution_timeout"
+            case "timed_out":
+                reason = "retry policy timed out"
+            case _:
+                return None
+        return RetryDecisionResult(action=RetryAction.DEFAULT, reason=reason)
 
 
 router = SidecarRouter()
@@ -101,7 +98,6 @@ router = SidecarRouter()
 
 @router.handles(SidecarEvaluateRetryPolicy)
 def evaluate(call: SidecarEvaluateRetryPolicy, ctx: SidecarContext) -> RetryDecisionResult:
-    from airflow.sdk._shared.secrets_masker import redact
     from airflow.sdk.coordinators._sidecar.task_context import build_task_context
     from airflow.sdk.execution_time.context import set_current_team_name
 

@@ -3253,7 +3253,10 @@ def _fail_task_before_runtime(
         try:
             if error.retryable and ti_context.should_retry:
                 client.task_instances.retry(
-                    ti.id, end_date=end_date, rendered_map_index=None, retry_reason=reason[:500]
+                    ti.id,
+                    end_date=end_date,
+                    rendered_map_index=None,
+                    retry_reason=reason[:_RETRY_REASON_MAX_LENGTH],
                 )
             else:
                 client.task_instances.finish(
@@ -3261,7 +3264,7 @@ def _fail_task_before_runtime(
                     state=TerminalStateNonSuccess.FAILED,
                     when=end_date,
                     rendered_map_index=None,
-                    retry_reason=reason[:500],
+                    retry_reason=reason[:_RETRY_REASON_MAX_LENGTH],
                 )
         except ServerResponseError as e:
             if e.response.status_code != HTTPStatus.CONFLICT:

@@ -488,9 +488,9 @@ class TestResolveTaskArgs:
     def test_a_lost_sidecar_or_a_timeout_fails_the_task_with_its_retries(self, make_ti_context):
         request = _request(make_ti_context, [_PARAM])
 
-        assert request.get_fallback("The Python sidecar exited before it answered") == ArgBindingsFailed(
-            outcome="fail", error="The Python sidecar exited before it answered"
-        )
+        failure = SidecarCallFailed(error="The Python sidecar exited before it answered")
+
+        assert request.get_fallback(failure) == ArgBindingsFailed(outcome="fail", error=failure.error)
 
 
 _DAG: dict[str, Any] = {

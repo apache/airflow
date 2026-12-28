@@ -151,7 +151,8 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    `ti_context.max_tries`, as in Python's `_evaluate_retry_policy`, and the runtime puts them in
    each SDK's `RetryContext`. For a Python reference, the supervisor sends the task instance, its
    Dag run and `max_tries` in `SidecarEvaluateRetryPolicy` (Schemas), unmasked, as a Python policy's
-   context has them.
+   context has them. With no Dag, the sidecar cannot tell whether another task is mapped, so a
+   policy's `ti.xcom_pull(task_ids=...)` must pass an integer in `map_indexes`.
 9. **A stub TaskHandler gets no retry policy for now.** `@task.stub` rejects a stub task's own
    `retry_policy`, which fails the import, and drops one from `default_args` with a warning, the
    rule [ADR-0020][adr-0020] sets for callbacks and `email`. A TaskHandler cannot declare a policy
@@ -195,6 +196,10 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
     fails the task does not apply to this call. The restarted sidecar builds the policy again on its
     next request.
 
+    Both timeouts count from when the sidecar gets the call. A request can wait before that, behind
+    an XCom upload that hangs or a sidecar that does not start, so the supervisor also replies
+    `default`, with the same reason, `retry_policy_timeout` plus 60 seconds after the request.
+
     When `execution_timeout` would kill the task before the policy replies, the supervisor replies
     `default` with the reason `retry policy cut short by execution_timeout` a few seconds before its
     next SIGTERM or SIGKILL, so the runtime can still send a final state. Other kills do not use
@@ -208,7 +213,7 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 
 The supervisor schema adds these models in its next dated version, and each SDK regenerates them,
 except `SidecarEvaluateRetryPolicy`. The supervisor sends that one to ADR-0019's per-task Python
-sidecar (`coordinators/_xcom_backend.py`), whose models are Python only, so no SDK sees it. The
+sidecar (`coordinators/_sidecar/`), whose models are Python only, so no SDK sees it. The
 sidecar's message unions and run loop gain the request, and the supervisor starts the sidecar on
 the first `EvaluateRetryPolicy` when it is not running yet, as ADR-0019 does for asset URIs.
 
@@ -369,7 +374,7 @@ Starting a process for every evaluation costs far more than a call to the sideca
   `include_traceback=True` the model sees the runtime's stack, since it is a note on the exception.
 - A Lang SDK task that fails uses the sidecar only when its policy has a Python reference.
 - `retry_policy_timeout` must be longer than a policy's own `timeout` times the model calls it can
-  make, or the policy always gives `default`. The Language SDKs docs say so.
+  make, or a slow model gives `default`. The Language SDKs docs say so.
 - The TypeScript and Go runtimes stop a task at `execution_timeout` themselves, so it fails through
   the normal path and its policy runs before the supervisor's SIGTERM, `killed_task_cleanup_time`
   later. A Python reference then gets that window minus a few seconds, so with both defaults at 60

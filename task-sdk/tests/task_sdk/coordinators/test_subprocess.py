@@ -61,7 +61,6 @@ from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import (
-    CUT_SHORT_ERROR,
     SidecarCall,
     SidecarCallDone,
     SidecarCallError,
@@ -3438,6 +3437,13 @@ class TestPopenActivitySubprocessMappedArguments:
         assert (body["type"], body["outcome"]) == ("ArgBindingsFailed", "fail_without_retry")
 
 
+@pytest.fixture
+def clean_secrets_masker():
+    reset_secrets_masker()
+    yield
+    reset_secrets_masker()
+
+
 def slow_down_policy() -> RetryPolicy:
     return ExceptionRetryPolicy(
         rules=[
@@ -3470,11 +3476,12 @@ class _DeafRetryPolicy(RetryPolicy):
 class _FallbackSidecar(_DeferredXComBackend):
     """Holds each call until the test answers it, and answers a cancelled call with its fallback."""
 
-    def cancel(self, call, error):
+    def cancel(self, call, error, kind="error"):
         for waiting in self.calls:
             if waiting[0] is call:
                 self.calls.remove(waiting)
-                waiting[1](call.get_fallback(error) or SidecarCallFailed(error=error))
+                failure = SidecarCallFailed(error=error, kind=kind)
+                waiting[1](call.get_fallback(failure) or failure)
                 return
 
 
@@ -3488,7 +3495,7 @@ def _service_until_answered(
         if (sidecar := client._current) is not None:
             sidecar.service(0.1)
         client.check_deadlines()
-        proc._cut_short_retry_call_if_needed()
+        proc._answer_overdue_retry_calls()
     assert answered.called, "The supervisor did not answer the runtime"
 
 
@@ -3646,6 +3653,7 @@ class TestPopenActivitySubprocessRetryPolicy:
         assert sidecar.calls == []
 
     @pytest.mark.enable_redact
+    @pytest.mark.usefixtures("clean_secrets_masker")
     def test_masks_the_error_before_the_sidecar_sees_it(self, make_proc):
         mask_secret("hunter2")
         proc, sidecar, _ = make_proc(_ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)))
@@ -3667,6 +3675,7 @@ class TestPopenActivitySubprocessRetryPolicy:
         )
 
     @pytest.mark.enable_redact
+    @pytest.mark.usefixtures("clean_secrets_masker")
     def test_masks_the_reason_of_the_decision(self, make_proc):
         mask_secret("hunter2")
         reply = RetryDecisionResult(action=RetryAction.FAIL, reason="login hunter2 refused")
@@ -3692,7 +3701,20 @@ class TestPopenActivitySubprocessRetryPolicy:
         assert error["error"] == ErrorType.GENERIC_ERROR.value
         assert error["detail"]["exception_type"] == RetryPolicyError.__name__
         assert error["detail"]["message"] == "ZeroDivisionError: boom"
-        assert proc._retry_call is None
+        assert proc._retry_calls == {}
+
+    @pytest.mark.enable_redact
+    @pytest.mark.usefixtures("clean_secrets_masker")
+    def test_masks_the_error_of_a_policy_that_fails(self, make_proc):
+        mask_secret("hunter2")
+        failure = SidecarCallFailed(error="RuntimeError: 401 for https://user:hunter2@llm.example.com")
+        proc, _, _ = make_proc(_ScriptedSidecar(failure))
+
+        self._request(proc)
+
+        assert _sent_error(proc)["detail"]["message"] == (
+            "RuntimeError: 401 for https://user:***@llm.example.com"
+        )
 
     def test_refuses_a_request_before_the_task_has_started(self, make_proc):
         proc, sidecar, _ = make_proc(started=False)
@@ -3747,7 +3769,7 @@ class TestPopenActivitySubprocessRetryPolicy:
         client = proc._sidecar_client = _create_sidecar_client(proc)
         deaf = PythonRetryPolicyRef(path=f"{__name__}._DeafRetryPolicy")
         try:
-            with conf_vars({("sdk", "retry_policy_timeout"): "0.5"}):
+            with conf_vars({("sdk", "retry_policy_timeout"): "2"}):
                 proc._handle_request(EvaluateRetryPolicy(error=self._ERROR, ref=deaf), log, 7)
             first_sidecar = client._current
             _service_until_answered(proc, client)
@@ -3899,16 +3921,7 @@ class TestPopenActivitySubprocessRetryPolicyCap:
             proc._prepare_ti_context(ti, make_ti_context(dag_id=ti.dag_id, run_id=ti.run_id, max_tries=2))
             for name, value in caps.items():
                 setattr(proc, name, value)
-            proc._handle_request(
-                EvaluateRetryPolicy(
-                    error=LangSdkError(
-                        language="java", error_types=["java.io.IOException"], message="x", stack=None
-                    ),
-                    ref=PythonRetryPolicyRef(path="my_dags.policies.slow_down"),
-                ),
-                log,
-                7,
-            )
+            self._request(proc, 7)
             procs.append(proc)
             return proc, sidecar
 
@@ -3917,8 +3930,14 @@ class TestPopenActivitySubprocessRetryPolicyCap:
             proc.selector.close()
 
     @staticmethod
-    def _service(proc: _PopenActivitySubprocess) -> None:
-        with patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None):
+    def _request(proc: _PopenActivitySubprocess, req_id: int) -> None:
+        error = LangSdkError(language="java", error_types=["java.io.IOException"], message="x", stack=None)
+        ref = PythonRetryPolicyRef(path=f"{__name__}.slow_down_policy")
+        proc._handle_request(EvaluateRetryPolicy(error=error, ref=ref), log, req_id)
+
+    @staticmethod
+    def _service(proc: _PopenActivitySubprocess, exit_code: int | None = None) -> None:
+        with patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=exit_code):
             proc._service_subprocess(max_wait_time=0.1)
 
     @staticmethod
@@ -3933,7 +3952,7 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
         assert self._answer(proc) == ("default", "retry policy cut short by execution_timeout")
         assert sidecar.calls == []
-        assert proc._retry_call is None
+        assert proc._retry_calls == {}
 
     def test_a_request_with_time_left_after_the_sigterm_reaches_the_sidecar(self, now, make_proc):
         proc, sidecar = make_proc(_execution_timeout_sigkill_at=now() + 3.1)
@@ -3953,7 +3972,7 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
         assert self._answer(proc) == ("default", "retry policy cut short by execution_timeout")
         assert sidecar.calls == []
-        assert proc._retry_call is None
+        assert proc._retry_calls == {}
 
     def test_cuts_a_pending_call_short_before_sigkill_after_the_sigterm(self, now, make_proc):
         """The kill of ``execution_timeout`` services the task while it waits, so the task is already stopping."""
@@ -3970,14 +3989,13 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         now.return_value += 0.5
         self._service(proc)
 
-        client.cancel.assert_called_once_with(ANY, CUT_SHORT_ERROR)
-        client.check_deadlines.assert_not_called()
+        client.cancel.assert_called_once_with(ANY, ANY, "cut_short")
 
     def test_leaves_a_call_alone_without_execution_timeout(self, now, make_proc):
         proc, sidecar = make_proc()
         proc._execution_timeout_enforce_at = None
 
-        now.return_value += 1_000_000
+        now.return_value += 100
         self._service(proc)
 
         assert proc._retry_cap_due_in() == math.inf
@@ -4010,7 +4028,7 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         proc, sidecar = make_proc()
         proc._execution_timeout_enforce_at = now() + 10.0
         sidecar.answer_next()
-        assert proc._retry_call is None
+        assert proc._retry_calls == {}
         cast("MagicMock", proc.stdin).sendall.reset_mock()
 
         now.return_value += 100
@@ -4022,7 +4040,7 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         proc, sidecar = make_proc()
         proc._execution_timeout_enforce_at = now() + 10.0
         sidecar.fail_all("The Python sidecar exited")
-        assert proc._retry_call is None
+        assert proc._retry_calls == {}
         cast("MagicMock", proc.stdin).sendall.reset_mock()
 
         now.return_value += 100
@@ -4038,19 +4056,29 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
         self._service(proc)
 
-        assert any(entry["event"] == "Failed to cut the retry policy short" for entry in captured_logs)
+        assert any(entry["event"] == "Failed to stop evaluating the retry policy" for entry in captured_logs)
         # The call is dropped, so the failure is not repeated on every pass.
-        assert proc._retry_call is None
+        assert proc._retry_calls == {}
 
     @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
     def test_wakes_in_time_to_cut_the_call_short(self, mock_service, now, make_proc):
         proc, _ = make_proc()
-        proc._execution_timeout_enforce_at = now() + 13.0
+        proc._execution_timeout_enforce_at = now() + 5.0
 
         proc._service_subprocess(max_wait_time=60.0)
-        proc._service_subprocess(max_wait_time=5.0)
+        proc._service_subprocess(max_wait_time=1.0)
 
-        assert [round(call.args[1], 1) for call in mock_service.call_args_list] == [10.0, 5.0]
+        assert [round(call.args[1], 1) for call in mock_service.call_args_list] == [2.0, 1.0]
+
+    @patch("airflow.sdk.coordinators._subprocess.MIN_HEARTBEAT_INTERVAL", 5)
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_a_kill_wakes_to_check_on_the_sidecar_while_a_call_is_pending(self, mock_service, now, make_proc):
+        proc, _ = make_proc()
+        proc._execution_timeout_sigkill_at = now() + self._CLEANUP
+
+        proc._service_subprocess(max_wait_time=self._CLEANUP)
+
+        assert mock_service.call_args.args[1] == 5
 
     @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
     def test_waits_as_asked_when_no_call_is_pending(self, mock_service, now, make_proc):
@@ -4061,6 +4089,108 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         proc._service_subprocess(max_wait_time=60.0)
 
         assert mock_service.call_args.args[1] == 60.0
+
+    def test_answers_a_call_that_the_sidecar_never_gets_to(self, now, make_proc):
+        """An XCom call that hangs has no timeout, so a policy call behind it would wait forever."""
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = None
+
+        now.return_value += 119.9
+        self._service(proc)
+        assert len(sidecar.calls) == 1
+
+        now.return_value += 0.1
+        self._service(proc)
+
+        assert self._answer(proc) == ("default", "retry policy timed out")
+        assert proc._retry_calls == {}
+
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_wakes_in_time_to_answer_a_call_that_the_sidecar_never_gets_to(
+        self, mock_service, now, make_proc
+    ):
+        proc, _ = make_proc()
+        proc._execution_timeout_enforce_at = None
+
+        now.return_value += 118.0
+        proc._service_subprocess(max_wait_time=60.0)
+
+        assert mock_service.call_args.args[1] == 2.0
+
+    def test_every_pending_call_is_cut_short(self, now, make_proc):
+        proc, sidecar = make_proc()
+        self._request(proc, 8)
+        proc._execution_timeout_enforce_at = now() + 3.0
+
+        self._service(proc)
+
+        assert cast("MagicMock", proc.stdin).sendall.call_count == 2
+        assert sidecar.calls == []
+
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    @patch.object(ActivitySubprocess, "_send_heartbeat_if_needed", autospec=True)
+    def test_a_heartbeat_that_outlasts_the_cap_does_not_cost_the_runtime_its_answer(
+        self, mock_heartbeat, mock_kill, now, make_proc
+    ):
+        proc, _ = make_proc()
+        proc._execution_timeout_enforce_at = now() + 4.0
+        answered_at_kill: list[bool] = []
+
+        def hold_the_loop(_):
+            now.return_value += 6.0 if mock_heartbeat.call_count == 1 else 1.0
+
+        def end_the_task(*args, **kwargs):
+            answered_at_kill.append(cast("MagicMock", proc.stdin).sendall.called)
+            proc._exit_code = -signal.SIGTERM
+            proc._open_sockets.clear()
+
+        mock_heartbeat.side_effect = hold_the_loop
+        mock_kill.side_effect = end_the_task
+        started_at = now()
+        with patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None):
+            proc._monitor_subprocess()
+
+        assert self._answer(proc) == ("default", "retry policy cut short by execution_timeout")
+        assert answered_at_kill == [True]
+        # The SIGTERM comes the whole margin after the late answer, not right after it.
+        assert now() - started_at == 6.0 + 3.0
+
+    def test_requests_after_a_late_cut_do_not_put_the_sigterm_off_again(self, now, make_proc):
+        proc, _ = make_proc()
+        proc._execution_timeout_enforce_at = now() - 1.0
+        self._service(proc)
+        stop_at = proc._execution_timeout_enforce_at
+
+        now.return_value += 1.0
+        self._request(proc, 8)
+        self._service(proc)
+
+        assert proc._execution_timeout_enforce_at == stop_at
+        assert proc._retry_calls == {}
+
+    def test_a_pending_call_is_dropped_once_the_runtime_has_exited(self, now, make_proc):
+        """Nobody can read its answer, and closing the sidecar would wait for it."""
+        proc, sidecar = make_proc()
+
+        self._service(proc, exit_code=1)
+
+        assert sidecar.calls == []
+        assert proc._retry_calls == {}
+
+    @pytest.mark.parametrize(("pending", "checked"), [(True, True), (False, False)])
+    def test_a_stuck_sidecar_is_replaced_while_a_task_being_stopped_waits_for_its_decision(
+        self, now, make_proc, pending, checked
+    ):
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = None
+        proc._task_stopping = True
+        if not pending:
+            sidecar.answer_next()
+        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+
+        self._service(proc)
+
+        assert client.check_deadlines.called is checked
 
 
 class TestResolveArtifactBundle:

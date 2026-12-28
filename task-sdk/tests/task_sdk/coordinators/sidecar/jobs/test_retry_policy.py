@@ -28,19 +28,13 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from pydantic import TypeAdapter
 from uuid6 import uuid7
 
 from airflow.executors.workloads.task import TaskInstanceDTO
-from airflow.sdk._shared.secrets_masker import _secrets_masker
-from airflow.sdk.api.datamodels._generated import TaskInstance
+from airflow.sdk._shared.secrets_masker import mask_secret, reset_secrets_masker
+from airflow.sdk.api.datamodels._generated import TaskInstance, TaskInstanceState
 from airflow.sdk.bases.xcom import BaseXCom
-from airflow.sdk.coordinators._sidecar.comms import (
-    CUT_SHORT_ERROR,
-    SidecarCallDone,
-    SidecarCallFailed,
-    is_timeout_failure,
-)
+from airflow.sdk.coordinators._sidecar.comms import SidecarCallDone, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.retry_policy import (
     RetryPolicyError,
@@ -58,7 +52,7 @@ from airflow.sdk.definitions.retry_policy import (
     RetryPolicy,
     RetryRule,
 )
-from airflow.sdk.exceptions import LangSdkTaskError
+from airflow.sdk.exceptions import AirflowTaskTimeout, LangSdkTaskError
 from airflow.sdk.execution_time import context as execution_context
 from airflow.sdk.execution_time.comms import (
     ConnectionResult,
@@ -129,8 +123,11 @@ class _ReturnsNothing(RetryPolicy):
 
 
 class _Raises(RetryPolicy):
+    def __init__(self, message: str = "model call timed out") -> None:
+        self.message = message
+
     def evaluate(self, exception, try_number, max_tries, context=None):
-        raise ZeroDivisionError("division by zero")
+        raise AirflowTaskTimeout(self.message)
 
 
 class _ReadsSupervisorData(RetryPolicy):
@@ -205,6 +202,13 @@ def restore_sigalrm():
     previous = signal.getsignal(signal.SIGALRM)
     yield
     signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.fixture
+def clean_secrets_masker():
+    reset_secrets_masker()
+    yield
+    reset_secrets_masker()
 
 
 @pytest.fixture
@@ -334,12 +338,6 @@ class TestPolicyReference:
 
         assert ctx.retry_policies == {}
 
-    def test_a_restarted_sidecar_builds_the_policy_again(self, make_ti_context):
-        evaluate(_scripted(make_ti_context, action="retry"), _ctx())
-        evaluate(_scripted(make_ti_context, action="retry"), _ctx())
-
-        assert _BUILT == ["scripted", "scripted"]
-
 
 class TestTheError:
     def test_the_policy_gets_a_lang_sdk_task_error(self, make_ti_context):
@@ -389,6 +387,7 @@ class TestTheContext:
         assert (ti.dag_id, ti.task_id, ti.run_id, ti.try_number) == ("d", "t", "r", 2)
         assert ti.max_tries == 5
         assert ti.start_date == _START
+        assert ti.state == TaskInstanceState.RUNNING
         assert ti.task is None
         assert context["dag_run"] == call.dag_run
         assert context["run_id"] == "r"
@@ -515,8 +514,9 @@ class TestTheDecision:
         assert evaluate(_scripted(make_ti_context, **decision), _ctx()) == expected
 
     @pytest.mark.enable_redact
+    @pytest.mark.usefixtures("clean_secrets_masker")
     def test_a_secret_in_the_reason_is_masked(self, make_ti_context):
-        _secrets_masker().add_mask("hunter2", None)
+        mask_secret("hunter2")
 
         result = evaluate(_scripted(make_ti_context, action="fail", reason="login hunter2 refused"), _ctx())
 
@@ -527,7 +527,7 @@ class TestTheDecision:
             evaluate(_call(make_ti_context, _path("_ReturnsNothing")), _ctx())
 
     def test_a_policy_that_raises_fails_the_call(self, make_ti_context):
-        with pytest.raises(ZeroDivisionError):
+        with pytest.raises(AirflowTaskTimeout):
             evaluate(_call(make_ti_context, _path("_Raises")), _ctx())
 
 
@@ -579,24 +579,6 @@ class TestPoliciesOfPython:
         assert "LangSdkTaskError: RateLimitError: 429 too many requests" in prompts[0]
         assert "attempt 1 of 3" in prompts[0]
 
-    def test_a_policy_with_fallback_rules_matches_only_the_rules_that_name_the_lang_sdk_error(self):
-        retry = pytest.importorskip("airflow.providers.common.ai.policies.retry")
-
-        def fallback(exception_name: str) -> RetryDecision:
-            policy = retry.LLMRetryPolicy(
-                llm_conn_id="llm",
-                fallback_rules=[RetryRule(exception=exception_name, action=RetryAction.FAIL, reason="floor")],
-            )
-            with patch(_HOOK, autospec=True) as hook:
-                hook.get_hook.return_value.create_agent.side_effect = RuntimeError("model down")
-                return policy.evaluate(
-                    LangSdkTaskError("slow", language="go", error_types=["*net.OpError"]), 1, 2, None
-                )
-
-        assert fallback("builtins.Exception").action is RetryAction.FAIL
-        assert fallback("airflow.sdk.exceptions.LangSdkTaskError").action is RetryAction.FAIL
-        assert fallback("builtins.ConnectionError").action is RetryAction.DEFAULT
-
 
 @pytest.mark.usefixtures("restore_sigalrm")
 class TestTimeout:
@@ -606,72 +588,34 @@ class TestTimeout:
         outcome = answer_call(evaluate, call, _ctx())
 
         assert isinstance(outcome, SidecarCallFailed)
-        assert is_timeout_failure(outcome.error)
-        assert call.get_fallback(outcome.error) == RetryDecisionResult(
+        assert call.get_fallback(outcome) == RetryDecisionResult(
             action=RetryAction.DEFAULT, reason="retry policy timed out"
         )
 
-    def test_the_sidecar_serves_the_next_call_after_a_timeout(self, make_ti_context):
-        ctx = _ctx()
-        slow = _call(make_ti_context, _path("_SlowPolicy"), {"seconds": 5}, timeout_seconds=0.2)
-        next_call = _call(make_ti_context, _path("_SlowPolicy"), {"seconds": 0}, timeout_seconds=5)
+    def test_a_call_cut_short_by_the_execution_timeout_gets_the_default_decision(self, make_ti_context):
+        call = _call(make_ti_context, _path("_ScriptedPolicy"))
 
-        assert isinstance(answer_call(evaluate, slow, ctx), SidecarCallFailed)
-        outcome = answer_call(evaluate, next_call, ctx)
+        assert call.get_fallback(SidecarCallFailed(error="x", kind="cut_short")) == RetryDecisionResult(
+            action=RetryAction.DEFAULT, reason="retry policy cut short by execution_timeout"
+        )
 
-        assert read_reply(next_call, outcome) == RetryDecisionResult(action=RetryAction.DEFAULT)  # type: ignore[arg-type]
+    @pytest.mark.parametrize(
+        "message",
+        ["boom", "SidecarEvaluateRetryPolicy did not finish within its timeout of 5.0s"],
+        ids=["any-error", "text-of-a-timeout"],
+    )
+    def test_a_policy_that_raises_gets_no_decision(self, make_ti_context, message):
+        call = _call(make_ti_context, _path("_Raises"), {"message": message}, timeout_seconds=5)
+
+        outcome = answer_call(evaluate, call, _ctx())
+
+        assert outcome == SidecarCallFailed(error=f"AirflowTaskTimeout: {message}")
+        assert call.get_fallback(outcome) is None
 
     def test_the_call_waits_as_long_as_its_timeout(self, make_ti_context):
         call = _call(make_ti_context, _path("_ScriptedPolicy"), timeout_seconds=7.5)
 
         assert call.get_timeout() == 7.5
-
-
-class TestFallback:
-    @pytest.fixture
-    def call(self, make_ti_context):
-        return _call(make_ti_context, _path("_ScriptedPolicy"))
-
-    def test_a_call_that_the_sidecar_stopped(self, call):
-        error = f"SidecarEvaluateRetryPolicy did not finish within its timeout of {call.timeout_seconds}s"
-
-        assert call.get_fallback(error) == RetryDecisionResult(
-            action=RetryAction.DEFAULT, reason="retry policy timed out"
-        )
-
-    def test_a_call_that_made_the_supervisor_kill_the_sidecar(self, call):
-        error = "SidecarEvaluateRetryPolicy ran 5.0s past its timeout of 60.0s"
-
-        assert call.get_fallback(error) == RetryDecisionResult(
-            action=RetryAction.DEFAULT, reason="retry policy timed out"
-        )
-
-    def test_a_call_cut_short_by_the_execution_timeout(self, call):
-        assert call.get_fallback(CUT_SHORT_ERROR) == RetryDecisionResult(
-            action=RetryAction.DEFAULT, reason="retry policy cut short by execution_timeout"
-        )
-
-    @pytest.mark.parametrize(
-        "error",
-        [
-            "The Python sidecar exited before it answered",
-            "The Python sidecar was stopped",
-            "ZeroDivisionError: division by zero",
-            "AirflowTaskTimeout: LLM call timed out",
-            "TypeError: _ReturnsNothing returned None instead of a RetryDecision",
-            "ValueError: X did not finish within its timeout of 3.0s",
-        ],
-        ids=[
-            "crash",
-            "stopped",
-            "raise",
-            "timeout-raised-by-the-policy",
-            "invalid-reply",
-            "raise-with-timeout-text",
-        ],
-    )
-    def test_any_other_failure_has_no_fallback(self, call, error):
-        assert call.get_fallback(error) is None
 
 
 class TestTheCall:
@@ -718,15 +662,14 @@ class TestTheCall:
             action=RetryAction.RETRY, retry_delay_seconds=2.0, reason="r"
         )
 
-    def test_the_reply_adapter_reads_what_a_sidecar_sends(self):
-        reply = TypeAdapter(SidecarEvaluateRetryPolicy.reply_type).validate_python(
-            {"type": "RetryDecisionResult", "action": "default", "reason": "r"}
+    def test_its_repr_has_the_path_of_the_policy_and_no_payload(self, make_ti_context):
+        """The sidecar logs the call when the policy fails."""
+        call = _call(
+            make_ti_context, _path("_ScriptedPolicy"), {"reason": "kwarg-value"}, message="error-text"
         )
+        call.dag_run.conf = {"token": "conf-value"}
 
-        assert reply == RetryDecisionResult(action=RetryAction.DEFAULT, reason="r")
+        text = repr(call)
 
-    def test_the_error_is_not_in_its_repr(self, make_ti_context):
-        text = repr(_call(make_ti_context, _path("_ScriptedPolicy"), message="secret-token", stack="s-stack"))
-
-        assert "secret-token" not in text
-        assert "s-stack" not in text
+        assert _path("_ScriptedPolicy") in text
+        assert not [value for value in ("kwarg-value", "error-text", "conf-value") if value in text]

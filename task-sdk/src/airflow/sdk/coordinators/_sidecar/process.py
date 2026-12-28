@@ -45,7 +45,7 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCallDone,
     SidecarCallFailed,
     SidecarExit,
-    call_timed_out_error,
+    SidecarFailureKind,
 )
 from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
@@ -235,8 +235,8 @@ class PendingCall(Generic[ReplyT]):
     call: SidecarCall[ReplyT]
     finish: Callable[[ReplyT | SidecarCallFailed], None]
 
-    def fail(self, error: str) -> None:
-        self.finish(SidecarCallFailed(error=error))
+    def fail(self, error: str, kind: SidecarFailureKind = "error") -> None:
+        self.finish(SidecarCallFailed(error=error, kind=kind))
 
 
 @attrs.define(kw_only=True)
@@ -531,7 +531,9 @@ def answer_call(
         # Any other AirflowTaskTimeout was raised by the job, so it is the call's error.
         if isinstance(e, _CallTimedOut):
             log.error("Python sidecar call timed out", call=type(call).__name__, timeout=limit)
-            return SidecarCallFailed(error=call_timed_out_error(type(call).__name__, limit))
+            return SidecarCallFailed(
+                error=f"{type(call).__name__} did not finish within its timeout of {limit}s", kind="timed_out"
+            )
         log.exception("Python sidecar call failed", call=repr(call))
         return SidecarCallFailed(error=f"{type(e).__name__}: {e}")
 

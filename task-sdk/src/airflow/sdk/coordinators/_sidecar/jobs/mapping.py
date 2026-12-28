@@ -51,7 +51,7 @@ from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, Task
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
-from airflow.sdk.coordinators._sidecar.comms import SidecarCall
+from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallFailed
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.exceptions import AirflowFailException, AirflowSensorTimeout, AirflowSkipException
 from airflow.sdk.execution_time.comms import ArgBindingsFailed, ArgBindingsResult
@@ -153,9 +153,9 @@ class ResolveTaskArgs(SidecarCall[ArgBindingsResult | ArgBindingsFailed]):
                 )
         return import_timeout + CALL_HEADROOM if import_timeout > 0 else None
 
-    def get_fallback(self, error: str) -> ArgBindingsFailed:
+    def get_fallback(self, failure: SidecarCallFailed) -> ArgBindingsFailed:
         """Fail the task with its retries, since a lost sidecar or a timeout may not happen again."""
-        return ArgBindingsFailed(outcome="fail", error=error)
+        return ArgBindingsFailed(outcome="fail", error=failure.error)
 
 
 router = SidecarRouter()

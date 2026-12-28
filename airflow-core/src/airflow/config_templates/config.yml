@@ -2303,12 +2303,14 @@ sdk:
       default: ~
     retry_policy_timeout:
       description: |
-        Seconds that one Python retry policy of a language SDK task may run in the Python sidecar. A policy
-        that runs longer gets the ``default`` decision, and the task's standard retry logic applies.
+        Seconds that a Python retry policy may take to decide what to do with a failed language SDK task. If
+        it takes longer, the decision is ``default``, so the task's standard retry logic applies.
 
-        Set it above the policy's own ``timeout`` times the number of model calls the policy can make, or the
-        policy always gets ``default``. A runtime that stops a task at ``execution_timeout`` can evaluate the
-        policy only until ``killed_task_cleanup_time`` has passed, less a few seconds, so set it below that.
+        One policy can make several model calls, so allow for its own ``timeout`` times the number of calls.
+
+        After ``execution_timeout`` stops a task, its policy has only ``[core] killed_task_cleanup_time``,
+        less a few seconds. A policy that is still running then is cut short, which also gives ``default``. To
+        give it its full time in that case, set this option several seconds below that one.
       version_added: 3.5.0
       type: float
       example: ~

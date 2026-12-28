@@ -46,7 +46,6 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCall,
     SidecarCallDone,
     SidecarCallFailed,
-    is_timeout_failure,
 )
 from airflow.sdk.coordinators._sidecar.process import EXITED_ERROR, STOPPED_ERROR, PythonSidecar
 from airflow.sdk.execution_time.supervisor import ProcessTracker
@@ -86,8 +85,8 @@ class _TimedCall(SidecarCall[_EchoReply]):
     def get_timeout(self) -> float | None:
         return self.seconds
 
-    def get_fallback(self, error: str) -> _EchoReply | None:
-        return _EchoReply(value=len(error)) if self.with_fallback else None
+    def get_fallback(self, failure: SidecarCallFailed) -> _EchoReply | None:
+        return _EchoReply(value=len(failure.error)) if self.with_fallback else None
 
 
 def _answer(call, ctx):
@@ -375,9 +374,8 @@ class TestLostProcess:
 
         _signals(old).assert_called_once_with(signal.SIGKILL)
         on_running.assert_called_once_with(
-            SidecarCallFailed(error="_TimedCall ran 5.0s past its timeout of 3.0s")
+            SidecarCallFailed(error="_TimedCall ran 5.0s past its timeout of 3.0s", kind="timed_out")
         )
-        assert is_timeout_failure(on_running.call_args.args[0].error)
         self._assert_queued_calls_run_on_a_new_process(starter, old, on_queued)
 
     def test_a_process_that_cannot_be_killed_still_fails_its_call_and_moves_the_queue(
@@ -561,9 +559,9 @@ class TestCancel:
         client.call(queued, on_queued)
         _ask_for_a_call(starter.sidecars[0])
 
-        client.cancel(queued, "It took too long")
+        client.cancel(queued, "It took too long", "timed_out")
 
-        on_queued.assert_called_once_with(SidecarCallFailed(error="It took too long"))
+        on_queued.assert_called_once_with(SidecarCallFailed(error="It took too long", kind="timed_out"))
         _answer_running_call(starter.sidecars[0], req_id=2)
         assert _get_sent_keys(starter.sidecars[0]) == ["running"]
 
@@ -575,9 +573,9 @@ class TestCancel:
         old = starter.sidecars[0]
         _ask_for_a_call(old)
 
-        client.cancel(running, "It took too long")
+        client.cancel(running, "It took too long", "cut_short")
 
-        on_running.assert_called_once_with(SidecarCallFailed(error="It took too long"))
+        on_running.assert_called_once_with(SidecarCallFailed(error="It took too long", kind="cut_short"))
         _signals(old).assert_called_once_with(signal.SIGKILL)
         _ask_for_a_call(starter.sidecars[1])
         assert _get_sent_keys(starter.sidecars[1]) == ["queued"]

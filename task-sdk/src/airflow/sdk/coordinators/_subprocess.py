@@ -69,7 +69,12 @@ from airflow.sdk.coordinators._params import (
     runtime_receives_params,
 )
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
-from airflow.sdk.coordinators._sidecar.comms import CUT_SHORT_ERROR, ReplyT, SidecarCall, SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.comms import (
+    ReplyT,
+    SidecarCall,
+    SidecarCallFailed,
+    SidecarFailureKind,
+)
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs, should_resolve_mapped_bindings
 from airflow.sdk.coordinators._sidecar.jobs.retry_policy import SidecarEvaluateRetryPolicy
 from airflow.sdk.coordinators._sidecar.jobs.xcom import (
@@ -522,6 +527,14 @@ def _create_sidecar_client(proc: _PopenActivitySubprocess) -> SidecarClient:
     )
 
 
+@attrs.frozen
+class _PendingRetryCall:
+    """A retry policy call that the Python sidecar has not answered, and when the supervisor answers instead."""
+
+    call: SidecarEvaluateRetryPolicy
+    answer_by: float
+
+
 @attrs.define(kw_only=True)
 class _PopenActivitySubprocess(ActivitySubprocess):
     """
@@ -683,9 +696,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     # Set with _stored_ti_context: the first start of the task instance, for a retry policy's ``ti.start_date``.
     _task_start_date: datetime | None = attrs.field(default=None, init=False, repr=False)
 
-    # The retry policy call that the Python sidecar has not answered yet. A task fails once, and its runtime
-    # asks for one policy at a time, so there is never more than one.
-    _retry_call: SidecarEvaluateRetryPolicy | None = attrs.field(default=None, init=False, repr=False)
+    # The retry policy calls that the Python sidecar has not answered yet, by request id.
+    _retry_calls: dict[int, _PendingRetryCall] = attrs.field(factory=dict, init=False, repr=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -940,20 +952,31 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _service_subprocess(
         self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
     ):
-        # The wait ends in time to cut a pending retry policy call short, even while the task is being killed.
-        if self._retry_call is not None:
-            max_wait_time = min(max_wait_time, self._retry_cap_due_in())
+        # The wait ends in time to answer a pending retry policy call. A kill waits for as long as its next signal is
+        # away, so the wait is also bounded for ``check_deadlines``, as the task's own loop bounds it.
+        if self._retry_calls:
+            answer_by = min(pending.answer_by for pending in self._retry_calls.values())
+            due_in = min(self._retry_cap_due_in(), answer_by - time.monotonic(), MIN_HEARTBEAT_INTERVAL)
+            max_wait_time = max(0.0, min(max_wait_time, due_in))
         exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
         if exit_code is not None:
+            for req_id in list(self._retry_calls):
+                self._cancel_retry_call(req_id, "The runtime exited before its retry policy was evaluated")
             return exit_code
-        self._cut_short_retry_call_if_needed()
-        # Once the task is being stopped, a restart would run its queued calls after the task is over.
-        if not self._task_stopping:
+        self._answer_overdue_retry_calls()
+        # Once the task is being stopped, a restart would run its queued calls after the task is over. A task
+        # that waits for a retry decision is not over.
+        if not self._task_stopping or self._retry_calls:
             try:
                 self._sidecar_client.check_deadlines()
             except Exception:
                 self.process_log.exception("Failed to check the Python sidecar's deadlines")
         return exit_code
+
+    def _handle_execution_timeout_if_needed(self):
+        # A slow heartbeat can hold the task's loop past the cap, and the runtime needs its answer before the SIGTERM.
+        self._answer_overdue_retry_calls()
+        super()._handle_execution_timeout_if_needed()
 
     def _retry_cap_due_in(self) -> float:
         """
@@ -966,25 +989,38 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             return self._execution_timeout_sigkill_at - _RETRY_CAP_MARGIN - time.monotonic()
         return self._execution_timeout_due_in() - _RETRY_CAP_MARGIN
 
-    def _cut_short_retry_call_if_needed(self) -> None:
-        if self._retry_call is None or self._retry_cap_due_in() > 0:
+    def _answer_overdue_retry_calls(self) -> None:
+        """Answer the retry policy calls that have run out of time, which gives each its ``default`` fallback."""
+        if not self._retry_calls:
             return
-        call, self._retry_call = self._retry_call, None
-        self.process_log.warning(
-            "The retry policy is cut short; execution_timeout is about to stop the task", policy=call.ref.path
-        )
+        if self._retry_cap_due_in() <= 0:
+            for req_id in list(self._retry_calls):
+                self._cancel_retry_call(req_id, "execution_timeout is about to stop the task", "cut_short")
+            if self._execution_timeout_sigkill_at is None:
+                # A cut that comes late still leaves the runtime the whole margin. This cannot repeat: from here
+                # on, a new request is answered at once, so none is pending.
+                self._execution_timeout_enforce_at = time.monotonic() + _RETRY_CAP_MARGIN
+            return
+        now = time.monotonic()
+        for req_id, pending in list(self._retry_calls.items()):
+            if now >= pending.answer_by:
+                self._cancel_retry_call(req_id, "The Python sidecar did not answer in time", "timed_out")
+
+    def _cancel_retry_call(self, req_id: int, error: str, kind: SidecarFailureKind = "error") -> None:
+        call = self._retry_calls.pop(req_id).call
+        self.process_log.warning("Stopped evaluating the retry policy", policy=call.ref.path, reason=error)
         try:
-            # The call answers with its fallback, and the Python sidecar is replaced.
-            self._sidecar_client.cancel(call, CUT_SHORT_ERROR)
+            # A call that the Python sidecar is running cannot be taken back, so this replaces the process.
+            self._sidecar_client.cancel(call, error, kind)
         except Exception:
-            self.process_log.exception("Failed to cut the retry policy short")
+            self.process_log.exception("Failed to stop evaluating the retry policy", policy=call.ref.path)
 
     def _call_sidecar(
         self,
         call: SidecarCall[ReplyT],
         then: Callable[[ReplyT], RequestResult],
         req_id: int,
-        on_finish: Callable[[], None] | None = None,
+        on_finish: Callable[[], object] | None = None,
     ) -> ResponseSent:
         """
         Answer request ``req_id`` with ``then(reply)`` once the Python sidecar has run ``call``.
@@ -1165,7 +1201,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
 
         A sidecar that cannot decide fails the request, and the runtime then treats the policy as not having
         decided. A call that passes its timeout answers ``default``, and so does one that ``execution_timeout``
-        is about to cut short.
+        is about to cut short. The timeout counts from when the sidecar gets the call, so a call that waits for
+        the sidecar, such as behind a slow XCom upload, also has ``_SIDECAR_CALL_TIMEOUT`` from the request.
         """
         try:
             call = self._build_retry_policy_call(msg)
@@ -1178,15 +1215,16 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 "The retry policy is not evaluated; execution_timeout is about to stop the task",
                 policy=msg.ref.path,
             )
-            return call.get_fallback(CUT_SHORT_ERROR), {}
-        self._retry_call = call
-
-        def forget_call() -> None:
-            if self._retry_call is call:
-                self._retry_call = None
-
+            cut_short = SidecarCallFailed(error="No time left before execution_timeout", kind="cut_short")
+            return call.get_fallback(cut_short), {}
+        self._retry_calls[req_id] = _PendingRetryCall(
+            call, answer_by=time.monotonic() + call.timeout_seconds + _SIDECAR_CALL_TIMEOUT
+        )
         return self._call_sidecar(
-            call, lambda reply: (_mask_retry_decision(reply), {}), req_id, on_finish=forget_call
+            call,
+            lambda reply: (_mask_retry_decision(reply), {}),
+            req_id,
+            on_finish=lambda: self._retry_calls.pop(req_id, None),
         )
 
     def _build_retry_policy_call(self, msg: EvaluateRetryPolicy) -> SidecarEvaluateRetryPolicy:
@@ -1338,12 +1376,20 @@ def _mask_retry_decision(decision: RetryDecisionResult) -> RetryDecisionResult:
 
 
 def _build_request_error(exc: Exception, error_code: ErrorType) -> ErrorResponse:
-    """Report ``exc`` to the runtime as ``error_code``, unless the API server rejected the request."""
+    """
+    Report ``exc`` to the runtime as ``error_code``, unless the API server rejected the request.
+
+    The message is masked, since code that runs in the Python sidecar can raise an error that holds a secret.
+    """
     if isinstance(exc, ServerResponseError):
         return ErrorResponse.from_server_error(exc)
     return ErrorResponse(
         error=error_code,
-        detail={"status_code": None, "message": str(exc), "exception_type": type(exc).__name__},
+        detail={
+            "status_code": None,
+            "message": str(redact(str(exc))),
+            "exception_type": type(exc).__name__,
+        },
     )
 
 
