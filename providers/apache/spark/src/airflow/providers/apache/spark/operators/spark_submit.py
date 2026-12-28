@@ -239,6 +239,8 @@ class SparkSubmitOperator(ResumableJobMixin, BaseOperator):
                   comma. Files will be placed in the working directory of each executor.
                   For example, serialized objects. (templated)
     :param py_files: Additional python files used by the job, can be .zip, .egg or .py. (templated)
+    :param archives: Archives that spark should unzip (and possibly tag with #ALIAS) into
+        the application working directory.
     :param jars: Submit additional jars to upload and place them in driver and executor classpaths. (templated)
     :param driver_class_path: Additional, driver-specific, classpath settings. (templated)
     :param java_class: the main class of the Java application
@@ -303,6 +305,12 @@ class SparkSubmitOperator(ResumableJobMixin, BaseOperator):
         omitted, Kerberos-enabled Spark connections with both ``keytab`` and
         ``principal`` configured use ``requests-kerberos`` automatically.
         Defaults to ``None`` (no auth for non-Kerberos connections).
+    :param openlineage_inject_parent_job_info: If ``True``, inject OpenLineage parent job information
+        into the Spark properties before submitting the job. Defaults to the
+        ``[openlineage] spark_inject_parent_job_info`` config option (``False`` if unset).
+    :param openlineage_inject_transport_info: If ``True``, inject OpenLineage transport information
+        into the Spark properties before submitting the job. Defaults to the
+        ``[openlineage] spark_inject_transport_info`` config option (``False`` if unset).
     :param durable: When ``True`` (the default), the external job ID is persisted to task state
         store before polling begins so that a worker crash and retry reconnects to the existing job
         instead of submitting a fresh one. Set to ``False`` to always submit a new job on retry.
