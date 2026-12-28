@@ -38,7 +38,7 @@ export const GraphControls = ({
         <ControlButton
           aria-label={translate("graph.zoomToTask")}
           onClick={() => {
-            void fitView({ duration: 500, nodes: [{ id: selectedNodeId }], padding: 0.5 });
+            void fitView({ duration: 500, nodes: [{ id: selectedNodeId }], padding: "16.7%" });
           }}
           title={translate("graph.zoomToTask")}
         >

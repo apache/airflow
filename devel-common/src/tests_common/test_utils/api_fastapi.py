@@ -25,9 +25,10 @@ from uuid import UUID
 from airflow.models import DagRun, Log
 from airflow.models.dagrun import DagRunNote
 from airflow.models.taskinstance import TaskInstanceNote
-from airflow_shared.secrets_masker import DEFAULT_SENSITIVE_FIELDS
 
-sensitive_fields = DEFAULT_SENSITIVE_FIELDS
+from tests_common.test_utils.devel_compat import get_default_sensitive_fields
+
+sensitive_fields = get_default_sensitive_fields()
 
 
 def _masked_value_check(data, sensitive_fields):

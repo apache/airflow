@@ -21,23 +21,18 @@ import datetime
 from unittest import mock
 
 import pytest
+from vertica_python.vertica.connection import Connection
+from vertica_python.vertica.cursor import Cursor
 
 from airflow.models.dag import DAG
 from airflow.providers.apache.hive.transfers.vertica_to_hive import VerticaToHiveOperator
 
 
-def mock_get_conn():
-    commit_mock = mock.MagicMock()
-    cursor_mock = mock.MagicMock(
-        execute=[],
-        fetchall=[["1", "2", "3"]],
-        description=["a", "b", "c"],
-        iterate=[["1", "2", "3"]],
-    )
-    conn_mock = mock.MagicMock(
-        commit=commit_mock,
-        cursor=cursor_mock,
-    )
+def mock_get_conn(self):
+    cursor_mock = mock.MagicMock(spec=Cursor, description=[("a", 6), ("b", 8), ("c", 5)])
+    cursor_mock.iterate.return_value = [["1", "2", "3"]]
+    conn_mock = mock.MagicMock(spec=Connection)
+    conn_mock.cursor.return_value = cursor_mock
     return conn_mock
 
 
@@ -50,8 +45,11 @@ class TestVerticaToHiveTransfer:
     @mock.patch(
         "airflow.providers.apache.hive.transfers.vertica_to_hive.VerticaHook.get_conn",
         side_effect=mock_get_conn,
+        autospec=True,
     )
-    @mock.patch("airflow.providers.apache.hive.transfers.vertica_to_hive.HiveCliHook.load_file")
+    @mock.patch(
+        "airflow.providers.apache.hive.transfers.vertica_to_hive.HiveCliHook.load_file", autospec=True
+    )
     def test_select_insert_transfer(self, *args):
         """
         Test check selection from vertica into memory and

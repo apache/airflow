@@ -49,7 +49,7 @@ for the amazon provider:
 This will synchronize all extras that you need for development and testing of Airflow and the Amazon provider
 dependencies including runtime dependencies and all providers it depends on and its dependencies.
 
-See `local virtualenv <../07_local_virtualenv.rst>`_ or the uv project for more information.
+See `local virtualenv <07_local_virtualenv.rst>`_ or the uv project for more information.
 
 Each provider is a separate python project, with its own ``pyproject.toml`` file and similar structure:
 
@@ -407,7 +407,7 @@ Well documented provider contains those:
 
 You can see for example ``google`` provider which has very comprehensive documentation:
 
-* `Documentation <../../providers/google/docs>`_
+* `Documentation <../providers/google/docs/>`_
 * `System tests/Example Dags <../providers/google/tests/system/google/>`_
 
 Part of the documentation are example dags (placed in the ``providers/<provider>/tests/system`` folder). The reason why

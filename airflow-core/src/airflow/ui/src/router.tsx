@@ -31,6 +31,7 @@ import { ErrorPage } from "src/pages/Error";
 import { TabEntity, TabName, TaskInstanceTab } from "src/constants/tab";
 import {
   createDagLoader,
+  createDashboardLoader,
   createRunLoader,
   createTaskLogsLoader,
   shouldRevalidateRoutePrefetch,
@@ -192,9 +193,11 @@ export const routerConfig = [
       {
         index: true,
         lazy: loadLandingPage,
+        loader: createDashboardLoader(client, { isLandingPage: true }),
       },
       {
         lazy: loadDashboard,
+        loader: createDashboardLoader(client, { isLandingPage: false }),
         path: "home",
       },
       {
@@ -425,12 +428,13 @@ export const routerConfig = [
     ),
     // Use react router loader to ensure we have the config before any other requests are made
     loader: async () => {
-      const data = await client.ensureQueryData(
-        queryOptions({
-          queryFn: ConfigService.getConfigs,
+      const data = await client.query({
+        ...queryOptions({
+          queryFn: () => ConfigService.getConfigs(),
           queryKey: UseConfigServiceGetConfigsKeyFn(),
         }),
-      );
+        staleTime: "static",
+      });
 
       return data;
     },

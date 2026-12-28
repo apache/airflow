@@ -41,7 +41,6 @@ env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   GITHUB_USERNAME: ${{ github.actor }}
   JAVA_VERSION: '11'
-  SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
   VERBOSE: "true"
 
 concurrency:
@@ -61,7 +60,7 @@ jobs:
     # A scheduled canary is not needed when the last completed full run of this workflow on the
     # branch tested the same commit and succeeded: it would only repeat that run. A push run tests
     # the changes since the last successful run of this workflow on the branch, found here. Marking
-    # a draft pull request ready is not needed when its head already has a passing `CI passed`.
+    # a draft pull request ready is not needed when the latest `CI passed` of its head succeeded.
     # This job runs for every event, with no steps for the others: every other job depends on it
     # through `build-info`, and GitHub skips the whole dependency chain below a skipped job unless
     # each job in it has a status function such as `always()` in its `if:`.
@@ -96,12 +95,16 @@ jobs:
           set -euo pipefail
           # Draft pull requests get CI on `opened` and `synchronize`, so marking one ready usually
           # repeats a run that already passed. Only a job that ran as `CI passed` counts: a gate-only
-          # run, a run skipped here and a cancelled run all succeed under another name of the job,
-          # and they did not test the head. A head whose runs failed, were cancelled or wait for
+          # run and a cancelled run succeed under another name of the job and did not test the head,
+          # while a run skipped here reports `CI passed` only when an earlier run already did. The
+          # latest `CI passed` of the head decides: the run skipped here reports it again, so an
+          # older pass must not turn a newer failure green, such as that of a run started by
+          # reopening the pull request. A head whose runs failed, were cancelled or wait for
           # approval, such as a scheduled CI upgrade pull request's, is tested in full.
           if ! passed="$(gh api "repos/${REPOSITORY}/commits/${HEAD_SHA}/check-runs" -X GET \
             -f check_name="CI passed" -f filter=latest -F per_page=100 \
-            --jq '[.check_runs[] | select(.conclusion == "success")][0].html_url // ""')"; then
+            --jq '.check_runs | sort_by(.started_at) | last
+                  | select(.conclusion == "success") | .html_url')"; then
             # Fail open: a failed lookup must not skip the run.
             echo "::warning::Could not check the earlier runs of ${HEAD_SHA}, running CI"
             passed=""
@@ -192,6 +195,7 @@ jobs:
       'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 15
     outputs:
+      airflow-ctl-compat-tests-matrix: ${{ steps.selective-checks.outputs.airflow-ctl-compat-tests-matrix }}
       all-python-versions-list-as-string: >-
         ${{ steps.selective-checks.outputs.all-python-versions-list-as-string }}
       arm-runners: ${{ steps.selective-checks.outputs.arm-runners }}
@@ -201,6 +205,7 @@ jobs:
       core-test-types-list-as-strings-in-json: >-
         ${{ steps.selective-checks.outputs.core-test-types-list-as-strings-in-json }}
       debug-resources: ${{ steps.selective-checks.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ steps.selective-checks.outputs.diagnose-test-stalls }}
       default-branch: ${{ steps.selective-checks.outputs.default-branch }}
       default-constraints-branch: ${{ steps.selective-checks.outputs.default-constraints-branch }}
       default-helm-version: ${{ steps.selective-checks.outputs.default-helm-version }}
@@ -269,7 +274,6 @@ jobs:
       run-amazon-tests: ${{ steps.selective-checks.outputs.run-amazon-tests }}
       run-api-codegen: ${{ steps.selective-checks.outputs.run-api-codegen }}
       run-api-tests: ${{ steps.selective-checks.outputs.run-api-tests }}
-      run-coverage: ${{ steps.source-run-info.outputs.run-coverage }}
       run-go-sdk-tests: ${{ steps.selective-checks.outputs.run-go-sdk-tests }}
       run-java-sdk-tests: ${{ steps.selective-checks.outputs.run-java-sdk-tests }}
       run-ts-sdk-tests: ${{ steps.selective-checks.outputs.run-ts-sdk-tests }}
@@ -306,6 +310,10 @@ jobs:
       skip-providers-tests: ${{ steps.selective-checks.outputs.skip-providers-tests }}
       run-providers-compatibility-tests: >-
         ${{ steps.selective-checks.outputs.run-providers-compatibility-tests }}
+      run-providers-branch-tip-compatibility-tests: >-
+        ${{ steps.selective-checks.outputs.run-providers-branch-tip-compatibility-tests }}
+      providers-branch-tip-compatibility-tests-latest-release: >-
+        ${{ steps.selective-checks.outputs.providers-branch-tip-compatibility-tests-latest-release }}
       source-head-repo: ${{ steps.source-run-info.outputs.head-repo }}
       source-head-ref: ${{ steps.source-run-info.outputs.head-ref }}
       sqlite-exclude: ${{ steps.selective-checks.outputs.sqlite-exclude }}
@@ -385,7 +393,23 @@ jobs:
           steps.merge-base.outputs.target-sha }}, merge base ${{ steps.merge-base.outputs.merge-base }}
         if: steps.merge-base.outputs.merge-with != ''
         shell: bash
-        run: echo "The jobs of this run test the pushed commit merged with apache/airflow."
+        env:
+          TARGET_BRANCH: ${{ steps.merge-base.outputs.target-branch }}
+          TARGET_SHA: ${{ steps.merge-base.outputs.target-sha }}
+          FAILURE_DOC_URL: "https://github.com/apache/airflow/blob/main/contributing-docs/\
+            18_contribution_workflow.rst#when-fork-ci-fails-in-code-you-did-not-change"
+        run: |
+          echo "The jobs of this run test the pushed commit merged with apache/airflow."
+          {
+            echo "### Merged with apache/airflow \`${TARGET_BRANCH}\`"
+            echo
+            echo "This run tests your commit merged with" \
+              "[\`${TARGET_SHA:0:10}\`](https://github.com/apache/airflow/commit/${TARGET_SHA})," \
+              "the head of \`${TARGET_BRANCH}\` when the run started."
+            echo
+            echo "If a job fails in code you did not change, the failure may come from" \
+              "\`${TARGET_BRANCH}\`. See [When fork CI fails in code you did not change](${FAILURE_DOC_URL})."
+          } >> "${GITHUB_STEP_SUMMARY}"
       - name: "Fetch the last tested push commit"
         # Selective checks of a push diff against this commit. A two-commit diff only needs the
         # commit itself, not the history in between; if it cannot be fetched, all tests run.
@@ -602,7 +626,6 @@ jobs:
       run-api-codegen: ${{ needs.build-info.outputs.run-api-codegen }}
       run-docs-publish: ${{ needs.build-info.outputs.run-docs-publish }}
       default-postgres-version: ${{ needs.build-info.outputs.default-postgres-version }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       source-head-repo: ${{ needs.build-info.outputs.source-head-repo }}
       source-head-ref: ${{ needs.build-info.outputs.source-head-ref }}
@@ -731,6 +754,28 @@ jobs:
         ${{ needs.build-info.outputs.providers-test-types-list-as-strings-in-json }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
 
+  providers-branch-tip:
+    name: "Provider branch tip compatibility tests"
+    uses: ./.github/workflows/test-providers-branch-tip.yml
+    needs: [build-info, build-ci-images]
+    permissions:
+      contents: read
+      packages: read
+    if: >
+      needs.build-info.outputs.skip-providers-tests != 'true' &&
+      needs.build-info.outputs.run-unit-tests == 'true' &&
+      needs.build-info.outputs.run-providers-branch-tip-compatibility-tests == 'true'
+    with:
+      merge-with: ${{ needs.build-info.outputs.merge-with }}
+      runners: ${{ needs.build-info.outputs.runner-type }}
+      platform: ${{ needs.build-info.outputs.platform }}
+      # yamllint disable rule:line-length
+      latest-release: >
+        ${{ needs.build-info.outputs.providers-branch-tip-compatibility-tests-latest-release }}
+      providers-test-types-list-as-strings-in-json: >
+        ${{ needs.build-info.outputs.providers-test-types-list-as-strings-in-json }}
+      use-uv: ${{ needs.build-info.outputs.use-uv }}
+
   tests-helm:
     name: "Helm tests"
     uses: ./.github/workflows/helm-tests.yml
@@ -808,8 +853,8 @@ jobs:
         ${{ needs.build-info.outputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       run-migration-tests: "true"
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -838,8 +883,8 @@ jobs:
         ${{ needs.build-info.outputs.providers-split-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       run-migration-tests: "true"
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -867,10 +912,10 @@ jobs:
       test-types-as-strings-in-json: >
         ${{ needs.build-info.outputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       run-migration-tests: "true"
       job-timeout-minutes: 80
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -898,9 +943,9 @@ jobs:
       test-types-as-strings-in-json: >
         ${{ needs.build-info.outputs.providers-split-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       run-migration-tests: "true"
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -930,9 +975,9 @@ jobs:
       test-types-as-strings-in-json: >
         ${{ needs.build-info.outputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       run-migration-tests: "true"
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -962,9 +1007,9 @@ jobs:
       test-types-as-strings-in-json: >
         ${{ needs.build-info.outputs.providers-split-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       run-migration-tests: "true"
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -994,8 +1039,8 @@ jobs:
       test-types-as-strings-in-json: >
         ${{ needs.build-info.outputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1025,8 +1070,8 @@ jobs:
       test-types-as-strings-in-json: >
         ${{ needs.build-info.outputs.providers-xdist-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1056,7 +1101,6 @@ jobs:
         ${{ needs.build-info.outputs.providers-test-types-list-as-strings-in-json }}
       providers-split-test-types-list-as-strings-in-json: >
         ${{ needs.build-info.outputs.providers-split-test-types-list-as-strings-in-json }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       default-python-version: "${{ needs.build-info.outputs.default-python-version }}"
       python-versions: ${{ needs.build-info.outputs.python-versions }}
       default-postgres-version: ${{ needs.build-info.outputs.default-postgres-version }}
@@ -1087,7 +1131,6 @@ jobs:
       default-python-version: "${{ needs.build-info.outputs.default-python-version }}"
       default-postgres-version: ${{ needs.build-info.outputs.default-postgres-version }}
       default-mysql-version: ${{ needs.build-info.outputs.default-mysql-version }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
@@ -1120,8 +1163,8 @@ jobs:
       test-types-as-strings-in-json: >
         ${{ needs.build-info.outputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       monitor-delay-time-in-seconds: 120
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
@@ -1151,8 +1194,8 @@ jobs:
       test-types-as-strings-in-json: >
         ${{ needs.build-info.outputs.individual-providers-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
-      run-coverage: ${{ needs.build-info.outputs.run-coverage }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       monitor-delay-time-in-seconds: 120
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
@@ -1236,6 +1279,7 @@ jobs:
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       run-ui-e2e-tests: ${{ needs.build-info.outputs.run-ui-e2e-tests }}
       run-airflow-ctl-integration-tests: ${{ needs.build-info.outputs.run-airflow-ctl-integration-tests }}
+      airflow-ctl-compat-tests-matrix: ${{ needs.build-info.outputs.airflow-ctl-compat-tests-matrix }}
       run-generic-prod-image-tests: ${{ needs.build-info.outputs.run-generic-prod-image-tests }}
     if: needs.build-info.outputs.prod-image-build == 'true'
 
@@ -1409,7 +1453,7 @@ jobs:
           run_install: false
       # keep this in sync with the Node version in ts-sdk-release.yml
       - name: Setup node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "24.19.0"
           cache: 'pnpm'
@@ -1509,7 +1553,7 @@ jobs:
           run_install: false
       - name: Setup node
         if: matrix.sdk == 'ts'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "24.19.0"
           cache: 'pnpm'
@@ -1767,10 +1811,13 @@ jobs:
           exit 1
 
   ci-passed:
-    # A skipped build-info means project CI did not run at all: the fork CI gate (AIP-120) left the
-    # pull request to CI in the contributor's fork, and every job here is skipped. Reporting
+    # A skipped build-info usually means project CI did not run at all: the fork CI gate (AIP-120)
+    # left the pull request to CI in the contributor's fork, and every job here is skipped. Reporting
     # "CI passed" then would let it merge on no CI, so the job reports under another name and
-    # the fork CI reconciler posts "CI passed" from the fork run instead.
+    # the fork CI reconciler posts "CI passed" from the fork run instead. When a pull request is
+    # marked ready for review after its head already passed `CI passed` (`run-needed` is `false`)
+    # and the gate allowed project CI, project CI already passed on the head commit, so the job
+    # still reports "CI passed" for GitHub's ruleset merge box (which checks only the newest run).
     # A run with cancelled jobs and no failed one -- usually a duplicate run of the same commit that
     # concurrency cancelled, such as the two `synchronize` events GitHub sends when a stacked pull
     # request's base and head are force-pushed together -- reports under another name too, so it
@@ -1885,12 +1932,15 @@ jobs:
 
   notify-slack:
     name: "Notify Slack"
+    environment: slack-notify
     needs:
       - build-info
       - check-run-needed
       # Waits for the gate job, which also fails when a CI job timed out.
       - ci-passed
       - finalize-tests
+      # Not needed by `ci-passed`, so without this, the post could go out before it finishes.
+      - providers-branch-tip
       - tests-agent-frameworks
     # A no-op canary (`run-needed` is 'false') does not post; a failed check does. A failing gate
     # skips build-info and everything after it, and must still be reported. A fork's scheduled run
@@ -1955,7 +2005,7 @@ jobs:
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
           payload: |
             channel: "internal-airflow-ci-cd"
@@ -1971,7 +2021,7 @@ jobs:
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
           payload: |
             channel: "internal-airflow-ci-cd"
@@ -1987,7 +2037,7 @@ jobs:
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
           payload: |
             channel: "internal-airflow-ci-cd"

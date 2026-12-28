@@ -30,6 +30,7 @@ from airflow.providers.amazon.aws.operators.eventbridge import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 if TYPE_CHECKING:
@@ -66,7 +67,7 @@ class TestEventBridgePutEventsOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(EventBridgeHook, "conn")
+    @mock.patch.object(EventBridgeHook, "conn", spec=get_client_class("events"))
     def test_execute(self, mock_conn: MagicMock):
         hook_response = {"FailedEntryCount": 0, "Entries": [{"EventId": "foobar"}]}
 
@@ -81,7 +82,7 @@ class TestEventBridgePutEventsOperator:
 
         assert result == ["foobar"]
 
-    @mock.patch.object(EventBridgeHook, "conn")
+    @mock.patch.object(EventBridgeHook, "conn", spec=get_client_class("events"))
     def test_failed_to_send(self, mock_conn: MagicMock):
         hook_response = {
             "FailedEntryCount": 1,
@@ -134,7 +135,7 @@ class TestEventBridgePutRuleOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(EventBridgeHook, "conn")
+    @mock.patch.object(EventBridgeHook, "conn", spec=get_client_class("events"))
     def test_execute(self, mock_conn: MagicMock):
         hook_response = {"RuleArn": "arn:aws:events:us-east-1:123456789012:rule/test"}
         mock_conn.put_rule.return_value = hook_response
@@ -191,7 +192,7 @@ class TestEventBridgeEnableRuleOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(EventBridgeHook, "conn")
+    @mock.patch.object(EventBridgeHook, "conn", spec=get_client_class("events"))
     def test_enable_rule(self, mock_conn: MagicMock):
         enable_rule = EventBridgeEnableRuleOperator(
             task_id="events_enable_rule_job",
@@ -234,7 +235,7 @@ class TestEventBridgeDisableRuleOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(EventBridgeHook, "conn")
+    @mock.patch.object(EventBridgeHook, "conn", spec=get_client_class("events"))
     def test_disable_rule(self, mock_conn: MagicMock):
         disable_rule = EventBridgeDisableRuleOperator(
             task_id="events_disable_rule_job",

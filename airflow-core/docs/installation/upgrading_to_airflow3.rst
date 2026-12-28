@@ -379,12 +379,24 @@ These include:
 
   This only affects Dags that pass a **bare cron string** to ``schedule=`` (e.g.
   ``schedule="0 0 * * *"``); Dags that pass an explicit timetable instance are
-  unaffected. Decide whether you rely on ``data_interval_start`` /
+  unaffected.
+
+  With ``CronTriggerTimetable``, each run is a point in time: ``logical_date``,
+  ``data_interval_start`` and ``data_interval_end`` are all the time the run is
+  triggered. For example, with ``schedule="15 3 * * *"`` the run triggered at
+  03:15 on January 2nd has a ``ds`` of January 2nd and a zero-width data
+  interval. In Airflow 2 the same run had a ``ds`` of January 1st and a data
+  interval from 03:15 on January 1st to 03:15 on January 2nd.
+
+  Decide whether you rely on ``data_interval_start`` /
   ``data_interval_end`` (and on the related templated values like ``ds`` /
   ``ts`` in your tasks, which are derived from ``logical_date`` and shift
   between the two timetables). If you do, set
   ``create_cron_data_intervals=True`` explicitly to keep ``CronDataIntervalTimetable``.
-  If you don't, the new ``False`` default is fine.
+  If you don't, the new ``False`` default is fine. See
+  :ref:`Differences between "trigger" and "data interval" timetables` for the
+  full comparison, including the ``interval=`` argument that gives a trigger
+  timetable a non-zero data interval.
 
   Set this **before** the upgrade. If you instead change the flag after some
   Airflow 3 dagruns already exist (going

@@ -54,23 +54,33 @@ class TestNeptuneGraphAvailableTrigger:
         assert kwargs["graph_id"] == GRAPH_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "AVAILABLE"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = NeptuneGraphAvailableTrigger(graph_id=GRAPH_ID)
         generator = trigger.run()
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "graph_id": GRAPH_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_failure(self, mock_async_conn, mock_get_waiter):
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = WaiterError(
             name="graph_available",
             reason='Waiter encountered a terminal failure state: For expression "status" we matched expected path: "FAILED"',
@@ -105,23 +115,33 @@ class TestNeptuneGraphPrivateEndpointAvailableTrigger:
         assert kwargs["vpc_id"] == VPC_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "AVAILABLE"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = NeptuneGraphPrivateEndpointAvailableTrigger(graph_id=GRAPH_ID, vpc_id=VPC_ID)
         generator = trigger.run()
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "graph_id": GRAPH_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_failure(self, mock_async_conn, mock_get_waiter):
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = WaiterError(
             name="private_graph_endpoint_available",
             reason='Waiter encountered a terminal failure state: For expression "status" we matched expected path: "FAILED"',
@@ -160,11 +180,16 @@ class TestNeptuneGraphPrivateEndpointDeletedTrigger:
         assert kwargs["endpoint_id"] == ENDPOINT_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "DELETED"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = NeptuneGraphPrivateEndpointDeletedTrigger(
             graph_id=GRAPH_ID, vpc_id=VPC_ID, endpoint_id=ENDPOINT_ID
         )
@@ -172,13 +197,18 @@ class TestNeptuneGraphPrivateEndpointDeletedTrigger:
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "endpoint_id": ENDPOINT_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_failure(self, mock_async_conn, mock_get_waiter):
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = WaiterError(
             name="private_graph_endpoint_deleted",
             reason='Waiter encountered a terminal failure state: For expression "status" we matched expected path: "FAILED"',
@@ -213,23 +243,33 @@ class TestNeptuneImportTaskCompleteTrigger:
         assert kwargs["import_task_id"] == TASK_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "COMPLETED"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = NeptuneImportTaskCompleteTrigger(import_task_id=TASK_ID)
         generator = trigger.run()
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "import_task_id": TASK_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_failure(self, mock_async_conn, mock_get_waiter):
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = WaiterError(
             name="import_task_successful",
             reason='Waiter encountered a terminal failure state: For expression "status" we matched expected path: "FAILED"',
@@ -262,23 +302,33 @@ class TestNeptuneImportTaskCancelledTrigger:
         assert kwargs["task_identifier"] == TASK_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "CANCELLED"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = NeptuneImportTaskCancelledTrigger(task_identifier=TASK_ID)
         generator = trigger.run()
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "import_task_id": TASK_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_failure(self, mock_async_conn, mock_get_waiter):
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = WaiterError(
             name="import_task_cancelled",
             reason='Waiter encountered a terminal failure state: For expression "status" we matched expected path: "FAILED"',
@@ -310,23 +360,33 @@ class TestNeptuneGraphDeletedTrigger:
         assert kwargs["graph_id"] == GRAPH_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "DELETED"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = NeptuneGraphDeletedTrigger(graph_id=GRAPH_ID)
         generator = trigger.run()
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "graph_id": GRAPH_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_waiter", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.neptune_analytics.NeptuneAnalyticsHook.get_async_conn",
+        autospec=True,
+    )
     async def test_run_failure(self, mock_async_conn, mock_get_waiter):
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = WaiterError(
             name="graph_deleted",
             reason='Waiter encountered a terminal failure state: For expression "status" we matched expected path: "FAILED"',

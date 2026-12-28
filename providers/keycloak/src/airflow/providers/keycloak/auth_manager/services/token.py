@@ -62,6 +62,9 @@ CLI_CALLBACK_PATH = "/callback"
 DEVICE_CODE_CLIENT_ERRORS = frozenset(
     {"authorization_pending", "slow_down", "access_denied", "expired_token"}
 )
+# Keycloak refused the client Airflow is configured with, so this fails for every user.
+# It answers ``unauthorized_client`` for a wrong client secret too, unlike RFC 6749 section 5.2.
+KEYCLOAK_CONFIG_ERRORS = frozenset({"invalid_client", "unauthorized_client"})
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +83,8 @@ def translate_keycloak_outage(rejected_detail: str | None = None) -> Iterator[No
     """
     Raise a ``503`` instead of a Keycloak error that :func:`is_keycloak_outage` matches.
 
-    With ``rejected_detail``, any other Keycloak error becomes a ``403`` with that detail.
+    With ``rejected_detail``, any other Keycloak error becomes a ``403`` with that detail. It is logged
+    as an error when the configuration is at fault, and as a warning otherwise.
     """
     try:
         yield
@@ -89,11 +93,16 @@ def translate_keycloak_outage(rejected_detail: str | None = None) -> Iterator[No
             raise build_keycloak_unavailable_error(e) from e
         if rejected_detail is None:
             raise
-        log.warning(
-            "Keycloak rejected the request (%s, response code %s, error %s)",
+        oauth_error = _find_oauth_error(e)
+        # A wrong realm or server URL is a 404 without an OAuth error code.
+        is_config_error = e.response_code == 404 or oauth_error in KEYCLOAK_CONFIG_ERRORS
+        log.log(
+            logging.ERROR if is_config_error else logging.WARNING,
+            "Keycloak rejected the request (%s, response code %s, error %s, description %s)",
             type(e).__name__,
             e.response_code,
-            _find_oauth_error(e),
+            oauth_error,
+            _find_oauth_error(e, "error_description"),
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=rejected_detail)
 
@@ -164,14 +173,11 @@ def create_token_for(
 ) -> str:
     client = KeycloakAuthManager.get_keycloak_client()
 
+    # Keycloak answers 400 for a disabled account whatever the password, so every refusal must look
+    # like a wrong password, or the status would tell which accounts exist and are disabled.
+    with translate_keycloak_outage(rejected_detail="Invalid credentials"):
+        tokens = client.token(username, password)
     with translate_keycloak_outage():
-        try:
-            tokens = client.token(username, password)
-        except KeycloakAuthenticationError:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Invalid credentials",
-            )
         return _create_api_jwt_from_keycloak_tokens(client, tokens, expiration_time_in_seconds)
 
 
@@ -330,14 +336,14 @@ def _require_cli_device_code_enabled() -> None:
         )
 
 
-def _find_oauth_error(error: KeycloakError) -> str | None:
-    """Return the RFC 6749 ``error`` code of a Keycloak error response, or ``None``."""
+def _find_oauth_error(error: KeycloakError, field: str = "error") -> str | None:
+    """Return an RFC 6749 ``field`` of a Keycloak error response, by default the code, or ``None``."""
     try:
         body = json.loads(error.response_body or b"")
     except (TypeError, ValueError):
         return None
-    code = body.get("error") if isinstance(body, dict) else None
-    return code if isinstance(code, str) else None
+    value = body.get(field) if isinstance(body, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def start_device_authorization() -> dict:

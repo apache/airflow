@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch, sentinel
 
 import pytest
 
@@ -137,6 +137,6 @@ class TestAnalyticsDecoratedOperator:
             datasource_configs=DATASOURCE_CONFIGS,
             op_kwargs={"table_name": "orders"},
         )
-        op.execute(context={"task_instance": MagicMock()})
+        op.execute(context={"task_instance": sentinel.task_instance})
 
         assert op.queries == ["SELECT * FROM orders", "SELECT count(*) FROM orders"]

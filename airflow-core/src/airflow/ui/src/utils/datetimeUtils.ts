@@ -165,7 +165,7 @@ const formatDuration = (
     return undefined;
   }
 
-  const seconds = dayjs.isDuration(duration) ? duration.asSeconds() : Number(duration);
+  const seconds = dayjs.isDuration(duration) ? duration.asSeconds() : duration;
 
   if (!Number.isFinite(seconds) || seconds < 0) {
     return undefined;
@@ -287,7 +287,7 @@ export const renderExactDuration = (
     return undefined;
   }
 
-  const total = Number(duration);
+  const total = duration;
 
   if (!Number.isFinite(total) || total < 0) {
     return undefined;

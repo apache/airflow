@@ -63,10 +63,6 @@ on:  # yamllint disable-line rule:truthy
         description: "Skip provider tests (true/false)"
         required: true
         type: string
-      run-coverage:
-        description: "Run coverage (true/false)"
-        required: true
-        type: string
       default-python-version:
         description: "Which version of python should be used by default"
         required: true
@@ -100,7 +96,6 @@ jobs:
       PYTHON_MAJOR_MINOR_VERSION: "${{ inputs.default-python-version }}"
       JOB_ID: "integration-core-${{ matrix.integration }}"
       SKIP_PROVIDERS_TESTS: "${{ inputs.skip-providers-tests }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage}}"
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -133,9 +128,6 @@ jobs:
         run: ./scripts/ci/testing/run_integration_tests_with_retry.sh core "${INTEGRATION}"
       - name: "Post Tests success"
         uses: ./.github/actions/post_tests_success
-        with:
-          codecov-token: ${{ secrets.CODECOV_TOKEN }}
-          python-version: "${{ inputs.default-python-version }}"
       - name: "Post Tests failure"
         uses: ./.github/actions/post_tests_failure
         if: failure()
@@ -158,7 +150,6 @@ jobs:
       PYTHON_MAJOR_MINOR_VERSION: "${{ inputs.default-python-version }}"
       JOB_ID: "integration-providers-${{ matrix.id }}"
       SKIP_PROVIDERS_TESTS: "${{ inputs.skip-providers-tests }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage}}"
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -192,9 +183,6 @@ jobs:
         run: ./scripts/ci/testing/run_integration_tests_with_retry.sh providers "${INTEGRATION}"
       - name: "Post Tests success"
         uses: ./.github/actions/post_tests_success
-        with:
-          codecov-token: ${{ secrets.CODECOV_TOKEN }}
-          python-version: "${{ inputs.default-python-version }}"
       - name: "Post Tests failure"
         uses: ./.github/actions/post_tests_failure
         if: failure()
@@ -210,7 +198,6 @@ jobs:
       PYTHON_MAJOR_MINOR_VERSION: "${{ inputs.default-python-version }}"
       JOB_ID: "system"
       SKIP_PROVIDERS_TESTS: "${{ inputs.skip-providers-tests }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage}}"
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -241,9 +228,6 @@ jobs:
           ./scripts/ci/testing/run_system_tests.sh airflow-core/tests/system/example_empty.py
       - name: "Post Tests success"
         uses: ./.github/actions/post_tests_success
-        with:
-          codecov-token: ${{ secrets.CODECOV_TOKEN }}
-          python-version: "${{ inputs.default-python-version }}"
       - name: "Post Tests failure"
         uses: ./.github/actions/post_tests_failure
         if: failure()

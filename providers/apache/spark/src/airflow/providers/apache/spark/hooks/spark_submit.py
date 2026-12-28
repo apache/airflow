@@ -927,13 +927,13 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
             # from the logs so we can kill the application when we stop it unexpectedly
             elif self._is_kubernetes:
                 # Two log formats exist across Spark versions:
-                # "pod name: <name>-driver" and "submission ID spark:<name>-driver"
+                # "pod name: <name>-driver" and "submission ID <namespace>:<name>-driver"
                 match_driver_pod = re.search(r"\s*pod name: ((.+?)-([a-z0-9]+)-driver$)", line)
                 if match_driver_pod:
                     self._kubernetes_driver_pod_name = match_driver_pod.group(1)
                     self.log.info("Identified spark driver pod: %s", self._kubernetes_driver_pod_name)
                 if not self._kubernetes_driver_pod_name:
-                    match_submission_id = re.search(r"submission ID spark:(.+?-driver)", line)
+                    match_submission_id = re.search(r"submission ID [a-z0-9-]+:(\S+-driver)\b", line)
                     if match_submission_id:
                         self._kubernetes_driver_pod_name = match_submission_id.group(1)
                         self.log.info("Identified spark driver pod: %s", self._kubernetes_driver_pod_name)

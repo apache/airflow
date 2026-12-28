@@ -52,7 +52,7 @@ Here is an example of instance
 Create instance
 ^^^^^^^^^^^^^^^
 
-Create a instance is performed with the
+Create an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreMemcachedCreateInstanceOperator`
 operator.
 
