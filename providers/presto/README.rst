@@ -60,7 +60,6 @@ PIP package                                 Version required
 ``pandas``                                  ``>=2.1.2; python_version < "3.13"``
 ``pandas``                                  ``>=2.2.3; python_version >= "3.13" and python_version < "3.14"``
 ``pandas``                                  ``>=2.3.3; python_version >= "3.14"``
-``psycopg2-binary``                         ``>=2.9.13``
 ==========================================  =================================================================
 
 Optional cross provider package dependencies

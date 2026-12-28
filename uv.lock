@@ -8047,7 +8047,6 @@ dependencies = [
     { name = "apache-airflow-providers-common-sql" },
     { name = "pandas" },
     { name = "presto-python-client" },
-    { name = "psycopg2-binary" },
 ]
 
 [package.optional-dependencies]
@@ -8084,7 +8083,6 @@ requires-dist = [
     { name = "pandas", marker = "python_full_version == '3.13.*'", specifier = ">=2.2.3" },
     { name = "pandas", marker = "python_full_version >= '3.14'", specifier = ">=2.3.3" },
     { name = "presto-python-client", specifier = ">=0.8.4" },
-    { name = "psycopg2-binary", specifier = ">=2.9.13" },
     { name = "sqlalchemy", marker = "extra == 'sqlalchemy'", specifier = ">=1.4.54,!=2.1.0" },
 ]
 provides-extras = ["google", "sqlalchemy"]
