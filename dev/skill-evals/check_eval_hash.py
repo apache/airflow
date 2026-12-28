@@ -28,15 +28,36 @@ its hash covers.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from eval_harness import hashing, repo, subjects
 from eval_harness.exceptions import EvalSetupError
 from eval_harness.hashing import build_eval_command, is_suite_stale
-from eval_harness.subjects import find_suite_dirs, get_suite_name
+from eval_harness.subjects import find_suite_dirs, get_suite_name, list_files
+
+# Where suites lived before suites/, relative to the eval folder. A branch that started
+# before the move can still add a suite there without a merge conflict, and no run would
+# read it. Remove this check once no open pull request predates the move.
+OLD_LAYOUT_PATHS = ("skills", "cases", "last-eval-hash.txt")
+
+
+def find_old_layout_files(suites_dir: Path, repo_root: Path) -> list[str]:
+    """Return the repo-relative files at the eval's old suite paths."""
+    eval_dir = suites_dir.parent.relative_to(repo_root)
+    return list_files(repo_root, [Path(eval_dir, name).as_posix() for name in OLD_LAYOUT_PATHS])
 
 
 def main() -> int:
     suites_dir = subjects.SUITES_DIR
+    if old_files := find_old_layout_files(suites_dir, repo.REPO_ROOT):
+        print(
+            "Error: no skill-eval run reads these files, which use the old suite layout:\n"
+            + "".join(f"  {name}\n" for name in old_files)
+            + "Move each suite to dev/skill-evals/suites/<name>/ with a cases.yaml and a\n"
+            "schema.json (see dev/skill-evals/README.md), then run it to record its hash.",
+            file=sys.stderr,
+        )
+        return 1
     try:
         stale = [
             get_suite_name(suite_dir, suites_dir)

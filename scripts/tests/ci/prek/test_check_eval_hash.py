@@ -82,3 +82,19 @@ def test_main_makes_every_suite_due_when_the_run_version_is_raised(monkeypatch, 
     assert "changed without a rerun: agents-md, demo/locales/xx, demo/locales/yy, dev/agents-md\n" in (
         capsys.readouterr().err
     )
+
+
+@pytest.mark.parametrize(
+    "old_file", ["skills/demo/cases/case.yaml", "cases/newsfragment.yaml", "last-eval-hash.txt"]
+)
+def test_main_fails_on_a_file_in_the_old_suite_layout(suites_repo, capsys, old_file):
+    record_every_suite(suites_repo.root, suites_repo.suites)
+    path = suites_repo.root / old_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("- description: case\n")
+
+    assert main() == 1
+
+    err = capsys.readouterr().err
+    assert f"old suite layout:\n  {old_file}\n" in err
+    assert "dev/skill-evals/suites/<name>/" in err
