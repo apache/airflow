@@ -205,8 +205,8 @@ class TestGoogleSheetsToGCSOperator:
             pytest.param("Summary", "'Summary'", id="plain_title"),
         ],
     )
-    @mock.patch("airflow.providers.google.cloud.transfers.sheets_to_gcs.GCSHook")
-    @mock.patch("airflow.providers.google.cloud.transfers.sheets_to_gcs.GSheetsHook")
+    @mock.patch("airflow.providers.google.cloud.transfers.sheets_to_gcs.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.transfers.sheets_to_gcs.GSheetsHook", autospec=True)
     def test_execute_quotes_sheet_title(self, mock_sheet_hook, mock_gcs_hook, title, expected_range):
         mock_sheet_hook.return_value.get_sheet_titles.return_value = [title]
         mock_sheet_hook.return_value.get_values.return_value = VALUES
@@ -219,7 +219,7 @@ class TestGoogleSheetsToGCSOperator:
             destination_path=PATH,
             return_gcs_uris=True,
         )
-        result = op.execute({"ti": mock.MagicMock()})
+        result = op.execute({"ti": mock.MagicMock(spec=["xcom_push"])})
 
         mock_sheet_hook.return_value.get_values.assert_called_once_with(
             spreadsheet_id=SPREADSHEET_ID, range_=expected_range
