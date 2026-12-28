@@ -1531,7 +1531,8 @@ class TestCollectTableReferences:
         )
         assert scan.unverifiable_sources == [
             f"function(s) the parser cannot verify (j{_LONG_S}on_build_object); "
-            "if these functions are trusted, permit them via allowed_functions"
+            "if these functions are trusted, permit them via allowed_functions, "
+            "which does not cover a function used as a table"
         ]
 
     def test_allowed_functions_does_not_permit_a_different_function(self):
@@ -3014,6 +3015,46 @@ class TestLateralAndApplySources:
         scan = collect_table_references(statements, allowed_functions=frozenset({function}), dialect=dialect)
 
         assert scan.unverifiable_sources == []
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param(
+                "SELECT * FROM orders LATERAL VIEW `stack`(2, 1, 2) v AS x", "spark", id="spark-stack"
+            ),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL \"split_to_table\"(o.a, ',') s", "snowflake", id="split"
+            ),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL \"strtok_split_to_table\"(o.a, ',') s",
+                "snowflake",
+                id="strtok-split",
+            ),
+        ],
+    )
+    def test_quoted_generator_name_is_refused(self, sql, dialect):
+        """A quoted name can be a user function that reads other tables."""
+        functions = frozenset({"split_to_table", "strtok_split_to_table", "stack"})
+
+        scan = collect_table_references(
+            parse_sql(sql, dialect=dialect), allowed_functions=functions, dialect=dialect
+        )
+
+        [source] = scan.unverifiable_sources
+        assert source.startswith("a LATERAL or APPLY source with a quoted function name (")
+
+    def test_repeated_source_is_reported_once(self):
+        statements = parse_sql(
+            "SELECT * FROM `orders` a JOIN `orders` b ON a.id = b.id JOIN `items` c ON a.id = c.id",
+            dialect="mysql",
+        )
+
+        scan = collect_table_references(statements, dialect="mysql")
+
+        assert scan.unverifiable_sources == [
+            "a quoted identifier (`orders`)",
+            "a quoted identifier (`items`)",
+        ]
 
     @pytest.mark.parametrize("function", ["split_to_table", "strtok_split_to_table", "stack"])
     @pytest.mark.parametrize("dialect", [None, "postgres", "mysql", "tsql", "duckdb"])

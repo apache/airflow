@@ -715,6 +715,15 @@ def _is_dialect_generator(source: exp.Expr, dialect: str | None) -> bool:
     return False
 
 
+def _is_function_name_quoted(function: exp.Func) -> bool:
+    """Report whether the name of ``function`` was written with quotes, or cannot be shown not to be."""
+    if isinstance(function, exp.Anonymous):
+        return not isinstance(function.this, str)
+    # A typed function does not record the quotes, but they make its span in the SQL longer.
+    start, end = function.meta.get("start"), function.meta.get("end")
+    return start is None or end is None or end - start + 1 != len(function.sql_name())
+
+
 def _escape_unprintable(text: str) -> str:
     """Return ``text`` with line breaks and other unprintable characters escaped, so it stays on one line."""
     return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
@@ -851,7 +860,8 @@ def collect_table_references(
         if unknown:
             unverifiable.append(
                 f"function(s) the parser cannot verify ({_escape_unprintable(', '.join(unknown))}); "
-                "if these functions are trusted, permit them via allowed_functions"
+                "if these functions are trusted, permit them via allowed_functions, "
+                "which does not cover a function used as a table"
             )
 
         # A comment is a parser-vs-engine differential vector: sqlglot drops it, but the
@@ -877,9 +887,15 @@ def collect_table_references(
         # allow-listed or schema-qualified function -- is refused.
         for lateral in stmt.find_all(exp.Lateral):
             source = lateral.this
-            if isinstance(source, _CHECKABLE_LATERAL_SOURCES) or _is_dialect_generator(source, dialect):
+            if isinstance(source, _CHECKABLE_LATERAL_SOURCES):
                 continue
-            unverifiable.append(f"a LATERAL or APPLY source ({_build_source_label(source, dialect)})")
+            kind = "a LATERAL or APPLY source"
+            if _is_dialect_generator(source, dialect):
+                # A quoted name is case-sensitive, so it can be a user function that reads other tables.
+                if not _is_function_name_quoted(source):
+                    continue
+                kind += " with a quoted function name"
+            unverifiable.append(f"{kind} ({_build_source_label(source, dialect)})")
 
         # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) parses
         # incorrectly in older sqlglot, leaking the reserved word TABLE as an unquoted
@@ -931,7 +947,7 @@ def collect_table_references(
                     near_miss_ctes.setdefault(name, set()).update(near_miss)
     return TableScan(
         tables=tables,
-        unverifiable_sources=unverifiable,
+        unverifiable_sources=list(dict.fromkeys(unverifiable)),
         near_miss_ctes={name: tuple(sorted(spellings)) for name, spellings in near_miss_ctes.items()},
     )
 

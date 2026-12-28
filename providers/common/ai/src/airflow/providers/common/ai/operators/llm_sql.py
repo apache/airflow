@@ -112,8 +112,10 @@ class LLMSQLQueryOperator(LLMOperator):
         Requires ``db_conn_id`` for automatic introspection unless ``schema_context`` is provided.
         With validation enabled and no ``allowed_tables``, SQL that references a table other than
         these and ``datasource_config.table_name`` is still returned, and the task logs a warning.
-        Entries are ``table`` or ``schema.table``. A value the check cannot use, including one that
-        is empty once rendered, is logged as a warning too; the check itself does not fail the task.
+        Entries are ``table`` or ``schema.table``. For most databases, introspection cannot read a
+        ``schema.table`` entry, so describe it with ``schema_context``. A value the check
+        cannot use, including one that is empty once rendered, is logged as a warning too; the check
+        itself does not fail the task.
         With ``datasource_config`` set, its table is still compared when ``table_names`` is empty.
     :param schema_context: Manual schema context string. When provided, it replaces schema
         introspection for every table, including ``datasource_config``'s, so it must cover
@@ -392,8 +394,8 @@ class LLMSQLQueryOperator(LLMOperator):
             hint = _build_cte_case_hint(violations.near_miss_ctes, violations.disallowed_tables)
             self.log.warning(
                 "The generated SQL references tables that are not in table_names or datasource_config: %s. "
-                "The SQL is returned unchanged. Set default_schema if a name differs only by its schema, "
-                "otherwise add the table to table_names, or set allowed_tables to reject such SQL. Adding "
+                "The SQL is returned unchanged. Set default_schema if the names differ only because one has no "
+                "schema, otherwise add the table to table_names, or set allowed_tables to reject such SQL. Adding "
                 "to table_names needs schema_context when there is no db_conn_id, and for most databases "
                 "when the name is schema.table.%s",
                 _escape_unprintable(", ".join(violations.disallowed_tables)),
