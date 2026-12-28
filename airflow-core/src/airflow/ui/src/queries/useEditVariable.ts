@@ -80,7 +80,7 @@ export const useEditVariable = (
     }
 
     const parsedDescription =
-      editVariableRequestBody.description === "" ? undefined : editVariableRequestBody.description;
+      editVariableRequestBody.description === "" ? null : editVariableRequestBody.description;
     const teamName = editVariableRequestBody.team_name === "" ? undefined : editVariableRequestBody.team_name;
 
     mutate({
