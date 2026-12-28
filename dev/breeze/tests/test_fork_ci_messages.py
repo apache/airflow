@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-import functools
 import re
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -25,7 +24,7 @@ import pytest
 import yaml
 
 from airflow_breeze.utils.fork_ci_messages import (
-    CI_CHANGE_MARKER,
+    CI_FILE_PATH_MAX_LENGTH,
     CI_MODIFICATION_MARKER,
     CI_PASSED_REVOKED_DESCRIPTION,
     CONTRIBUTING_URL,
@@ -46,8 +45,8 @@ from airflow_breeze.utils.fork_ci_messages import (
     JobCounts,
     Marker,
     TurnCase,
+    build_ci_file_list,
     cancelled_jobs_status,
-    ci_change_approval_comment,
     ci_modification_note_comment,
     ci_passed_description,
     find_turn_case,
@@ -86,10 +85,52 @@ OLD_BASE = BaseCheck("d" * 40, MAX_BEHIND_COMMITS, merged=True)
         pytest.param(replace(MARKER, gate_checked=True), id="gate-checked"),
         pytest.param(replace(MARKER, changes_ci=True), id="changes-ci"),
         pytest.param(replace(MARKER, changes_ci=False), id="no-ci-change"),
+        pytest.param(
+            replace(
+                MARKER,
+                changes_ci=True,
+                ci_files=(".github/a.yml", "b -->.yml", "c --!>.yml"),
+                ci_files_more=4,
+            ),
+            id="ci-files",
+        ),
     ],
 )
 def test_marker_round_trip(marker):
     assert parse_marker(f"text before\n{render_marker(marker)}\ntext after") == marker
+
+
+def test_marker_ends_its_html_comment_only_at_its_end():
+    rendered = render_marker(replace(MARKER, ci_files=("a -->.yml", "b --!>.yml")))
+
+    assert rendered.endswith(" -->")
+    assert ">" not in rendered[: -len(" -->")].removeprefix("<!--")
+
+
+def test_needs_project_ci_comment_lists_the_ci_files():
+    marker = replace(
+        MARKER,
+        state="needs_project_ci",
+        changes_ci=True,
+        ci_files=("dev/breeze/`evil`.py", ".github/workflows/ci-amd.yml"),
+        ci_files_more=3,
+    )
+
+    comment = state_comment(marker, fork="u/airflow", run_url=None)
+
+    assert "- `dev/breeze/?evil?.py`\n- `.github/workflows/ci-amd.yml`\n- and 3 more" in comment
+    assert "ci-amd.yml" not in state_comment(replace(marker, ci_files=None), fork="u/airflow", run_url=None)
+
+
+def test_ci_file_list_cuts_a_long_path_and_keeps_its_file_name():
+    long_path = ".github/" + "d/" * 2000 + "ci-amd.yml"
+
+    listed = build_ci_file_list([long_path, ".github/a.yml"])
+
+    first = listed.split("\n")[0]
+    assert first == f"- `...{long_path[-(CI_FILE_PATH_MAX_LENGTH - 3) :]}`"
+    assert len(first) == CI_FILE_PATH_MAX_LENGTH + 4
+    assert listed.endswith("\n- `.github/a.yml`")
 
 
 def test_marker_without_base_keeps_its_rendering():
@@ -487,7 +528,6 @@ def test_parse_marker_malformed(body):
             workflow_disabled_comment(fork="u/airflow", workflow_state="disabled_manually"), id="disabled"
         ),
         pytest.param(gate_modified_close_comment(change="it changes `x`"), id="gate-modified"),
-        pytest.param(ci_change_approval_comment(ci_files=[".github/workflows/x.yml"]), id="ci-change"),
         pytest.param(ci_modification_note_comment(ci_files=["Dockerfile.ci"], gated=True), id="ci-note"),
     ],
 )
@@ -642,32 +682,19 @@ def test_job_status_context(name, expected):
     assert job_status_context(name) == f"{JOB_STATUS_CONTEXT_PREFIX}{expected}"
 
 
-@pytest.mark.parametrize(
-    ("build_comment", "marker"),
-    [
-        pytest.param(ci_change_approval_comment, CI_CHANGE_MARKER, id="approval"),
-        pytest.param(ci_modification_note_comment, CI_MODIFICATION_MARKER, id="note"),
-    ],
-)
-def test_ci_file_comments_list_the_files(build_comment, marker):
-    if build_comment is ci_modification_note_comment:
-        build_comment = functools.partial(build_comment, gated=False)
+def test_ci_modification_note_lists_the_files():
     paths = [f".github/workflows/w{i}.yml" for i in range(MAX_LISTED_CI_FILES + 2)]
-    comment = build_comment(ci_files=["dev/breeze/`evil`.py", ".github/a\n\n@someone.yml", *paths])
+    comment = ci_modification_note_comment(
+        ci_files=["dev/breeze/`evil`.py", ".github/a\n\n@someone.yml", *paths], gated=False
+    )
 
-    assert comment.startswith(marker)
+    assert comment.startswith(CI_MODIFICATION_MARKER)
     assert comment.endswith(FOOTER)
     assert "- `dev/breeze/?evil?.py`" in comment
     assert "- `.github/a??@someone.yml`" in comment
     assert "\n@someone" not in comment
     assert "- and 4 more" in comment
     assert f"`{paths[-1]}`" not in comment
-
-
-def test_ci_change_approval_comment_says_project_ci_verifies_the_change():
-    comment = ci_change_approval_comment(ci_files=[".github/workflows/ci-amd.yml"])
-
-    assert "CI in your fork cannot verify this change" in comment
 
 
 @pytest.mark.parametrize("gated", [True, False])
