@@ -93,6 +93,8 @@ export const useGridTiSummariesStream = ({
 
   // Stream (or re-stream) whenever the run list or refresh tick changes.
   useEffect(() => {
+    setCompletedStream(undefined);
+
     if (!dagId || runIds.length === 0) {
       return undefined;
     }

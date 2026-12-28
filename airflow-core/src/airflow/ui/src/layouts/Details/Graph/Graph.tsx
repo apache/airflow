@@ -137,10 +137,16 @@ export const Graph = () => {
       ? pathSelection
       : undefined;
 
+  useEffect(() => {
+    if (pathSelection !== undefined && activePathSelection === undefined) {
+      setPathSelection(undefined);
+    }
+  }, [activePathSelection, pathSelection]);
+
   const pathMode = activePathSelection !== undefined;
   const [pathStart, pathEnd] = activePathSelection?.taskIds ?? [];
 
-  const history = useHistoricalTaskDurations(dagId, selectedVersion, pathMode && pathEnd !== undefined);
+  const history = useHistoricalTaskDurations(dagId, selectedVersion, pathMode);
 
   const selectPathTask = (id: string) => {
     setPathSelection((previous) => {
@@ -171,19 +177,28 @@ export const Graph = () => {
         })
       : undefined;
 
-  const pathNodeIds = new Set(
-    pathResult?.status === "found" ? pathResult.path : (activePathSelection?.taskIds ?? []),
+  const pathIds = pathResult?.status === "found" ? pathResult.path : (activePathSelection?.taskIds ?? []);
+
+  const visiblePathIds = pathIds.map(
+    (id) =>
+      findGroupAncestorIds(graphData.nodes, id).find((ancestorId) => !openGroupIds.includes(ancestorId)) ??
+      id,
   );
 
-  const pathSuccessors = new Map<string, string>();
+  const pathNodeIds = new Set(visiblePathIds);
+
+  const pathSuccessors = new Map<string, Set<string>>();
 
   if (pathResult?.status === "found") {
-    for (let i = 1; i < pathResult.path.length; i++) {
-      const source = pathResult.path[i - 1];
-      const target = pathResult.path[i];
+    for (let i = 1; i < visiblePathIds.length; i++) {
+      const source = visiblePathIds[i - 1];
+      const target = visiblePathIds[i];
 
-      if (source !== undefined && target !== undefined) {
-        pathSuccessors.set(source, target);
+      if (source !== undefined && target !== undefined && source !== target) {
+        const successors = pathSuccessors.get(source) ?? new Set<string>();
+
+        successors.add(target);
+        pathSuccessors.set(source, successors);
       }
     }
   }
@@ -283,7 +298,7 @@ export const Graph = () => {
   const edges =
     pathResult?.status === "found"
       ? gateHighlightedEdges.map((edge) =>
-          edge.data !== undefined && pathSuccessors.get(edge.source) === edge.target
+          edge.data !== undefined && pathSuccessors.get(edge.source)?.has(edge.target)
             ? {
                 ...edge,
                 data: {

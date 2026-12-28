@@ -83,6 +83,43 @@ describe("useGridTiSummariesStream", () => {
     (useAutoRefresh as Mock).mockReturnValue(false);
   });
 
+  it("clears the stream error when retrying the same run after an empty run list", async () => {
+    mockFetch.mockResolvedValueOnce({ body: null, ok: false }).mockResolvedValueOnce(createMockResponse([]));
+
+    const { rerender, result } = renderHook(
+      ({ runIds }) => useGridTiSummariesStream({ dagId: "dag_1", runIds }),
+      {
+        initialProps: { runIds: ["run_1"] },
+        wrapper: createWrapper(new QueryClient()),
+      },
+    );
+
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    expect(result.current.isError).toBe(true);
+    expect(result.current.isLoading).toBe(false);
+
+    rerender({ runIds: [] });
+
+    expect(result.current.isError).toBe(false);
+    expect(result.current.isLoading).toBe(false);
+
+    rerender({ runIds: ["run_1"] });
+
+    expect(result.current.isError).toBe(false);
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    expect(result.current.isError).toBe(false);
+    expect(result.current.isLoading).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
   it("reports stream failures and recovers when the run list changes", async () => {
     mockFetch.mockResolvedValueOnce({ body: null, ok: false }).mockResolvedValueOnce(createMockResponse([]));
 

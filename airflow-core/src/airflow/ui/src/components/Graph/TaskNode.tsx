@@ -157,7 +157,7 @@ export const TaskNode = ({
                     : "border"
             }
             borderRadius={5}
-            borderWidth={isSelected ? 4 : 2}
+            borderWidth={isSelected === true || isOnLongestPath === true ? 4 : 2}
             color={readableFgColor}
             direction="column"
             height={`${height + (isSelected ? 4 : 0)}px`}
@@ -187,16 +187,19 @@ export const TaskNode = ({
                   />
                 </LinkOverlay>
               ) : (
-                <Button
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onLongestPathSelect(id);
-                  }}
-                  size="xs"
-                  variant="plain"
-                >
-                  {displayLabel}
-                </Button>
+                <LinkOverlay asChild>
+                  <Button
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onLongestPathSelect(id);
+                    }}
+                    position="static"
+                    size="xs"
+                    variant="plain"
+                  >
+                    {displayLabel}
+                  </Button>
+                </LinkOverlay>
               )}
             </HStack>
             <Text
