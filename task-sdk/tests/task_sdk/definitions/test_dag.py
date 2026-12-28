@@ -24,6 +24,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from dateutil.relativedelta import relativedelta
 
 from airflow.sdk import (
     DAG,
@@ -42,6 +43,8 @@ from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.timetable import BaseTimetable
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.param import DagParam, ParamsDict
+from airflow.sdk.definitions.timetables.interval import DeltaDataIntervalTimetable
+from airflow.sdk.definitions.timetables.trigger import DeltaTriggerTimetable
 from airflow.sdk.exceptions import (
     AirflowDagCycleException,
     DuplicateTaskIdFound,
@@ -49,6 +52,8 @@ from airflow.sdk.exceptions import (
     TaskGroupCycleDeprecationWarning,
 )
 from airflow.utils.types import DagRunType
+
+from tests_common.test_utils.config import conf_vars
 
 DEFAULT_DATE = datetime(2016, 1, 1, tzinfo=UTC)
 
@@ -452,6 +457,21 @@ class TestDag:
         dag.owner_links["owner1"] = "my-bad-link"
         with pytest.raises(ValueError, match="Wrong link format"):
             dag.validate()
+
+    @pytest.mark.parametrize("schedule", [timedelta(hours=6), relativedelta(months=1)])
+    @pytest.mark.parametrize(
+        ("use_delta_intervals", "expected_timetable"),
+        [(True, DeltaDataIntervalTimetable), (False, DeltaTriggerTimetable)],
+    )
+    def test_delta_schedule_uses_delta_config(self, schedule, use_delta_intervals, expected_timetable):
+        with conf_vars(
+            {
+                ("scheduler", "create_delta_data_intervals"): str(use_delta_intervals),
+                ("scheduler", "create_cron_data_intervals"): str(not use_delta_intervals),
+            }
+        ):
+            dag = DAG("delta", start_date=DEFAULT_DATE, schedule=schedule)
+        assert isinstance(dag.timetable, expected_timetable)
 
     def test_continuous_schedule_linmits_max_active_runs(self):
         from airflow.sdk.definitions.timetables.simple import ContinuousTimetable
