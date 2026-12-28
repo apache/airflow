@@ -1,0 +1,564 @@
+{
+  "airflow.partition_mappers.allowed_key.AllowedKeyMapper": {
+    "params": [
+      {
+        "name": "allowed_keys",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.base.RollupMapper": {
+    "params": [
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "upstream_mapper",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "window",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "wait_policy",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.chain.ChainMapper": {
+    "params": [
+      {
+        "name": "mappers",
+        "kind": "varargs",
+        "required": true
+      },
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      }
+    ],
+    "varargsKey": "mappers"
+  },
+  "airflow.partition_mappers.fixed_key.FixedKeyMapper": {
+    "params": [
+      {
+        "name": "downstream_key",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.identity.IdentityMapper": {
+    "params": [
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.product.ProductMapper": {
+    "params": [
+      {
+        "name": "mappers",
+        "kind": "varargs",
+        "required": true
+      },
+      {
+        "name": "delimiter",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      }
+    ],
+    "varargsKey": "mappers"
+  },
+  "airflow.partition_mappers.temporal.FanOutMapper": {
+    "params": [
+      {
+        "name": "upstream_mapper",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "window",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "downstream_mapper",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.temporal.StartOfDayMapper": {
+    "params": [
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "input_format",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "output_format",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.temporal.StartOfHourMapper": {
+    "params": [
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "input_format",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "output_format",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.temporal.StartOfMonthMapper": {
+    "params": [
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "input_format",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "output_format",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.temporal.StartOfQuarterMapper": {
+    "params": [
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "input_format",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "output_format",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.temporal.StartOfWeekMapper": {
+    "params": [
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "input_format",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "output_format",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.temporal.StartOfYearMapper": {
+    "params": [
+      {
+        "name": "max_downstream_keys",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "input_format",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "output_format",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.wait_policy.MinimumCount": {
+    "params": [
+      {
+        "name": "n",
+        "kind": "positional",
+        "required": true
+      }
+    ]
+  },
+  "airflow.partition_mappers.wait_policy.WaitForAll": {
+    "params": []
+  },
+  "airflow.partition_mappers.window.DayWindow": {
+    "params": [
+      {
+        "name": "direction",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.window.HourWindow": {
+    "params": [
+      {
+        "name": "direction",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.window.MonthWindow": {
+    "params": [
+      {
+        "name": "direction",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.window.QuarterWindow": {
+    "params": [
+      {
+        "name": "direction",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.window.SegmentWindow": {
+    "params": [
+      {
+        "name": "segments",
+        "kind": "positional",
+        "required": true
+      }
+    ]
+  },
+  "airflow.partition_mappers.window.WeekWindow": {
+    "params": [
+      {
+        "name": "direction",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.partition_mappers.window.YearWindow": {
+    "params": [
+      {
+        "name": "direction",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.assets.AssetAndTimeSchedule": {
+    "params": [
+      {
+        "name": "assets",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "timetable",
+        "kind": "keyword",
+        "required": true
+      }
+    ]
+  },
+  "airflow.timetables.assets.AssetOrTimeSchedule": {
+    "params": [
+      {
+        "name": "assets",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "timetable",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "batch_asset_events",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.events.EventsTimetable": {
+    "params": [
+      {
+        "name": "event_dates",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "restrict_to_events",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "presorted",
+        "kind": "keyword",
+        "required": false,
+        "sent": false
+      },
+      {
+        "name": "description",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.interval.CronDataIntervalTimetable": {
+    "params": [
+      {
+        "name": "expression",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "timezone",
+        "kind": "positional",
+        "required": true
+      }
+    ]
+  },
+  "airflow.timetables.interval.DeltaDataIntervalTimetable": {
+    "params": [
+      {
+        "name": "delta",
+        "kind": "positional",
+        "required": true
+      }
+    ]
+  },
+  "airflow.timetables.simple.AssetTriggeredTimetable": {
+    "params": [
+      {
+        "name": "assets",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "batch_asset_events",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.simple.ContinuousTimetable": {
+    "params": []
+  },
+  "airflow.timetables.simple.NullTimetable": {
+    "params": []
+  },
+  "airflow.timetables.simple.OnceTimetable": {
+    "params": []
+  },
+  "airflow.timetables.simple.PartitionedAssetTimetable": {
+    "params": [
+      {
+        "name": "assets",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "mappers",
+        "kind": "positional",
+        "required": false
+      },
+      {
+        "name": "default_mapper",
+        "kind": "positional",
+        "required": false
+      },
+      {
+        "name": "batch_asset_events",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.simple.PartitionedAtRuntime": {
+    "params": []
+  },
+  "airflow.timetables.trigger.CronPartitionTimetable": {
+    "params": [
+      {
+        "name": "cron",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "run_offset",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "run_immediately",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "key_format",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.trigger.CronTriggerTimetable": {
+    "params": [
+      {
+        "name": "expression",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "timezone",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "interval",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "run_immediately",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.trigger.DeltaTriggerTimetable": {
+    "params": [
+      {
+        "name": "delta",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "interval",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.trigger.MultipleCronTriggerTimetable": {
+    "params": [
+      {
+        "name": "crons",
+        "kind": "varargs",
+        "required": true
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "interval",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "run_immediately",
+        "kind": "keyword",
+        "required": false
+      }
+    ],
+    "varargsKey": "crons"
+  }
+}

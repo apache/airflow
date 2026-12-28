@@ -38,7 +38,7 @@ import math
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID
 
 import attrs
@@ -93,11 +93,13 @@ class SidecarClient:
     selector: selectors.BaseSelector
     app: SidecarApp
     target: Callable[[], None]
+    sidecar_type: ClassVar[type[PythonSidecar]] = PythonSidecar
     _queue: deque[PendingCall[Any]] = attrs.field(factory=deque, init=False)
     _current: PythonSidecar | None = attrs.field(default=None, init=False)
     _exiting: list[PythonSidecar] = attrs.field(factory=list, init=False)
     _breaker: CircuitBreaker = attrs.field(factory=lambda: CircuitBreaker(_MAX_LOST_PROCESSES), init=False)
     _closed: bool = attrs.field(default=False, init=False)
+    _close_deadline: float | None = attrs.field(default=None, init=False)
 
     def call(self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]) -> None:
         """
@@ -168,18 +170,45 @@ class SidecarClient:
 
         The running call may finish within ``EXIT_TIMEOUT``. The queued calls fail at once.
         """
+        while not self.try_close():
+            self._exiting[0].service(max(0.0, self._get_close_deadline() - time.monotonic()))
+
+    def try_close(self) -> bool:
+        """
+        Stop the sidecar as ``close`` does without waiting for it, and return whether it has stopped.
+
+        For a caller whose loop must not wait, which calls this until it returns True. What is still alive
+        ``EXIT_TIMEOUT`` after the first call is killed.
+        """
+        if (sidecar := self._retire_current()) is not None:
+            sidecar.request_exit()
+        deadline = self._get_close_deadline()
+        self._reap_exiting()
+        if self._exiting and time.monotonic() >= deadline:
+            self._kill_exiting()
+        return not self._exiting
+
+    def _get_close_deadline(self) -> float:
+        if self._close_deadline is None:
+            self._close_deadline = time.monotonic() + EXIT_TIMEOUT
+        return self._close_deadline
+
+    def kill(self) -> None:
+        """Stop the sidecar for good as ``close`` does, without letting the running call finish."""
+        self._retire_current()
+        self._kill_exiting()
+
+    def _retire_current(self) -> PythonSidecar | None:
+        """Take no more calls, fail the queued ones, and return the current process, which is now an exiting one."""
         # Set first: stopping services the selector, which can still hand the client a call meanwhile.
         self._closed = True
         self._fail_queued(STOPPED_ERROR)
-        if (sidecar := self._current) is not None:
-            self._current = None
+        sidecar, self._current = self._current, None
+        if sidecar is not None:
             self._exiting.append(sidecar)
-            sidecar.request_exit()
-        deadline = time.monotonic() + EXIT_TIMEOUT
-        self._reap_exiting()
-        while self._exiting and (now := time.monotonic()) < deadline:
-            self._exiting[0].service(deadline - now)
-            self._reap_exiting()
+        return sidecar
+
+    def _kill_exiting(self) -> None:
         exiting, self._exiting = self._exiting, []
         for sidecar in exiting:
             running = sidecar.take_running_call()
@@ -219,7 +248,7 @@ class SidecarClient:
             )
             return False
         try:
-            self._current = PythonSidecar.start(
+            self._current = self.sidecar_type.start(
                 id=self.id,
                 client=self.api_client,
                 logger=self.logger,

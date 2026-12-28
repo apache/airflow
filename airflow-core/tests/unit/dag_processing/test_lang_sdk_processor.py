@@ -995,7 +995,7 @@ def test_tasks_in_the_default_pool_move_to_the_teams_pool(mock_bundles_manager, 
     }
 
 
-@patch("airflow.dag_processing.lang_sdk_processor.normalize_loops", autospec=True)
+@patch("airflow.dag_processing.post_parse.steps.normalize_loops", autospec=True)
 def test_a_dag_with_a_loop_core_cannot_run_is_an_import_error(mock_normalize):
     mock_normalize.side_effect = [ValueError("loop is broken"), None]
     broken, ok = _serialize_dag("broken"), _serialize_dag("ok")
@@ -1029,7 +1029,7 @@ def test_import_errors_do_not_show_masked_values():
     assert proc.parsing_result.import_errors == {"dag.native": "cannot use ***"}
 
 
-@patch("airflow.dag_processing.lang_sdk_processor.check_mapped_tasks", autospec=True)
+@patch("airflow.dag_processing.post_parse.steps.check_mapped_tasks", autospec=True)
 def test_a_dag_with_a_mapping_shape_core_cannot_deliver_is_an_import_error(mock_check):
     mock_check.side_effect = [ValueError("Task 't' has a zip() inside a zip()"), None]
     broken, ok = _serialize_dag("broken"), _serialize_dag("ok")
@@ -1048,7 +1048,7 @@ def test_a_dag_with_a_mapping_shape_core_cannot_deliver_is_an_import_error(mock_
     }
 
 
-@patch("airflow.dag_processing.lang_sdk_processor.check_mapped_tasks", autospec=True)
+@patch("airflow.dag_processing.post_parse.steps.check_mapped_tasks", autospec=True)
 def test_an_expand_over_a_loop_task_from_outside_is_refused_by_the_loop_check_first(mock_check):
     @task
     def produce():
