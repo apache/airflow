@@ -424,6 +424,14 @@ describe("DateRangeFilter", () => {
       );
     });
 
+    it("shows one date when a range crossing UTC midnight stays on one day in the selected timezone", () => {
+      const value = { endDate: "2024-01-16T00:30:00Z", startDate: "2024-01-15T14:30:00Z" };
+
+      renderFilter({ ...defaultProps, filter: { ...mockFilter, value } }, "America/New_York");
+
+      expect(screen.getByTestId("dateRange-pill")).toHaveTextContent("Jan 15, 2024 09:30 - 19:30");
+    });
+
     it("displays 'From' when only start date is set", () => {
       const props = {
         ...defaultProps,
