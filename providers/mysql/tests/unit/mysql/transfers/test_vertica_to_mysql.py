@@ -149,6 +149,14 @@ def test_bulk_load_loads_a_tab_separated_file_and_commits(vertica_cursor, mysql_
     mysql_hook.return_value.insert_rows.assert_not_called()
 
 
+def test_bulk_load_reads_vertica_rows_one_by_one(vertica_cursor, mysql_hook):
+    # The bulk path is meant for tables too big for memory: it must stream rows into the file.
+    make_operator(bulk_load=True).execute(context={})
+
+    vertica_cursor.iterate.assert_called_once_with()
+    vertica_cursor.fetchall.assert_not_called()
+
+
 @pytest.mark.parametrize("bulk_load", [False, True])
 def test_failed_load_raises_and_skips_postoperator(steps, mysql_hook, bulk_load):
     mysql = mysql_hook.return_value
