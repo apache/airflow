@@ -22,7 +22,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { DAGS_LIST_DISPLAY_KEY } from "src/constants/localStorage";
-import { failedDag, pausedDag, successDag } from "src/mocks/handlers/dags";
+import { brokenDag, failedDag, pausedDag, successDag } from "src/mocks/handlers/dags";
 import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { createAppRouter } from "src/utils/createAppRouter";
@@ -39,17 +39,22 @@ const selectAcrossPages = async (
   url: string,
   offPage: Array<typeof successDag>,
 ) => {
-  const router = createAppRouter(["/dags"]);
+  const router = createAppRouter([first.has_import_errors ? "/dags?has_import_errors=true" : "/dags"]);
   const update = vi.fn();
 
   server.use(
     http.get("/ui/dags", ({ request }) => {
       const params = new URL(request.url).searchParams;
-      const dags = params.has("dag_ids")
-        ? offPage.filter((dag) => params.getAll("dag_ids").includes(dag.dag_id))
-        : params.has("dag_display_name_prefix_pattern") || params.get("offset") === "1"
-          ? [failedDag]
-          : [first];
+      const dagIds = params.getAll("dag_ids");
+      const secondPage = params.has("dag_display_name_prefix_pattern") || params.get("offset") === "1";
+      const page = first.has_import_errors ? [first, failedDag] : [secondPage ? failedDag : first];
+      const candidates = dagIds.length > 0 ? offPage.filter((dag) => dagIds.includes(dag.dag_id)) : page;
+      const dags = candidates.filter(
+        (dag) =>
+          (!dag.is_stale || params.get("exclude_stale") === "false") &&
+          (!params.has("has_import_errors") ||
+            String(dag.has_import_errors) === params.get("has_import_errors")),
+      );
 
       return HttpResponse.json({ dags, total_entries: 2 });
     }),
@@ -73,9 +78,10 @@ const selectAcrossPages = async (
 
 it.each([
   { first: successDag, state: "paused", url: "/dags?name_pattern=failed" },
+  { first: { ...brokenDag, is_stale: true }, state: "paused", url: "/dags" },
   { first: successDag, state: "draining", url: "/dags?offset=1&limit=1" },
   { first: pausedDag, state: "active", url: "/dags?offset=1&limit=1" },
-])("includes both selections when setting Dags to $state", async ({ first, state, url }) => {
+])("includes $first.dag_id when setting both Dags to $state", async ({ first, state, url }) => {
   const { router, update } = await selectAcrossPages(first, url, [
     { ...first, has_unfinished_runs: state === "draining" },
   ]);

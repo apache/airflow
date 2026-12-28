@@ -73,7 +73,12 @@ export const useBulkDagAction = ({ deselectKeys, selectedDags, visibleIds }: Pro
       while (remaining.length > 0) {
         const dagIds = remaining.slice(0, 20);
         // eslint-disable-next-line no-await-in-loop
-        const { dags } = await DagService.getDagsUi({ dagIds, dagRunsLimit: 0, limit: dagIds.length });
+        const { dags } = await DagService.getDagsUi({
+          dagIds,
+          dagRunsLimit: 0,
+          excludeStale: false,
+          limit: dagIds.length,
+        });
 
         dags.forEach((dag) => refreshed.set(dag.dag_id, dag));
         const returned = new Set(dags.map(getRowKey));
