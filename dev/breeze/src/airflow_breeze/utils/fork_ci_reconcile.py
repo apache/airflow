@@ -75,6 +75,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     JOB_STATUS_CONTEXT_PREFIX,
     JOB_STATUSES,
     MAX_BEHIND_COMMITS,
+    MAX_LISTED_CI_FILES,
     STALE_JOB_STATUS,
     STATES_WITH_JOB_COUNTS,
     STATUS_CONTEXT,
@@ -99,6 +100,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     nudge_comment,
     parse_marker,
     rebase_needed_description,
+    shorten_ci_path,
     should_withhold_for_project_ci,
     split_job_counts,
     stale_ci_passed_description,
@@ -705,6 +707,15 @@ def has_ci_change(list_files: Callable[[], list[dict[str, Any]]]) -> bool:
     return changes_ci_definition(changed_paths(files), file_count=len(files))
 
 
+def find_ci_files(list_files: Callable[[], list[dict[str, Any]]]) -> list[str]:
+    """The CI-defining paths of a pull request's file listing, renames' old paths included."""
+    return [
+        path
+        for path in dict.fromkeys(changed_paths(list_files()))
+        if changes_ci_definition([path], file_count=1)
+    ]
+
+
 def _gate_event(pr: PullRequestSnapshot, repo: str) -> GateEvent:
     return GateEvent(
         event_name="pull_request",
@@ -820,6 +831,7 @@ def classify(
     repo: str,
     find_bypass_run: Callable[[], str | None],
     changes_ci_files: Callable[[], bool],
+    list_ci_files: Callable[[], list[str]] = lambda: [],
     compare_base: Callable[[], BaseCheck | None] = lambda: None,
     find_stale_base: Callable[[str], str | None] = lambda sha: None,
     jobs_reported: str | None = None,
@@ -841,6 +853,9 @@ def classify(
         and before a green fork run is trusted unless the status already records it. It raises
         ``PullRequestChangedError`` when the head commit or the base moved while the files were
         listed, so that nothing is recorded for a commit the answer may not belong to.
+    :param list_ci_files: the CI-defining files, which the state comment lists; called when a pull
+        request needs project CI for them and the marker does not record them for the head commit
+        and base yet. It raises as ``changes_ci_files`` does.
     :param compare_base: compares the head commit's base with the base branch, None when that
         cannot be read; called when a new head commit turns green or a green one was retargeted,
         and on later runs until it succeeds.
@@ -998,6 +1013,14 @@ def classify(
             return plan
 
     def enter_needs_project_ci(*, changes_ci: bool) -> Plan:
+        ci_files: tuple[str, ...] | None = None
+        ci_files_more = 0
+        if changes_ci and head_marker is not None and head_marker.ci_files is not None:
+            ci_files, ci_files_more = head_marker.ci_files, head_marker.ci_files_more
+        elif changes_ci:
+            paths = list_ci_files()
+            ci_files = tuple(shorten_ci_path(path) for path in paths[:MAX_LISTED_CI_FILES])
+            ci_files_more = max(len(paths) - MAX_LISTED_CI_FILES, 0)
         _enter_state(plan, pr, labels, ForkState.NEEDS_PROJECT_CI)
         author_draft = _is_author_draft(pr)
         _set_status(
@@ -1021,6 +1044,8 @@ def classify(
             jobs=jobs_reported,
             gate_checked=gate_checked,
             changes_ci=changes_ci,
+            ci_files=ci_files,
+            ci_files_more=ci_files_more,
         )
         _set_marker_comment(
             plan,
@@ -4564,6 +4589,7 @@ def run_reconcile(
                 repo=repo,
                 find_bypass_run=functools.partial(bypass_finder.find, pr),
                 changes_ci_files=functools.partial(has_ci_change, list_files),
+                list_ci_files=functools.partial(find_ci_files, list_files),
                 compare_base=functools.partial(
                     compare_with_base,
                     client,
