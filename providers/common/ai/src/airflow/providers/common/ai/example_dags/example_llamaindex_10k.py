@@ -365,7 +365,8 @@ def example_llamaindex_10k_index():
         chunk_size=512,
         chunk_overlap=50,
         # The operator's own exclusions, and the keys the spec check adds to say which rules
-        # checked a filing: embedded, a new spec version would change every vector.
+        # checked a filing: embedded, a new spec version would change every vector. The filing's
+        # numbers are the same on all of its chunks, so they say nothing about any one of them.
         excluded_metadata_keys=[
             "content_sha256",
             "file_size",
@@ -375,6 +376,9 @@ def example_llamaindex_10k_index():
             "spec_document_type",
             "spec_version",
             "language",
+            "revenue",
+            "operating_income",
+            "net_income",
         ],
     ).expand_kwargs(check_filings(load_filings.output))
     # [END 10k_index_dtm]
