@@ -52,7 +52,7 @@ schema's `DagResult` message is the reply to `GetDag` and is unrelated.
    |---|---|
    | TypeScript | `returnsDagResult: true` in the task options |
    | Go | `ReturnsDagResult: true` in `airflow.TaskSpec` |
-   | Java, annotations | `@Airflow.Result` on the `@Airflow.Task` method |
+   | Java, annotations | `@Airflow.Result` on the `@Airflow.Task`, `@Airflow.Setup` or `@Airflow.Teardown` method |
    | Java, interface | `dag.task(...).result()`, interface style only |
 
    TypeScript and Go take `returns_dag_result` off their excluded task keys. Java keeps it off
@@ -64,7 +64,9 @@ schema's `DagResult` message is the reply to `GetDag` and is unrelated.
    inside a loop. It also rejects a result task with `do_xcom_push` off (TypeScript `doXcomPush`, Go
    `DoXComPush`, Java `config("do_xcom_push", false)`). A Python Dag that does this now gets a
    `RemovedInAirflow4Warning`, which Airflow 4 turns into an error. A Lang SDK Dag is rejected now
-   because it has no older Dags to keep working. SDKs add no check of their own.
+   because it has no older Dags to keep working. SDKs add no check of their own for these two.
+   Each SDK refuses a condition, a switch or a loop's gate as a result task when the Dag is
+   declared, which the Dag processor does not check.
 
 ```
 Dag definition / Python Dag --> serialized task: returns_dag_result
