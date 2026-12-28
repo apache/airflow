@@ -184,9 +184,9 @@ Limits:
 * With CloudWatch, a read makes one or two calls per triggerer that ran while the trigger existed (at most 50).
   While the trigger's triggerer is live, the Logs tab refreshes with only the lines it logged since, read from it
   alone. Otherwise every refresh reads again, and while the lines don't change it refreshes 10 times less often.
-* With Cloud Logging, a read makes one ``entries.list`` request per triggerer that ran while the trigger existed
-  (at most 50), and one more for each further 1,000 lines it asks of a triggerer. These count against the
-  project's Cloud Logging read quota.
+* With Cloud Logging, a read makes one ``entries.list`` request per triggerer that ran while the trigger existed,
+  newest first, until it has enough lines (at most 50 triggerers), and one more for each further 1,000 lines it
+  asks of a triggerer. These count against the project's Cloud Logging read quota.
 * An API server process reads at most 4 trigger logs at once, and only one refresh of more than 16 MiB of new
   lines; it answers more at once with HTTP 429 and ``Retry-After: 1``, and the Logs tab retries with the same
   token. A read waits at most 30 s on the triggerer for
