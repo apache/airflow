@@ -76,6 +76,8 @@ def _machine(**overrides: Output | None) -> dict[str, Output | None]:
         "tracking": (0, "origin/my-change"),
         "head": (0, HEAD_SHA),
         "pushed": (0, HEAD_SHA),
+        "tracking_in_head": (0, ""),
+        "head_in_tracking": (1, ""),
         "fork_run": (0, f"completed\tsuccess\t{RUN_URL}"),
     }
     machine.update(overrides)
@@ -92,6 +94,8 @@ def _runner(machine):
         ("git", "rev-parse", "--abbrev-ref", "HEAD"): "branch",
         ("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"): "tracking",
         ("git", "rev-parse", "HEAD"): "head",
+        ("git", "merge-base", "--is-ancestor", "origin/my-change", "HEAD"): "tracking_in_head",
+        ("git", "merge-base", "--is-ancestor", "HEAD", "origin/my-change"): "head_in_tracking",
     }
 
     def run(command):
@@ -691,7 +695,42 @@ def test_branch(branch, tracking, expected):
             id="no-run",
         ),
         pytest.param(
+            {"fork_run": (0, "\t\t")},
+            CheckStatus.FAIL,
+            "if you have just pushed, run the audit again in a minute",
+            ('git commit --allow-empty --only -m "Trigger CI"', "git push"),
+            id="no-run-retry-hint",
+        ),
+        pytest.param(
+            {"fork_run": (0, f"completed\tstartup_failure\t{RUN_URL}")},
+            CheckStatus.FAIL,
+            "the `Tests (AMD)` run in someone/airflow for cccccccccc could not start, so no job ran",
+            ('git commit --allow-empty --only -m "Trigger CI"', "git push"),
+            id="startup-failure",
+        ),
+        pytest.param(
             {"pushed": (0, "d" * 40)}, CheckStatus.INFO, "not pushed to origin/my-change", (), id="not-pushed"
+        ),
+        pytest.param(
+            {"pushed": (0, "d" * 40), "tracking_in_head": (1, ""), "head_in_tracking": (0, "")},
+            CheckStatus.INFO,
+            "your branch is behind origin/my-change; run `git pull --ff-only`",
+            (),
+            id="behind",
+        ),
+        pytest.param(
+            {"pushed": (0, "d" * 40), "tracking_in_head": (1, ""), "head_in_tracking": (1, "")},
+            CheckStatus.INFO,
+            "your branch and origin/my-change have diverged",
+            (),
+            id="diverged",
+        ),
+        pytest.param(
+            {"pushed": (0, "d" * 40), "tracking_in_head": (128, "", "fatal: bad object")},
+            CheckStatus.INFO,
+            "could not compare your branch with origin/my-change",
+            (),
+            id="compare-failed",
         ),
         pytest.param(
             {"fork_run": (1, "", "gh: HTTP 502")}, CheckStatus.INFO, "could not list", (), id="lookup-failed"
@@ -720,6 +759,36 @@ def test_fork_run(overrides, status, finding, fix):
 )
 def test_fork_run_not_checked(overrides):
     assert 9 not in _audit(_machine(**overrides))
+
+
+def test_fork_run_reads_only_runs_that_fork_ci_counts():
+    commands = []
+    run = _runner(_machine())
+
+    def recording_run(command):
+        commands.append(tuple(command))
+        return run(command)
+
+    run_audit(run=recording_run, config=ENABLED, collaborators=frozenset(), idle_workflows=frozenset())
+
+    (runs_query,) = [command for command in commands if "/runs?head_sha=" in " ".join(command)]
+    assert runs_query[2].endswith("&per_page=100")
+    assert 'select(.event == "push" or .event == "workflow_dispatch")' in runs_query[4]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"workflow": (0, "disabled_manually")}, id="workflow-disabled"),
+        pytest.param({"dispatch": PAUSED}, id="paused-by-github"),
+    ],
+)
+def test_fork_run_offers_no_fix_while_the_fork_workflows_check_fails(overrides):
+    results = _audit(_machine(fork_run=(0, "\t\t"), **overrides))
+
+    assert results[5].status == CheckStatus.FAIL
+    assert (results[9].status, results[9].fix) == (CheckStatus.FAIL, ())
+    assert results[9].finding.endswith("; the commands are offered once `fork workflows` passes")
 
 
 def test_run_tool_reports_a_missing_executable():

@@ -1756,7 +1756,7 @@ prints one row: status, finding, and the command that fixes it.
 | 6 | Fork `main` freshness | fork `main` is not behind `upstream/main` by more than 200 commits (`MAX_FORK_MAIN_BEHIND`) | `gh repo sync <fork> --branch main` |
 | 7 | Current branch | not `main`, has an upstream tracking `origin` | informational |
 | 8 | Idle fork workflows | external or pilot participant: no workflow in `.github/workflows` of the checkout that only `schedule` or `workflow_run` starts (`workflow_dispatch` aside) is `active` in the fork | `gh workflow disable <file> -R <fork>` for each |
-| 9 | Fork run | external or pilot participant on a branch that tracks `origin`, with its latest commit pushed: the fork has a `ci-amd.yml` run for that commit (`GET /repos/<fork>/actions/workflows/ci-amd.yml/runs?head_sha=<sha>`); a run that finished with anything but `success` is informational, since it is a test result, not a setup problem | `git commit --allow-empty --only -m "Trigger CI"`, `git push` |
+| 9 | Fork run | external or pilot participant on a branch that tracks `origin`, with its latest commit pushed: the fork has a `ci-amd.yml` `push` or `workflow_dispatch` run for that commit (`GET /repos/<fork>/actions/workflows/ci-amd.yml/runs?head_sha=<sha>`), the events fork CI counts; a run that could not start (`startup_failure`) fails like a missing one; a run that finished with anything else but `success` is informational, since it is a test result, not a setup problem | `git commit --allow-empty --only -m "Trigger CI"`, `git push`, offered only while check 5 passes |
 
 The role is determined before checks 2 and 3, though printed as check 4. For a committer,
 collaborator or exempted contributor, whose pull requests run project CI, checks 2 and 3 are
@@ -1789,7 +1789,11 @@ exempted contributors do not get check 8, and check 5 does not dispatch for them
 Check 9 catches what the others cannot see afterwards: a push made while the workflow or
 GitHub Actions was off starts no run, and turning either back on does not start one for that
 push, so the pull request waits for a run that never comes. It is the case the state comment
-calls "push a new commit"; the check tells it apart from a commit that is not pushed yet. It
+calls "push a new commit"; the check tells it apart from a commit that is not pushed yet,
+a branch that is behind its `origin` branch and one that has diverged from it. It offers no
+commands while check 5 fails, since a new push would start no run either. GitHub lists a run
+a little after the push, so an audit run straight after a push can miss it; the finding says to
+run it again in a minute. It
 needs only `uv`, not an installed Breeze: `uv run --project dev/breeze --locked breeze ci audit`
 from the root of the checkout runs it, and the setup comments say so. `uvx` from a git URL does
 not work, since Breeze finds the Airflow sources only when it is installed in editable mode.

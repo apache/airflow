@@ -27,7 +27,7 @@ import json
 import re
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -226,6 +226,37 @@ def find_idle_fork_workflows(workflows_dir: Path) -> frozenset[str]:
 TRIGGER_CI_COMMIT = 'git commit --allow-empty --only -m "Trigger CI"'
 
 
+# Only these events count for fork CI: a `pull_request` run inside the fork tests a merge that the
+# contributor controls. Runs come newest first.
+FORK_RUN_JQ = (
+    '([.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0] // {})'
+    " | [.status, .conclusion, .html_url] | @tsv"
+)
+
+
+def compare_with_tracking(*, tracking: str, run: Runner) -> CheckResult:
+    """Why the latest commit of this branch is not the one in ``tracking``."""
+    ahead = run(["git", "merge-base", "--is-ancestor", tracking, "HEAD"])
+    if ahead.returncode == 0:
+        finding = f"your latest commit is not pushed to {tracking}; fork CI starts when you `git push`"
+    else:
+        behind = run(["git", "merge-base", "--is-ancestor", "HEAD", tracking])
+        if behind.returncode == 0:
+            finding = (
+                f"your branch is behind {tracking}; run `git pull --ff-only`, then the audit again, "
+                "to check the commit the pull request runs on"
+            )
+        elif (ahead.returncode, behind.returncode) == (1, 1):
+            finding = (
+                f"your branch and {tracking} have diverged, so `git push` is rejected; rebase your "
+                f"branch onto {tracking}, or push it with `git push --force-with-lease` if it replaces "
+                "that commit"
+            )
+        else:
+            finding = f"could not compare your branch with {tracking}"
+    return CheckResult(9, "fork run", CheckStatus.INFO, finding)
+
+
 def check_fork_run(*, fork: str, tracking: str, run: Runner) -> CheckResult:
     """
     Whether the fork has a `Tests (AMD)` run for the latest commit of the current branch.
@@ -239,19 +270,14 @@ def check_fork_run(*, fork: str, tracking: str, run: Runner) -> CheckResult:
         return CheckResult(9, "fork run", CheckStatus.INFO, "could not read the latest commit of this branch")
     sha = _out(head)
     if sha != _out(pushed):
-        return CheckResult(
-            9,
-            "fork run",
-            CheckStatus.INFO,
-            f"your latest commit is not pushed to {tracking}; fork CI starts when you `git push`",
-        )
+        return compare_with_tracking(tracking=tracking, run=run)
     runs = run(
         [
             "gh",
             "api",
-            f"repos/{fork}/actions/workflows/{CI_WORKFLOW_FILE}/runs?head_sha={sha}&per_page=1",
+            f"repos/{fork}/actions/workflows/{CI_WORKFLOW_FILE}/runs?head_sha={sha}&per_page=100",
             "--jq",
-            "(.workflow_runs[0] // {}) | [.status, .conclusion, .html_url] | @tsv",
+            FORK_RUN_JQ,
         ]
     )
     if not _ok(runs):
@@ -269,7 +295,17 @@ def check_fork_run(*, fork: str, tracking: str, run: Runner) -> CheckResult:
             CheckStatus.FAIL,
             f"{fork} has no `Tests (AMD)` run for your latest commit {sha[:10]}: a push made while the "
             "workflow or GitHub Actions was off in the fork starts no run, also after it is turned on; "
-            "fix the checks above, then push a new commit",
+            "fix the checks above, then push a new commit; GitHub lists a run only a little after the "
+            "push, so if you have just pushed, run the audit again in a minute",
+            (TRIGGER_CI_COMMIT, "git push"),
+        )
+    if conclusion == "startup_failure":
+        return CheckResult(
+            9,
+            "fork run",
+            CheckStatus.FAIL,
+            f"the `Tests (AMD)` run in {fork} for {sha[:10]} could not start, so no job ran; this is "
+            f"usually the fork's GitHub Actions settings: fix the checks above, then push a new commit: {url}",
             (TRIGGER_CI_COMMIT, "git push"),
         )
     if status != "completed":
@@ -636,5 +672,13 @@ def run_audit(
         and _ok(tracking)
         and _out(tracking).startswith("origin/")
     ):
-        results.append(check_fork_run(fork=fork, tracking=_out(tracking), run=run))
+        fork_run = check_fork_run(fork=fork, tracking=_out(tracking), run=run)
+        # A new push starts no run while check 5 fails, and `--fix` may be declined for it.
+        if fork_run.fix and any(r.number == 5 and r.status == CheckStatus.FAIL for r in results):
+            fork_run = replace(
+                fork_run,
+                finding=f"{fork_run.finding}; the commands are offered once `fork workflows` passes",
+                fix=(),
+            )
+        results.append(fork_run)
     return results
