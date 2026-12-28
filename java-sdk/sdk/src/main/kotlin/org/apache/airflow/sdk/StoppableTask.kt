@@ -35,8 +35,10 @@ package org.apache.airflow.sdk
  * that does not implement this interface runs. Once a task of either kind has
  * returned or thrown and its [RetryPolicy] runs, the SDK holds a first signal
  * without calling [onKill], and a second one stops the JVM. A task of this type
- * that fails after a stop request skips its retry policy, unless the stop came at
- * its `execution_timeout`, which asks the policy. If the SDK can catch neither signal, for
+ * that fails after a stop request skips its retry policy, unless it had already run past
+ * its `execution_timeout`, which asks the policy about a [TaskTimeoutException]. A policy still
+ * running when Airflow stops the task has until the supervisor's SIGKILL, `[core]
+ * killed_task_cleanup_time` seconds after its SIGTERM, to decide. If the SDK can catch neither signal, for
  * example because the JVM runs with `-Xrs`, the SDK fails the task before the
  * task starts. Airflow does not retry the task.
  *

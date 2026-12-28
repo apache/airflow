@@ -787,6 +787,17 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("setExecutionTimeout sends the timeout in seconds and accepts the supervisor's empty response")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setExecutionTimeoutSendsTheSeconds() {
+    val (body, failure) = roundTrip(::emptyResponseFrame) { it.impl.setExecutionTimeout(2.5) }
+
+    Assertions.assertNull(failure, "setExecutionTimeout should return normally on an empty response, got $failure")
+    Assertions.assertEquals("SetExecutionTimeout", body["type"])
+    Assertions.assertEquals(2.5, body["timeout_seconds"])
+  }
+
+  @Test
   @DisplayName("skipDownstreamTasks sends nothing when there is nothing to skip")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun skipDownstreamTasksSendsNothingForEmptyList() {

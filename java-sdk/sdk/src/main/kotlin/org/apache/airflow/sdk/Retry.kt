@@ -44,6 +44,12 @@ enum class RetryAction {
  * delay and a delay or reschedule timeout longer than about 292 years, the longest the Go SDK can
  * hold too, so that every date it leads to is one Airflow can store. A decision is immutable, so
  * [delay] and [reason] return a copy.
+ *
+ * The reason of a [retry] or [fail] decision, and of a reschedule past its bound, is stored as the
+ * task instance's retry reason. A reschedule past its bound names the bound, such as
+ * `Reschedule limit reached (max_reschedules=12)` or `Reschedule limit reached
+ * (reschedule_timeout=1:00:00)`, and adds the decision's reason after a colon. The reason of any other
+ * decision is only logged, and so is the exception itself.
  */
 class RetryDecision private constructor(
   private val action: RetryAction,
@@ -170,6 +176,30 @@ private val RetryAction.spelling: String
  * of a Dag, or with `retryPolicy` on a task's handle.
  *
  * A policy that throws counts as [RetryDecision.useDefault], and so does one that returns `null`.
+ *
+ * A policy is asked when a task's method or `execute` throws, when reading the task's arguments
+ * throws, when a task that triggers a Dag run fails, when the `@Airflow.Until` method or [UntilTask]
+ * of a loop's gate throws, and for a task that ran past its `execution_timeout`, which gets a
+ * [TaskTimeoutException]. These failures do not ask it:
+ *
+ * - A task class whose constructor fails, or that has no public no-argument constructor, fails
+ *   without a retry.
+ * - A task class whose static initializer fails retries as its `retries` allow.
+ * - A task that uses the SDK in a way it does not allow, such as calling [Context.isCancelled]
+ *   outside a [StoppableTask], fails without a retry.
+ * - A [StoppableTask] that fails after Airflow asked it to stop, such as when a user marked it
+ *   failed, retries as its `retries` allow. A stop after the task ran past its `execution_timeout`
+ *   is a timeout, which asks the policy, as in Python.
+ * - A task that is not a [StoppableTask] and runs past its `execution_timeout` is ended by the
+ *   supervisor's `SIGTERM` while it still runs, so its policy is never asked and its `retries` apply.
+ *
+ * An [AirflowFailException] that a stopped task throws still fails it.
+ *
+ * The policy runs after the task's code has returned, and its [RetryContext] gives the try that
+ * failed. While it runs, the SDK holds a first stop signal for any task, so that the decision still
+ * reaches Airflow, and a second one stops the JVM. A policy still running when Airflow stops the task
+ * has until the supervisor's `SIGKILL`, `[core] killed_task_cleanup_time` seconds after its `SIGTERM`,
+ * to decide.
  */
 fun interface RetryPolicy {
   /**
@@ -244,8 +274,9 @@ class RetryRule private constructor(
 object RetryPolicies {
   /**
    * Tries [rules] in order, and the first that matches decides. A rule's decision without a reason
-   * gets `Matched rule for <type>`, where `<type>` is the throwable's class. When no rule matches,
-   * the policy decides [RetryDecision.useDefault].
+   * gets `Matched rule for <type>`, where `<type>` is the throwable's class named as `Class.getName`
+   * names it, such as `Matched rule for java.net.ConnectException`, and `Outer$Inner` for a nested
+   * class. When no rule matches, the policy decides [RetryDecision.useDefault].
    *
    * @throws IllegalArgumentException if a rule is `null` or has no decision from [RetryRule.then].
    */
@@ -324,6 +355,17 @@ open class AirflowFailException : RuntimeException {
   constructor(cause: Throwable) : super(cause)
   constructor(message: String, cause: Throwable) : super(message, cause)
 }
+
+/**
+ * What a task's [RetryPolicy] gets for a task that ran past its `execution_timeout`, as Python's
+ * policy gets `AirflowTaskTimeout`. It also gets it for a timeout that had already elapsed when the
+ * task was due to start. [cause] is what the task threw after the timeout, if it did. A rule looks at
+ * this exception, not at its cause, so `RetryRule.on(TaskTimeoutException.class)` matches a timeout.
+ */
+open class TaskTimeoutException(
+  message: String,
+  cause: Throwable? = null,
+) : RuntimeException(message, cause)
 
 /**
  * The policy [def] ends up with: its own, or else [dagPolicy], its Dag's. `null` for a task without

@@ -45,10 +45,6 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    lambda or method reference is a policy. `RetryPolicies.rules`, `RetryPolicies.chain` and
    `Python.retryPolicyRef` return implementations of it, so a chain mixes them freely.
    `RetryPolicies.chain` throws `IllegalArgumentException` when it gets no policies.
-
-   The SDK builds the Java policies only. `Python.retryPolicyRef` needs the `python` module of core
-   ADR-0019 and the Python sidecar's evaluation of a reference, and neither exists, so a Java Dag's
-   policy is Java code.
 3. **`RetryDecision` is immutable.** `retry()`, `fail(reason)`, `reschedule(maxReschedules,
    timeout)` and `useDefault()` start one, since `default` is a Java keyword. `delay` and `reason`
    return a copy. In `reschedule`, a `maxReschedules` of `0` and a `null` `timeout` both mean
@@ -67,6 +63,10 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
 5. **`AirflowFailException` fails the task without consulting the policy.** It is public, and any
    subclass does the same. As in Python, the task has to throw it itself: one that is only the
    cause of what the task throws does not count.
+   A task that ran past its `execution_timeout`, or whose timeout had already elapsed when it was due
+   to start, gives its policy a `TaskTimeoutException`, as Python's policy gets `AirflowTaskTimeout`.
+   The runtime times the task itself and records that the timeout passed, so the arrival time of a
+   stop signal does not decide it. It does not stop the task: the supervisor's `SIGTERM` does.
 6. **The annotation surface has `@Airflow.RetryPolicy`.** On a method of the Dag class, it is the
    Dag's policy without `task`. With `task`, it is that task's policy, and goes in the class that
    declares the task and names it without its group's prefix, as `@Airflow.OnKill` does. The
@@ -91,10 +91,10 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    Interfaces are left out. The generated task class calls an annotated method directly, so
    policies, rules and `error_types` see what the method threw.
 9. **The public types are in `org.apache.airflow.sdk`.** Java cannot re-export, so `RetryPolicy`,
-   `RetryDecision`, `RetryRule`, `RetryPolicies`, `RetryContext`, `RetryAction` and
-   `AirflowFailException` are declared in the SDK's main package, beside `DagDef` and `Task`, and
-   the runtime's evaluation of them is internal to the SDK (core ADR-0021 decision 13). A Dag class that imports
-   `org.apache.airflow.sdk.*` gets them all.
+   `RetryDecision`, `RetryRule`, `RetryPolicies`, `RetryContext`, `RetryAction`,
+   `AirflowFailException` and `TaskTimeoutException` are declared in the SDK's main package, beside
+   `DagDef` and `Task`, and the runtime's evaluation of them is internal to the SDK (core ADR-0021
+   decision 13). A Dag class that imports `org.apache.airflow.sdk.*` gets them all.
 
 ## Signatures
 
@@ -150,6 +150,9 @@ SwitchRef retryPolicy(RetryPolicy policy);
 class AirflowFailException extends RuntimeException {
   AirflowFailException(String message);
   AirflowFailException(String message, Throwable cause);
+}
+class TaskTimeoutException extends RuntimeException {   // what a policy gets for a timeout
+  TaskTimeoutException(String message, Throwable cause);   // cause: what the task threw, or null
 }
 
 // org.apache.airflow.sdk.Airflow (annotation surface)

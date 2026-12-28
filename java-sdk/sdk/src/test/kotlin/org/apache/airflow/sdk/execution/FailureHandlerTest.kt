@@ -30,6 +30,7 @@ import org.apache.airflow.sdk.RetryPolicy
 import org.apache.airflow.sdk.RetryRule
 import org.apache.airflow.sdk.StoppableTask
 import org.apache.airflow.sdk.Task
+import org.apache.airflow.sdk.TaskTimeoutException
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.BundleInfo
 import org.apache.airflow.sdk.execution.comm.ConnectionResult
@@ -37,6 +38,7 @@ import org.apache.airflow.sdk.execution.comm.DagRun
 import org.apache.airflow.sdk.execution.comm.RescheduleTask
 import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
+import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.TaskState
@@ -68,6 +70,11 @@ private class RescheduleClient(
   private val startDate: () -> OffsetDateTime?,
 ) : Client {
   val asked = mutableListOf<Int>()
+  val executionTimeouts = mutableListOf<Double>()
+
+  override fun setExecutionTimeout(seconds: Double) {
+    executionTimeouts += seconds
+  }
 
   override fun getTaskRescheduleStartDate(
     tiId: UUID,
@@ -183,11 +190,11 @@ private fun startupDetails(
 
 private fun decide(decision: RetryDecision) = RetryPolicy { _, _ -> decision }
 
-private fun failure(
+private fun failureHandler(
   settings: RetrySettings,
   client: Client = RescheduleClient { null },
   adjust: TIRunContext.() -> Unit = {},
-) = Failure(startupDetails(adjust = adjust), settings, client) { FAILED_AT }
+) = FailureHandler(startupDetails(adjust = adjust), settings, client, now = { FAILED_AT })
 
 private fun policy(p: RetryPolicy) = RetrySettings(p, null, null)
 
@@ -222,25 +229,25 @@ private fun assertMessage(
   got: Any,
 ) = assertEquals(fields(want), fields(got))
 
-class FailureTest {
+class FailureHandlerTest {
   @Test
   @DisplayName("Should send what the decision says, and keep the error out of the retry reason")
   fun shouldSendWhatTheDecisionSays() {
     val error = IOException("boom")
-    assertMessage(failed("bad credentials"), failure(policy(decide(RetryDecision.fail("bad credentials")))).fail(error))
+    assertMessage(failed("bad credentials"), failureHandler(policy(decide(RetryDecision.fail("bad credentials")))).fail(error))
     assertMessage(
       retried(30.0, "rate limited"),
-      failure(policy(decide(RetryDecision.retry().delay(Duration.ofSeconds(30)).reason("rate limited")))).fail(error),
+      failureHandler(policy(decide(RetryDecision.retry().delay(Duration.ofSeconds(30)).reason("rate limited")))).fail(error),
     )
-    assertMessage(retried(0.0), failure(policy(decide(RetryDecision.retry().delay(Duration.ZERO)))).fail(error))
+    assertMessage(retried(0.0), failureHandler(policy(decide(RetryDecision.retry().delay(Duration.ZERO)))).fail(error))
     assertMessage(
       failed("rate limited"),
-      failure(policy(decide(RetryDecision.retry().reason("rate limited")))) { shouldRetry = false }.fail(error),
+      failureHandler(policy(decide(RetryDecision.retry().reason("rate limited")))) { shouldRetry = false }.fail(error),
     )
-    assertMessage(retried(), failure(policy(decide(RetryDecision.useDefault()))).fail(error))
-    assertMessage(retried(), failure(RetrySettings(null, null, null)).fail(error))
-    assertMessage(failed(), failure(RetrySettings(null, null, null)) { shouldRetry = false }.fail(error))
-    assertMessage(failed("bad �"), failure(policy(decide(RetryDecision.fail("bad \uD800")))).fail(error))
+    assertMessage(retried(), failureHandler(policy(decide(RetryDecision.useDefault()))).fail(error))
+    assertMessage(retried(), failureHandler(RetrySettings(null, null, null)).fail(error))
+    assertMessage(failed(), failureHandler(RetrySettings(null, null, null)) { shouldRetry = false }.fail(error))
+    assertMessage(failed("bad �"), failureHandler(policy(decide(RetryDecision.fail("bad \uD800")))).fail(error))
   }
 
   @Test
@@ -255,8 +262,8 @@ class FailureTest {
             .ArrayBufferInput(bytes),
         ).rawBody as Map<*, *>
     }
-    val now = failure(policy(decide(RetryDecision.retry().delay(Duration.ZERO)))).fail(IOException())
-    val unset = failure(policy(decide(RetryDecision.retry()))).fail(IOException())
+    val now = failureHandler(policy(decide(RetryDecision.retry().delay(Duration.ZERO)))).fail(IOException())
+    val unset = failureHandler(policy(decide(RetryDecision.retry()))).fail(IOException())
 
     assertEquals(0.0, wire(now)["retry_delay_seconds"])
     assertTrue("retry_delay_seconds" in wire(now))
@@ -273,7 +280,7 @@ class FailureTest {
         RetryDecision.retry()
       }
 
-    assertMessage(failed(), failure(settings).fail(object : AirflowFailException("REGION is not set") {}))
+    assertMessage(failed(), failureHandler(settings).fail(object : AirflowFailException("REGION is not set") {}))
     assertFalse(asked)
   }
 
@@ -282,7 +289,7 @@ class FailureTest {
   fun shouldGiveThePolicyTheTry() {
     var seen: Pair<Throwable, RetryContext>? = null
     val error = IOException("boom")
-    failure(
+    failureHandler(
       policy { e, context ->
         seen = e to context
         RetryDecision.useDefault()
@@ -312,7 +319,7 @@ class FailureTest {
           it.rescheduleDate = FAILED_AT.plus(after)
           it.endDate = FAILED_AT
         },
-        failure(settings) { taskRescheduleCount = 2 }.fail(IOException()),
+        failureHandler(settings) { taskRescheduleCount = 2 }.fail(IOException()),
       )
     }
   }
@@ -323,28 +330,28 @@ class FailureTest {
     val firstAt = FAILED_AT.minusHours(2)
     assertMessage(
       retried(reason = "Reschedule limit reached (max_reschedules=2): cluster busy"),
-      failure(policy(decide(RetryDecision.reschedule(2, Duration.ofHours(1)).reason("cluster busy")))) {
+      failureHandler(policy(decide(RetryDecision.reschedule(2, Duration.ofHours(1)).reason("cluster busy")))) {
         taskRescheduleCount = 2
         firstTaskRescheduleStartDate = firstAt.toString()
       }.fail(IOException()),
     )
     assertMessage(
       retried(reason = "Reschedule limit reached (reschedule_timeout=2:00:00)"),
-      failure(policy(decide(RetryDecision.reschedule(0, Duration.ofHours(2))))) {
+      failureHandler(policy(decide(RetryDecision.reschedule(0, Duration.ofHours(2))))) {
         taskRescheduleCount = 1
         firstTaskRescheduleStartDate = firstAt.toString()
       }.fail(IOException()),
     )
     assertMessage(
       failed("Reschedule limit reached (max_reschedules=1)"),
-      failure(policy(decide(RetryDecision.reschedule(1, null)))) {
+      failureHandler(policy(decide(RetryDecision.reschedule(1, null)))) {
         taskRescheduleCount = 1
         shouldRetry = false
       }.fail(IOException()),
     )
     assertInstanceOf(
       RescheduleTask::class.java,
-      failure(policy(decide(RetryDecision.reschedule(0, Duration.ofHours(1))))) {
+      failureHandler(policy(decide(RetryDecision.reschedule(0, Duration.ofHours(1))))) {
         taskRescheduleCount = 4
         firstTaskRescheduleStartDate = FAILED_AT.minusHours(1).plusSeconds(1).toString()
       }.fail(IOException()),
@@ -360,7 +367,7 @@ class FailureTest {
     cases.forEach { (retries, wantTry) ->
       val client = RescheduleClient { OffsetDateTime.parse("2026-03-01T10:00:00Z") }
       val got =
-        failure(RetrySettings(decide(RetryDecision.reschedule(0, Duration.ofHours(1))), retries, null), client) {
+        failureHandler(RetrySettings(decide(RetryDecision.reschedule(0, Duration.ofHours(1))), retries, null), client) {
           taskRescheduleCount = 1
         }.fail(IOException())
 
@@ -370,7 +377,7 @@ class FailureTest {
 
     val never = RescheduleClient { null }
     val got =
-      failure(policy(decide(RetryDecision.reschedule(0, Duration.ofHours(1)))), client = never) {
+      failureHandler(policy(decide(RetryDecision.reschedule(0, Duration.ofHours(1)))), client = never) {
         taskRescheduleCount = 1
       }.fail(IOException())
     assertInstanceOf(RescheduleTask::class.java, got, "a try with no reschedule has no timeout to reach")
@@ -382,11 +389,11 @@ class FailureTest {
     val client = RescheduleClient { throw IllegalStateException("must not ask") }
     assertInstanceOf(
       RescheduleTask::class.java,
-      failure(policy(decide(RetryDecision.reschedule(0, Duration.ofHours(1)))), client = client).fail(IOException()),
+      failureHandler(policy(decide(RetryDecision.reschedule(0, Duration.ofHours(1)))), client = client).fail(IOException()),
     )
     assertMessage(
       retried(),
-      failure(
+      failureHandler(
         policy(decide(RetryDecision.reschedule(0, Duration.ofHours(1)))),
         client = client,
       ) { taskRescheduleCount = 1 }.fail(IOException()),
@@ -398,22 +405,22 @@ class FailureTest {
   fun shouldNotThrowForADelayItCannotApply() {
     val endless = RetrySettings(decide(RetryDecision.reschedule(3, null)), null, Duration.ofSeconds(Long.MAX_VALUE))
 
-    assertMessage(retried(), failure(endless).fail(IOException()))
+    assertMessage(retried(), failureHandler(endless).fail(IOException()))
   }
 
   @Test
   @DisplayName("Should send, date and name the longest delay a decision takes")
   fun shouldHandleTheLongestDelay() {
     val longest = Duration.ofNanos(Long.MAX_VALUE)
-    val retry = failure(policy(decide(RetryDecision.retry().delay(longest)))).fail(IOException()) as RetryTask
+    val retry = failureHandler(policy(decide(RetryDecision.retry().delay(longest)))).fail(IOException()) as RetryTask
     assertEquals(longest.seconds + longest.nano / 1e9, retry.retryDelaySeconds)
 
-    val rescheduled = failure(policy(decide(RetryDecision.reschedule(1, null).delay(longest)))).fail(IOException()) as RescheduleTask
+    val rescheduled = failureHandler(policy(decide(RetryDecision.reschedule(1, null).delay(longest)))).fail(IOException()) as RescheduleTask
     assertTrue(rescheduled.rescheduleDate.year < 9999, "the supervisor and core store years up to 9999")
 
     assertMessage(
       retried(reason = "Reschedule limit reached (reschedule_timeout=106751 days, 23:47:16.854776)"),
-      failure(policy(decide(RetryDecision.reschedule(0, longest)))) {
+      failureHandler(policy(decide(RetryDecision.reschedule(0, longest)))) {
         taskRescheduleCount = 1
         firstTaskRescheduleStartDate = FAILED_AT.minus(longest).toString()
       }.fail(IOException()),
@@ -436,41 +443,46 @@ class FailureTest {
   @Test
   @DisplayName("Should send a fractional delay in seconds")
   fun shouldSendAFractionalDelay() {
-    assertMessage(retried(1.5), failure(policy(decide(RetryDecision.retry().delay(Duration.ofMillis(1500))))).fail(IOException()))
+    assertMessage(retried(1.5), failureHandler(policy(decide(RetryDecision.retry().delay(Duration.ofMillis(1500))))).fail(IOException()))
   }
 
   @Test
   @DisplayName("Should give no retry reason for a null reason, so a policy can pass a missing exception message")
   fun shouldTakeANullReason() {
     val noMessage = IOException()
-    assertMessage(failed(), failure(policy { e, _ -> RetryDecision.fail(e.message) }).fail(noMessage))
-    assertMessage(retried(), failure(policy(decide(RetryDecision.retry().reason(null)))).fail(noMessage))
+    assertMessage(failed(), failureHandler(policy { e, _ -> RetryDecision.fail(e.message) }).fail(noMessage))
+    assertMessage(retried(), failureHandler(policy(decide(RetryDecision.retry().reason(null)))).fail(noMessage))
   }
 
   @Test
   @DisplayName("Should replace a NUL and a lone surrogate in the reason, which core cannot store")
   fun shouldReplaceWhatCoreCannotStore() {
-    assertMessage(failed("a\uFFFDb\uFFFD"), failure(policy(decide(RetryDecision.fail("a\u0000b\uDC00")))).fail(IOException()))
+    assertMessage(failed("a\uFFFDb\uFFFD"), failureHandler(policy(decide(RetryDecision.fail("a\u0000b\uDC00")))).fail(IOException()))
   }
 
   @Test
   @DisplayName("Should fail at once for an AirflowFailException made from no arguments or a cause")
   fun shouldFailFastForEveryConstructor() {
     val settings = policy(decide(RetryDecision.retry()))
-    assertMessage(failed(), failure(settings).fail(AirflowFailException()))
-    assertMessage(failed(), failure(settings).fail(AirflowFailException(IOException("cause"))))
+    assertMessage(failed(), failureHandler(settings).fail(AirflowFailException()))
+    assertMessage(failed(), failureHandler(settings).fail(AirflowFailException(IOException("cause"))))
   }
 
   @Test
   @DisplayName("Should count only a stop requested before the task threw as the cause of its failure")
   fun shouldCountOnlyAnEarlierStop() {
-    val request = startupDetails()
-    val asking = failure(policy(decide(RetryDecision.fail("asked"))))
+    val asking = policy(decide(RetryDecision.fail("asked")))
+    val stoppedAt = { at: Long? ->
+      Cancellation().also { c -> at?.let { c.markStopRequested(it) } }
+    }
+    val handler = { at: Long? ->
+      FailureHandler(startupDetails(), asking, RescheduleClient { null }, stoppedAt(at), now = { FAILED_AT })
+    }
 
-    assertMessage(failed("asked"), endFailedTask(IOException(), request, asking, 100, 0, 99))
-    val stopped = endFailedTask(IOException(), request, asking, 100, 0, 100)
+    assertMessage(failed("asked"), handler(100).failTask(IOException(), 99))
+    val stopped = handler(100).failTask(IOException(), 100)
     assertNull((stopped as RetryTask).retryReason, "a stop that caused the failure skips the policy")
-    assertMessage(failed("asked"), endFailedTask(IOException(), request, asking, null, 0, 100))
+    assertMessage(failed("asked"), handler(null).failTask(IOException(), 100))
   }
 
   @Test
@@ -485,16 +497,115 @@ class FailureTest {
     }
   }
 
+  /** A scheduler that runs nothing until the test calls [fire], so that no clock decides the outcome. */
+  private class ManualClock {
+    var fire: () -> Unit = {}
+    val events = mutableListOf<String>()
+
+    fun schedule(
+      delayNanos: Long,
+      action: Runnable,
+    ): AutoCloseable {
+      events += "scheduled ${TimeUnit.NANOSECONDS.toMillis(delayNanos)} ms"
+      fire = { action.run() }
+      return AutoCloseable { events += "closed" }
+    }
+  }
+
+  private fun timeoutHandler(
+    clock: ManualClock,
+    stoppedAt: Long?,
+    seconds: Double = 0.5,
+    evaluate: RetryPolicy = decide(RetryDecision.fail("asked")),
+  ): FailureHandler {
+    val request = startupDetails { executionTimeout = seconds }
+    val timeout = ExecutionTimeout.of(request, clock::schedule)!!
+    timeout.start { clock.events += "told supervisor $it" }
+    val cancellation = Cancellation().also { c -> stoppedAt?.let { c.markStopRequested(it) } }
+    return FailureHandler(request, policy(evaluate), RescheduleClient { null }, cancellation, timeout, now = { FAILED_AT })
+  }
+
   @Test
-  @DisplayName("Should tell a stop at execution_timeout from another stop")
-  fun shouldTellATimeoutFromAStop() {
-    val second = 1_000_000_000L
-    val timeout = startupDetails { executionTimeout = 10.0 }
-    assertTrue(isExecutionTimeout(timeout, 0, 10 * second), "a stop at the timeout")
-    assertTrue(isExecutionTimeout(timeout, 0, 9 * second), "a stop within the margin between the two clocks")
-    assertFalse(isExecutionTimeout(timeout, 0, 9 * second - 1), "a stop before the timeout")
-    assertFalse(isExecutionTimeout(startupDetails(), 0, 100 * second), "a task without a timeout")
-    assertFalse(isExecutionTimeout(startupDetails { executionTimeout = 0 }, 0, 100 * second), "a zero timeout is none")
+  @DisplayName("Should ask the policy about a timeout that passed before the task threw, whenever a stop arrived")
+  fun shouldAskThePolicyAboutATimeout() {
+    val clock = ManualClock()
+    val seen = mutableListOf<Throwable>()
+    val handler =
+      timeoutHandler(clock, stoppedAt = 1, evaluate = { e, _ ->
+        seen += e
+        RetryDecision.fail("asked")
+      })
+    val cause = IOException("stopped")
+
+    clock.fire()
+
+    assertMessage(failed("asked"), handler.failTask(cause, System.nanoTime()))
+    val timeout = seen.single()
+    assertInstanceOf(TaskTimeoutException::class.java, timeout)
+    assertSame(cause, timeout.cause, "what the task threw stays the cause")
+  }
+
+  @Test
+  @DisplayName("Should not take a stop for a timeout that has not passed, however short the timeout is")
+  fun shouldNotTakeAStopForATimeout() {
+    // A 0.5 second timeout and a stop at once: a guess from the stop's time would call it a timeout.
+    val clock = ManualClock()
+    val handler = timeoutHandler(clock, stoppedAt = 1)
+
+    val result = handler.failTask(IOException("stopped"), System.nanoTime())
+
+    assertNull((result as RetryTask).retryReason, "a stop, not a timeout, so the policy is not asked")
+  }
+
+  @Test
+  @DisplayName("Should not count a timeout that passed after the task threw")
+  fun shouldNotCountALaterTimeout() {
+    val clock = ManualClock()
+    val handler = timeoutHandler(clock, stoppedAt = null)
+
+    val failedAt = System.nanoTime()
+    Thread.sleep(2)
+    clock.fire()
+
+    assertMessage(failed("asked"), handler.failTask(IOException("boom"), failedAt))
+  }
+
+  @Test
+  @DisplayName("Should start the clock before it tells the supervisor, and none for a task with no timeout")
+  fun shouldStartTheClockBeforeTellingTheSupervisor() {
+    val clock = ManualClock()
+    timeoutHandler(clock, stoppedAt = null, seconds = 2.5)
+
+    assertEquals(listOf("scheduled 2500 ms", "told supervisor 2.5"), clock.events)
+    assertNull(ExecutionTimeout.of(startupDetails()))
+    assertNull(ExecutionTimeout.of(startupDetails { executionTimeout = 0 }), "a zero timeout is none")
+  }
+
+  @Test
+  @DisplayName("Should still time the task when the supervisor refuses the timeout")
+  fun shouldTimeWhenTheSupervisorRefuses() {
+    val clock = ManualClock()
+    val timeout = ExecutionTimeout.of(startupDetails { executionTimeout = 1 }, clock::schedule)!!
+
+    timeout.start { throw IllegalStateException("not supported") }
+    clock.fire()
+
+    assertTrue(timeout.firedBy(System.nanoTime()))
+    assertThrows(TaskTimeoutException::class.java) { timeout.finish() }
+  }
+
+  @Test
+  @DisplayName("Should fire a timeout on a daemon clock of its own")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldFireOnItsOwnClock() {
+    val timeout = ExecutionTimeout.of(startupDetails { executionTimeout = 0.05 })!!
+    timeout.start {}
+    val deadline = System.nanoTime() + 30_000_000_000
+    while (!timeout.firedBy(Long.MAX_VALUE) && System.nanoTime() < deadline) Thread.sleep(5)
+
+    assertTrue(timeout.firedBy(Long.MAX_VALUE))
+    assertFalse(timeout.firedBy(Long.MIN_VALUE), "it fired before any task could fail")
+    timeout.close()
   }
 
   @Test
@@ -738,9 +849,11 @@ class FailureWiringTest {
   private fun run(
     dag: DagDef,
     taskId: String,
+    client: RescheduleClient = RescheduleClient { null },
+    adjust: TIRunContext.() -> Unit = {},
   ): Any {
-    val request = startupDetails(taskId)
-    return TaskRunner.runTask(Bundle(listOf(dag)), request, SdkClient(request, RescheduleClient { null }))
+    val request = startupDetails(taskId, adjust)
+    return TaskRunner.runTask(Bundle(listOf(dag)), request, SdkClient(request, client))
   }
 
   @Test
@@ -896,23 +1009,93 @@ class FailureWiringTest {
     }
 
   @Test
-  @DisplayName("Should ask the policy of a task that Airflow stopped at its execution_timeout")
+  @DisplayName("Should ask the policy about a timeout for a task that Airflow stopped past its execution_timeout")
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   fun shouldAskThePolicyAtExecutionTimeout() =
     withSignalRecorder("TERM") {
+      var seen: Throwable? = null
       val dag = DagDef("test_dag")
-      dag.task<Void>("stopped", StoppedTask::class.java).retryPolicy { _, _ -> RetryDecision.fail("timed out") }
+      dag.task<Void>("stopped", StoppedTask::class.java).retryPolicy { e, _ ->
+        seen = e
+        RetryDecision.fail("timed out")
+      }
 
-      StoppedTask.waitBefore = Duration.ofMillis(2500)
+      StoppedTask.waitBefore = Duration.ofMillis(1000)
       try {
-        // The stop comes past the 2 second timeout, as the supervisor's SIGTERM does.
-        val result = runStopped(dag) { executionTimeout = 2 }
+        // The stop comes well past the timeout, as the supervisor's SIGTERM does.
+        val result = runStopped(dag) { executionTimeout = 0.1 }
 
         assertEquals("timed out", (result as TaskState).retryReason)
+        assertInstanceOf(TaskTimeoutException::class.java, seen)
       } finally {
         StoppedTask.waitBefore = Duration.ZERO
       }
     }
+
+  @Test
+  @DisplayName("Should not let a task that ran past its execution_timeout succeed, and ask the policy")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldNotSucceedPastTheTimeout() {
+    PolicyTask.behavior = { Thread.sleep(1000) }
+    var seen: Throwable? = null
+    val dag = DagDef("test_dag")
+    dag.task<Void>("task", PolicyTask::class.java).retryPolicy { e, _ ->
+      seen = e
+      RetryDecision.fail("timed out")
+    }
+
+    val result = run(dag, "task") { executionTimeout = 0.1 }
+
+    assertEquals("timed out", (result as TaskState).retryReason)
+    assertInstanceOf(TaskTimeoutException::class.java, seen)
+  }
+
+  @Test
+  @DisplayName("Should stop the timeout's clock once a timed task fails")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldStopTheTimeoutClockWhenTheTaskFails() {
+    PolicyTask.behavior = { throw IllegalStateException("boom") }
+    val dag = DagDef("test_dag")
+    dag.task<Void>("task", PolicyTask::class.java)
+
+    run(dag, "task") { executionTimeout = 3600.0 }
+
+    val clocks = { Thread.getAllStackTraces().keys.filter { it.name == "airflow-execution-timeout" && it.isAlive } }
+    while (clocks().isNotEmpty()) Thread.sleep(5)
+    assertTrue(clocks().isEmpty())
+  }
+
+  @Test
+  @DisplayName("Should ask the policy about a timeout that has already elapsed, without running the task")
+  fun shouldAskThePolicyAboutAnElapsedTimeout() {
+    var ran = false
+    PolicyTask.behavior = { ran = true }
+    val dag = DagDef("test_dag")
+    dag.task<Void>("task", PolicyTask::class.java).retryPolicy(
+      RetryPolicies.rules(RetryRule.on(TaskTimeoutException::class.java).then(RetryDecision.fail("elapsed"))),
+    )
+
+    val result = run(dag, "task") { executionTimeout = -1 }
+
+    assertEquals("elapsed", (result as TaskState).retryReason)
+    assertFalse(ran, "the timeout had passed before the task started")
+  }
+
+  @Test
+  @DisplayName("Should tell the supervisor the execution_timeout of a task, and a task with none nothing")
+  fun shouldTellTheSupervisorTheTimeout() {
+    PolicyTask.behavior = {}
+    val dag = DagDef("test_dag")
+    dag.task<Void>("task", PolicyTask::class.java)
+    val timed = RescheduleClient { null }
+    val untimed = RescheduleClient { null }
+
+    assertInstanceOf(SucceedTask::class.java, run(dag, "task", timed) { executionTimeout = 30 })
+    assertInstanceOf(SucceedTask::class.java, run(dag, "task", untimed))
+
+    assertEquals(listOf(30.0), timed.executionTimeouts)
+    assertEquals(emptyList<Double>(), untimed.executionTimeouts)
+  }
 
   @Test
   @DisplayName("Should hold a stop signal while the policy of a task that is not a StoppableTask runs")

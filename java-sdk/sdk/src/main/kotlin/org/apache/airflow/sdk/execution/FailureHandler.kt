@@ -28,6 +28,7 @@ import org.apache.airflow.sdk.RetryPolicy
 import org.apache.airflow.sdk.RulesPolicy
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskInstance
+import org.apache.airflow.sdk.TaskTimeoutException
 import org.apache.airflow.sdk.effectiveRetryPolicy
 import org.apache.airflow.sdk.execution.comm.RescheduleTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
@@ -77,15 +78,45 @@ internal class RetrySettings(
  * task log only: only a decision's reason, or the bound a reschedule reached, becomes the retry
  * reason (core ADR-0021 decision 6).
  */
-internal class Failure(
+internal class FailureHandler(
   private val request: StartupDetails,
   private val settings: RetrySettings,
   private val impl: Client,
-  /** Holds a stop signal while the policy runs; null when the task runs without a server, as in a test. */
+  /**
+   * Holds a stop signal while the policy runs, and says whether Airflow asked the task to stop; null
+   * when the task runs without a server, as in a test.
+   */
   private val cancellation: Cancellation? = null,
+  /** The task's `execution_timeout`, or null when it has none. */
+  private val executionTimeout: ExecutionTimeout? = null,
   private val now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
 ) {
   private val shouldRetry: Boolean get() = request.tiContext?.shouldRetry == true
+
+  /**
+   * The message that ends a task whose code threw [error] at [failedAt], by [System.nanoTime]:
+   *
+   * - A misuse of the SDK fails the same way on every try, so neither the policy nor a retry can help.
+   * - An [AirflowFailException] fails the task at once, even when Airflow had asked it to stop.
+   * - A task that ran past its `execution_timeout` asks the policy about a [TaskTimeoutException], as
+   *   Python's policy sees `AirflowTaskTimeout`, even when Airflow then asked it to stop.
+   * - A task that Airflow asked to stop before it failed takes the standard logic without asking its
+   *   policy. A stop requested after the task threw did not cause the failure.
+   */
+  fun failTask(
+    error: Throwable,
+    failedAt: Long,
+  ): Any {
+    val stopped = cancellation?.stopRequestedAt()?.let { it <= failedAt } == true
+    return when {
+      error is NonRetryableException -> TaskResult.failure(shouldRetry = false)
+      error is AirflowFailException -> fail(error)
+      error is TaskTimeoutException -> fail(error)
+      executionTimeout?.firedBy(failedAt) == true -> fail(executionTimeout.timeoutException(error))
+      stopped -> TaskResult.failure(shouldRetry)
+      else -> fail(error)
+    }
+  }
 
   /**
    * The message that ends a task that failed with [error]. An [AirflowFailException] fails it at
@@ -123,6 +154,7 @@ internal class Failure(
   }
 
   private fun outcome(decision: RetryDecision): Any {
+    // TODO: retry_reason is sent unmasked until the supervisor masks and truncates it (core ADR-0021 decision 11).
     val reason = decision.reason?.wellFormed()
     return when (decision.action()) {
       RetryAction.FAIL -> failedState(reason)

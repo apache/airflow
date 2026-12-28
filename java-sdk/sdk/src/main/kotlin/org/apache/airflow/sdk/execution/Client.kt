@@ -39,6 +39,7 @@ import org.apache.airflow.sdk.execution.comm.GetXComSequenceItem
 import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.OKResponse
 import org.apache.airflow.sdk.execution.comm.PutVariable
+import org.apache.airflow.sdk.execution.comm.SetExecutionTimeout
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
 import org.apache.airflow.sdk.execution.comm.SkipDownstreamTasks
@@ -207,6 +208,13 @@ interface Client {
     tiId: UUID,
     tryNumber: Int,
   ): OffsetDateTime? = throw UnsupportedOperationException("GetTaskRescheduleStartDate")
+
+  /**
+   * Tells the supervisor the task's `execution_timeout`, so that it restarts its own deadline for the
+   * task from now. It has a body so that a Client written for a test, which has no supervisor, need not
+   * implement it.
+   */
+  fun setExecutionTimeout(seconds: Double) {}
 }
 
 /**
@@ -477,5 +485,9 @@ class CoordinatorClient(
         it.tryNumber = tryNumber
       }
     return runBlocking { exec.communicate<TaskRescheduleStartDate>(message) }.startDate.toDateTime()
+  }
+
+  override fun setExecutionTimeout(seconds: Double) {
+    runBlocking { exec.communicate<Unit>(SetExecutionTimeout().also { it.timeoutSeconds = seconds }) }
   }
 }

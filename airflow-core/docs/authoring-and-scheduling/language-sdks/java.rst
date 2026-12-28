@@ -775,7 +775,8 @@ A task's policy method goes in the class that declares the task, so for a task o
 goes in that class and names the task without the group's prefix.
 
 A task's own policy replaces the Dag's, and ``RetryPolicies.none()`` opts a task out of it, as
-``retry_policy=None`` does in Python. A policy decides one of four things:
+``retry_policy=None`` does in Python. A condition or a switch takes ``retryPolicy`` too, on its handle or through
+``@Airflow.RetryPolicy`` with its ``task``. A policy decides one of four things:
 
 * ``RetryDecision.retry()`` runs the task again if it has a retry left, after ``delay`` or else the task's
   ``retry_delay``. It never adds to ``retries``, so a task without a retry left fails.
@@ -786,46 +787,15 @@ A task's own policy replaces the Dag's, and ``RetryPolicies.none()`` opts a task
   retries apply.
 * ``RetryDecision.useDefault()`` leaves the task to its ``retries``.
 
-A task that sets no ``retries`` has none, and one that sets no ``retryDelay`` waits 300 seconds, as Airflow reads such
+A task that sets no ``retries`` has none, and one that sets no ``retry_delay`` waits 300 seconds, as Airflow reads such
 a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
 
-The reason of a ``retry()`` or ``fail()`` decision, and of a reschedule past its bound, is stored as the task
-instance's retry reason. A reschedule past its bound names the bound, such as ``Reschedule limit reached
-(max_reschedules=12)``. The reason of any other decision is only logged, and so is the exception itself.
-
-``RetryPolicies.rules`` tries its rules in order, the first rule that matches decides, and no match decides
-``useDefault()``. ``RetryRule.on`` matches an exception of one of its classes or of a subclass, as ``instanceof``
-does, or only the classes themselves after ``exactType()``. A rule looks at the exception the task threw, not at its
-cause. ``RetryRule.otherwise()`` matches any exception. A rule's decision with no reason gets
-``Matched rule for <class>``, such as ``Matched rule for java.net.ConnectException``. The class is named as
-``Class.getName`` names it, so a nested class reads ``Outer$Inner``.
-``RetryPolicies.chain`` asks its policies in order and the first decision other than ``useDefault()`` wins, with a
-reason that names the policy, such as ``RetryRules: bad credentials (after RetryPolicyFunc: no decision)``, as
-Python's ``ChainRetryPolicy`` does.
-
-A policy is asked when a task's method or ``execute`` throws, when reading the task's arguments throws, when a task
-that triggers a Dag run fails, and when the ``@Airflow.Until`` method or ``UntilTask`` of a loop's gate throws. These
-failures do not ask it:
-
-* A task class whose constructor fails, or that has no public no-argument constructor, fails without a retry.
-* A task class whose static initializer fails retries as its ``retries`` allow.
-* A task that uses the SDK in a way it does not allow, such as calling ``Context.isCancelled()`` outside a
-  ``StoppableTask``, fails without a retry.
-* A ``StoppableTask`` that fails after Airflow asked it to stop, such as when a user marked it failed, retries as its
-  ``retries`` allow, without asking its policy. The Java SDK has no timer for ``execution_timeout``, so the
-  supervisor stops a task that runs past it too. A stop that comes at or after the task's ``execution_timeout``
-  counts as the timeout, and a timeout asks the policy, as in Python.
-* A task that is not a ``StoppableTask`` and runs past its ``execution_timeout`` is ended by the supervisor's
-  ``SIGTERM`` while it still runs, so its policy is never asked and its ``retries`` apply.
-
-An ``AirflowFailException`` that a stopped task throws still fails it.
-
-A policy that throws, or returns ``null``, counts as ``useDefault()``, and a chain asks its next policy. The policy
-runs after the task's code has returned, and its ``RetryContext`` gives the ``tryNumber``, ``maxTries`` and ``ti``
-of the try that failed. While it runs, the SDK holds a first stop signal for any task, so that the decision still
-reaches Airflow, and a second one stops the JVM. A policy still running when Airflow stops the task has until the
-supervisor's ``SIGKILL``, :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds after
-its ``SIGTERM``, to decide.
+``RetryPolicy``, ``RetryRule`` and ``RetryPolicies`` in the
+`Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explain how rules match, what a
+decision's reason becomes, which failures do not ask the policy, and what happens when a stop signal arrives while
+it runs. ``StoppableTask`` there covers a task that Airflow stops. A task that runs past its ``execution_timeout``
+reaches its policy as a ``TaskTimeoutException``, as ``AirflowTaskTimeout`` does in Python, so a rule can match it
+with ``RetryRule.on(TaskTimeoutException.class)``.
 
 To fail a task without asking its policy and without using its retries, as Python's ``AirflowFailException``
 does, throw ``org.apache.airflow.sdk.AirflowFailException`` or a subclass of it. As in Python, the task has to throw
@@ -1163,8 +1133,8 @@ what ``onKill`` must handle.
 
 Two things differ from ``on_kill`` in Python. ``on_kill`` runs on the task's own thread. ``onKill`` runs on a
 separate thread while the task keeps running. And Python calls ``on_kill`` as soon as ``execution_timeout``
-passes, while the Java SDK has no timer for ``execution_timeout``. ``onKill`` runs when the supervisor sends
-``SIGTERM``, which is ``killed_task_cleanup_time`` seconds after the timeout.
+passes, while the Java SDK only notes that the timeout passed and does not stop the task. ``onKill`` runs when the
+supervisor sends ``SIGTERM``, which is ``killed_task_cleanup_time`` seconds after the timeout.
 
 If the SDK can catch neither ``SIGTERM`` nor ``SIGINT``, for example because the JVM runs with ``-Xrs``, the SDK
 fails a ``StoppableTask`` before the task starts. Airflow does not retry the task. If the SDK let the task start
