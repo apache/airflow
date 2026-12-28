@@ -3323,6 +3323,8 @@ class TestOpenLineageSelectiveEnableAirflow2:
             listener.on_dag_run_failed(self.dagrun, msg="test failure")
             listener.on_dag_run_success(self.dagrun, msg="test success")
 
+            assert listener._executor.submit.call_count == expected_call_count
+
     @pytest.mark.parametrize(
         ("selective_enable", "enable_task", "expected_dag_call_count", "expected_task_call_count"),
         [

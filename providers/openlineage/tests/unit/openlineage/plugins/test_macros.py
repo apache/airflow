@@ -393,7 +393,6 @@ def test_lineage_root_macros_use_parent_from_conf_when_root_missing_af2():
 @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Test only for Airflow 2")
 def test_lineage_root_macros_use_dagrun_info_when_missing_or_invalid_conf_af2(conf):
     date = datetime(2020, 1, 1, 1, 1, 1, 0, tzinfo=UTC)
-    conf = {}
     dag_run = SimpleNamespace(run_id="run_id", conf=conf, logical_date=date, clear_number=1)
     task_instance = SimpleNamespace(
         dag_id="dag_id",

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import datetime
 import json
-import uuid
 from json import JSONEncoder
 from types import SimpleNamespace
 from typing import Any
@@ -30,7 +29,6 @@ from openlineage.client.utils import RedactMixin
 from packaging.version import parse as parse_version
 
 from airflow.providers.common.compat.assets import Asset
-from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.openlineage.plugins.facets import AirflowDebugRunFacet
 from airflow.providers.openlineage.utils.utils import (
     DagInfo,
@@ -47,8 +45,6 @@ from airflow.providers.openlineage.utils.utils import (
     is_operator_disabled,
 )
 from airflow.serialization.enums import DagAttributeTypes, Encoding
-from airflow.utils.state import State
-from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import (
     BashOperator,
@@ -58,9 +54,6 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_4_PLUS,
 )
-
-if AIRFLOW_V_3_1_PLUS:
-    from airflow.models.dag import get_next_data_interval
 
 if AIRFLOW_V_3_1_PLUS:
     from airflow.sdk._shared.secrets_masker import DEFAULT_SENSITIVE_FIELDS, SecretsMasker
@@ -76,9 +69,6 @@ else:
     )
 
 from airflow.providers.common.compat.sdk import DAG
-
-if AIRFLOW_V_3_0_PLUS:
-    from airflow.utils.types import DagRunTriggeredByType
 
 
 class SafeStrDict(dict):
@@ -112,41 +102,6 @@ def test_get_airflow_debug_facet_logging_set_to_debug(mock_debug_mode, mock_get_
     result = get_airflow_debug_facet()
     expected_result = {"debug": AirflowDebugRunFacet(packages={"package1": "1.0.0"})}
     assert result == expected_result
-
-
-@pytest.mark.db_test
-@pytest.mark.need_serialized_dag
-def test_get_dagrun_start_end(dag_maker):
-    start_date = datetime.datetime(2022, 1, 1)
-    end_date = datetime.datetime(2022, 1, 1, hour=2)
-    with dag_maker("test", start_date=start_date, end_date=end_date, schedule="@once") as dag:
-        pass
-    dag_maker.sync_dagbag_to_db()
-
-    run_id = str(uuid.uuid1())
-    if AIRFLOW_V_3_1_PLUS:
-        data_interval = get_next_data_interval(dag.timetable, dag_maker.dag_model)
-    else:
-        data_interval = dag.get_next_data_interval(dag_maker.dag_model)
-    if AIRFLOW_V_3_0_PLUS:
-        dagrun_kwargs = {
-            "logical_date": data_interval.start,
-            "run_after": data_interval.end,
-            "triggered_by": DagRunTriggeredByType.TEST,
-        }
-    else:
-        dagrun_kwargs = {"execution_date": data_interval.start}
-    dagrun = dag.create_dagrun(
-        state=State.NONE,
-        run_id=run_id,
-        run_type=DagRunType.MANUAL,
-        data_interval=data_interval,
-        **dagrun_kwargs,
-    )
-    assert dagrun.data_interval_start is not None
-    start_date_tz = datetime.datetime(2022, 1, 1, tzinfo=timezone.utc)
-    end_date_tz = datetime.datetime(2022, 1, 1, hour=2, tzinfo=timezone.utc)
-    assert dagrun.data_interval_start, dagrun.data_interval_end == (start_date_tz, end_date_tz)
 
 
 def test_parse_version():

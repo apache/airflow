@@ -2617,6 +2617,30 @@ my_postgres_conn:
         next_info = scheduler_dag.next_dagrun_info(last_automated_run_info=next_info)
         assert next_info is None
 
+    @pytest.mark.parametrize(
+        ("end_offset", "run_hours"),
+        [(timedelta(minutes=90), (0, 1)), (timedelta(hours=2), (0, 1, 2))],
+    )
+    def test_next_dagrun_info_respects_end_date(self, end_offset, run_hours):
+        start = timezone.datetime(2022, 1, 1)
+        dag = DAG(
+            "test_scheduler_end_date",
+            start_date=start,
+            end_date=start + end_offset,
+            schedule=delta_timetable(timedelta(hours=1)),
+            catchup=True,
+        )
+        scheduler_dag = create_scheduler_dag(dag)
+
+        next_info = None
+        for hour in run_hours:
+            next_info = scheduler_dag.next_dagrun_info(last_automated_run_info=next_info)
+            assert next_info is not None
+            assert next_info.data_interval == DataInterval(
+                start + timedelta(hours=hour), start + timedelta(hours=hour + 1)
+            )
+        assert scheduler_dag.next_dagrun_info(last_automated_run_info=next_info) is None
+
     def test_next_dagrun_info_catchup(self):
         """
         Test to check that a DAG with catchup = False only schedules beginning now, not back to the start date
@@ -4490,6 +4514,32 @@ def test_get_next_data_interval(
 
     core_timetable = coerce_to_core_timetable(dag.timetable)
     assert get_next_data_interval(core_timetable, dag_model) == expected_data_interval
+
+
+@pytest.mark.need_serialized_dag
+def test_once_dagrun_data_interval(dag_maker):
+    start_date = timezone.datetime(2022, 1, 1)
+    with dag_maker(
+        "test_once_dagrun_data_interval",
+        start_date=start_date,
+        end_date=start_date + timedelta(hours=2),
+        schedule="@once",
+    ):
+        pass
+    dag_maker.sync_dagbag_to_db()
+
+    data_interval = get_next_data_interval(dag_maker.serialized_dag.timetable, dag_maker.dag_model)
+    assert data_interval is not None
+    dagrun = dag_maker.create_dagrun(
+        run_id="test",
+        state=State.NONE,
+        run_type=DagRunType.MANUAL,
+        logical_date=data_interval.start,
+        run_after=data_interval.end,
+        data_interval=data_interval,
+    )
+
+    assert (dagrun.data_interval_start, dagrun.data_interval_end) == (start_date, start_date)
 
 
 @pytest.mark.need_serialized_dag

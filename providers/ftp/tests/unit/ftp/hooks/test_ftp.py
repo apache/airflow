@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import datetime
 from ftplib import FTP, FTP_TLS, error_perm
 from io import BufferedReader, BufferedWriter, StringIO
 from unittest import mock
@@ -55,14 +56,19 @@ class TestFTPHook:
         self.conn_mock.quit.assert_called_once_with()
 
     def test_describe_directory(self):
+        self.conn_mock.mlsd.return_value = iter([("file.txt", {"type": "file"}), ("subdir", {"type": "dir"})])
         with fh.FTPHook() as ftp_hook:
-            ftp_hook.describe_directory(self.path)
+            assert ftp_hook.describe_directory(self.path) == {
+                "file.txt": {"type": "file"},
+                "subdir": {"type": "dir"},
+            }
 
         self.conn_mock.mlsd.assert_called_once_with(self.path)
 
     def test_list_directory(self):
+        self.conn_mock.nlst.return_value = ["file.txt", "subdir"]
         with fh.FTPHook() as ftp_hook:
-            ftp_hook.list_directory(self.path)
+            assert ftp_hook.list_directory(self.path) == ["file.txt", "subdir"]
 
         self.conn_mock.nlst.assert_called_once_with(self.path)
 
@@ -98,7 +104,7 @@ class TestFTPHook:
 
         path = "/path/file"
         with fh.FTPHook() as ftp_hook:
-            ftp_hook.get_mod_time(path)
+            assert ftp_hook.get_mod_time(path) == datetime(2017, 4, 28, 1, 1, 38)
 
         self.conn_mock.sendcmd.assert_called_once_with("MDTM " + path)
 
@@ -107,7 +113,7 @@ class TestFTPHook:
 
         path = "/path/file"
         with fh.FTPHook() as ftp_hook:
-            ftp_hook.get_mod_time(path)
+            assert ftp_hook.get_mod_time(path) == datetime(2017, 4, 28, 1, 1, 38, 3000)
 
         self.conn_mock.sendcmd.assert_called_once_with("MDTM " + path)
 

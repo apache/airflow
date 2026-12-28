@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import socket
-from ftplib import FTP
+from ftplib import FTP, FTP_TLS
 from unittest import mock
 
 import pytest
@@ -26,6 +26,7 @@ import pytest
 from airflow.models import DAG
 from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.compat.sdk import timezone
+from airflow.providers.ftp.hooks.ftp import FTPHook, FTPSHook
 from airflow.providers.ftp.operators.ftp import (
     FTPFileTransmitOperator,
     FTPOperation,
@@ -34,6 +35,27 @@ from airflow.providers.ftp.operators.ftp import (
 
 DEFAULT_DATE = timezone.datetime(2017, 1, 1)
 DEFAULT_CONN_ID = "ftp_default"
+
+
+def _get_transfer_lineage(operator_class, hook_class, connection_class, operation, get_conn):
+    conn = connection_class()
+    conn.host = "remotehost"
+    conn.port = 21
+    get_conn.return_value = conn
+
+    task = operator_class(
+        task_id="ftp_task",
+        ftp_conn_id="ftp_conn_id",
+        dag=DAG("ftp_dag", schedule=None),
+        start_date=DEFAULT_DATE,
+        local_filepath="/path/to/local",
+        remote_filepath="/path/to/remote",
+        operation=operation,
+    )
+    assert type(task.hook) is hook_class
+    lineage = task.get_openlineage_facets_on_start()
+    get_conn.assert_called_once_with(task.hook)
+    return lineage
 
 
 class TestFTPFileTransmitOperator:
@@ -102,6 +124,7 @@ class TestFTPFileTransmitOperator:
             create_intermediate_dirs=True,
         )
         ftp_op.execute(None)
+        assert (tmp_path / self.test_local_filepath_int_dir).parent.is_dir()
         assert len(list(tmp_path.iterdir())) == 1
         mock_get.assert_called_once_with(
             ftp_op.hook, self.test_remote_filepath, str(tmp_path / self.test_local_filepath_int_dir)
@@ -186,6 +209,28 @@ class TestFTPFileTransmitOperator:
                 remote_filepath="/tmp/test1",
             ).execute(None)
 
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.get_conn", autospec=True)
+    def test_extract_get(self, get_conn):
+        lineage = _get_transfer_lineage(FTPFileTransmitOperator, FTPHook, FTP, FTPOperation.GET, get_conn)
+
+        assert lineage.inputs == [Dataset(namespace="file://remotehost:21", name="/path/to/remote")]
+        assert lineage.outputs == [
+            Dataset(
+                namespace=f"file://{socket.gethostbyname(socket.gethostname())}:21", name="/path/to/local"
+            )
+        ]
+
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.get_conn", autospec=True)
+    def test_extract_put(self, get_conn):
+        lineage = _get_transfer_lineage(FTPFileTransmitOperator, FTPHook, FTP, FTPOperation.PUT, get_conn)
+
+        assert lineage.inputs == [
+            Dataset(
+                namespace=f"file://{socket.gethostbyname(socket.gethostname())}:21", name="/path/to/local"
+            )
+        ]
+        assert lineage.outputs == [Dataset(namespace="file://remotehost:21", name="/path/to/remote")]
+
 
 class TestFTPSFileTransmitOperator:
     def setup_method(self):
@@ -242,20 +287,21 @@ class TestFTPSFileTransmitOperator:
         ftps_op.execute(None)
         mock_get.assert_called_once_with(ftps_op.hook, self.test_remote_filepath, self.test_local_filepath)
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file", autospec=True)
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.retrieve_file", autospec=True)
     def test_file_transfer_with_intermediate_dir_get(self, mock_get, tmp_path):
-        ftp_op = FTPFileTransmitOperator(
-            task_id="test_ftp_get_imm_dirs",
+        ftps_op = FTPSFileTransmitOperator(
+            task_id="test_ftps_get_imm_dirs",
             ftp_conn_id=DEFAULT_CONN_ID,
             local_filepath=str(tmp_path / self.test_local_filepath_int_dir),
             remote_filepath=self.test_remote_filepath,
             operation=FTPOperation.GET,
             create_intermediate_dirs=True,
         )
-        ftp_op.execute(None)
+        ftps_op.execute(None)
+        assert (tmp_path / self.test_local_filepath_int_dir).parent.is_dir()
         assert len(list(tmp_path.iterdir())) == 1
         mock_get.assert_called_once_with(
-            ftp_op.hook, self.test_remote_filepath, str(tmp_path / self.test_local_filepath_int_dir)
+            ftps_op.hook, self.test_remote_filepath, str(tmp_path / self.test_local_filepath_int_dir)
         )
 
     @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.retrieve_file", autospec=True)
@@ -290,26 +336,11 @@ class TestFTPSFileTransmitOperator:
         for count, (args, _) in enumerate(mock_put.call_args_list):
             assert args == (ftps_op.hook, remote_filepath[count], local_filepath[count])
 
-    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.get_conn", autospec=True)
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPSHook.get_conn", autospec=True)
     def test_extract_get(self, get_conn):
-        conn = FTP()
-        conn.host = "remotehost"
-        conn.port = 21
-        get_conn.return_value = conn
-
-        dag_id = "ftp_dag"
-        task_id = "ftp_task"
-
-        task = FTPFileTransmitOperator(
-            task_id=task_id,
-            ftp_conn_id="ftp_conn_id",
-            dag=DAG(dag_id, schedule=None),
-            start_date=timezone.utcnow(),
-            local_filepath="/path/to/local",
-            remote_filepath="/path/to/remote",
-            operation=FTPOperation.GET,
+        lineage = _get_transfer_lineage(
+            FTPSFileTransmitOperator, FTPSHook, FTP_TLS, FTPOperation.GET, get_conn
         )
-        lineage = task.get_openlineage_facets_on_start()
 
         assert lineage.inputs == [Dataset(namespace="file://remotehost:21", name="/path/to/remote")]
         assert lineage.outputs == [
@@ -318,26 +349,11 @@ class TestFTPSFileTransmitOperator:
             )
         ]
 
-    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.get_conn", autospec=True)
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPSHook.get_conn", autospec=True)
     def test_extract_put(self, get_conn):
-        conn = FTP()
-        conn.host = "remotehost"
-        conn.port = 21
-        get_conn.return_value = conn
-
-        dag_id = "ftp_dag"
-        task_id = "ftp_task"
-
-        task = FTPFileTransmitOperator(
-            task_id=task_id,
-            ftp_conn_id="ftp_conn_id",
-            dag=DAG(dag_id, schedule=None),
-            start_date=timezone.utcnow(),
-            local_filepath="/path/to/local",
-            remote_filepath="/path/to/remote",
-            operation=FTPOperation.PUT,
+        lineage = _get_transfer_lineage(
+            FTPSFileTransmitOperator, FTPSHook, FTP_TLS, FTPOperation.PUT, get_conn
         )
-        lineage = task.get_openlineage_facets_on_start()
 
         assert lineage.inputs == [
             Dataset(

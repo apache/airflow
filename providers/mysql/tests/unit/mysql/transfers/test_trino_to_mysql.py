@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 
@@ -57,10 +57,12 @@ class TestTrinoToMySqlTransfer:
         TrinoToMySqlOperator(**self.kwargs).execute(context={})
 
         mock_trino_hook.return_value.get_records.assert_called_once_with(self.kwargs["sql"])
-        mock_mysql_hook.return_value.run.assert_called_once_with(self.kwargs["mysql_preoperator"])
-        mock_mysql_hook.return_value.insert_rows.assert_called_once_with(
-            table=self.kwargs["mysql_table"], rows=mock_trino_hook.return_value.get_records.return_value
-        )
+        assert mock_mysql_hook.return_value.method_calls == [
+            call.run(self.kwargs["mysql_preoperator"]),
+            call.insert_rows(
+                table=self.kwargs["mysql_table"], rows=mock_trino_hook.return_value.get_records.return_value
+            ),
+        ]
 
     @pytest.mark.skipif(
         "AIRFLOW_RUNALL_TESTS" not in os.environ, reason="Skipped because AIRFLOW_RUNALL_TESTS is not set"

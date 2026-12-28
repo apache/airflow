@@ -257,9 +257,11 @@ def test_update_factory(hook: AzureDataFactoryHook, if_match, expected_match_con
 def test_update_factory_non_existent(hook: AzureDataFactoryHook):
     with patch.object(hook, "_factory_exists", autospec=True) as mock_factory_exists:
         mock_factory_exists.return_value = False
+        with pytest.raises(AirflowException, match=r"Factory .+ does not exist"):
+            hook.update_factory(MODEL, RESOURCE_GROUP, FACTORY)
 
-    with pytest.raises(AirflowException, match=r"Factory .+ does not exist"):
-        hook.update_factory(MODEL, RESOURCE_GROUP, FACTORY)
+    mock_factory_exists.assert_called_once_with(RESOURCE_GROUP, FACTORY)
+    hook._conn.factories.create_or_update.assert_not_called()
 
 
 def test_delete_factory(hook: AzureDataFactoryHook):
@@ -283,7 +285,7 @@ def test_get_linked_service(hook: AzureDataFactoryHook, if_none_match, expected_
 def test_create_linked_service(hook: AzureDataFactoryHook):
     hook.create_linked_service(NAME, MODEL, RESOURCE_GROUP, FACTORY)
 
-    hook._conn.linked_services.create_or_update(RESOURCE_GROUP, FACTORY, NAME, MODEL)
+    hook._conn.linked_services.create_or_update.assert_called_once_with(RESOURCE_GROUP, FACTORY, NAME, MODEL)
 
 
 def test_update_linked_service(hook: AzureDataFactoryHook):
@@ -291,15 +293,17 @@ def test_update_linked_service(hook: AzureDataFactoryHook):
         mock_linked_service_exists.return_value = True
         hook.update_linked_service(NAME, MODEL, RESOURCE_GROUP, FACTORY)
 
-    hook._conn.linked_services.create_or_update(RESOURCE_GROUP, FACTORY, NAME, MODEL)
+    hook._conn.linked_services.create_or_update.assert_called_once_with(RESOURCE_GROUP, FACTORY, NAME, MODEL)
 
 
 def test_update_linked_service_non_existent(hook: AzureDataFactoryHook):
     with patch.object(hook, "_linked_service_exists", autospec=True) as mock_linked_service_exists:
         mock_linked_service_exists.return_value = False
+        with pytest.raises(AirflowException, match=r"Linked service .+ does not exist"):
+            hook.update_linked_service(NAME, MODEL, RESOURCE_GROUP, FACTORY)
 
-    with pytest.raises(AirflowException, match=r"Linked service .+ does not exist"):
-        hook.update_linked_service(NAME, MODEL, RESOURCE_GROUP, FACTORY)
+    mock_linked_service_exists.assert_called_once_with(RESOURCE_GROUP, FACTORY, NAME)
+    hook._conn.linked_services.create_or_update.assert_not_called()
 
 
 def test_delete_linked_service(hook: AzureDataFactoryHook):
@@ -331,9 +335,11 @@ def test_update_dataset(hook: AzureDataFactoryHook):
 def test_update_dataset_non_existent(hook: AzureDataFactoryHook):
     with patch.object(hook, "_dataset_exists", autospec=True) as mock_dataset_exists:
         mock_dataset_exists.return_value = False
+        with pytest.raises(AirflowException, match=r"Dataset .+ does not exist"):
+            hook.update_dataset(NAME, MODEL, RESOURCE_GROUP, FACTORY)
 
-    with pytest.raises(AirflowException, match=r"Dataset .+ does not exist"):
-        hook.update_dataset(NAME, MODEL, RESOURCE_GROUP, FACTORY)
+    mock_dataset_exists.assert_called_once_with(RESOURCE_GROUP, FACTORY, NAME)
+    hook._conn.datasets.create_or_update.assert_not_called()
 
 
 def test_delete_dataset(hook: AzureDataFactoryHook):
@@ -383,9 +389,11 @@ def test_update_dataflow(hook: AzureDataFactoryHook, if_match, expected_match_co
 def test_update_dataflow_non_existent(hook: AzureDataFactoryHook):
     with patch.object(hook, "_dataflow_exists", autospec=True) as mock_dataflow_exists:
         mock_dataflow_exists.return_value = False
+        with pytest.raises(AirflowException, match=r"Dataflow .+ does not exist"):
+            hook.update_dataflow(NAME, MODEL, RESOURCE_GROUP, FACTORY)
 
-    with pytest.raises(AirflowException, match=r"Dataflow .+ does not exist"):
-        hook.update_dataflow(NAME, MODEL, RESOURCE_GROUP, FACTORY)
+    mock_dataflow_exists.assert_called_once_with(NAME, RESOURCE_GROUP, FACTORY)
+    hook._conn.data_flows.create_or_update.assert_not_called()
 
 
 def test_delete_dataflow(hook: AzureDataFactoryHook):
@@ -417,9 +425,11 @@ def test_update_pipeline(hook: AzureDataFactoryHook):
 def test_update_pipeline_non_existent(hook: AzureDataFactoryHook):
     with patch.object(hook, "_pipeline_exists", autospec=True) as mock_pipeline_exists:
         mock_pipeline_exists.return_value = False
+        with pytest.raises(AirflowException, match=r"Pipeline .+ does not exist"):
+            hook.update_pipeline(NAME, MODEL, RESOURCE_GROUP, FACTORY)
 
-    with pytest.raises(AirflowException, match=r"Pipeline .+ does not exist"):
-        hook.update_pipeline(NAME, MODEL, RESOURCE_GROUP, FACTORY)
+    mock_pipeline_exists.assert_called_once_with(RESOURCE_GROUP, FACTORY, NAME)
+    hook._conn.pipelines.create_or_update.assert_not_called()
 
 
 def test_delete_pipeline(hook: AzureDataFactoryHook):
@@ -518,9 +528,11 @@ def test_update_trigger(hook: AzureDataFactoryHook, if_match, expected_match_con
 def test_update_trigger_non_existent(hook: AzureDataFactoryHook):
     with patch.object(hook, "_trigger_exists", autospec=True) as mock_trigger_exists:
         mock_trigger_exists.return_value = False
+        with pytest.raises(AirflowException, match=r"Trigger .+ does not exist"):
+            hook.update_trigger(NAME, MODEL, RESOURCE_GROUP, FACTORY)
 
-    with pytest.raises(AirflowException, match=r"Trigger .+ does not exist"):
-        hook.update_trigger(NAME, MODEL, RESOURCE_GROUP, FACTORY)
+    mock_trigger_exists.assert_called_once_with(RESOURCE_GROUP, FACTORY, NAME)
+    hook._conn.triggers.create_or_update.assert_not_called()
 
 
 def test_delete_trigger(hook: AzureDataFactoryHook):

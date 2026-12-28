@@ -399,18 +399,24 @@ class TestEmitLineageFromSqlExtras:
         hook_b.get_openlineage_database_info.return_value = db_info_b
 
         self.mock_conn_id.return_value = "same_conn"
-        self.mock_ns.side_effect = lambda db_info: f"ns_{id(db_info)}"
-        self.mock_facets_fn.return_value = OperatorLineage()
+        self.mock_ns.side_effect = lambda db_info: f"postgres://{db_info.authority}"
+        self.mock_facets_fn.side_effect = lambda **_: OperatorLineage()
 
         extras = [
-            _make_extra(sql="SELECT 1", hook=hook_a),
-            _make_extra(sql="SELECT 2", hook=hook_b),
+            _make_extra(sql="SELECT 1", job_id="qid-a", hook=hook_a),
+            _make_extra(sql="SELECT 2", job_id="qid-b", hook=hook_b),
         ]
         emit_lineage_from_sql_extras(task_instance=mock_ti, sql_extras=extras)
 
-        # Both hooks should have had get_openlineage_database_info called
         hook_a.get_openlineage_database_info.assert_called_once()
         hook_b.get_openlineage_database_info.assert_called_once()
+        assert [
+            (call.kwargs["hook"], call.kwargs["sql"], call.kwargs["database_info"])
+            for call in self.mock_facets_fn.call_args_list
+        ] == [(hook_a, "SELECT 1", db_info_a), (hook_b, "SELECT 2", db_info_b)]
+        assert [
+            call.kwargs["run_facets"]["externalQuery"].source for call in self.mock_build.call_args_list
+        ] == ["postgres://host-a", "postgres://host-b"]
 
 
 class TestCreateOlEventPair:

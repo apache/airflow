@@ -6441,10 +6441,8 @@ def test_get_airflow_run_facet_passes_end_date_to_task_instance_facet(mock_get_r
 
 
 @patch("airflow.providers.openlineage.utils.utils.get_runtime_outlet_assets", autospec=True)
-@patch("airflow.providers.openlineage.conf.include_full_task_info", autospec=True)
-def test_get_airflow_run_facet_plumbs_runtime_assets(mock_include_full, mock_get_runtime):
+def test_get_airflow_run_facet_plumbs_runtime_assets(mock_get_runtime):
     """``get_airflow_run_facet`` must pipe runtime outlets into TaskInfo's outlets."""
-    mock_include_full.return_value = False
     dyn = Asset(uri="s3://bucket/dynamic.txt", extra={"row_count": 7})
     mock_get_runtime.return_value = [(dyn, None)]
 
@@ -6462,10 +6460,8 @@ def test_get_airflow_run_facet_plumbs_runtime_assets(mock_include_full, mock_get
 
 
 @patch("airflow.providers.openlineage.utils.utils.get_runtime_outlet_assets", autospec=True)
-@patch("airflow.providers.openlineage.conf.include_full_task_info", autospec=True)
-def test_get_airflow_run_facet_plumbs_runtime_assets_full(mock_include_full, mock_get_runtime):
+def test_get_airflow_run_facet_plumbs_runtime_assets_full(mock_get_runtime):
     """Same plumbing must work for TaskInfoComplete when include_full_task_info=True."""
-    mock_include_full.return_value = True
     dyn = Asset(uri="s3://bucket/dynamic.txt", extra={"x": 1})
     mock_get_runtime.return_value = [(dyn, None)]
 
@@ -6476,10 +6472,12 @@ def test_get_airflow_run_facet_plumbs_runtime_assets_full(mock_include_full, moc
         SimpleNamespace(id=uuid7(), map_index=-1),
         task,
         "task_uuid",
+        include_full_task_info=True,
     )
     assert facet["airflow"].task["outlets"] == (
         "[{'uri': 's3://bucket/dynamic.txt', 'extra': {'x': 1}, 'type': 'asset_event'}]"
     )
+    assert facet["airflow"].task["bash_command"] == "echo 1"
 
 
 class TestTranslateAirflowAsset:

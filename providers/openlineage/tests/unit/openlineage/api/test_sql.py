@@ -71,21 +71,14 @@ def _make_task_instance(task_id: str = "task_id", dr_conf: dict | None = None):
 
 
 @pytest.fixture(autouse=True)
-def fake_query_counter():
-    """
-    Replace `next_query_counter_from_context` (as bound in the api.sql module) with a per-test
-    in-memory counter. Mirrors the real context-backed behavior (each call returns the next int)
-    without needing a live Airflow execution context. Tests that simulate a fresh task context
-    can reset the counter mid-test via ``fake_query_counter["counter"] = 0``.
-    """
-    state = {"counter": 0}
-
-    def _next():
-        state["counter"] += 1
-        return str(state["counter"])
-
-    with mock.patch(f"{_MODULE}.next_query_counter_from_context", autospec=True, side_effect=_next):
-        yield state
+def mock_current_context():
+    context_path = (
+        "airflow.sdk.get_current_context"
+        if AIRFLOW_V_3_0_PLUS
+        else "airflow.operators.python.get_current_context"
+    )
+    with mock.patch(context_path, autospec=True, return_value={}) as get_context:
+        yield get_context
 
 
 @pytest.fixture
@@ -181,17 +174,32 @@ def test_increments_job_name_across_calls(patched_emit):
     assert "dag_id.task_id.manual_query.2" in names
 
 
-def test_counters_are_per_task(patched_emit, fake_query_counter):
+def test_counters_are_per_task(patched_emit, mock_current_context):
     """Each task has its own context, so the counter resets to 1 in a new task."""
     ti1 = _make_task_instance("task_a")
     ti2 = _make_task_instance("task_b")
+    context1 = ti1.get_template_context.return_value
+    context2 = ti2.get_template_context.return_value
+
+    mock_current_context.return_value = context1
     emit_query_lineage(query_id="x", query_source_namespace="snowflake://ACCT", task_instance=ti1)
-    # Simulate the second task starting with a fresh execution context.
-    fake_query_counter["counter"] = 0
+    emit_query_lineage(query_id="y", query_source_namespace="snowflake://ACCT", task_instance=ti1)
+    mock_current_context.return_value = context2
     emit_query_lineage(query_id="y", query_source_namespace="snowflake://ACCT", task_instance=ti2)
-    names = {call.args[0].job.name for call in patched_emit.call_args_list}
-    assert "dag_id.task_a.manual_query.1" in names
-    assert "dag_id.task_b.manual_query.1" in names
+    mock_current_context.return_value = context1
+    emit_query_lineage(query_id="z", query_source_namespace="snowflake://ACCT", task_instance=ti1)
+
+    names = [call.args[0].job.name for call in patched_emit.call_args_list]
+    assert names == [
+        "dag_id.task_a.manual_query.1",
+        "dag_id.task_a.manual_query.1",
+        "dag_id.task_a.manual_query.2",
+        "dag_id.task_a.manual_query.2",
+        "dag_id.task_b.manual_query.1",
+        "dag_id.task_b.manual_query.1",
+        "dag_id.task_a.manual_query.3",
+        "dag_id.task_a.manual_query.3",
+    ]
 
 
 def test_emits_fail_event_with_error_message(patched_emit):

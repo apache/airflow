@@ -1770,78 +1770,64 @@ class TestGitDagBundle:
         assert not os.path.exists(helper_path)
 
     @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
-    def test_clone_bare_repo_invalid_repository_error_retry(self, mock_exists, mock_shutil, mock_githook):
+    def test_clone_bare_repo_invalid_repository_error_retry(self, mock_githook, git_repo):
         """Test that InvalidGitRepositoryError triggers cleanup and retry."""
-        mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
         mock_githook.return_value.env = {}
+        mock_githook.return_value.uses_github_app_auth = False
 
-        # Set up exists to return True for the bare repo path (simulating corrupted repo exists)
-        mock_exists.return_value = True
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
+        bundle.bare_repo_path.mkdir(parents=True)
+        marker = bundle.bare_repo_path / "corrupt"
+        marker.write_text("invalid repository")
 
-        with mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True) as mock_repo_class:
-            # First call to Repo() raises InvalidGitRepositoryError, second call succeeds
-            mock_repo_class.side_effect = [
-                InvalidGitRepositoryError("Invalid git repository"),
-                mock.MagicMock(spec=Repo),  # Second attempt succeeds
-            ]
+        bundle._clone_bare_repo_if_required()
 
-            # Mock successful clone_from for the retry attempt
-            mock_repo_class.clone_from.return_value = mock_repo_class.return_value
-
-            bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="main")
-
-            # This should not raise an exception due to retry logic
-            bundle._clone_bare_repo_if_required()
-
-            # Verify cleanup was called
-            mock_shutil.rmtree.assert_called_once_with(bundle.bare_repo_path)
-
-            # Verify Repo was called twice (failed attempt + retry)
-            assert mock_repo_class.call_count == 2
+        assert not marker.exists()
+        assert bundle.bare_repo.bare
+        assert bundle.bare_repo.head.commit.hexsha == repo.head.commit.hexsha
+        bundle.bare_repo.close()
 
     @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
-    def test_clone_bare_repo_invalid_repository_error_retry_fails(
-        self, mock_exists, mock_shutil, mock_githook
-    ):
-        """Test that InvalidGitRepositoryError after retry is re-raised (wrapped in AirflowException by caller)."""
+    def test_clone_bare_repo_invalid_repository_error_retry_fails(self, mock_githook):
+        """A failed reclone removes its partial target and propagates the error."""
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
         mock_githook.return_value.env = {}
         mock_githook.return_value.uses_github_app_auth = False
 
-        # Set up exists to return True for the bare repo path
-        mock_exists.return_value = True
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
+        bundle.bare_repo_path.mkdir(parents=True)
+        (bundle.bare_repo_path / "corrupt").write_text("invalid repository")
 
-        with mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True) as mock_repo_class:
-            # Both calls to Repo() raise InvalidGitRepositoryError
-            mock_repo_class.side_effect = InvalidGitRepositoryError("Invalid git repository")
+        def fail_clone(*, to_path, **kwargs):
+            to_path.mkdir()
+            (to_path / "partial").write_text("incomplete clone")
+            raise InvalidGitRepositoryError("Invalid git repository")
 
-            bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="main")
+        with (
+            mock.patch(
+                "airflow.providers.git.bundles.git.Repo.clone_from", autospec=True, side_effect=fail_clone
+            ) as mock_clone,
+            pytest.raises(InvalidGitRepositoryError, match="Invalid git repository"),
+        ):
+            bundle._clone_bare_repo_if_required()
 
-            # The raw exception is raised by the method itself, but wrapped by _initialize
-            with pytest.raises(InvalidGitRepositoryError, match="Invalid git repository"):
-                bundle._clone_bare_repo_if_required()
-
-            # Verify cleanup was called twice (once for each failed attempt)
-            assert mock_shutil.rmtree.call_count == 2
-            mock_shutil.rmtree.assert_called_with(bundle.bare_repo_path)
-
-            # Verify Repo was called twice (failed attempt + failed retry)
-            assert mock_repo_class.call_count == 2
+        mock_clone.assert_called_once_with(
+            url=mock_githook.return_value.repo_url, to_path=bundle.bare_repo_path, bare=True, env={}
+        )
+        assert not bundle.bare_repo_path.exists()
 
     @pytest.mark.parametrize(
-        ("github_app_auth", "expected_attempts"),
+        ("github_app_auth", "expected_attempts", "expected_sleeps"),
         [
-            pytest.param(True, 5, id="github-app-token-backs-off"),
-            pytest.param(False, 2, id="other-auth-fails-fast"),
+            pytest.param(True, 5, [2, 4, 8, 15], id="github-app-token-backs-off"),
+            pytest.param(False, 2, [0], id="other-auth-fails-fast"),
         ],
     )
     @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_clone_bare_repo_retry_policy_depends_on_auth(
-        self, mock_githook, github_app_auth, expected_attempts
+        self, mock_githook, github_app_auth, expected_attempts, expected_sleeps
     ):
         """GitHub rejects a just-issued App installation token with "Repository not found" for a few
         seconds, so only a GitHub App connection gets extra attempts with a wait in between. Every other
@@ -1864,10 +1850,7 @@ class TestGitDagBundle:
             bundle._clone_bare_repo_if_required()
 
         assert mock_clone.call_count == expected_attempts
-        if github_app_auth:
-            assert all(s > 0 for s in sleeps), "each retry must wait for the token to become usable"
-        else:
-            assert not any(sleeps), "no wait for connections the token window cannot affect"
+        assert sleeps == expected_sleeps
 
     @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_survives_upstream_tag_deletion(self, mock_githook, git_repo):
@@ -2048,33 +2031,24 @@ class TestGitDagBundle:
         assert_repo_is_closed(bundle)
 
     @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
-    def test_clone_repo_invalid_repository_error_retry(self, mock_exists, mock_shutil, mock_githook):
+    def test_clone_repo_invalid_repository_error_retry(self, mock_githook, git_repo):
         """Test that InvalidGitRepositoryError on working repo triggers cleanup and retry."""
-        mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
         mock_githook.return_value.env = {}
 
-        mock_exists.return_value = True
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
+        bundle._clone_bare_repo_if_required()
+        bundle.repo_path.mkdir(parents=True)
+        marker = bundle.repo_path / "corrupt"
+        marker.write_text("invalid repository")
 
-        with mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True) as mock_repo_class:
-            # First call to Repo() raises InvalidGitRepositoryError, second succeeds
-            mock_repo_class.side_effect = [
-                InvalidGitRepositoryError("Invalid git repository"),
-                mock.MagicMock(spec=Repo),  # Second attempt succeeds
-            ]
-            mock_repo_class.clone_from.return_value = mock_repo_class.return_value
+        bundle._clone_repo_if_required()
 
-            bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="main")
-            bundle.bare_repo_path = "/fake/bare"
-
-            bundle._clone_repo_if_required()
-
-            # Verify cleanup was called for the working repo path
-            mock_shutil.rmtree.assert_called_once_with(bundle.repo_path)
-
-            # Verify Repo was called twice (failed attempt + retry)
-            assert mock_repo_class.call_count == 2
+        assert not marker.exists()
+        assert (bundle.repo_path / "test_dag.py").read_text() == "hello world"
+        assert bundle.repo.head.commit.hexsha == repo.head.commit.hexsha
+        bundle.repo.close()
 
     @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_interrupted_clone_leaves_no_working_repo(self, mock_githook, git_repo):

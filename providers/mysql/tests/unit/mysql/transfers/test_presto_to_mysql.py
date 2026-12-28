@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from airflow.models.dag import DAG
 from airflow.providers.mysql.transfers.presto_to_mysql import PrestoToMySqlOperator
@@ -54,7 +54,9 @@ class TestPrestoToMySqlTransfer:
         PrestoToMySqlOperator(**self.kwargs).execute(context={})
 
         mock_presto_hook.return_value.get_records.assert_called_once_with(self.kwargs["sql"])
-        mock_mysql_hook.return_value.run.assert_called_once_with(self.kwargs["mysql_preoperator"])
-        mock_mysql_hook.return_value.insert_rows.assert_called_once_with(
-            table=self.kwargs["mysql_table"], rows=mock_presto_hook.return_value.get_records.return_value
-        )
+        assert mock_mysql_hook.return_value.method_calls == [
+            call.run(self.kwargs["mysql_preoperator"]),
+            call.insert_rows(
+                table=self.kwargs["mysql_table"], rows=mock_presto_hook.return_value.get_records.return_value
+            ),
+        ]

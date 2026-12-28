@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 
 INPUTS = [Dataset(namespace="database://host:port", name="inputtable")]
-OUTPUTS = [Dataset(namespace="database://host:port", name="inputtable")]
+OUTPUTS = [Dataset(namespace="database://host:port", name="outputtable")]
 RUN_FACETS: dict[str, RunFacet] = {
     "parent": parent_run.ParentRunFacet(
         run=parent_run.Run(runId="3bb703d1-09c1-4a42-8da5-35a0b3216072"),
