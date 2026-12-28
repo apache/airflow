@@ -194,6 +194,65 @@ class ContextTest {
     Assertions.assertTrue(dr.conf.isEmpty())
   }
 
+  private fun requestWith(
+    mapIndex: Int,
+    expandedTiCount: Int?,
+  ): StartupDetails =
+    StartupDetails().apply {
+      ti =
+        org.apache.airflow.sdk.execution.comm.TaskInstance().apply {
+          dagId = "d"
+          runId = "r"
+          taskId = "t"
+          tryNumber = 1
+          this.mapIndex = mapIndex
+        }
+      tiContext =
+        TIRunContext().apply {
+          dagRun =
+            org.apache.airflow.sdk.execution.comm
+              .DagRun()
+              .apply {
+                dagId = "d"
+                runId = "r"
+              }
+          this.expandedTiCount = expandedTiCount
+        }
+    }
+
+  @Test
+  fun fromCarriesTheExpandedTiCountOfAMappedInstance() {
+    val ti = Context.from(requestWith(mapIndex = 2, expandedTiCount = 10)).ti
+
+    Assertions.assertEquals(2, ti.mapIndex)
+    Assertions.assertEquals(10, ti.expandedTiCount)
+  }
+
+  @Test
+  fun theExpandedTiCountIsNullForATaskThatIsNotMapped() {
+    val ti = Context.from(requestWith(mapIndex = -1, expandedTiCount = null)).ti
+
+    Assertions.assertNull(ti.expandedTiCount)
+  }
+
+  @Test
+  fun theExpandedTiCountStaysOutOfTheShippedConstructorAndEquality() {
+    val counted = Context.from(requestWith(mapIndex = 0, expandedTiCount = 3)).ti
+    val uncounted = Context.from(requestWith(mapIndex = 0, expandedTiCount = null)).ti
+
+    Assertions.assertEquals(counted, uncounted)
+    Assertions.assertEquals(
+      listOf(String::class.java, String::class.java, String::class.java, Integer::class.java, Int::class.javaPrimitiveType),
+      TaskInstance::class.java.constructors
+        .single()
+        .parameterTypes
+        .toList(),
+    )
+    // Java reads it through a getter, and no public setter lets a task change what it was told.
+    Assertions.assertEquals(Integer::class.javaObjectType, TaskInstance::class.java.getMethod("getExpandedTiCount").returnType)
+    Assertions.assertTrue(TaskInstance::class.java.methods.none { it.name == "setExpandedTiCount" })
+  }
+
   @Test
   fun fromMapsConfAndToleratesMissingFields() {
     val ti =

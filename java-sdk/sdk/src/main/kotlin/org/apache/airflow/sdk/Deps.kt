@@ -140,6 +140,40 @@ interface Deps {
    * @param value Constant to bind; may be null for a nullable parameter.
    */
   fun <T> lit(value: T?): Arg<T> = Arg.lit(value)
+
+  /**
+   * Makes a mapped task run once for each element of a task's list result, as Python's `expand()` does. Give it to the
+   * parameter that takes one element; the other parameters of a mapped task are the same for every instance, as
+   * Python's `partial()` makes them.
+   *
+   * ```java
+   * measureFile(lit("raw"), expand(listFiles()));
+   * ```
+   *
+   * @param upstream The task whose list result is expanded.
+   */
+  fun <E> expand(upstream: TaskRef<out List<E>>): ExpandSource<E> = ExpandSource(SourceNode.Of(upstream.def))
+
+  /** Like [expand] over a task's list result, but over the results of every instance of a mapped task. */
+  fun <E> expand(upstream: MappedTaskRef<E>): ExpandSource<E> = ExpandSource(SourceNode.Of(upstream.def))
+
+  /**
+   * Makes a mapped task run once for each element of an inline list. The list travels to Airflow as JSON, so its
+   * elements must be a string, number, boolean, list or map, or `null`.
+   */
+  fun <E> expand(items: List<E>): LiteralSource<E> = LiteralSource(SourceNode.Items(snapshot(items, "The items of expand(...)")))
+
+  /**
+   * Makes a mapped task run once for each item of a task's map result, as Python's `expand()` does over a dict. An
+   * instance receives one `Map.Entry`, whose key is a string. A different name from [expand], because Java erases
+   * the type that tells a list from a map.
+   */
+  fun <V> expandEntries(upstream: TaskRef<out @JvmSuppressWildcards Map<String, V>>): EntrySource<String, V> =
+    EntrySource(SourceNode.Of(upstream.def))
+
+  /** Makes a mapped task run once for each item of an inline map, in the order of its sorted keys. */
+  fun <V> expandEntries(items: @JvmSuppressWildcards Map<String, V>): LiteralSource<Map.Entry<String, V>> =
+    LiteralSource(SourceNode.Items(snapshot(items, "The items of expandEntries(...)")))
 }
 
 /** Several tasks or groups as one point in the flow, which no single handle can represent. */

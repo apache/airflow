@@ -74,7 +74,7 @@ public class LoopExample {
   // Every iteration's metrics, read through the gate once the loop has stopped.
   @Airflow.Task(id = "report")
   public double report(XComSequence<Metrics> history) {
-    Metrics last = history.get(-1);
+    Metrics last = history.get(history.length() - 1);
     log.log(INFO, "Settled after {0} iterations, error {1}", history.length(), last.error);
     return last.estimate;
   }

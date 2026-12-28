@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from airflow.sdk import dag, task
+from airflow.sdk import dag, task, task_group
 
 
 @task.stub(queue="java-test")
@@ -84,3 +84,45 @@ def java_stop_request_on_kill():
 
 
 java_stop_request_on_kill()
+
+
+@task
+def numbers():
+    return [1, 2, 3]
+
+
+@task
+def owners():
+    return {"a": 1, "b": 2}
+
+
+@task.stub(queue="java-test")
+def measure(value): ...
+
+
+@task.stub(queue="java-test")
+def describe(owner): ...
+
+
+@task.stub(queue="java-test")
+def total(sizes): ...
+
+
+@task.stub(queue="java-test")
+def in_loop(): ...
+
+
+@dag(dag_id="java_mapped_stub")
+def java_mapped_stub():
+    sizes = measure.expand(value=numbers())
+    describe.expand(owner=owners())
+    total(sizes)
+
+    @task_group
+    def refine():
+        return in_loop()
+
+    refine.override(group_id="refine").loop(max_iterations=3)
+
+
+java_mapped_stub()

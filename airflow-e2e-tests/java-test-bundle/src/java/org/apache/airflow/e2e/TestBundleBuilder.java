@@ -143,6 +143,37 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /**
+   * Handlers for the stubs of {@code java_mapped_stub}, which Python maps: Airflow resolves each
+   * instance's arguments before it starts the handler.
+   */
+  public static class MappedHandlers {
+    @Airflow.TaskHandler(dag = "java_mapped_stub", task = "measure")
+    public long measure(long value) {
+      return value;
+    }
+
+    @Airflow.TaskHandler(dag = "java_mapped_stub", task = "describe")
+    public String describe(Map.Entry<String, Long> owner) {
+      return owner.getKey() + "=" + owner.getValue();
+    }
+
+    @Airflow.TaskHandler(dag = "java_mapped_stub", task = "total")
+    public long total(XComSequence<Long> sizes) {
+      long total = 0;
+      for (Long size : sizes) {
+        total += size;
+      }
+      return total;
+    }
+
+    /** A stub in the body of a Python loop reads its iteration through {@code Loop}. */
+    @Airflow.TaskHandler(dag = "java_mapped_stub", task = "refine.in_loop")
+    public long inLoop(Loop<Long> loop) {
+      return loop.index;
+    }
+  }
+
   @NotNull
   @Override
   public Iterable<DagDef> getDags() {
@@ -159,7 +190,11 @@ public class TestBundleBuilder implements BundleBuilder {
   }
 
   public static void main(String[] args) {
-    var bundle = new TestBundleBuilder().build().register(OnKillHandlers.class);
+    var bundle =
+        new TestBundleBuilder()
+            .build()
+            .register(OnKillHandlers.class)
+            .register(MappedHandlers.class);
     Server.create(args).serve(bundle);
   }
 }

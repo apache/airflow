@@ -3973,4 +3973,76 @@ class AirflowProcessorTest {
     assertThat(compilation).failed()
     assertThat(compilation).hadErrorContaining("carries @Airflow.Setup, @Airflow.Teardown")
   }
+
+  @Test
+  @DisplayName("deprecate mapIndexTemplate on every task annotation, and still pass the value on to be dropped")
+  fun deprecateMapIndexTemplate() {
+    val probe = DeprecationProbe()
+    val compilation =
+      Compiler
+        .javac()
+        .withProcessors(AirflowProcessor(), probe)
+        .compile(
+          JavaFileObjects.forSourceString(
+            "org.apache.airflow.example.Labelled",
+            """
+            package org.apache.airflow.example;
+            import org.apache.airflow.sdk.Airflow;
+            @Airflow.Dag(id = "labelled")
+            public class Labelled {
+              @Airflow.Task(id = "read", mapIndexTemplate = "{{ task.task_id }}", retries = 1)
+              public void read() {}
+
+              @Airflow.Deps
+              static class Wiring implements LabelledDeps { void depends() { read(); } }
+            }
+            """,
+          ),
+        )
+
+    assertThat(compilation).succeeded()
+    // javac does not warn for a deprecated annotation attribute, so the processor says so itself.
+    assertThat(compilation).hadWarningContaining(
+      "mapIndexTemplate of task 'read' is deprecated and ignored, because nothing renders its Jinja template; " +
+        "label an instance with client.setRenderedMapIndex(label)",
+    )
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.LabelledDeps")
+      .contentsAsUtf8String()
+      .contains(".config(\"map_index_template\", \"{{ task.task_id }}\")")
+    Assertions.assertEquals(
+      mapOf(
+        "Task" to listOf("mapIndexTemplate"),
+        "Setup" to listOf("mapIndexTemplate"),
+        "Teardown" to listOf("mapIndexTemplate"),
+      ),
+      probe.deprecated,
+    )
+  }
+}
+
+/** Lists the deprecated attributes of the task annotations, as javac and an IDE see them. */
+private class DeprecationProbe : javax.annotation.processing.AbstractProcessor() {
+  val deprecated = linkedMapOf<String, List<String>>()
+
+  override fun getSupportedAnnotationTypes() = setOf("*")
+
+  override fun getSupportedSourceVersion() =
+    javax.lang.model.SourceVersion
+      .latestSupported()
+
+  override fun process(
+    annotations: Set<javax.lang.model.element.TypeElement>,
+    roundEnv: javax.annotation.processing.RoundEnvironment,
+  ): Boolean {
+    for (name in listOf("Task", "Setup", "Teardown")) {
+      val annotation = processingEnv.elementUtils.getTypeElement("org.apache.airflow.sdk.Airflow.$name") ?: continue
+      deprecated[name] =
+        annotation.enclosedElements
+          .filterIsInstance<javax.lang.model.element.ExecutableElement>()
+          .filter { processingEnv.elementUtils.isDeprecated(it) }
+          .map { it.simpleName.toString() }
+    }
+    return false
+  }
 }

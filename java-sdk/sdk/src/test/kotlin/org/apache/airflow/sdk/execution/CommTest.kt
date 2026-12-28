@@ -31,6 +31,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.airflow.sdk.ApiError
 import org.apache.airflow.sdk.TaskStateStore
+import org.apache.airflow.sdk.execution.comm.ArgBindingsFailed
 import org.apache.airflow.sdk.execution.comm.GetVariable
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.TaskInstance
@@ -42,6 +43,7 @@ import org.junit.jupiter.api.Timeout
 import org.msgpack.core.MessagePack
 import org.msgpack.core.buffer.ArrayBufferInput
 import org.msgpack.value.Value
+import org.msgpack.value.ValueFactory
 import org.msgpack.value.ValueFactory.newArray
 import org.msgpack.value.ValueFactory.newBoolean
 import org.msgpack.value.ValueFactory.newInteger
@@ -759,6 +761,19 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("setRenderedMapIndex sends the label as it is and accepts the supervisor's empty response")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setRenderedMapIndexSendsTheLabel() {
+    for (label in listOf("instance 3 of 10", "")) {
+      val (body, failure) = roundTrip(::emptyResponseFrame) { it.impl.setRenderedMapIndex(label) }
+
+      Assertions.assertNull(failure, "setRenderedMapIndex should return normally on an empty response, got $failure")
+      Assertions.assertEquals("SetRenderedMapIndex", body["type"], "label '$label'")
+      Assertions.assertEquals(label, body["rendered_map_index"], "label '$label'")
+    }
+  }
+
+  @Test
   @DisplayName("skipDownstreamTasks sends nothing when there is nothing to skip")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun skipDownstreamTasksSendsNothingForEmptyList() {
@@ -1119,6 +1134,86 @@ class CommsTest {
       "the underlying decode failure should be preserved, got: $causes",
     )
     comm.close()
+  }
+
+  @Test
+  @DisplayName("resolveArgBindings sends the Dag document as it is, and answers with the resolved bindings")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun resolveArgBindingsRoundTrip() {
+    val document = mapOf("__version" to 3L, "dag" to mapOf("dag_id" to "d", "deadline" to null, "tasks" to listOf(mapOf("task_id" to "t"))))
+    val binding =
+      ValueFactory.newMap(
+        newString("name"),
+        newString("path"),
+        newString("kind"),
+        newString("literal"),
+        newString("value"),
+        newString("a"),
+        newString("apply_map"),
+        newBoolean(true),
+      )
+
+    val (request, reply, failure) =
+      transportRoundTrip(bodyFrame("ArgBindingsResult", "bindings" to newArray(binding))) { it.resolveArgBindings(document) }
+
+    Assertions.assertNull(failure, "resolveArgBindings failed: $failure")
+    Assertions.assertEquals("ResolveArgBindings", request["type"])
+    Assertions.assertEquals(document, request["dag"])
+    val resolved = (reply as ArgBindingsReply.Resolved).bindings
+    Assertions.assertEquals(listOf(mapOf("name" to "path", "kind" to "literal", "value" to "a", "apply_map" to true)), resolved)
+  }
+
+  @Test
+  @DisplayName("resolveArgBindings reports each outcome Airflow answers with, and an error as an ApiError")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun resolveArgBindingsOutcomes() {
+    for ((wire, outcome) in listOf(
+      "skip" to ArgBindingsFailed.Outcome.SKIP,
+      "fail" to ArgBindingsFailed.Outcome.FAIL,
+      "fail_without_retry" to ArgBindingsFailed.Outcome.FAIL_WITHOUT_RETRY,
+    )) {
+      val (_, reply, failure) =
+        transportRoundTrip(bodyFrame("ArgBindingsFailed", "outcome" to newString(wire), "error" to newString("no file"))) {
+          it.resolveArgBindings(emptyMap())
+        }
+
+      Assertions.assertNull(failure, "$wire: $failure")
+      val failed = reply as ArgBindingsReply.Failed
+      Assertions.assertEquals(outcome, failed.outcome, wire)
+      Assertions.assertEquals("no file", failed.error, wire)
+    }
+    val (_, _, error) = transportRoundTrip(typedErrorFrame("API_SERVER_ERROR", "status_code", "503")) { it.resolveArgBindings(emptyMap()) }
+
+    Assertions.assertInstanceOf(ApiError::class.java, error)
+    Assertions.assertTrue(error!!.message!!.contains("API_SERVER_ERROR"), error.message)
+  }
+
+  @Test
+  @DisplayName("a slice read sends its bounds and leaves step to the supervisor")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun sliceReadSendsItsBounds() {
+    val (slice, values, failure) =
+      transportRoundTrip(bodyFrame("XComSequenceSliceResult", "root" to newArray(newString("b"), newString("c")))) {
+        it.getXComSequenceSlice("etl", "run", "body.a", "return_value", previousIteration = false, start = 1, stop = 3)
+      }
+    Assertions.assertNull(failure, "getXComSequenceSlice failed: $failure")
+    Assertions.assertEquals(listOf("b", "c"), values)
+    Assertions.assertEquals("GetXComSequenceSlice", slice["type"])
+    Assertions.assertEquals("1", slice["start"].toString())
+    Assertions.assertEquals("3", slice["stop"].toString())
+    // Core's model requires all three keys, nullable but without a default, so an absent key is refused.
+    Assertions.assertTrue(slice.containsKey("step"), "step is sent, as null")
+    Assertions.assertNull(slice["step"])
+
+    val (whole, _, wholeFailure) =
+      transportRoundTrip(bodyFrame("XComSequenceSliceResult", "root" to newArray(newString("b")))) {
+        it.getXComSequenceSlice("etl", "run", "body.a", "return_value", previousIteration = false)
+      }
+    Assertions.assertNull(wholeFailure, "getXComSequenceSlice failed: $wholeFailure")
+    for (key in listOf("start", "stop", "step")) {
+      Assertions.assertTrue(whole.containsKey(key), "$key is sent when the whole sequence is read")
+      Assertions.assertNull(whole[key], key)
+    }
   }
 
   @Test

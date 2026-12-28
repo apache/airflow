@@ -28,7 +28,7 @@ package org.apache.airflow.sdk
  *
  * @param T Type of the value.
  */
-sealed class Arg<T> {
+sealed class Arg<T> : MapInput<T>() {
   companion object {
     /**
      * Wraps an inline constant as a task argument, passed to the task as a
@@ -40,7 +40,8 @@ sealed class Arg<T> {
      * @param value Constant to bind; may be null for a nullable parameter.
      */
     @JvmStatic
-    fun <T> lit(value: T?): Arg<T> = LiteralArg(value)
+    @Suppress("UNCHECKED_CAST")
+    fun <T> lit(value: T?): Arg<T> = LiteralArg(snapshot(value, "The value of lit(...)") as T?)
   }
 }
 

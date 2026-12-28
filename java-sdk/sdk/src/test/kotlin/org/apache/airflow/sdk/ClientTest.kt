@@ -107,6 +107,12 @@ private class FakeTransport(
 
   override fun skipDownstreamTasks(taskIds: List<String>) = Unit
 
+  val labels = mutableListOf<String>()
+
+  override fun setRenderedMapIndex(label: String) {
+    labels += label
+  }
+
   override fun triggerDagRun(
     dagId: String,
     runId: String,
@@ -126,6 +132,18 @@ private class FakeTransport(
 }
 
 class ClientTest {
+  @Test
+  fun setRenderedMapIndexLabelsTheInstanceThroughTheTransport() {
+    val transport = FakeTransport()
+    val client = Client(StartupDetails().also { it.ti = TaskInstance() }, transport)
+
+    client.setRenderedMapIndex("us-east-1")
+    // An empty label is the server's to refuse: nothing here knows better.
+    client.setRenderedMapIndex("")
+
+    Assertions.assertEquals(listOf("us-east-1", ""), transport.labels)
+  }
+
   private fun clientWith(connection: ConnectionResult) = Client(StartupDetails(), FakeTransport(connection))
 
   private val tiId: UUID = UUID.randomUUID()

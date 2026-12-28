@@ -103,9 +103,12 @@ internal class LoopTransport(
     taskId: String,
     key: String,
     previousIteration: Boolean,
+    start: Int?,
+    stop: Int?,
   ): List<Any?> {
-    requests += "slice $taskId previous=$previousIteration"
-    return sequence
+    requests += "slice $taskId previous=$previousIteration" + if (start == null && stop == null) "" else " [$start:$stop]"
+    // The supervisor slices as Python does: a bound past the end is clamped.
+    return sequence.subList((start ?: 0).coerceIn(0, sequence.size), (stop ?: sequence.size).coerceIn(0, sequence.size))
   }
 
   override fun getPreviousIterationXCom(
@@ -459,7 +462,7 @@ class LoopTest {
 
     Assertions.assertEquals(2, sequence.length())
     Assertions.assertEquals(2, sequence.length())
-    Assertions.assertEquals(1.4, sequence.get(-1)!!.estimate)
+    Assertions.assertEquals(1.4, sequence.get(1)!!.estimate)
     Assertions.assertEquals(
       "Task 'refine.evaluate' has no 'return_value' value at offset 5",
       assertThrows<IndexOutOfBoundsException> { sequence.get(5) }.message,
@@ -467,7 +470,7 @@ class LoopTest {
     Assertions.assertEquals(
       listOf(
         "count refine_dag/run1/refine.evaluate/return_value previous=false",
-        "item refine.evaluate -1 previous=false",
+        "item refine.evaluate 1 previous=false",
         "item refine.evaluate 5 previous=false",
       ),
       transport.requests,

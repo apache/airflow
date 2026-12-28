@@ -171,6 +171,8 @@ data class DagRun(
  * @property taskId ID of the task within the Dag.
  * @property mapIndex Index of a mapped task.
  * @property tryNumber How many times this task instance has been attempted.
+ * @property expandedTiCount How many instances the task's expansion has, for "instance 3 of 10"; `null` for a task that
+ *    is not mapped. Airflow knows it only once the task is expanded, so it is never used to resolve the task's arguments.
  */
 data class TaskInstance(
   @JvmField val dagId: String,
@@ -178,7 +180,14 @@ data class TaskInstance(
   @JvmField val taskId: String,
   @JvmField val mapIndex: Int?,
   @JvmField val tryNumber: Int,
-)
+) {
+  // A property of the body and not a `@JvmField` constructor parameter like the fields above: TaskInstance is a data
+  // class that shipped in 1.0.0, so a new constructor parameter would change its constructor, `copy` and `equals`, and
+  // a field cannot have the internal setter the runtime sets it through after the object is built, which keeps a task
+  // from changing what it was told. Java reads it through `getExpandedTiCount()`.
+  var expandedTiCount: Int? = null
+    internal set
+}
 
 /**
  * Runtime context passed to the task execution.
@@ -285,7 +294,9 @@ data class Context(
               conf = conf.toConf(),
             )
           },
-        ti = with(request.ti) { TaskInstance(dagId, runId, taskId, mapIndex, tryNumber) },
+        ti =
+          with(request.ti) { TaskInstance(dagId, runId, taskId, mapIndex, tryNumber) }
+            .also { it.expandedTiCount = request.tiContext.expandedTiCount },
       ).also {
         it.taskDef = taskDef
         it.cancellation = cancellation

@@ -111,6 +111,7 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.TaskGroup",
   "org.apache.airflow.sdk.Airflow.Loop",
   "org.apache.airflow.sdk.Airflow.Until",
+  "org.apache.airflow.sdk.Airflow.Mapped",
   "org.apache.airflow.sdk.Airflow.TaskHandler",
   "org.apache.airflow.sdk.Airflow.Deps",
   "org.apache.airflow.sdk.Airflow.OnKill",
@@ -171,6 +172,25 @@ class AirflowProcessor : AbstractProcessor() {
         processingEnv.messager.printMessage(
           Diagnostic.Kind.ERROR,
           "@Airflow.Params method '${el.simpleName}' must be declared in an @Airflow.Dag class",
+          el,
+        )
+      }
+    }
+    roundEnv.getElementsAnnotatedWith(Airflow.Mapped::class.java).forEach { el ->
+      val beside =
+        listOf(
+          Airflow.Setup::class.java,
+          Airflow.Teardown::class.java,
+          Airflow.If::class.java,
+          Airflow.Switch::class.java,
+          Airflow.Until::class.java,
+          Airflow.TaskHandler::class.java,
+        )
+      if (el.getAnnotation(Airflow.Task::class.java) == null || beside.any { el.getAnnotation(it) != null }) {
+        processingEnv.messager.printMessage(
+          Diagnostic.Kind.ERROR,
+          "@Airflow.Mapped on method '${el.simpleName}' must sit beside @Airflow.Task; a setup, a teardown, a condition, " +
+            "a switch, a loop gate and a task handler cannot be mapped",
           el,
         )
       }
@@ -467,10 +487,14 @@ class AirflowProcessor : AbstractProcessor() {
           ClassName.get(el),
         )
     val loopResults =
-      scope.allTasks().filter { it.kind == TaskKind.TASK && it.inLoop }.mapNotNull { boxResult(it.method.returnType) }
+      scope.allTasks().filter { it.kind == TaskKind.TASK && it.inLoop && !it.mapped }.mapNotNull { boxResult(it.method.returnType) }
+    dagHasMappedTask = scope.allTasks().any { it.mapped }
     addScope(view, scope, builderName, depsName, loopResults)
     return view.build()
   }
+
+  /** Whether the Dag being generated has an `@Airflow.Mapped` task, which is when a whole output can reach a parameter. */
+  private var dagHasMappedTask = false
 
   /** Adds one scope's task methods, and a nested interface plus accessor per group it holds. */
   private fun addScope(
@@ -530,6 +554,7 @@ class AirflowProcessor : AbstractProcessor() {
       decl.dataParams.filter { param ->
         with(processingEnv) { isSequence(param.type) } && loopResults.any { canFeedSequence(it, param.type) }
       }
+    if (decl.mapped) return listOf(viewMethod(decl, builderName, inGroup) { mapInType(it.type) })
     val asArgs = viewMethod(decl, builderName, inGroup) { inType(it.type) }
     if (sequences.isEmpty()) return listOf(asArgs)
     val asLoopRefs =
@@ -557,6 +582,7 @@ class AirflowProcessor : AbstractProcessor() {
         .returns(
           when {
             decl.kind.refType != null -> decl.kind.refType
+            decl.mapped -> ParameterizedTypeName.get(MAPPED_TASK_REF_TYPE, returned)
             decl.kind == TaskKind.TRIGGER || decl.kind == TaskKind.UNTIL -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, VOID_TYPE)
             decl.inLoop -> ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, returned)
             else -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, returned)
@@ -575,7 +601,18 @@ class AirflowProcessor : AbstractProcessor() {
         else -> call
       }
     }
-    if (decl.kind == TaskKind.UNTIL) {
+    if (decl.mapped) {
+      // The parameter names ride along so the serialized Dag can name each parameter, in the order the method declares them.
+      method.addStatement(
+        $$"return $T.callMapped($L, $L, $T.of($L), $L)",
+        REFS_TYPE,
+        group,
+        def,
+        LIST_TYPE,
+        CodeBlock.join(decl.dataParams.map { CodeBlock.of($$"$S", it.name) }, ", "),
+        decl.dataParams.joinToString { it.name },
+      )
+    } else if (decl.kind == TaskKind.UNTIL) {
       method.addStatement(
         $$"return $T.gate($L, $L, $T.of($L)$L)",
         REFS_TYPE,
@@ -669,6 +706,54 @@ class AirflowProcessor : AbstractProcessor() {
           CodeBlock.join(sequences.map { CodeBlock.of($$"$S", it.name) }, ", "),
         )
     }
+    if (decl.mapped) {
+      val primitives =
+        decl.dataParams
+          .filter { it.type.kind.isPrimitive }
+          .map { CodeBlock.of($$"$T.entry($S, $S)", MAP_TYPE, it.name, it.type.toString()) }
+      val returnsPrimitive = decl.method.returnType.let { it.kind.isPrimitive || it.kind == TypeKind.VOID }
+      code =
+        CodeBlock.of(
+          $$"$T.mappedTypes($L, $S, $L, $L)",
+          REFS_TYPE,
+          code,
+          getRawTypeName(decl.method.returnType).toString().substringAfterLast('.'),
+          returnsPrimitive,
+          // Map.of takes ten pairs at most, and a method may have more primitive parameters.
+          if (primitives.isEmpty()) {
+            CodeBlock.of($$"$T.of()", MAP_TYPE)
+          } else {
+            CodeBlock.of($$"$T.ofEntries($L)", MAP_TYPE, CodeBlock.join(primitives, ", "))
+          },
+        )
+    }
+    val lookalikes =
+      decl.dataParams.filter { with(processingEnv) { !isSequence(it.type) && !it.isTaskInput && sequenceLookalike(it.type) } }
+    if (dagHasMappedTask && decl.kind != TaskKind.TRIGGER && lookalikes.isNotEmpty()) {
+      code =
+        CodeBlock.of(
+          $$"$T.sequenceLookalikes($L, $L)",
+          REFS_TYPE,
+          code,
+          CodeBlock.join(
+            lookalikes.flatMap {
+              listOf(
+                CodeBlock.of($$"$S", it.name),
+                CodeBlock.of($$"$S", it.type.toString().substringBefore(" ")),
+                CodeBlock.of(
+                  $$"$S",
+                  (it.type as? DeclaredType)
+                    ?.typeArguments
+                    ?.singleOrNull()
+                    ?.toString()
+                    ?.substringAfterLast('.') ?: "",
+                ),
+              )
+            },
+            ", ",
+          ),
+        )
+    }
     // Registration checks a Loop<T> against what the loop's terminal task returns.
     if (decl.inLoop && decl.kind != TaskKind.TRIGGER) {
       val loopParam = decl.method.parameters.firstOrNull { with(processingEnv) { isLoop(it.asType()) } }
@@ -707,6 +792,16 @@ class AirflowProcessor : AbstractProcessor() {
   /** The class of [type] without its type arguments, boxed, as a `.class` literal names it. */
   private fun getRawTypeName(type: TypeMirror): TypeName =
     if (type.kind == TypeKind.VOID) VOID_TYPE else TypeName.get(processingEnv.typeUtils.erasure(type)).boxIfPossible()
+
+  /** What a mapped task's parameter takes: an [Arg] as an unmapped task's does, or a source to run once for each element of. */
+  private fun mapInType(paramType: TypeMirror): TypeName =
+    ParameterizedTypeName.get(MAP_INPUT_TYPE, WildcardTypeName.subtypeOf(TypeName.get(paramType).boxIfPossible()))
+
+  /** Whether javac lets a mapped task's whole output, an `XComSequence`, reach a parameter of [type] that is not one. */
+  private fun sequenceLookalike(type: TypeMirror): Boolean {
+    val sequence = processingEnv.typeUtils.erasure(processingEnv.elementUtils.getTypeElement(XCOM_SEQUENCE_TYPE.canonicalName()).asType())
+    return processingEnv.typeUtils.isAssignable(sequence, processingEnv.typeUtils.erasure(type))
+  }
 
   /**
    * Maps a data parameter's declared type to its wiring-view input type,
@@ -767,6 +862,15 @@ class AirflowProcessor : AbstractProcessor() {
             "is built, where a checked exception cannot be thrown; it must not throw: ${checked.joinToString()}"
         }
       }
+      val mapped = inner.getAnnotation(Airflow.Mapped::class.java) != null && declaredKind == TaskKind.TASK && !triggers
+      if (inner.getAnnotation(Airflow.Mapped::class.java) != null && declaredKind == TaskKind.TASK) {
+        require(!triggers) {
+          "@Airflow.Mapped method '${inner.simpleName}' returns a TriggerDagRun, which takes no arguments to expand"
+        }
+        require(collectDataParams(inner).isNotEmpty()) {
+          "@Airflow.Mapped method '${inner.simpleName}' declares no data parameter, so it has nothing to expand"
+        }
+      }
       val localId = annotated.ifBlank { inner.simpleName.toString() }
       require(tasks.none { it.method.simpleName.contentEquals(inner.simpleName) }) {
         "Class ${el.simpleName} overloads task method '${inner.simpleName}'; a method's name is the " +
@@ -784,6 +888,7 @@ class AirflowProcessor : AbstractProcessor() {
           findKillHook(el, localId),
           role,
           inLoop,
+          mapped,
         )
     }
 
@@ -1018,6 +1123,15 @@ class AirflowProcessor : AbstractProcessor() {
         requireNotNull(byAttribute[name]) {
           "Annotation attribute '$name' has no Dag serialization schema key"
         }
+      if (field.key == "map_index_template") {
+        // javac stays silent about a deprecated annotation attribute, and the value is dropped, so say so here.
+        processingEnv.messager.printMessage(
+          Diagnostic.Kind.WARNING,
+          "mapIndexTemplate of task '${element.simpleName}' is deprecated and ignored, because nothing renders its " +
+            "Jinja template; label an instance with client.setRenderedMapIndex(label)",
+          element,
+        )
+      }
       field.key to configValueCode(field, value)
     }
   }
@@ -1485,6 +1599,8 @@ private class TaskDeclaration(
   val role: TaskKind? = null,
   /** Whether a loop holds the task, so its wiring-view method hands back a [LoopTaskRef]. */
   val inLoop: Boolean = false,
+  /** Whether the task is `@Airflow.Mapped`, so its wiring-view method takes `MapInput`s and hands back a [MappedTaskRef]. */
+  val mapped: Boolean = false,
 ) {
   val className: String =
     (classPath + method.simpleName.toString().replaceFirstChar(Char::uppercase)).joinToString("_")
@@ -1516,6 +1632,8 @@ private val DAG_SOURCE_TYPE = ClassName.get(DagSource::class.java)
 private val REFS_TYPE = ClassName.get(Refs::class.java)
 private val PARAM_TYPE = ClassName.get(Param::class.java)
 private val ARG_TYPE = ClassName.get(Arg::class.java)
+private val MAP_INPUT_TYPE = ClassName.get(MapInput::class.java)
+private val MAPPED_TASK_REF_TYPE = ClassName.get(MappedTaskRef::class.java)
 private val TASK_HANDLE_TYPE = ClassName.get(TaskRef::class.java)
 private val TASK_TYPE = ClassName.get(Task::class.java)
 private val STOPPABLE_TASK_TYPE = ClassName.get(StoppableTask::class.java)
@@ -1605,6 +1723,8 @@ private val RESERVED_VIEW_NAMES =
   setOf(
     "depends",
     "lit",
+    "expand",
+    "expandEntries",
     "clone",
     "equals",
     "finalize",

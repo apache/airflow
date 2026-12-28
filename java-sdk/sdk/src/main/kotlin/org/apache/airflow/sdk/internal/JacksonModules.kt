@@ -19,16 +19,21 @@
 
 package org.apache.airflow.sdk.internal
 
+import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.databind.BeanDescription
 import com.fasterxml.jackson.databind.DeserializationConfig
+import com.fasterxml.jackson.databind.DeserializationContext
 import com.fasterxml.jackson.databind.JavaType
 import com.fasterxml.jackson.databind.JsonDeserializer
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.Module
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.deser.Deserializers
+import com.fasterxml.jackson.databind.deser.std.StdDeserializer
 import com.fasterxml.jackson.databind.deser.std.UntypedObjectDeserializer
 import com.fasterxml.jackson.databind.module.SimpleModule
 import org.apache.airflow.sdk.execution.Logger
+import java.util.AbstractMap
 import java.util.ServiceConfigurationError
 import java.util.ServiceLoader
 
@@ -124,6 +129,53 @@ internal class JavaUntypedValues : SimpleModule(JavaUntypedValues::class.java.na
         ): JsonDeserializer<*>? = if (type.rawClass == Any::class.java) UntypedObjectDeserializer(null, null) else null
       },
     )
+  }
+}
+
+/**
+ * Reads a dict element of a mapped task into a [Map.Entry]. Airflow hands a dict's
+ * items to the task as `[key, value]` arrays, and Jackson has no deserializer that
+ * builds an entry from one.
+ *
+ * The entry is immutable and may hold a `null` value, as a dict's item can, which
+ * [Map.entry] refuses. Its `equals` and `hashCode` are the ones every [Map.Entry]
+ * shares, so it equals `Map.entry(key, value)`.
+ */
+internal class MapEntryValues : SimpleModule(MapEntryValues::class.java.name) {
+  override fun setupModule(context: SetupContext) {
+    super.setupModule(context)
+    context.addDeserializers(
+      object : Deserializers.Base() {
+        override fun findBeanDeserializer(
+          type: JavaType,
+          config: DeserializationConfig,
+          beanDesc: BeanDescription,
+        ): JsonDeserializer<*>? =
+          if (type.rawClass == Map.Entry::class.java) MapEntryDeserializer(type.containedType(0), type.containedType(1)) else null
+      },
+    )
+  }
+}
+
+private class MapEntryDeserializer(
+  private val keyType: JavaType?,
+  private val valueType: JavaType?,
+) : StdDeserializer<Map.Entry<*, *>>(Map.Entry::class.java) {
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Map.Entry<*, *> {
+    val node = p.readValueAsTree<JsonNode>()
+    if (!node.isArray || node.size() != 2) {
+      return ctxt.reportInputMismatch(
+        Map.Entry::class.java,
+        "Cannot read a Map.Entry from $node: a dict element of a mapped task is a [key, value] array",
+      )
+    }
+    val untyped = ctxt.constructType(Any::class.java)
+    val key = ctxt.readTreeAsValue<Any?>(node[0], keyType ?: untyped)
+    val value = ctxt.readTreeAsValue<Any?>(node[1], valueType ?: untyped)
+    return AbstractMap.SimpleImmutableEntry(key, value)
   }
 }
 

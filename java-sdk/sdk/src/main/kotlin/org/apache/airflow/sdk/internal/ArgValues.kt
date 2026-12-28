@@ -21,6 +21,8 @@
 
 package org.apache.airflow.sdk.internal
 
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.MapperFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.json.JsonMapper
 import kotlinx.coroutines.Dispatchers
@@ -30,13 +32,18 @@ import kotlinx.coroutines.runBlocking
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.LazyXComSequence
 import org.apache.airflow.sdk.LiteralArg
+import org.apache.airflow.sdk.MappedTaskRef
 import org.apache.airflow.sdk.MissingXComException
 import org.apache.airflow.sdk.TaskInput
 import org.apache.airflow.sdk.TaskRef
+import org.apache.airflow.sdk.XComSequence
 import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Logger
+import org.apache.airflow.sdk.execution.UnsupportedArgBindingException
 import java.lang.reflect.Field
+import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
 
 /**
@@ -60,7 +67,24 @@ import java.lang.reflect.Type
  * the task still runs on what it can bind.
  */
 object ArgValues {
-  private val mapper: ObjectMapper = JsonMapper.builder().build().registerDiscoveredModules()
+  private val mapper: ObjectMapper =
+    JsonMapper
+      .builder()
+      .build()
+      .registerDiscoveredModules()
+      .registerModule(MapEntryValues())
+
+  // For one object per instance of a mapped task: a key the object leaves out is an error, as Python fails a missing
+  // argument, and so is null for a primitive field. Only a type Jackson builds through its constructor can tell, as
+  // a record is, so a class with a field a task leaves unset still defaults it.
+  private val strictMapper: ObjectMapper =
+    mapper
+      .copy()
+      .configure(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES, true)
+      .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, true)
+      // A fraction into a long, or a string into a number, is a different value, not the one the Dag meant.
+      .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false)
+      .configure(MapperFeature.ALLOW_COERCION_OF_SCALARS, false)
   private val logger = Logger(ArgValues::class)
 
   /**
@@ -95,6 +119,17 @@ object ArgValues {
       warnWiredArity(client, type, wired.size)
       return type.cast(decode(resolveWiredAll(wired.take(1), client).single(), type))
         ?: throw missingInput(wired[0], type.simpleName)
+    }
+    // A mapped instance's one binding is the object it takes, whole: its fields are the object's own keys.
+    if (client.isMappedInstance) {
+      val binding = client.argBindings.singleOrNull()
+      if (binding == null) {
+        throw UnsupportedArgBindingException(
+          "Task '${client.details.ti.taskId}' takes a TaskInput, so it must have exactly one parameter, but Airflow " +
+            "resolved ${client.argBindings.size}",
+        )
+      }
+      return type.cast(resolve(client, binding, type) ?: throw missing(binding, client.details.ti.taskId, type.simpleName))
     }
     val input = newInput(type)
     val arguments = ArgIndex(client.argBindings)
@@ -170,7 +205,54 @@ object ArgValues {
     client: Client,
     binding: ArgBinding,
     type: Type,
-  ): Any? = decode(client.resolveBinding(binding), type)
+  ): Any? = resolve(client, binding, type)
+
+  /**
+   * Resolves [binding] into [type]. A sequence is not read here: a parameter
+   * that declares an `XComSequence` gets a lazy one over the binding's task, and
+   * a parameter that does not is refused by [Client.resolveBinding].
+   */
+  private fun resolve(
+    client: Client,
+    binding: ArgBinding,
+    type: Type,
+  ): Any? =
+    if (binding is ArgBinding.Sequence && rawClassOf(type) == XComSequence::class.java) {
+      sequenceOf(client, binding.taskId, type)
+    } else if (client.isMappedInstance) {
+      decodeObject(client.resolveBinding(binding), type)
+    } else {
+      decode(client.resolveBinding(binding), type)
+    }
+
+  /**
+   * Every value of task [taskId] this run can read, fetched as it is read, with
+   * each decoded into the element type of [type], an `XComSequence<E>`.
+   */
+  internal fun sequenceOf(
+    client: Client,
+    taskId: String,
+    type: Type,
+  ): XComSequence<Any?> {
+    val ti = client.details.ti
+    val element = (type as? ParameterizedType)?.actualTypeArguments?.firstOrNull() ?: Any::class.java
+    return LazyXComSequence(
+      client.impl,
+      ti.dagId,
+      ti.runId,
+      taskId,
+      Client.XCOM_RETURN_KEY,
+      previousIteration = false,
+      elementType = element,
+    )
+  }
+
+  private fun rawClassOf(type: Type): Class<*>? =
+    when (type) {
+      is Class<*> -> type
+      is ParameterizedType -> type.rawType as? Class<*>
+      else -> null
+    }
 
   /**
    * Reports a Dag that wired more inputs than a [TaskInput] can take. A
@@ -219,6 +301,8 @@ object ArgValues {
     return inputs.map { input ->
       when (input) {
         is TaskRef<*> -> fetched[input.def.id]
+        // A reduce is read as a sequence, as it is used, and never pulled here.
+        is MappedTaskRef<*> -> null
         is LiteralArg<*> -> input.value
       }
     }
@@ -251,6 +335,7 @@ object ArgValues {
   ): MissingXComException =
     when (input) {
       is TaskRef<*> -> MissingXComException(input.def.id, target)
+      is MappedTaskRef<*> -> MissingXComException(input.def.id, target)
       is LiteralArg<*> ->
         MissingXComException(
           "Task parameter '$target' is wired to a null literal, but has a primitive type that cannot " +
@@ -268,6 +353,10 @@ object ArgValues {
         MissingXComException(
           "Input '$target' requires an XCom from task '${input.def.id}', but none was pushed.",
         )
+      is MappedTaskRef<*> ->
+        MissingXComException(
+          "Input '$target' reads the results of mapped task '${input.def.id}', which cannot be bound whole.",
+        )
       is LiteralArg<*> -> MissingXComException("Input '$target' is wired to a null literal, so there is nothing to bind.")
     }
 
@@ -283,6 +372,10 @@ object ArgValues {
   ): MissingXComException =
     when (binding) {
       is ArgBinding.XCom -> MissingXComException(binding.taskId, target)
+      // A sequence always has a value, an empty one at worst, and a param or kwargs binding never gets this far.
+      is ArgBinding.Sequence -> MissingXComException(binding.taskId, target)
+      is ArgBinding.Param ->
+        MissingXComException("Task parameter '$target' of task '$taskId' has no value: its binding arrived unresolved.")
       is ArgBinding.Literal ->
         MissingXComException(
           "Task parameter '$target' of task '$taskId' is bound to a null literal, but has a primitive " +
@@ -302,7 +395,7 @@ object ArgValues {
     binding: ArgBinding,
     field: Field,
   ): Any? {
-    if (!field.type.isPrimitive) return decode(client.resolveBinding(binding), field.genericType)
+    if (!field.type.isPrimitive) return resolve(client, binding, field.genericType)
     // The msgpack decoder yields boxed values, so a primitive field decodes
     // into its wrapper and unboxes on assignment.
     return decode(client.resolveBinding(binding), field.type.kotlin.javaObjectType)
@@ -346,6 +439,34 @@ object ArgValues {
     // collection type; unknown fields fail the task, mirroring the Go SDK's
     // strict decode of task inputs.
     return mapper.convertValue(value, mapper.constructType(type))
+  }
+
+  /**
+   * Decodes one element of a mapped task's source into the object a parameter declares, failing on a key the
+   * object leaves out and on null for a primitive field, where [decode] reads the first as zero. It also refuses a
+   * fraction read into an integer and a string read into a number.
+   *
+   * Only a type that Jackson builds through its constructor, such as a record or a class with a `@JsonCreator`
+   * constructor, can tell that a key is missing. A [org.apache.airflow.sdk.TaskInput] or a class of public fields
+   * defaults a missing key.
+   *
+   * @throws IllegalArgumentException if the element does not fit [type].
+   */
+  internal fun decodeObject(
+    value: Any?,
+    type: Type,
+  ): Any? {
+    if (value == null) return null
+    if (type is Class<*>) {
+      if (type.isInstance(value)) return value
+      if (value is Number) {
+        require(!(value is Double || value is Float) || type == java.lang.Float::class.java || type == java.lang.Double::class.java) {
+          "The number $value is a fraction, which cannot be read into ${type.simpleName}"
+        }
+        numberConverter(type)?.let { return it(value) }
+      }
+    }
+    return strictMapper.convertValue(value, strictMapper.constructType(type))
   }
 
   /**
@@ -407,12 +528,28 @@ object ArgValues {
 
   private fun numberConverter(type: Class<*>): ((Number) -> Any)? =
     when (type) {
-      java.lang.Byte::class.java -> { n -> n.toByte() }
-      java.lang.Short::class.java -> { n -> n.toShort() }
-      java.lang.Integer::class.java -> { n -> n.toInt() }
-      java.lang.Long::class.java -> { n -> n.toLong() }
+      java.lang.Byte::class.java -> { n -> fitting(n, Byte.MIN_VALUE.toLong(), Byte.MAX_VALUE.toLong(), type).toByte() }
+      java.lang.Short::class.java -> { n -> fitting(n, Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong(), type).toShort() }
+      java.lang.Integer::class.java -> { n -> fitting(n, Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong(), type).toInt() }
+      java.lang.Long::class.java -> { n -> fitting(n, Long.MIN_VALUE, Long.MAX_VALUE, type) }
       java.lang.Float::class.java -> { n -> n.toFloat() }
       java.lang.Double::class.java -> { n -> n.toDouble() }
       else -> null
     }
+
+  /** [n] as a long within [min] and [max], so a number that does not fit its type fails rather than wraps. */
+  private fun fitting(
+    n: Number,
+    min: Long,
+    max: Long,
+    type: Class<*>,
+  ): Long {
+    val value =
+      when (n) {
+        is java.math.BigInteger -> if (n.bitLength() < 64) n.toLong() else null
+        else -> n.toLong()
+      }
+    require(value != null && value in min..max) { "The number $n does not fit ${type.simpleName}" }
+    return value
+  }
 }

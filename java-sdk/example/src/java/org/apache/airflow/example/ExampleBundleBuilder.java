@@ -42,7 +42,8 @@ public class ExampleBundleBuilder {
         .register(org.apache.airflow.example.nativedag.InterfaceExample.build())
         .register(org.apache.airflow.example.nativedag.TargetExample.build())
         .register(org.apache.airflow.example.nativedag.LoopExample.class)
-        .register(org.apache.airflow.example.nativedag.CappedLoopExample.class);
+        .register(org.apache.airflow.example.nativedag.CappedLoopExample.class)
+        .register(org.apache.airflow.example.nativedag.MappedExample.class);
   }
 
   public static void main(String[] args) {
