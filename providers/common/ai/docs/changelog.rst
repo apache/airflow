@@ -82,9 +82,15 @@ Changelog
   user. The model now gets ``return_value``. ``metadata`` is not sent, and neither is
   ``content``: a custom toolset has to put any text the model needs in ``return_value``.
   pydantic-ai's own media types, such as ``BinaryContent``, cannot be passed this way,
-  because these adapters do not turn them into media. A ``ToolReturn`` nested inside another
-  value, such as a list, a dict or another ``ToolReturn``'s ``return_value``, is still handed
-  on as before.
+  because these adapters do not turn them into media.
+
+  A ``ToolReturn`` inside a list, a dict or a tuple, or in another ``ToolReturn``'s
+  ``return_value``, now fails the call with ``ToolCallError``. Previously, the nested object was
+  handed on with its ``metadata``. This affects custom toolsets that return such a value. The
+  tool has already run by then, so any side effect stands, and retrying the task does not help:
+  return the ``ToolReturn`` itself, or put only what the model should see in the value. One held
+  in a field of a dataclass or a Pydantic model is not detected.
+
   ``AgentOperator`` does not use these adapters, so its behavior does not change.
 
 .. warning::
