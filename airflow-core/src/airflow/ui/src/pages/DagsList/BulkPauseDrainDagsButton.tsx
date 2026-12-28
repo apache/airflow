@@ -21,20 +21,16 @@ import { useTranslation } from "react-i18next";
 
 import type { DagSchedulingState } from "openapi/requests/types.gen";
 
-import { ActionErrors } from "src/components/ActionErrors";
 import { ConfirmationModal } from "src/components/ConfirmationModal";
 import { PauseOrDrainChoiceModal } from "src/components/PauseOrDrainChoiceModal";
 
 import { formatNumber } from "src/utils";
 
-import { type BulkDagActionProps, useBulkDagAction } from "./useBulkDagAction";
+import type { BulkDagActionProps } from "./useBulkDagAction";
 
-const BulkPauseDrainDagsButton = ({ deselectKeys, selectedDags }: BulkDagActionProps) => {
+const BulkPauseDrainDagsButton = (props: BulkDagActionProps) => {
   const { i18n, t: translate } = useTranslation(["common", "dags"]);
-  const { bulkAction, data, error, isPending, onClose, onOpen, open, selectionKey } = useBulkDagAction({
-    deselectKeys,
-    selectedDags,
-  });
+  const { bulkAction, details, isPending, onClose, onOpen, open, selectedDags, selectionKey } = props;
 
   // Nothing is running in any selected unpaused Dag, so draining and pausing now are equivalent
   // for the whole batch — skip the drain-vs-pause choice, same as the single-Dag toggle does.
@@ -64,7 +60,7 @@ const BulkPauseDrainDagsButton = ({ deselectKeys, selectedDags }: BulkDagActionP
         data-testid="bulk-pause-drain-dags"
         disabled={selectedDags.every((dag) => dag.is_paused)}
         loading={isPending}
-        onClick={onOpen}
+        onClick={() => onOpen("pause")}
         variant="outline"
       >
         {translate("dags:schedulingActions.pauseSelected")}
@@ -75,9 +71,9 @@ const BulkPauseDrainDagsButton = ({ deselectKeys, selectedDags }: BulkDagActionP
           key={selectionKey}
           onConfirm={() => runBulkAction("paused")}
           onOpenChange={onClose}
-          open={open}
+          open={open === "pause"}
         >
-          <ActionErrors actionResponse={data?.update} error={error} />
+          {details}
         </ConfirmationModal>
       ) : (
         <PauseOrDrainChoiceModal
@@ -86,9 +82,9 @@ const BulkPauseDrainDagsButton = ({ deselectKeys, selectedDags }: BulkDagActionP
           onChooseDrain={() => runBulkAction("draining")}
           onChoosePause={() => runBulkAction("paused")}
           onOpenChange={onClose}
-          open={open}
+          open={open === "pause"}
         >
-          <ActionErrors actionResponse={data?.update} error={error} />
+          {details}
         </PauseOrDrainChoiceModal>
       )}
     </>

@@ -19,19 +19,15 @@
 import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import { ActionErrors } from "src/components/ActionErrors";
 import { ConfirmationModal } from "src/components/ConfirmationModal";
 
 import { formatNumber } from "src/utils";
 
-import { type BulkDagActionProps, useBulkDagAction } from "./useBulkDagAction";
+import type { BulkDagActionProps } from "./useBulkDagAction";
 
-const BulkUnpauseDagsButton = ({ deselectKeys, selectedDags }: BulkDagActionProps) => {
+const BulkUnpauseDagsButton = (props: BulkDagActionProps) => {
   const { i18n, t: translate } = useTranslation(["common", "dags"]);
-  const { bulkAction, data, error, isPending, onClose, onOpen, open, selectionKey } = useBulkDagAction({
-    deselectKeys,
-    selectedDags,
-  });
+  const { bulkAction, details, isPending, onClose, onOpen, open, selectedDags, selectionKey } = props;
 
   const displayName = `${formatNumber(selectedDags.length, i18n.language)} ${translate("dag", { count: selectedDags.length })}`;
 
@@ -43,7 +39,7 @@ const BulkUnpauseDagsButton = ({ deselectKeys, selectedDags }: BulkDagActionProp
         data-testid="bulk-unpause-dags"
         disabled={selectedDags.every((dag) => !dag.is_paused && dag.scheduling_state !== "draining")}
         loading={isPending}
-        onClick={onOpen}
+        onClick={() => onOpen("unpause")}
         variant="outline"
       >
         {translate("common:unpause")}
@@ -64,9 +60,9 @@ const BulkUnpauseDagsButton = ({ deselectKeys, selectedDags }: BulkDagActionProp
           })
         }
         onOpenChange={onClose}
-        open={open}
+        open={open === "unpause"}
       >
-        <ActionErrors actionResponse={data?.update} error={error} />
+        {details}
       </ConfirmationModal>
     </>
   );

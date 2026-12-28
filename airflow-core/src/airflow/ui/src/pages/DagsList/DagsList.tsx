@@ -64,6 +64,7 @@ import { DagsListCountsProvider } from "./DagsListCountsProvider";
 import { SortSelect } from "./SortSelect";
 import { getRowKey } from "./dagsListRowKey";
 import { MAX_RECENT_RUNS } from "./recentRunsLayout";
+import { useBulkDagAction } from "./useBulkDagAction";
 import { usePausedDefault } from "./usePausedDefault";
 
 const {
@@ -116,14 +117,18 @@ const BulkActionBar = ({
   deselectKeys,
   open,
   selectedDags,
+  visibleIds,
 }: {
   readonly clearSelections: () => void;
   readonly deselectKeys: (keys: Array<string>) => void;
   readonly open: boolean;
   readonly selectedDags: Array<DAGWithLatestDagRunsResponse>;
+  readonly visibleIds: Set<string>;
 }) => {
   // Default namespace: `selected` lives in `common`, not `dags`.
   const { i18n, t: translate } = useTranslation();
+
+  const actions = useBulkDagAction({ deselectKeys, selectedDags, visibleIds });
 
   return (
     <ActionBar.Root closeOnInteractOutside={false} open={open}>
@@ -132,8 +137,9 @@ const BulkActionBar = ({
           {formatNumber(selectedDags.length, i18n.language)} {translate("selected")}
         </ActionBar.SelectionTrigger>
         <ActionBar.Separator />
-        <BulkPauseDrainDagsButton deselectKeys={deselectKeys} selectedDags={selectedDags} />
-        <BulkUnpauseDagsButton deselectKeys={deselectKeys} selectedDags={selectedDags} />
+        <BulkPauseDrainDagsButton {...actions} />
+        <BulkUnpauseDagsButton {...actions} />
+        <ErrorAlert error={actions.loadError} />
         <ActionBar.CloseTrigger onClick={clearSelections} />
       </ActionBar.Content>
     </ActionBar.Root>
@@ -319,18 +325,18 @@ export const DagsList = () => {
     showRecentTasks: recentTasks.show,
   });
 
-  const { allRowsSelected, clearSelections, deselectKeys, handleRowSelect, handleSelectAll, selectedRows } =
-    useRowSelection({
-      data: data?.dags,
-      getKey: getRowKey,
-    });
-  const selectedDags = (data?.dags ?? []).filter((dag) => selectedRows.has(getRowKey(dag)));
-
-  if (selectedDags.length < selectedRows.size) {
-    const visibleKeys = new Set(selectedDags.map(getRowKey));
-
-    deselectKeys([...selectedRows.keys()].filter((key) => !visibleKeys.has(key)));
-  }
+  const {
+    allRowsSelected,
+    clearSelections,
+    deselectKeys,
+    handleRowSelect,
+    handleSelectAll,
+    selectedItems,
+    selectedRows,
+  } = useRowSelection({
+    data: data?.dags,
+    getKey: getRowKey,
+  });
 
   const handleSortChange = ({ value }: SelectValueChangeDetails<Array<string>>) => {
     setTableURLState({
@@ -445,8 +451,9 @@ export const DagsList = () => {
                 <BulkActionBar
                   clearSelections={clearSelections}
                   deselectKeys={deselectKeys}
-                  open={display === "table" && selectedDags.length > 0}
-                  selectedDags={selectedDags}
+                  open={display === "table" && selectedRows.size > 0}
+                  selectedDags={selectedItems}
+                  visibleIds={new Set(data?.dags.map(getRowKey))}
                 />
               </SelectionProvider>
             </DagsListCountsProvider>
