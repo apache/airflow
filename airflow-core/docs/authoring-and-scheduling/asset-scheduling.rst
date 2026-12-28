@@ -364,8 +364,9 @@ or when the Dag's current state does not allow it:
   * After changing a Dag's schedule, wait until the latest definition is serialized before
     sending the event again. :ref:`[core] min_serialized_dag_update_interval
     <config:core__min_serialized_dag_update_interval>` can delay this.
-  * If the old definition already schedules on the asset, the request is not rejected, and a
-    non-partitioned Dag can use the event for a run of the old definition.
+  * If the old and the new definition both schedule on the asset, and both or neither are
+    partitioned, the request is not rejected, and a non-partitioned Dag can use the event for a
+    run of the old definition.
 
 * ``422``: the request body is invalid, the asset is inactive, or the Dag is paused, draining,
   or stale.
