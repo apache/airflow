@@ -3,16 +3,16 @@
 
 # Working on Apache Airflow
 
-Before starting an issue, check for existing PRs. Read the `AGENTS.md` files along each
-path you change. For tests, also read the guidance for the code under test. Follow the
-links below when a change crosses directories.
+Before starting an issue, check for existing PRs. Your tool may not load nested guides.
+Before your first edit, open every `AGENTS.md` along each path you change. For tests, also
+read the guidance for the code under test. Follow the links below when a change crosses directories.
 
 ## Find the right guide
 
 | Task | Start here |
 | --- | --- |
 | Core and database sessions | [Airflow core](airflow-core/AGENTS.md) |
-| Scheduling, triggerer or Dag parsing | [Job runners](airflow-core/src/airflow/jobs/AGENTS.md) · [Scheduler batch writes](airflow-core/src/airflow/jobs/AGENTS.md#batch-writes) · [Dag processing](airflow-core/src/airflow/dag_processing/AGENTS.md) |
+| Scheduling, triggerer or Dag parsing | [Job runners](airflow-core/src/airflow/jobs/AGENTS.md) · [Dag processing](airflow-core/src/airflow/dag_processing/AGENTS.md) |
 | API routes | [Core API](airflow-core/src/airflow/api_fastapi/core_api/AGENTS.md) · [Execution API versioning](airflow-core/src/airflow/api_fastapi/execution_api/AGENTS.md#versioning) |
 | Dag authoring, worker execution or message formats | [Task SDK](task-sdk/AGENTS.md) · [Supervisor schemas](task-sdk/src/airflow/sdk/execution_time/schema/AGENTS.md) |
 | Shared libraries, including `_shared/` links | [Shared code](shared/AGENTS.md) |
