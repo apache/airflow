@@ -199,7 +199,8 @@ directly.
 Also create the `backport-to-airflow-ctl-vX-Y-test` label so the automated
 backport workflow can target the new branch, and wire it up in
 [`.github/boring-cyborg.yml`](../.github/boring-cyborg.yml) the same way
-as the existing `backport-to-vX-Y-test` labels:
+as the `backport-to-airflow-ctl/vX-Y-test` rule there (commented out while
+most `main` changes must not be backported to that branch):
 
 ```shell script
 gh label create "backport-to-airflow-ctl-v${CTL_VERSION_BRANCH}-test" \
