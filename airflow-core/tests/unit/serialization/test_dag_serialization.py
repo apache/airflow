@@ -5646,8 +5646,14 @@ class TestValidateSerializedDag:
             pytest.param(
                 {"max_active_runs": "many"},
                 "Dag 'checked_dag' does not match the schema at $.dag.max_active_runs: "
-                "'many' is not of type 'number'",
+                "'many' is not of type 'integer'",
                 id="schema",
+            ),
+            pytest.param(
+                {"max_active_tasks": 1.5},
+                "Dag 'checked_dag' does not match the schema at $.dag.max_active_tasks: "
+                "1.5 is not of type 'integer'",
+                id="fractional-max-active-tasks",
             ),
             pytest.param(
                 {"timetable": {"__type": "no.such.Timetable", "__var": {}}},
