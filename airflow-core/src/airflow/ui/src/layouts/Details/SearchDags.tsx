@@ -66,7 +66,9 @@ export const SearchDags = ({
   const [found, setFound] = useState<Array<DagSearchOption>>();
   // Its own key rather than the Dags list's: toggling here should not quietly change what that
   // page does. A user who wants it everywhere has the global default setting for that.
-  const { enabled: matchAnywhere, onToggle } = useAdvancedSearch(ADVANCED_SEARCH_KEY);
+  const { enabled: matchAnywhere, onToggle } = useAdvancedSearch(ADVANCED_SEARCH_KEY, {
+    resetPagination: false,
+  });
   const queryClient = useQueryClient();
   const matches = useMatches();
   const navigate = useNavigate();
