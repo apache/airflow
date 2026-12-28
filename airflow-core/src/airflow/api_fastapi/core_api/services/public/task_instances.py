@@ -193,6 +193,7 @@ def _patch_ti_validate_request(
     lock: bool = True,
 ) -> tuple[SerializedDAG, list[TI], dict]:
     _validate_region_selection(body)
+    _validate_past_future_selection(dag_id, dag_run_id, body, session)
     dag = get_latest_version_of_dag(dag_bag, dag_id, session)
     if lock:
         _lock_patch_runs(dag, dag_run_id, body, session)
@@ -259,6 +260,23 @@ def _validate_region_selection(body: PatchTaskInstanceBody) -> None:
         )
     if body.region_id is not None and (body.include_past or body.include_future):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Regional selection requires one explicit DagRun")
+
+
+def _validate_past_future_selection(
+    dag_id: str, run_id: str, body: PatchTaskInstanceBody, session: Session
+) -> None:
+    if not (body.include_past or body.include_future):
+        return
+    run_without_logical_date = session.scalar(
+        select(DagRun.id).where(
+            DagRun.dag_id == dag_id, DagRun.run_id == run_id, DagRun.logical_date.is_(None)
+        )
+    )
+    if run_without_logical_date is not None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Cannot use include_past or include_future with no logical_date(e.g. manually or asset-triggered).",
+        )
 
 
 def _lock_patch_runs(dag: SerializedDAG, run_id: str, body: PatchTaskInstanceBody, session: Session) -> None:
@@ -386,6 +404,7 @@ def _patch_ti_group_validate_request(
     lock: bool = True,
 ) -> tuple[SerializedDAG, list[TI], dict]:
     """Validate and prepare data for task group patch request."""
+    _validate_past_future_selection(dag_id, dag_run_id, body, session)
     dag = get_latest_version_of_dag(dag_bag, dag_id, session)
     if lock:
         _lock_patch_runs(dag, dag_run_id, body, session)
@@ -1023,6 +1042,17 @@ class BulkTaskInstanceService(BulkService[BulkTaskInstanceBody]):
                     status.HTTP_409_CONFLICT, "Select region coordinates for loop task instances"
                 )
 
+    def _is_past_future_selection_valid(
+        self, dag_id: str, dag_run_id: str, entity: BulkTaskInstanceBody, results: BulkActionResponse
+    ) -> bool:
+        """Report an invalid selection for this entity only, so that the other entities are still updated."""
+        try:
+            _validate_past_future_selection(dag_id, dag_run_id, entity, self.session)
+        except HTTPException as e:
+            results.errors.append({"error": str(e.detail), "status_code": e.status_code})
+            return False
+        return True
+
     def _perform_update(
         self,
         entity: BulkTaskInstanceBody,
@@ -1193,7 +1223,9 @@ class BulkTaskInstanceService(BulkService[BulkTaskInstanceBody]):
                 for dag_id, dag_run_id, task_id, map_index in matched_task_keys:
                     entity = specific_entity_map.get((dag_id, dag_run_id, task_id, map_index))
 
-                    if entity is not None:
+                    if entity is not None and self._is_past_future_selection_valid(
+                        dag_id, dag_run_id, entity, results
+                    ):
                         self._perform_update(
                             dag_id=dag_id,
                             dag_run_id=dag_run_id,
@@ -1239,7 +1271,9 @@ class BulkTaskInstanceService(BulkService[BulkTaskInstanceBody]):
 
                     entity = all_map_entity_map.get((dag_id, run_id, task_id))
 
-                    if entity is not None:
+                    if entity is not None and self._is_past_future_selection_valid(
+                        dag_id, run_id, entity, results
+                    ):
                         for ti in all_task_instances:
                             self._perform_update(
                                 dag_id=dag_id,

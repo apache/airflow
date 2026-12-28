@@ -9840,3 +9840,156 @@ class TestPatchTaskGroupDryRun(TestTaskInstanceEndpoint):
     def test_should_respond_403(self, unauthorized_test_client):
         response = unauthorized_test_client.patch(self.ENDPOINT_URL, json={"new_state": "success"})
         assert response.status_code == 403
+
+
+class TestPatchPastFutureWithoutLogicalDate:
+    DAG_ID = "test_patch_past_future"
+    TASK_URL = "taskInstances/group.first"
+    GROUP_URL = "taskGroupInstances/group"
+    ERROR = (
+        "Cannot use include_past or include_future with no logical_date(e.g. manually or asset-triggered)."
+    )
+
+    @pytest.fixture(autouse=True)
+    def failed_runs(self, dag_maker, session):
+        """Create a run with a logical date and one without, each with a failed task and downstream."""
+        with dag_maker(self.DAG_ID, serialized=True):
+            with TaskGroup("group"):
+                first = BaseOperator(task_id="first")
+            first >> BaseOperator(task_id="second")
+
+        for run_id, logical_date in (("dated", DEFAULT), ("dateless", None)):
+            dag_run = dag_maker.create_dagrun(
+                run_id=run_id,
+                run_type=DagRunType.MANUAL,
+                logical_date=logical_date,
+                state=DagRunState.FAILED,
+            )
+            dag_run.get_task_instance("group.first", session=session).state = TaskInstanceState.FAILED
+            dag_run.get_task_instance("second", session=session).state = TaskInstanceState.UPSTREAM_FAILED
+        session.commit()
+
+    def _get_states(self, session):
+        session.expire_all()
+        runs = session.execute(select(DagRun.run_id, DagRun.state).where(DagRun.dag_id == self.DAG_ID))
+        tis = session.execute(
+            select(TaskInstance.run_id, TaskInstance.task_id, TaskInstance.state).where(
+                TaskInstance.dag_id == self.DAG_ID
+            )
+        )
+        return {tuple(row) for row in runs} | {tuple(row) for row in tis}
+
+    @pytest.mark.parametrize("flag", ["include_past", "include_future"])
+    @pytest.mark.parametrize("path", [TASK_URL, f"{TASK_URL}/dry_run", GROUP_URL, f"{GROUP_URL}/dry_run"])
+    def test_run_without_logical_date_returns_400(self, test_client, session, path, flag):
+        before = self._get_states(session)
+
+        response = test_client.patch(
+            f"/dags/{self.DAG_ID}/dagRuns/dateless/{path}", json={"new_state": "success", flag: True}
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == self.ERROR
+        assert self._get_states(session) == before
+
+    @pytest.mark.parametrize("flag", ["include_past", "include_future"])
+    @pytest.mark.parametrize("map_index", [{}, {"map_index": -1}])
+    def test_bulk_run_without_logical_date_reports_400(self, test_client, session, map_index, flag):
+        before = self._get_states(session)
+        entity = {"task_id": "group.first", "new_state": "success", flag: True, **map_index}
+
+        response = test_client.patch(
+            f"/dags/{self.DAG_ID}/dagRuns/dateless/taskInstances",
+            json={"actions": [{"action": "update", "entities": [entity]}]},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["update"] == {
+            "success": [],
+            "errors": [{"error": self.ERROR, "status_code": 400}],
+        }
+        assert self._get_states(session) == before
+
+    def test_bulk_mapped_task_reports_400_once(self, test_client, dag_maker):
+        with dag_maker("test_patch_past_future_mapped", serialized=True) as dag:
+            MockOperator.partial(task_id="mapped").expand(arg1=[1, 2])
+        dag_maker.create_dagrun(run_id="dateless", run_type=DagRunType.MANUAL, logical_date=None)
+
+        response = test_client.patch(
+            f"/dags/{dag.dag_id}/dagRuns/dateless/taskInstances",
+            json={
+                "actions": [
+                    {
+                        "action": "update",
+                        "entities": [{"task_id": "mapped", "new_state": "success", "include_future": True}],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["update"] == {
+            "success": [],
+            "errors": [{"error": self.ERROR, "status_code": 400}],
+        }
+
+    @pytest.mark.parametrize("map_index", [{}, {"map_index": -1}])
+    def test_bulk_updates_dated_run_despite_rejected_entities(self, test_client, session, map_index):
+        entities = [
+            {
+                "dag_run_id": run_id,
+                "task_id": task_id,
+                "new_state": "success",
+                "include_future": True,
+                **map_index,
+            }
+            for run_id, task_id in (
+                ("dateless", "group.first"),
+                ("dated", "group.first"),
+                ("dateless", "second"),
+            )
+        ]
+
+        response = test_client.patch(
+            f"/dags/{self.DAG_ID}/dagRuns/~/taskInstances",
+            json={"actions": [{"action": "update", "entities": entities}]},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["update"] == {
+            "success": [f"{self.DAG_ID}.dated.group.first[-1]"],
+            "errors": [{"error": self.ERROR, "status_code": 400}] * 2,
+        }
+        assert self._get_states(session) == {
+            ("dated", DagRunState.QUEUED),
+            ("dated", "group.first", TaskInstanceState.SUCCESS),
+            ("dated", "second", None),
+            ("dateless", DagRunState.FAILED),
+            ("dateless", "group.first", TaskInstanceState.FAILED),
+            ("dateless", "second", TaskInstanceState.UPSTREAM_FAILED),
+        }
+
+    @pytest.mark.parametrize("path", [TASK_URL, GROUP_URL])
+    @pytest.mark.parametrize(
+        ("run_id", "flags", "other_run_id"),
+        [
+            pytest.param("dateless", {}, "dated", id="dateless-without-flags"),
+            pytest.param("dated", {"include_future": True}, "dateless", id="dated-with-future"),
+        ],
+    )
+    def test_supported_selection_only_changes_selected_run(
+        self, test_client, session, path, run_id, flags, other_run_id
+    ):
+        response = test_client.patch(
+            f"/dags/{self.DAG_ID}/dagRuns/{run_id}/{path}", json={"new_state": "success", **flags}
+        )
+
+        assert response.status_code == 200
+        assert self._get_states(session) == {
+            (run_id, DagRunState.QUEUED),
+            (run_id, "group.first", TaskInstanceState.SUCCESS),
+            (run_id, "second", None),
+            (other_run_id, DagRunState.FAILED),
+            (other_run_id, "group.first", TaskInstanceState.FAILED),
+            (other_run_id, "second", TaskInstanceState.UPSTREAM_FAILED),
+        }
