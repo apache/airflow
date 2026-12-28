@@ -19,12 +19,18 @@ from __future__ import annotations
 
 import datetime
 
+import pytest
+
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.variable import Variable
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineReference
 from airflow.sdk.serde import serialize
-from airflow.serialization.decoders import decode_deadline_alert_model, resolve_deadline_alert_interval
+from airflow.serialization.decoders import (
+    decode_deadline_alert_model,
+    decode_run_immediately,
+    resolve_deadline_alert_interval,
+)
 from airflow.serialization.definitions.deadline import (
     SerializedDeadlineAlert,
     SerializedReferenceModels,
@@ -42,6 +48,27 @@ def _alert(interval):
         interval=interval,
         callback=None,
     )
+
+
+class TestDecodeRunImmediately:
+    @pytest.mark.parametrize(
+        ("stored", "decoded"),
+        [
+            pytest.param(True, True, id="true"),
+            pytest.param(False, False, id="false"),
+            pytest.param(30.5, datetime.timedelta(seconds=30.5), id="float seconds"),
+            pytest.param(30, datetime.timedelta(seconds=30), id="integer seconds"),
+            pytest.param(0, datetime.timedelta(0), id="zero seconds"),
+        ],
+    )
+    def test_a_boolean_stays_and_a_number_of_seconds_is_a_timedelta(self, stored, decoded):
+        result = decode_run_immediately(stored)
+
+        assert result == decoded
+        assert type(result) is type(decoded)
+
+    def test_a_boolean_is_not_taken_for_a_number_of_seconds(self):
+        assert decode_run_immediately(True) is True
 
 
 class TestResolveDeadlineAlertInterval:

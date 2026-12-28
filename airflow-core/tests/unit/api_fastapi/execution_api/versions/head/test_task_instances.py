@@ -82,7 +82,20 @@ from airflow.models.taskinstance import TaskInstance, clear_loop_task_instances,
 from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Asset, Param, TaskGroup, TriggerRule, result, task, task_group
+from airflow.sdk import (
+    Asset,
+    AssetAlias,
+    AssetAndTimeSchedule,
+    AssetOrTimeSchedule,
+    CronTriggerTimetable,
+    Param,
+    PartitionedAssetTimetable,
+    TaskGroup,
+    TriggerRule,
+    result,
+    task,
+    task_group,
+)
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
 from airflow.state.metastore import MetastoreBackend
@@ -1560,6 +1573,246 @@ class TestTIRunState:
         assert response.status_code == 200
         assert response.json()["execution_timeout"] == 90.0
 
+    def test_ti_run_sends_the_assets_of_a_stub_task(self, client, dag_maker):
+        clicks = Asset(name="clicks", uri="s3://shop/clicks")
+        orders = Asset(name="orders", uri="s3://shop/orders")
+        with dag_maker("test_task_assets_dag", serialized=True, schedule=clicks | orders):
+
+            @task.stub(
+                inlets=[clicks, Asset.ref(name="customers")],
+                outlets=[orders, AssetAlias("daily"), Asset.ref(uri="s3://shop/audit")],
+            )
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["task_assets"] == {
+            "inlets": [
+                {"name": "clicks", "uri": "s3://shop/clicks", "type": "Asset"},
+                {"name": "customers", "type": "AssetNameRef"},
+            ],
+            "outlets": [
+                {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"},
+                {"name": "daily", "type": "AssetAlias"},
+                {"uri": "s3://shop/audit", "type": "AssetUriRef"},
+            ],
+            "schedule_assets": [
+                {"name": "clicks", "uri": "s3://shop/clicks", "type": "Asset"},
+                {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"},
+            ],
+        }
+
+    def test_ti_run_flattens_a_nested_asset_schedule(self, client, dag_maker):
+        a, b, c = (Asset(name=n, uri=f"s3://shop/{n}") for n in "abc")
+        with dag_maker(
+            "test_task_assets_condition_dag", serialized=True, schedule=(a | b) & (c | Asset.ref(name="d"))
+        ):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert [asset["name"] for asset in response.json()["task_assets"]["schedule_assets"]] == [
+            "a",
+            "b",
+            "c",
+        ]
+
+    @pytest.mark.parametrize(
+        ("make_schedule", "expected"),
+        [
+            pytest.param(
+                lambda a, b, c: AssetOrTimeSchedule(
+                    timetable=CronTriggerTimetable("0 * * * *", timezone="UTC"), assets=a | b
+                ),
+                ["a", "b"],
+                id="asset_or_time",
+            ),
+            pytest.param(
+                lambda a, b, c: AssetAndTimeSchedule(
+                    timetable=CronTriggerTimetable("0 * * * *", timezone="UTC"), assets=(a | b) & c
+                ),
+                ["a", "b", "c"],
+                id="asset_and_time",
+            ),
+            pytest.param(
+                lambda a, b, c: PartitionedAssetTimetable(assets=a & b),
+                ["a", "b"],
+                id="partitioned_asset",
+            ),
+            pytest.param(lambda a, b, c: a | (a & b), ["a", "b"], id="repeated_asset"),
+            pytest.param(lambda a, b, c: (a | b) & (b | c), ["a", "b", "c"], id="repeated_asset_nested"),
+        ],
+    )
+    def test_ti_run_sends_the_schedule_assets_of_a_timetable_once(
+        self, client, dag_maker, make_schedule, expected
+    ):
+        a, b, c = (Asset(name=n, uri=f"s3://shop/{n}") for n in "abc")
+        with dag_maker("test_task_assets_timetable_dag", serialized=True, schedule=make_schedule(a, b, c)):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert [asset["name"] for asset in response.json()["task_assets"]["schedule_assets"]] == expected
+
+    def test_ti_run_sends_empty_asset_lists_for_a_stub_task_without_assets(self, client, dag_maker):
+        with dag_maker("test_task_assets_empty_dag", serialized=True):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["task_assets"] == {"inlets": [], "outlets": [], "schedule_assets": []}
+
+    def test_ti_run_sends_the_assets_of_a_mapped_stub_task(self, client, dag_maker):
+        orders = Asset(name="orders", uri="s3://shop/orders")
+        with dag_maker("test_task_assets_mapped_dag", serialized=True):
+
+            @task.stub(outlets=[orders, AssetAlias("daily")], inlets=[Asset.ref(name="customers")])
+            def transform(country: str): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 1)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["task_assets"] == {
+            "inlets": [{"name": "customers", "type": "AssetNameRef"}],
+            "outlets": [
+                {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"},
+                {"name": "daily", "type": "AssetAlias"},
+            ],
+            "schedule_assets": [],
+        }
+
+    def test_ti_run_sends_no_assets_for_a_python_task(self, client, dag_maker):
+        with dag_maker("test_task_assets_python_dag", serialized=True):
+
+            @task(outlets=[Asset(name="orders", uri="s3://shop/orders")])
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "task_assets" not in response.json()
+
+    def test_get_task_assets_reads_the_encoded_assets_of_a_mapped_task(self):
+        from airflow.api_fastapi.execution_api.services.task_instances import get_task_assets
+        from airflow.serialization.serialized_objects import BaseSerialization
+
+        mapped = SimpleNamespace(
+            inlets=[],
+            outlets=[
+                BaseSerialization.serialize(Asset(name="orders", uri="s3://shop/orders")),
+                BaseSerialization.serialize(AssetAlias("daily")),
+                BaseSerialization.serialize(Asset.ref(name="audit")),
+                BaseSerialization.serialize(Asset.ref(uri="s3://shop/audit")),
+            ],
+            dag=None,
+        )
+
+        assert [profile.model_dump(exclude_none=True) for profile in get_task_assets(mapped).outlets] == [
+            {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"},
+            {"name": "daily", "type": "AssetAlias"},
+            {"name": "audit", "type": "AssetNameRef"},
+            {"uri": "s3://shop/audit", "type": "AssetUriRef"},
+        ]
+
+    @pytest.mark.parametrize("mapped", [False, True], ids=["unmapped", "mapped"])
+    def test_ti_run_skips_a_plain_dict_in_the_assets_of_a_stub_task(self, client, dag_maker, mapped):
+        orders = Asset(name="orders", uri="s3://shop/orders")
+        with dag_maker("test_task_assets_plain_dict_dag", serialized=True):
+
+            @task.stub(outlets=[{"dataset_uri": "x"}, orders], inlets=[{"dataset_uri": "y"}])
+            def report(country: str): ...
+
+            if mapped:
+                report.expand(country=["uk"])
+            else:
+                report(country="uk")
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["task_assets"] == {
+            "inlets": [],
+            "outlets": [{"name": "orders", "uri": "s3://shop/orders", "type": "Asset"}],
+            "schedule_assets": [],
+        }
+
+    def test_ti_run_sends_the_single_inlet_of_a_mapped_stub_task(self, client, dag_maker):
+        with dag_maker("test_task_assets_mapped_single_inlet_dag", serialized=True):
+
+            @task.stub(inlets=Asset(name="orders", uri="s3://shop/orders"))
+            def transform(country: str): ...
+
+            transform.expand(country=["uk"])
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["task_assets"]["inlets"] == [
+            {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"}
+        ]
+
+    def test_get_task_assets_reads_null_inlets_and_outlets_as_none_declared(self):
+        from airflow.api_fastapi.execution_api.services.task_instances import get_task_assets
+
+        assets = get_task_assets(SimpleNamespace(inlets=None, outlets=None, dag=None))
+
+        assert (assets.inlets, assets.outlets) == ([], [])
+
     def test_ti_run_sends_the_params_of_a_stub_task(self, client, dag_maker):
         with dag_maker(
             "test_stub_params_dag",
@@ -1760,6 +2013,8 @@ class TestTIRunState:
             iter_mapped_dependants=lambda: iter(()),
             arg_bindings=None,
             execution_timeout=None,
+            inlets=[],
+            outlets=[],
             dag=None,
             params=SerializedParamsDict({"when": SerializedParam(object())}),
         )

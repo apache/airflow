@@ -3712,6 +3712,52 @@
       "title": "MaskSecret",
       "type": "object"
     },
+    "NormalizeAssetUris": {
+      "description": "Normalize asset URIs that the runtime builds, as a Python ``Asset`` does.\n\nSend a URI that is not in ``task_assets``, such as the destination of an alias, or the declared assets of\nthe task when ``task_assets`` is None. A URI that is not valid fails the request with an error.",
+      "properties": {
+        "type": {
+          "const": "NormalizeAssetUris",
+          "default": "NormalizeAssetUris",
+          "title": "Type",
+          "type": "string"
+        },
+        "uris": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Uris",
+          "type": "array"
+        }
+      },
+      "required": [
+        "uris"
+      ],
+      "title": "NormalizeAssetUris",
+      "type": "object"
+    },
+    "NormalizedAssetUris": {
+      "description": "The supervisor's reply to ``NormalizeAssetUris``.",
+      "properties": {
+        "type": {
+          "const": "NormalizedAssetUris",
+          "default": "NormalizedAssetUris",
+          "title": "Type",
+          "type": "string"
+        },
+        "uris": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Uris",
+          "type": "object"
+        }
+      },
+      "required": [
+        "uris"
+      ],
+      "title": "NormalizedAssetUris",
+      "type": "object"
+    },
     "OKResponse": {
       "properties": {
         "ok": {
@@ -6149,6 +6195,17 @@
           "description": "The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.",
           "title": "Execution Timeout"
         },
+        "task_assets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskAssets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "params": {
           "anyOf": [
             {
@@ -6181,6 +6238,34 @@
         "max_tries"
       ],
       "title": "TIRunContext",
+      "type": "object"
+    },
+    "TaskAssets": {
+      "description": "The assets a task of a Lang SDK Dag declares, and the assets its Dag is scheduled on.",
+      "properties": {
+        "inlets": {
+          "items": {
+            "$ref": "#/$defs/AssetProfile"
+          },
+          "title": "Inlets",
+          "type": "array"
+        },
+        "outlets": {
+          "items": {
+            "$ref": "#/$defs/AssetProfile"
+          },
+          "title": "Outlets",
+          "type": "array"
+        },
+        "schedule_assets": {
+          "items": {
+            "$ref": "#/$defs/AssetProfile"
+          },
+          "title": "Schedule Assets",
+          "type": "array"
+        }
+      },
+      "title": "TaskAssets",
       "type": "object"
     },
     "TaskInstance": {

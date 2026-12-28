@@ -30,7 +30,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
 )
 from airflow.models import TaskInstance
 from airflow.models.log import Log
-from airflow.sdk import Param, result, task, task_group
+from airflow.sdk import Asset, Param, result, task, task_group
 from airflow.utils.state import State
 
 from tests_common.test_utils.db import clear_db_runs
@@ -469,3 +469,120 @@ class TestTaskLifecycleMetricsByVersion:
 
         assert response.status_code == 204
         assert mock_emit.called is emitted
+
+
+@pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+def test_task_assets_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    context = response.json()["components"]["schemas"]["TIRunContext"]["properties"]
+    assert ("task_assets" in context) == (version == "2027-02-28")
+
+
+class TestTaskAssetsBackwardCompat:
+    # 2026-06-30 is the version of an Airflow 3.3 worker, which is from before arg_bindings.
+    OLD_VERSIONS = ["2026-06-30", "2026-10-30", "2026-12-01"]
+
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    @staticmethod
+    def _queue(dag_maker, max_tries=0):
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.execute(
+            update(TaskInstance).where(TaskInstance.id == ti.id).values(try_number=1, max_tries=max_tries)
+        )
+        dag_maker.session.commit()
+        return ti
+
+    @staticmethod
+    def _make_stub(dag_maker, *, outlets=(), inlets=()):
+        with dag_maker("test_task_assets_compat_dag", serialized=True):
+
+            @task.stub(outlets=list(outlets), inlets=list(inlets))
+            def report(): ...
+
+            report()
+
+    @pytest.mark.parametrize("version", OLD_VERSIONS)
+    @pytest.mark.parametrize(
+        ("max_tries", "expected_state", "expected_try_number"),
+        [
+            pytest.param(1, State.UP_FOR_RETRY, 2, id="retry"),
+            pytest.param(0, State.FAILED, 1, id="no-retry"),
+        ],
+    )
+    def test_old_version_fails_a_stub_with_outlets(
+        self, client, dag_maker, session, version, max_tries, expected_state, expected_try_number
+    ):
+        self._make_stub(dag_maker, outlets=[Asset(name="orders", uri="s3://shop/orders")])
+        ti = self._queue(dag_maker, max_tries)
+        client.headers["Airflow-API-Version"] = version
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 422
+        assert response.json()["detail"]["reason"] == "task_assets_need_newer_client"
+        session.expire_all()
+        (live,) = session.scalars(select(TaskInstance).where(TaskInstance.task_id == "report")).all()
+        assert live.state == expected_state
+        assert live.try_number == expected_try_number
+        assert live.hostname != RUN_PATCH_BODY["hostname"]
+        assert "outlets" in live.retry_reason
+        assert "2027-02-28" in live.retry_reason
+        events = session.scalars(select(Log.event).where(Log.task_instance_id == ti.id)).all()
+        assert events == [expected_state.value]
+
+    @pytest.mark.parametrize("version", OLD_VERSIONS)
+    @pytest.mark.parametrize("assets", ["inlets", "none"])
+    def test_old_version_still_starts_a_stub_without_outlets(self, client, dag_maker, version, assets):
+        inlets = [Asset(name="orders", uri="s3://shop/orders")] if assets == "inlets" else []
+        self._make_stub(dag_maker, inlets=inlets)
+        ti = self._queue(dag_maker)
+        client.headers["Airflow-API-Version"] = version
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+        assert "task_assets" not in response.json()
+
+    def test_a_python_task_with_outlets_is_not_affected(self, client, dag_maker):
+        with dag_maker("test_task_assets_python_compat_dag", serialized=True):
+
+            @task(outlets=[Asset(name="orders", uri="s3://shop/orders")])
+            def report(): ...
+
+            report()
+
+        ti = self._queue(dag_maker)
+        client.headers["Airflow-API-Version"] = "2026-12-01"
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+
+    def test_old_version_does_not_read_the_assets(self, client, dag_maker):
+        self._make_stub(dag_maker, inlets=[Asset(name="orders", uri="s3://shop/orders")])
+        ti = self._queue(dag_maker)
+        client.headers["Airflow-API-Version"] = "2026-12-01"
+
+        with mock.patch.object(task_instances_route, "get_task_assets", autospec=True) as read:
+            response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+        read.assert_not_called()
+
+    def test_head_version_includes_task_assets(self, client, dag_maker):
+        self._make_stub(dag_maker, outlets=[Asset(name="orders", uri="s3://shop/orders")])
+        ti = self._queue(dag_maker)
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+        assert response.json()["task_assets"]["outlets"] == [
+            {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"}
+        ]

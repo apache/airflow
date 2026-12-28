@@ -19,7 +19,7 @@ Check that a language SDK serializes Dags the way Airflow does.
 
 Runs the SDK's serializer and serialize_python.py over test_dags.yaml, each writing its serialization
 to a JSON file in a temporary directory. The Python side also takes the SDK's output as Airflow
-receives it, filling in the fields the SDK leaves to Airflow's config, and loads it through Airflow's
+receives it, running the steps the Dag processor applies to a Dag, and loads it through Airflow's
 deserializer. The two are then compared field by field, so this fails both when the serializers drift
 apart and when Airflow cannot read what the SDK writes.
 
@@ -80,6 +80,8 @@ FEATURES = frozenset(
         "derived_gate_names",
         "params",
         "retry_policy",
+        "assets",
+        "asset_watchers",
     }
 )
 

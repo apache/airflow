@@ -91,20 +91,19 @@ from airflow.api_fastapi.execution_api.security import (
 )
 from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.api_fastapi.execution_api.services.task_instances import (
-    bindings_need_newer_client,
     client_supports_arg_bindings,
     client_supports_params,
+    client_supports_task_assets,
     get_arg_bindings,
     get_execution_timeout,
     get_needs_mapped_length,
+    get_newer_client_requirement,
     get_params,
     get_task,
+    get_task_assets,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
-from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
-    EmitTaskLifecycleMetricsFromServer,
-    get_mapped_task_need_newer_client_message,
-)
+from airflow.api_fastapi.execution_api.versions.v2027_02_28 import EmitTaskLifecycleMetricsFromServer
 from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
 from airflow.models.asset import AssetActive
@@ -288,24 +287,23 @@ def ti_run(
             },
         )
     else:
-        # A stub task whose arguments the client cannot read must not start: it fails here, honoring its
-        # retries, so a retry can run on an upgraded worker instead of waiting in queued.
-        if ti.is_stub and client_supports_arg_bindings():
+        # A stub task whose arguments or outlets the client cannot handle must not start: it fails here,
+        # honoring its retries, so a retry can run on an upgraded worker instead of waiting in queued.
+        if ti.is_stub:
             serialized_task = get_task(dag_bag, ti, session=session)
-            if serialized_task is not None and bindings_need_newer_client(serialized_task):
+            if serialized_task is not None and (requirement := get_newer_client_requirement(serialized_task)):
+                reason, message = requirement
                 _fail_stub_that_needs_newer_client(
                     ti=ti,
                     hostname=ti_run_payload.hostname,
+                    message=message,
                     session=session,
                     dag_bag=dag_bag,
                     task_instance_id=task_instance_id,
                 )
                 raise HTTPException(
                     status_code=HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail={
-                        "reason": "arg_bindings_need_newer_client",
-                        "message": get_mapped_task_need_newer_client_message(),
-                    },
+                    detail={"reason": reason, "message": message},
                 )
         log.info("Task started", previous_state=previous_state, hostname=ti_run_payload.hostname)
         session.add(
@@ -408,12 +406,16 @@ def ti_run(
         # Only a lang-SDK (foreign-runtime) task needs its definition here: a Python task parses its
         # Dag file itself. ti.is_stub carries the row's own copy of the serialized flag, so a Python
         # task never loads the serialized Dag. The arg_bindings version check also covers
-        # execution_timeout and returns_dag_result, which only exist in a later API version.
+        # execution_timeout and returns_dag_result, which only exist in a later API version. The
+        # task_assets version is later still, so it is checked on its own below.
         if (
             client_supports_arg_bindings()
             and ti.is_stub
             and (serialized_task := serialized_task or get_task(dag_bag, ti, session=session)) is not None
         ):
+            if client_supports_task_assets():
+                context.task_assets = get_task_assets(serialized_task)
+
             # The route excludes unset fields, keeping responses without a captured TaskFlow arg spec lean.
             if arg_bindings := get_arg_bindings(serialized_task):
                 try:
@@ -500,6 +502,7 @@ def _fail_stub_that_needs_newer_client(
     ti: Any,
     task_instance_id: UUID,
     hostname: str | None,
+    message: str,
     session: SessionDep,
     dag_bag: DagBagDep,
 ) -> None:
@@ -514,13 +517,13 @@ def _fail_stub_that_needs_newer_client(
         payload = TIRetryStatePayload(
             state=IntermediateTIState.UP_FOR_RETRY,
             end_date=end_date,
-            retry_reason=get_mapped_task_need_newer_client_message(),
+            retry_reason=message,
         )
     else:
         payload = TITerminalStatePayload(
             state=TerminalStateNonSuccess.FAILED,
             end_date=end_date,
-            retry_reason=get_mapped_task_need_newer_client_message(),
+            retry_reason=message,
         )
     query, updated_state, _ = _create_ti_state_update_query_and_update_state(
         ti_patch_payload=payload,

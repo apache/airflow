@@ -419,8 +419,8 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert mock_run.call_count == 1
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
-        "['branch', 'derived_gate_names', 'edge_labels', 'group_options', 'literal_inputs', 'loops', "
-        "'params', 'retry_policy', 'setup_teardown', 'switch', 'trigger_dag_run'] "
+        "['asset_watchers', 'assets', 'branch', 'derived_gate_names', 'edge_labels', 'group_options', "
+        "'literal_inputs', 'loops', 'params', 'retry_policy', 'setup_teardown', 'switch', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 
@@ -526,6 +526,10 @@ def test_test_dags_require_the_feature_of_each_key_they_use():
             assert "params" in required, case["dag_id"]
         if "retry_policy" in case:
             assert "retry_policy" in required, case["dag_id"]
+        if case.get("assets"):
+            assert "assets" in required, case["dag_id"]
+        if any(asset.get("watchers") for asset in case.get("assets", {}).values()):
+            assert "asset_watchers" in required, case["dag_id"]
 
 
 def test_test_dags_without_the_retry_policy_feature_leave_out_every_dag_that_sets_a_policy():
@@ -536,3 +540,22 @@ def test_test_dags_without_the_retry_policy_feature_leave_out_every_dag_that_set
         assert "retry_policy" not in cases[dag_id], dag_id
         assert not any("retry_policy" in task for task in cases[dag_id]["tasks"]), dag_id
     assert len(dag_ids) < len(cases)
+
+
+def test_test_dags_name_only_the_assets_they_declare():
+    for case in load_test_dags():
+        declared = set(case.get("assets", {}))
+        used = set()
+        schedule = case.get("spec", {}).get("schedule")
+        if isinstance(schedule, dict):
+            used |= get_condition_keys(schedule["assets"])
+        for task in case["tasks"]:
+            used |= {*task.get("spec", {}).get("inlets", []), *task.get("spec", {}).get("outlets", [])}
+        assert used <= declared, f"{case['dag_id']} names {sorted(used - declared)}"
+
+
+def get_condition_keys(node):
+    if isinstance(node, str):
+        return {node}
+    ((_, nodes),) = node.items()
+    return {key for item in nodes for key in get_condition_keys(item)}

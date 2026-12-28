@@ -652,6 +652,69 @@ class TestClose:
         assert len(starter.sidecars) == 1
 
 
+class TestTryClose:
+    def test_tells_the_process_to_exit_without_waiting_for_it(self, client, starter):
+        client.call(_KeyCall(key="first"), _make_finish())
+        sidecar = starter.sidecars[0]
+        _ask_for_a_call(sidecar)
+        _answer_running_call(sidecar, req_id=2)
+
+        with patch.object(PythonSidecar, "service", autospec=True) as mock_service:
+            assert client.try_close() is False
+            assert client.try_close() is False
+
+        mock_service.assert_not_called()
+        assert [body["type"] for body in _get_sent_bodies(sidecar)] == ["KeyCall", "SidecarExit"]
+        _signals(sidecar).assert_not_called()
+
+    def test_is_done_once_the_process_has_exited(self, client, starter):
+        client.call(_KeyCall(key="first"), _make_finish())
+        sidecar = starter.sidecars[0]
+        client.try_close()
+
+        _exit(sidecar)
+
+        assert client.try_close() is True
+        _signals(sidecar).assert_not_called()
+
+    def test_kills_a_process_that_does_not_exit_in_time(self, client, starter):
+        client.call(_KeyCall(key="first"), _make_finish())
+        sidecar = starter.sidecars[0]
+        cast("MagicMock", sidecar._process).wait.side_effect = [psutil.TimeoutExpired(0), -signal.SIGKILL]
+
+        with patch("airflow.sdk.coordinators._sidecar.client.EXIT_TIMEOUT", 0.0):
+            assert client.try_close() is True
+
+        _signals(sidecar).assert_called_once_with(signal.SIGKILL)
+
+
+class TestKill:
+    def test_kills_the_process_without_letting_the_running_call_finish(self, client, starter):
+        on_running, on_queued = _make_finish(), _make_finish()
+        client.call(_KeyCall(key="running"), on_running)
+        client.call(_KeyCall(key="queued"), on_queued)
+        sidecar = starter.sidecars[0]
+        _ask_for_a_call(sidecar)
+
+        with patch.object(PythonSidecar, "service", autospec=True) as mock_service:
+            client.kill()
+
+        mock_service.assert_not_called()
+        _signals(sidecar).assert_called_once_with(signal.SIGKILL)
+        on_running.assert_called_once_with(SidecarCallFailed(error=STOPPED_ERROR))
+        on_queued.assert_called_once_with(SidecarCallFailed(error=STOPPED_ERROR))
+        assert client._exiting == []
+
+    def test_a_call_after_kill_fails_without_starting_a_sidecar(self, client, starter):
+        on_result = _make_finish()
+        client.kill()
+
+        client.call(_KeyCall(key="late"), on_result)
+
+        on_result.assert_called_once_with(SidecarCallFailed(error=STOPPED_ERROR))
+        assert starter.sidecars == []
+
+
 def _get_sent_bodies(sidecar: PythonSidecar) -> list[dict[str, Any]]:
     frames = cast("MagicMock", sidecar.stdin).sendall.call_args_list
     return [msgspec.msgpack.decode(frame.args[0][4:])[1] for frame in frames]

@@ -1,0 +1,23 @@
+A ``@task.stub`` task with outlets needs an upgraded worker
+
+The API server now sends the outlets of a ``@task.stub`` task to its worker, so that the task can emit
+their asset events. A worker from an earlier Airflow version cannot read them, and used to finish the
+task without any asset events. The API server now refuses to start the task on such a worker with
+``task_assets_need_newer_client``: the try fails, and the task is retried if it has retries left.
+
+Upgrade the workers that run these tasks together with the API server, or remove ``outlets`` from the
+tasks until their workers are upgraded. Stub tasks without outlets, and Python tasks, are not affected.
+
+On an upgraded worker, a task whose bundle was built with an earlier language SDK still finishes without
+its asset events, and its log has a warning. Rebuild the bundle with an SDK that supports assets.
+
+* Types of change
+
+  * [ ] Dag changes
+  * [ ] Config changes
+  * [x] API changes
+  * [ ] CLI changes
+  * [x] Behaviour changes
+  * [ ] Plugin changes
+  * [ ] Dependency changes
+  * [ ] Code interface changes

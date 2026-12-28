@@ -34,6 +34,8 @@ New bodies in this version:
 - ``EvaluateRetryPolicy``: a runtime sends the error of a failed task and a Python retry policy reference to
   have the policy evaluated.
 - ``RetryDecisionResult``: the supervisor's reply to ``EvaluateRetryPolicy``, with what to do with the task.
+- ``NormalizeAssetUris``: a runtime sends the asset URIs it builds at run time to have them normalized.
+- ``NormalizedAssetUris``: the supervisor's reply to ``NormalizeAssetUris``, with the normalized URIs.
 """
 
 from __future__ import annotations
@@ -131,6 +133,19 @@ class AddReturnsDagResultToSupervisorTIRunContext(VersionChange):
     instructions_to_migrate_to_previous_version = (
         schema(TIRunContext).field("returns_dag_result").didnt_exist,
     )
+
+
+class AddTaskAssetsToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``task_assets`` a runtime reads to learn the inlets, outlets and schedule assets of a task.
+
+    The supervisor-schema mirror of the execution API's ``AddTaskAssetsToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("task_assets").didnt_exist,)
 
 
 class AddExternalClearTargetToSucceedTask(VersionChange):

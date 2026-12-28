@@ -44,8 +44,12 @@ from airflow.sdk.execution_time.comms import (
     ErrorResponse,
     GetVariable,
     MaskSecret,
+    NormalizeAssetUris,
+    NormalizedAssetUris,
     SetXCom,
     StartupDetails,
+    ToSupervisor,
+    ToTask,
     VariableResult,
     _RequestFrame,
     _ResponseFrame,
@@ -126,6 +130,26 @@ class TestCommsModels:
     def test_set_xcom_resolved_map_index(self, map_index, expected):
         msg = SetXCom(key="k", value=1, dag_id="d", run_id="r", task_id="t", map_index=map_index)
         assert msg.resolved_map_index == expected
+
+    @pytest.mark.parametrize(
+        ("union", "body"),
+        [
+            pytest.param(
+                ToSupervisor,
+                NormalizeAssetUris(uris=["GS://bucket/key/", "plain"]),
+                id="request",
+            ),
+            pytest.param(
+                ToTask,
+                NormalizedAssetUris(uris={"GS://bucket/key/": "gs://bucket/key", "plain": "plain"}),
+                id="result",
+            ),
+        ],
+    )
+    def test_asset_uri_message_round_trip(self, union, body):
+        wire = msgspec.msgpack.decode(msgspec.msgpack.encode(body.model_dump(mode="json")))
+
+        assert TypeAdapter(union).validate_python(wire) == body
 
 
 class TestCommsDecoder:

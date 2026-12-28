@@ -137,6 +137,7 @@ from airflow.sdk.execution_time.comms import (
     HITLDetailResponseResult,
     InactiveAssetsResult,
     MaskSecret,
+    NormalizeAssetUris,
     OKResponse,
     PreviousDagRunResult,
     PreviousTIResult,
@@ -4840,11 +4841,12 @@ class TestHandleRequest:
             assert decoder.validate_python(frame.body) == client_mock.response
 
     def test_registered_message_types(self):
-        # Only a language SDK runtime sends its Dag or asks for EvaluateRetryPolicy, to its supervisor.
+        # Only a language SDK runtime asks its supervisor for these, or sends it its Dag.
         expected = set(get_args(get_args(ToSupervisor)[0])) - {
             UpdateHITLDetail,
             ResolveArgBindings,
             EvaluateRetryPolicy,
+            NormalizeAssetUris,
         }
         assert set(ActivitySubprocess._request_handlers) == expected
         assert {type(case.message) for case in REQUEST_TEST_CASES} == expected

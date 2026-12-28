@@ -760,6 +760,16 @@ class TISuccessStatePayload(BaseModel):
     external_clear_target: ExternalClearTargetPayload | None = None
 
 
+class TaskAssets(BaseModel):
+    """
+    The assets a task of a Lang SDK Dag declares, and the assets its Dag is scheduled on.
+    """
+
+    inlets: Annotated[list[AssetProfile] | None, Field(title="Inlets")] = None
+    outlets: Annotated[list[AssetProfile] | None, Field(title="Outlets")] = None
+    schedule_assets: Annotated[list[AssetProfile] | None, Field(title="Schedule Assets")] = None
+
+
 class TaskBreadcrumbsResponse(BaseModel):
     """
     Response for task breadcrumbs.
@@ -1389,6 +1399,7 @@ class TIRunContext(BaseModel):
             title="Execution Timeout",
         ),
     ] = None
+    task_assets: TaskAssets | None = None
     params: Annotated[dict[str, TaskParam] | None, Field(title="TaskParams")] = None
     returns_dag_result: Annotated[
         bool | None,

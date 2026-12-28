@@ -6634,12 +6634,15 @@ class TestTriggererMessageTypes:
             # A language SDK runtime asks its supervisor to evaluate a retry policy, and the supervisor
             # runs it in the Python sidecar.
             "EvaluateRetryPolicy",
+            # A language SDK runtime asks its supervisor's Python sidecar to normalize asset URIs.
+            "NormalizeAssetUris",
         }
 
         in_task_but_not_in_trigger_runner = {
             "ArgBindingsFailed",
             "ArgBindingsResult",
             "RetryDecisionResult",
+            "NormalizedAssetUris",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",

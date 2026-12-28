@@ -58,6 +58,7 @@ from airflow.dag_processing.bundles.base import BundleParseContext
 from airflow.dag_processing.processor import DagFileParseRequest
 from airflow.sdk import TaskInstanceState
 from airflow.sdk.api.datamodels._generated import (
+    AssetProfile,
     BundleInfo,
     DagRun,
     DagRunState,
@@ -65,6 +66,7 @@ from airflow.sdk.api.datamodels._generated import (
     LoopContext,
     PreviousTIResponse,
     TaskArgBinding,
+    TaskAssets,
     TaskInstance,
     TaskParam,
     TaskParamSource,
@@ -84,6 +86,8 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceItem,
     GetXComSequenceSlice,
     LangSdkError,
+    NormalizeAssetUris,
+    NormalizedAssetUris,
     PreviousTIResult,
     PutVariable,
     PythonRetryPolicyRef,
@@ -615,6 +619,28 @@ class TestRetryPolicyMessages:
         )
 
 
+class TestAssetUriMessages:
+    """Both bodies are new in 2027-02-28, so a version change has nothing to convert."""
+
+    @pytest.mark.parametrize("body_class", [NormalizeAssetUris, NormalizedAssetUris])
+    def test_the_body_is_in_the_registry_under_its_type(self, body_class):
+        assert registered_models_by_name()[body_class.__name__] is body_class
+
+    def test_a_normalize_request_is_upgraded_as_it_is(self):
+        request = NormalizeAssetUris(uris=["GS://bucket/key/", "plain"])
+
+        assert get_schema_version_migrator().upgrade(
+            request.model_dump(), NormalizeAssetUris, "2027-02-28"
+        ) == {"type": "NormalizeAssetUris", "uris": ["GS://bucket/key/", "plain"]}
+
+    def test_a_normalize_result_is_downgraded_as_it_is(self):
+        result = NormalizedAssetUris(uris={"GS://bucket/key/": "gs://bucket/key"})
+
+        assert (
+            get_schema_version_migrator().downgrade(result, "2027-02-28").model_dump() == result.model_dump()
+        )
+
+
 class TestResolveBodyClass:
     """All branches of :func:`resolve_body_class` with the mock registry."""
 
@@ -817,6 +843,22 @@ class TestRealBundleArgBindingsDowngrade:
             assert context["execution_timeout"] == 90.0
         else:
             assert "execution_timeout" not in context
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_task_assets_follow_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.task_assets = TaskAssets(
+            outlets=[AssetProfile(name="orders", uri="s3://shop/orders", type="Asset")],
+            schedule_assets=[AssetProfile(name="clicks", uri="s3://shop/clicks", type="Asset")],
+        )
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["task_assets"]["outlets"] == [
+                {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"}
+            ]
+            assert context["task_assets"]["schedule_assets"][0]["name"] == "clicks"
+        else:
+            assert "task_assets" not in context
 
     @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
     def test_needs_mapped_length_follows_supervisor_version(self, real_migrator, startup_details, version):
