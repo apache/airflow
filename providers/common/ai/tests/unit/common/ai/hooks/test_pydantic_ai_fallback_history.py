@@ -36,6 +36,7 @@ import httpx2
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, ThinkingPart
+from pydantic_ai.models.fallback import FallbackModel
 
 from airflow.providers.common.ai.durable.member_stamp import get_member_conn_id
 from airflow.providers.common.ai.hooks.pydantic_ai import (
@@ -244,6 +245,8 @@ def parse_gemini(body: dict) -> list[Turn]:
     # Gemini pairs by position and name: the responses follow their calls, in the same order.
     for model, user in zip(contents[1::2], contents[2::2]):
         assert all("text" in part or "functionCall" in part for part in model["parts"])
+        # Gemini takes thinking as a thought part, so it needs no marks in the text.
+        assert not any("<think>" in part.get("text", "") for part in model["parts"])
         is_call = ["functionCall" in part for part in model["parts"]]
         assert is_call == sorted(is_call), "calls must follow the text"
         call_parts = [part for part in model["parts"] if "functionCall" in part]
@@ -376,7 +379,8 @@ class Target:
     url_suffix: str = ""
     # Claude on Bedrock verifies the signatures the Anthropic API issues, so thinking goes back as is.
     keeps_anthropic_thinking: bool = False
-    # Claude gets another vendor's thinking as marked user text; this takes it out of the body.
+    # Up to pydantic-ai 2.83 Claude gets another vendor's thinking as marked user text, and this takes
+    # it out of the body. From 2.84 that thinking is not sent to Claude.
     pop_user_thinking: Callable[[dict], str] | None = None
     request_host: str | None = None
 
@@ -679,6 +683,7 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
         bedrock_patch,
     ):
         model = PydanticAIHook(llm_conn_id="primary").get_conn()
+        assert isinstance(model, FallbackModel)
         agent = Agent(
             model,
             instructions=INSTRUCTIONS,
@@ -700,11 +705,18 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
     if target.request_host:
         assert httpx2.URL(url).host == target.request_host
     assert sorted(target.declared_tools(body)) == ["forecast", "locate"]
+    raw = json.dumps(body, ensure_ascii=False)
+    # Response and item IDs belong to the vendor that issued them.
+    assert not [i for i in ("resp_0", "resp_1", "rs_0", "msg_0", "msg_1", "fc_") if i in raw]
+    assert raw.count(THINKING) <= 1
     instructions = target.instructions(body)
     keeps_thinking = origin.sdk == "anthropic" and target.keeps_anthropic_thinking
     first_text = ASSISTANT_TEXT
-    # Readable thinking that the target cannot verify is passed on as text.
-    if origin.has_reasoning_summary and target.pop_user_thinking:
+    drops_thinking = model.models[1].profile.get("drops_carried_thinking", False)
+    # Readable thinking that the target cannot verify is passed on as text, or left out.
+    if origin.has_reasoning_summary and drops_thinking:
+        assert THINKING not in raw
+    elif origin.has_reasoning_summary and target.pop_user_thinking:
         # pydantic-ai first explains how it marks text in user turns.
         _, *instructions = instructions
         user_text = target.pop_user_thinking(body)
