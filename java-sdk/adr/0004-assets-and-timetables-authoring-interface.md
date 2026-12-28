@@ -45,13 +45,14 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    `CronTimetable`.
 4. **Options use immutable values, as `Param` and `RetryDecision` (ADR-0007) do.** A Python argument
    with no default, such as a cron timezone, is a required positional argument. One optional
-   argument is an overload, such as `delta(delta, interval)`. A builder with two or more optional
-   arguments returns its own type, and each option is a method that returns a copy:
-   `cron(expression, timezone).interval(...).runImmediately(...)`. An unset option takes Python's
-   default. `AssetAccessControl` and `InletEventQueryParams` start from `defaults()`, as
-   `SensorSettings` does in ADR-0013. No call changes a value, so a constant can be shared across
-   Dags. The SDK checks a value's options when it serializes the Dag, so an invalid combination,
-   such as `fanOut` over an hour window without `downstream`, fails the Dag build.
+   argument is an overload, such as `delta(delta, interval)`, unless it is a boolean. A builder with
+   a boolean option or with two or more optional arguments returns its own type, and each option is
+   a method that returns a copy: `cron(expression, timezone).interval(...).runImmediately(...)` or
+   `asset(condition).batchAssetEvents(true)`. An unset option takes Python's default.
+   `AssetAccessControl` and `InletEventQueryParams` start from `defaults()`, as `SensorSettings`
+   does in ADR-0013. No call changes a value, so a constant can be shared across Dags. The SDK
+   checks a value's options when it serializes the Dag, so an invalid combination, such as `fanOut`
+   over an hour window without `downstream`, fails the Dag build.
 5. **`DagDef` gets `schedule(String)` and `schedule(Timetable)` overloads.** `config("schedule", ...)`
    accepts the same two types, and the generated schema field, the config value check and the
    serializer are widened to match. A string is sent as the string, which the Dag processor turns
@@ -202,6 +203,12 @@ final class EventsTimetable implements Timetable {
   EventsTimetable restrictToEvents(boolean restrictToEvents);
   EventsTimetable description(String description);
 }
+final class AssetTimetable implements Timetable {
+  AssetTimetable batchAssetEvents(boolean batchAssetEvents);
+}
+final class AssetOrTimeTimetable implements Timetable {
+  AssetOrTimeTimetable batchAssetEvents(boolean batchAssetEvents);
+}
 final class PartitionedAssetTimetable implements Timetable {
   PartitionedAssetTimetable defaultMapper(PartitionMapper mapper);   // default identity()
   PartitionedAssetTimetable mapper(AssetLike asset, PartitionMapper mapper);   // one call per asset
@@ -240,10 +247,8 @@ static Timetable continuous();
 static Timetable none();
 static Timetable partitionedAtRuntime();
 // batchAssetEvents unset takes Python's default; false is rejected for AND conditions and rollups.
-static Timetable asset(AssetExpression condition);
-static Timetable asset(AssetExpression condition, boolean batchAssetEvents);
-static Timetable assetOrTime(AssetExpression condition, Timetable timetable);
-static Timetable assetOrTime(AssetExpression condition, Timetable timetable, boolean batchAssetEvents);
+static AssetTimetable asset(AssetExpression condition);
+static AssetOrTimeTimetable assetOrTime(AssetExpression condition, Timetable timetable);
 static Timetable assetAndTime(AssetExpression condition, Timetable timetable);
 static PartitionedAssetTimetable partitionedAsset(AssetExpression condition);
 
@@ -337,9 +342,9 @@ public class Reports {
       Schedules.none(),
       Schedules.partitionedAtRuntime(),
       Schedules.asset(EITHER),
-      Schedules.asset(EITHER, true),
+      Schedules.asset(EITHER).batchAssetEvents(true),
       Schedules.assetOrTime(ORDERS, Schedules.cron("0 3 * * *", "UTC")),
-      Schedules.assetOrTime(ORDERS, Schedules.cron("0 3 * * *", "UTC"), false),
+      Schedules.assetOrTime(ORDERS, Schedules.cron("0 3 * * *", "UTC")).batchAssetEvents(false),
       Schedules.assetAndTime(BOTH, Schedules.cron("0 3 * * *", "UTC")),
       Schedules.partitionedAsset(ORDERS),
       Schedules.partitionedAsset(BOTH)
@@ -481,9 +486,13 @@ public class CronReport { /* ... */ }
 - `add` with a ref makes a round trip to fetch it, and with an asset whose URI is not declared, a
   round trip to normalize it. `outletEvents` and `triggeringAssetEvents` make one when they need a
   ref or an undeclared URI. All of them block.
-- Eight option classes join the public API: `CronTimetable`, `CronPartitionTimetable`,
-  `EventsTimetable`, `PartitionedAssetTimetable`, `TemporalMapper`, `ProductMapper`, `RollupMapper`
-  and `FanOutMapper`. A new Python option becomes a new method on one of them.
+- Ten option classes join the public API: `CronTimetable`, `CronPartitionTimetable`,
+  `EventsTimetable`, `AssetTimetable`, `AssetOrTimeTimetable`, `PartitionedAssetTimetable`,
+  `TemporalMapper`, `ProductMapper`, `RollupMapper` and `FanOutMapper`. A new Python option becomes a
+  new method on one of them.
 - The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
   change. A new constructor parameter fails the parameter coverage test from core ADR-0019 until the
   builder has it. `events` sorts its dates.
+- The SDK release that ships this needs a significant newsfragment about the
+  `create_cron_data_intervals` shift in core ADR-0019. The newsfragment shows `Schedules.cron(...)`,
+  which keeps `CronTriggerTimetable`.
