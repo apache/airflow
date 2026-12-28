@@ -45,7 +45,7 @@ class VerticaDialect(Dialect):
             "identity": row[4],
         }
 
-    def _search_path(self) -> list[str]:
+    def _get_search_path(self) -> list[str]:
         """Return the schemas of the session's search path, in order, with ``$user`` resolved."""
         # SHOW returns one row: ("search_path", '"$user", public, v_catalog, ...').
         setting = self.get_records("show search_path")[0][1]
@@ -72,7 +72,7 @@ class VerticaDialect(Dialect):
                 (table,),
             )
         }
-        for schema in self._search_path():
+        for schema in self._get_search_path():
             if schema.lower() in found:
                 return found[schema.lower()]
         return None
