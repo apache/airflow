@@ -196,15 +196,23 @@ class AirflowClient:
         The line holds the run's ``state`` and, when a task is marked as the Dag result, ``results``, which
         maps each result task's id to its return value.
         """
-        response = requests.get(
+        # TODO: Cover a mapped result task, whose value is a list, once the language SDKs support them.
+        deadline = time.monotonic() + timeout
+        last_line = b""
+        with requests.get(
             f"http://{DOCKER_COMPOSE_HOST_PORT}/api/v2/dags/{dag_id}/dagRuns/{run_id}/wait",
             headers={"Authorization": f"Bearer {self.token}"},
             params={"interval": 1},
+            stream=True,
             timeout=timeout,
-        )
-        response.raise_for_status()
-        lines = [line for line in response.text.splitlines() if line.strip()]
-        return json.loads(lines[-1])
+        ) as response:
+            response.raise_for_status()
+            for line in response.iter_lines():
+                if line:
+                    last_line = line
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"Dag run {run_id} of {dag_id} did not finish within {timeout}s")
+        return json.loads(last_line)
 
     def get_variable(self, key: str):
         """Get an Airflow Variable via API."""
