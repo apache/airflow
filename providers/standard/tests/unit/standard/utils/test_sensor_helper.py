@@ -668,29 +668,50 @@ def test_states_by_run_and_task_keeps_ids_of_one_key_apart():
     assert states_by_run == {"run": {"load": ["success", "success"], "load_1": ["running"]}}
 
 
-def _execution_api(task_instances):
+def _execution_api(task_instances, outside_group=None):
     """
     Return a stand-in for a task instance that answers like the Execution API.
 
     :param task_instances: ``{run_id: [(task_id, map_index, state)]}``, all in the task group. As in the API,
         a later task instance overwrites an earlier one with the same key.
+    :param outside_group: task instances of the same Dag that are not in the group, in the same form.
     """
+    outside_group = outside_group or {}
 
     def get_task_states(*, dag_id, task_ids=None, task_group_id=None, logical_dates=None, run_ids=None):
+        # The API reads the group, or the given task ids anywhere in the Dag.
+        source = task_instances if task_ids is None else _merge(task_instances, outside_group)
         states = {
             run_id: {
                 task_id if map_index < 0 else f"{task_id}_{map_index}": state
                 for task_id, map_index, state in tis
                 if task_ids is None or task_id in task_ids
             }
-            for run_id, tis in task_instances.items()
+            for run_id, tis in source.items()
         }
         return {run_id: task_states for run_id, task_states in states.items() if task_states}
 
+    def get_ti_count(*, dag_id, task_ids=None, task_group_id=None, logical_dates=None, run_ids=None):
+        # With both filters, the API counts the task instances of the ids that are in the group.
+        return sum(
+            1
+            for tis in task_instances.values()
+            for task_id, _, _ in tis
+            if task_ids is None or task_id in task_ids
+        )
+
     ti = mock.MagicMock(spec=["get_task_states", "get_ti_count"])
     ti.get_task_states.side_effect = get_task_states
-    ti.get_ti_count.return_value = sum(len(tis) for tis in task_instances.values())
+    ti.get_ti_count.side_effect = get_ti_count
     return ti
+
+
+def _merge(*task_instances_by_run):
+    merged = {}
+    for task_instances in task_instances_by_run:
+        for run_id, tis in task_instances.items():
+            merged.setdefault(run_id, []).extend(tis)
+    return merged
 
 
 @pytest.mark.parametrize(
@@ -703,13 +724,13 @@ def _execution_api(task_instances):
         pytest.param(
             {"r1": [("load", 0, "s1"), ("load", 1, "s2"), ("load_1", -1, "s3"), ("a", -1, "s4")]},
             3,
-            1,
+            2,
             id="shared-key",
         ),
         pytest.param(
             {"r1": [("load", 0, "s1"), ("load_0", -1, "s2")]},
             3,
-            1,
+            2,
             id="shared-key-of-map-index-0",
         ),
         pytest.param(
@@ -718,13 +739,13 @@ def _execution_api(task_instances):
                 "r2": [("load", -1, "s4"), ("load_1", -1, "s5")],
             },
             3,
-            1,
+            2,
             id="shared-key-in-one-of-two-runs",
         ),
         pytest.param(
             {"r1": [("load", 0, "s1"), ("load", 1, "s2"), ("load_1", 0, "s3"), ("load_1_0", -1, "s4")]},
             3,
-            1,
+            2,
             id="numbered-task-is-mapped-itself",
         ),
     ],
@@ -742,6 +763,29 @@ def test_read_task_group_states(task_instances, expected_state_reads, expected_c
     }
     assert ti.get_task_states.call_count == expected_state_reads
     assert ti.get_ti_count.call_count == expected_count_reads
+
+
+@pytest.mark.parametrize(
+    "outside_group",
+    [
+        pytest.param({"r1": [("load_0", -1, "failed")]}, id="unmapped-task-named-like-map-index-0"),
+        pytest.param({"r1": [("load_0", 0, "failed"), ("load_0", 1, "failed")]}, id="mapped-task-named-so"),
+    ],
+)
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test only for AF3")
+def test_read_task_group_states_leaves_out_tasks_outside_the_group(outside_group):
+    # With prefix_group_id=False, "load_0" outside the group is read along with the group's "load"
+    # and "load_1"; its state must not count as the group's.
+    from airflow.providers.standard.utils.sensor_helper import _read_task_group_states
+
+    group = {"r1": [("load", 0, "success"), ("load", 1, "success"), ("load_1", -1, "success")]}
+    ti = _execution_api(group, outside_group)
+
+    states = _read_task_group_states(ti, dag_id="dag", task_group_id="group", run_ids=["r1"])
+
+    assert sorted(states["r1"].values()) == ["success"] * 3
+    # The group, the ids read again together, then each of them on its own.
+    assert ti.get_ti_count.call_count == 5
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test only for AF3")

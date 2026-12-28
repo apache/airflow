@@ -1812,9 +1812,13 @@ class TestExternalTaskSensorV3:
         with expectation as expected:
             assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is expected
 
-        ti.get_ti_count.assert_called_once_with(
-            dag_id=EXTERNAL_DAG_ID, task_group_id="group", logical_dates=[DEFAULT_DATE], run_ids=None
-        )
+        runs = {"logical_dates": [DEFAULT_DATE], "run_ids": None}
+        assert ti.get_ti_count.call_args_list == [
+            mock.call(dag_id=EXTERNAL_DAG_ID, task_group_id="group", **runs),
+            mock.call(
+                dag_id=EXTERNAL_DAG_ID, task_group_id="group", task_ids=["group.load", "group.load_1"], **runs
+            ),
+        ]
         if expected is False:
             ti.xcom_push.assert_not_called()
         else:
