@@ -559,15 +559,35 @@ replays that agent's steps on the retry instead of paying for them again. Things
   without the agent. On Airflow 3.3 and later they are deleted
   with the Dag run; before that, remove the file yourself (:ref:`durable-journal-storage`).
   Until then, clearing the task can replay them (:ref:`durable-clear`).
-- An operator of your own that defers and resumes in another method asks the agent again
-  there: an agent run that finished before the deferral is not replayed. Each new run stays in
-  the journal until the task succeeds, so a task that defers over and over keeps adding to it.
-- If the last run did not finish before the deferral, for example because one of its tools
-  raised ``TaskDeferred``, the first agent run of the resumed method replays its steps and goes
-  on from there. Run that agent first: if another one runs before it, the unfinished run starts
-  over and repeats the tool calls it had finished.
-- If such a task fails later, the retry replays the agent runs from before the first deferral.
-  Runs that finished after it are asked again, and an unfinished last one is picked up as above.
+- An operator of your own that defers asks the agent again when it resumes, in ``execute`` or in
+  another method: an agent run that finished before the deferral is not replayed. When it resumes
+  in another method, each new run stays in the journal until the task succeeds, so a task that
+  defers over and over keeps adding to it.
+- A run that did not finish before the deferral, for example because one of its tools raised
+  ``TaskDeferred``, goes on where it stopped, whichever agents run before it after the deferral.
+  It is recognized by its first step, usually the first model request: the agent run whose first
+  step is the same replays its steps. If that request changes, the agent starts over and repeats
+  the tool calls it had finished. That happens when the prompt holds the current time, or the
+  answer of another agent that is asked again after the deferral. To keep such an answer, resume
+  in another method and pass it there in the ``kwargs`` of ``TaskDeferred``.
+- Runs whose first request is the same cannot be told apart by it, for example runs of one agent
+  with one prompt that differ only in ``deps``. Put what differs, such as the customer, in the
+  prompt or the instructions. Otherwise a run can go on with the steps of another one: it returns
+  that one's answer, and the tool calls of the other run are repeated. A task that resumes in
+  ``execute`` tells them apart by their order, so there it is enough to run them in the same order.
+- When a task resumes in ``execute`` and asks the same agent a new question before the run that did
+  not finish, that run can start over and repeat its tool calls. The new question looks like a
+  changed prompt.
+- If a task that resumed in ``execute`` fails later, the retry replays the agent runs from after
+  the last deferral. This needs the same agents in the same order all three times: before the
+  deferral, after it and in the retry. Otherwise an agent can start over and repeat its tool calls.
+  An agent run that finished before the deferral and did not run again after it replays its answer
+  from before the deferral.
+- If a task that resumed in another method fails later, the retry replays the agent runs that
+  started before the first deferral, including one that went on after it. A run that started
+  after the deferral and did not finish goes on as above once the retry has deferred and resumed
+  too. If the retry runs that agent in ``execute`` instead, the agent can start over and repeat
+  its tool calls.
 - A task that waits for ``request_input()`` runs again from the top, so it replays all of its
   steps.
 - A task that raises ``AirflowRescheduleException`` itself, or that a retry policy reschedules,

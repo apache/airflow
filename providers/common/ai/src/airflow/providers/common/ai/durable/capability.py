@@ -61,6 +61,7 @@ from airflow.providers.common.ai.durable.base import TOOL_CONFIG_KEY
 from airflow.providers.common.ai.durable.fingerprint import (
     fingerprint_deferred_tool_requests,
     fingerprint_model_request,
+    fingerprint_run_input,
     fingerprint_tool_call,
 )
 from airflow.providers.common.ai.durable.journal import Unrecordable, current_journal, get_executing_step
@@ -487,7 +488,10 @@ class AirflowDurability(BaseDurabilityCapability[AgentDepsT]):
         journal = current_journal()
         if journal is None:
             return await super().wrap_run(ctx, handler=handler)
-        durable_run = journal.start_run()
+        # The messages as they are now, since the run adds to them.
+        durable_run = journal.start_run(
+            fingerprint_input=partial(fingerprint_run_input, ctx.prompt, list(ctx.messages))
+        )
         # Keeps replays out of the usage the run counts and is limited by, which is the
         # cross-attempt total when AgentOperator passes one as ``usage=``.
         ledger = ReplayUsageLedger(run_usage=ctx.usage, usage_limits=ctx.usage_limits)

@@ -36,7 +36,8 @@ asks the model again from the request that chose the call.
 
 A :class:`DurableJournal` belongs to one task attempt. Each agent run in it is a
 :class:`DurableRun`, numbered in the order the runs start, with positions of its own,
-so a task that runs several agents replays each of them independently.
+so a task that runs several agents replays each of them independently. How a task that
+resumes after a deferral numbers its runs is in :meth:`DurableJournal.skip_earlier_runs`.
 
 Nothing here depends on an agent framework. Payloads are JSON-compatible values and
 fingerprints are opaque strings.
@@ -107,6 +108,17 @@ class _ToolFailure(TypedDict):
 
     call: _ToolCall
     attempts: int
+
+
+class _FirstStep(TypedDict):
+    """The first step a run claimed, in the run's entry, for the run that goes on with it after a deferral."""
+
+    name: str
+    fingerprint: str | None
+    # What the run was asked, for a step without a fingerprint: its name alone fits every run of the agent.
+    input_fingerprint: str | None
+    # For an adapter whose step names do not name the agent.
+    agent_name: str | None
 
 
 @dataclass(frozen=True)
@@ -282,9 +294,26 @@ class DurableRun:
     a successful run deletes every step an earlier attempt left behind.
     """
 
-    def __init__(self, journal: DurableJournal, key: str, *, started_before: bool = True) -> None:
+    def __init__(
+        self,
+        journal: DurableJournal,
+        key: str,
+        *,
+        started_before: bool = True,
+        fingerprint_input: Callable[[], str | None] | None = None,
+        agent_name: str | None = None,
+        pending_number: int | None = None,
+    ) -> None:
         self.journal = journal
+        # Empty while ``_pending_number`` is set.
         self.key = key
+        self._fingerprint_input = fingerprint_input
+        self._agent_name = agent_name
+        # In a task that resumed after a deferral: the number this run gets, unless its first step
+        # shows that it goes on with an unfinished run or the number is taken.
+        self._pending_number = pending_number
+        # From the first claim, or else read with the rest of the run's entry.
+        self._first_step: Mapping[str, Any] | None = None
         self.diverged = False
         # Where this attempt stopped replaying, when it did.
         self._diverged_at: int | None = None
@@ -377,6 +406,9 @@ class DurableRun:
         self._completed = meta.get("completed") is True
         tool_failure = meta.get("tool_failure")
         self._tool_failure = tool_failure if isinstance(tool_failure, dict) else {}
+        first_step = meta.get("first_step")
+        if self._first_step is None and isinstance(first_step, dict):
+            self._first_step = first_step
         last_model = meta.get("last_model")
         self._noted_last_model = last_model if isinstance(last_model, int) else None
 
@@ -396,6 +428,62 @@ class DurableRun:
         if position not in self._peeked:
             self._peeked[position] = self.journal.storage.load_step(build_step_key(self.key, position))
         return self._peeked[position]
+
+    def may_replay_model_request(self) -> bool:
+        """
+        Whether the first model request of a run that has claimed no step yet may be a replay.
+
+        A run that may still go on with an unfinished one may replay that one's.
+        """
+        runs = [self] if self._pending_number is None else list(self.journal._unfinished_runs)
+        return any(durable_run._has_recorded_model_request() for durable_run in runs)
+
+    def _has_recorded_model_request(self) -> bool:
+        position = 0
+        while (entry := self.peek(position)) is not None:
+            if entry.get("kind") == "model":
+                return True
+            position += 1
+        return False
+
+    def _load_first_step(self) -> Mapping[str, Any] | None:
+        """Return what an earlier process started this run with."""
+        self._load_meta()
+        # A run that was killed, or is from a version that did not note its first step, has only the step.
+        return self._first_step or self.peek(0)
+
+    def _is_same_agent(self, step: _FirstStep) -> bool:
+        """Whether an earlier process may have run the agent that starts with ``step`` in this run."""
+        if (first := self._load_first_step()) is None:
+            return True
+        agent_name = step["agent_name"]
+        return first.get("name") == step["name"] and first.get("agent_name", agent_name) == agent_name
+
+    def _starts_with(self, step: _FirstStep) -> bool:
+        """Whether an earlier process started this run with ``step``."""
+        first = self._load_first_step()
+        if first is None or not self._is_same_agent(step) or first.get("fingerprint") != step["fingerprint"]:
+            return False
+        if step["fingerprint"] is not None:
+            return True
+        asked = step["input_fingerprint"]
+        return asked is not None and first.get("input_fingerprint", asked) == asked
+
+    def _note_first_step(self, name: str, fingerprint: str | None) -> None:
+        """Keep what this run's first step is, and give the run its number if it has none yet."""
+        input_fingerprint = None
+        if fingerprint is None and self._fingerprint_input is not None:
+            input_fingerprint = self._fingerprint_input()
+        first_step: _FirstStep = {
+            "name": name,
+            "fingerprint": fingerprint,
+            "input_fingerprint": input_fingerprint,
+            "agent_name": self._agent_name,
+        }
+        self._first_step = first_step
+        if self._pending_number is not None:
+            self.journal._number_run(self, self._pending_number, first_step)
+            self._pending_number = None
 
     def reserve(self, calls: Sequence[tuple[str, str, str | None]], *, kind: StepKind) -> None:
         """
@@ -461,6 +549,8 @@ class DurableRun:
         self, name: str, *, kind: StepKind, fingerprint: str | None, replayable: bool, count_replay: bool
     ) -> JournalStep:
         position = self._position
+        if position == 0:
+            self._note_first_step(name, fingerprint)
         self._position += 1
         step = JournalStep(self, position, name, kind, fingerprint, replayable=replayable)
         step._choosing_model_position = self._last_model_position
@@ -789,6 +879,9 @@ class DurableRun:
         last_model: int | None = None,
         completed: bool = False,
     ) -> None:
+        if self._pending_number is not None:
+            # A run without a number claimed no step, so there is nothing to say about it.
+            return
         meta = {
             "diverge_from": diverge_from,
             "high_water": max(self._high_water, self._position),
@@ -796,6 +889,7 @@ class DurableRun:
             "paused": paused,
             "tool_failure": tool_failure,
             "last_model": last_model,
+            "first_step": self._first_step,
             **({"completed": True} if completed else {}),
         }
         if self.journal._ensure_runs_listed():
@@ -904,6 +998,15 @@ class DurableJournal:
         self.stats = JournalStats()
         self._runs: list[DurableRun] = []
         self._top_level_runs = first_run
+        # Whether the task resumed after a deferral, and whether it did from the top of ``execute``.
+        self._is_resumed = self._starts_over = False
+        # Top-level runs an earlier process left unfinished and no run of this one went on with yet.
+        self._unfinished_runs: list[DurableRun] = []
+        # Top-level runs that finished before a task resumed in ``execute``, by number, until a run of
+        # this process takes their number.
+        self._finished_runs: dict[int, DurableRun] = {}
+        # Agents may run in several threads, and share the run numbers and the run list.
+        self._runs_lock = threading.RLock()
         self._run_id: str | None = None
         # Keys of every run any attempt started, read on first use. Cleanup walks it, so a run
         # an earlier attempt started that this one never reaches (an agent called from a tool
@@ -952,28 +1055,115 @@ class DurableJournal:
                 self.storage.save_step(RUN_ID_KEY, {"run_id": default})
         return self._run_id
 
-    def start_run(self) -> DurableRun:
+    def start_run(
+        self,
+        *,
+        fingerprint_input: Callable[[], str | None] | None = None,
+        agent_name: str | None = None,
+    ) -> DurableRun:
         """
         Start an agent run.
 
         A run started while a step of this journal executes (an agent a tool calls) is
-        numbered under that step; any other run takes the next top-level number.
+        numbered under that step; any other run takes the next top-level number. In a task that
+        resumed after a deferral, a top-level run gets its number when it claims its first step.
+
+        :param fingerprint_input: Returns a fingerprint of what the agent is asked. For an adapter
+            whose runs can start with a step that has no fingerprint, such as tool discovery: it
+            tells apart two runs that start with the same one.
+        :param agent_name: The agent's name, for an adapter whose step names do not hold it: it tells
+            apart another agent from the same one asked something else.
         """
         parent = _EXECUTING_STEP.get()
-        if parent is not None and parent.durable_run.journal is self:
-            parent.nested_runs += 1
-            key = f"{parent.durable_run.key}.{parent.position}.{parent.nested_runs}"
-        else:
-            key = str(self._top_level_runs)
-            self._top_level_runs += 1
-        known = self._load_known_runs()
-        durable_run = DurableRun(self, key, started_before=key in known)
-        self._runs.append(durable_run)
-        if key not in known:
-            known.append(key)
-            self._runs_listed = False
-            self._ensure_runs_listed()
-        return durable_run
+        if parent is not None and parent.durable_run.journal is not self:
+            parent = None
+        with self._runs_lock:
+            if parent is not None:
+                parent.nested_runs += 1
+                key = f"{parent.durable_run.key}.{parent.position}.{parent.nested_runs}"
+            else:
+                number = self._top_level_runs
+                self._top_level_runs += 1
+                if self._is_resumed:
+                    durable_run = DurableRun(
+                        self,
+                        "",
+                        started_before=False,
+                        fingerprint_input=fingerprint_input,
+                        agent_name=agent_name,
+                        pending_number=number,
+                    )
+                    self._runs.append(durable_run)
+                    return durable_run
+                key = str(number)
+            known = self._load_known_runs()
+            durable_run = DurableRun(
+                self,
+                key,
+                started_before=key in known,
+                fingerprint_input=fingerprint_input,
+                agent_name=agent_name,
+            )
+            self._runs.append(durable_run)
+            if key not in known:
+                self._list_run(key)
+            return durable_run
+
+    def _list_run(self, key: str) -> None:
+        self._load_known_runs().append(key)
+        self._runs_listed = False
+        self._ensure_runs_listed()
+
+    def _number_run(self, durable_run: DurableRun, number: int, first_step: _FirstStep) -> None:
+        """
+        Give a run of a resumed task its number, now that its first step is known.
+
+        It is the number of the unfinished run that started with ``first_step``, which
+        ``durable_run`` then goes on with; each is gone on with once. Otherwise it is ``number``,
+        whose finished run is deleted, or the next one no run has. Runs that start the same are told
+        apart by ``number``.
+        """
+        with self._runs_lock:
+            unfinished = None
+            finished = self._finished_runs.get(number)
+            if finished is None or not finished._starts_with(first_step):
+                by_number = sorted(self._unfinished_runs, key=lambda run: run.key != str(number))
+                unfinished = next((run for run in by_number if run._starts_with(first_step)), None)
+                if unfinished is None and self._starts_over:
+                    unfinished = self._find_changed_run(number, first_step)
+            if unfinished is None:
+                if self._finished_runs.pop(number, None) is not None:
+                    self._delete_runs(
+                        [
+                            DurableRun(self, key)
+                            for key in self._load_known_runs()
+                            if key.split(".", 1)[0] == str(number)
+                        ]
+                    )
+                known = self._load_known_runs()
+                while str(number) in known:
+                    number += 1
+                durable_run.key = str(number)
+                self._list_run(durable_run.key)
+                return
+            self._unfinished_runs.remove(unfinished)
+            durable_run.key, durable_run._started_before = unfinished.key, True
+            if self._top_level_runs == number + 1:
+                # The runs after this one follow the run it goes on with, as they do on a retry. Not
+                # if another thread has started one of them already.
+                self._top_level_runs = int(unfinished.key) + 1
+        log.info("Durable: going on with an agent run the task had not finished", run=durable_run.key)
+
+    def _find_changed_run(self, number: int, first_step: _FirstStep) -> DurableRun | None:
+        """
+        Return the unfinished run ``number`` if it is the same agent's, asked something else this time.
+
+        The run then starts over under that number, which is where a retry looks for it.
+        """
+        for durable_run in self._unfinished_runs:
+            if durable_run.key == str(number) and durable_run._is_same_agent(first_step):
+                return durable_run
+        return None
 
     def ask_model_again(self, number: int) -> None:
         """
@@ -1005,20 +1195,31 @@ class DurableJournal:
         """The number the next top-level run started outside any step takes."""
         return self._top_level_runs
 
-    def skip_earlier_runs(self) -> None:
+    def skip_earlier_runs(self, *, starts_over: bool = False) -> None:
         """
-        Start the next top-level run after the ones an earlier process finished.
+        Keep the next top-level runs apart from the ones that finished in earlier processes.
 
-        For a task that goes on in another method after a deferral: its next run is a new one,
-        not a replay of the run that had the same number before the deferral. If the last run did
-        not succeed, such as one with a tool that deferred the task, the next run takes its number
-        instead and replays its steps, so that a tool call it had completed does not run again.
+        For a task that goes on after a deferral: its next run is a new one, not a replay of the
+        run that had the same number before the deferral. A run that did not succeed, such as one
+        with a tool that deferred the task, is kept for the run whose first step has the same name
+        and fingerprint. That run takes its number and replays its steps, so that a tool call it
+        had completed does not run again, whichever agent the task runs first.
+
+        :param starts_over: The task resumed in ``execute``, so it starts the same runs as a retry
+            does. The numbers start from 0 again, so that a retry finds each run under the number it
+            has now. A finished run is deleted, with the runs started inside it, once a new run takes
+            its number; until then it tells a later resume which run had that number. Otherwise the
+            finished runs stay, for a retry that starts in ``execute`` again, and the next runs are
+            numbered after them.
         """
-        numbers = [int(key) for key in self._load_known_runs() if "." not in key]
-        if not numbers:
-            return
-        last = max(numbers)
-        self._top_level_runs = last + 1 if DurableRun(self, str(last)).is_completed() else last
+        numbers = sorted(int(key) for key in self._load_known_runs() if "." not in key)
+        runs = [DurableRun(self, str(number)) for number in numbers]
+        self._is_resumed, self._starts_over = True, starts_over
+        self._unfinished_runs = [durable_run for durable_run in runs if not durable_run.is_completed()]
+        if starts_over:
+            self._finished_runs = {int(run.key): run for run in runs if run.is_completed()}
+        else:
+            self._top_level_runs = numbers[-1] + 1 if numbers else 0
 
     def holds_steps(self) -> bool:
         """
@@ -1034,9 +1235,10 @@ class DurableJournal:
 
     def _ensure_runs_listed(self) -> bool:
         """Store the run list if a write of it failed or is due; return whether it holds every run."""
-        if not self._runs_listed:
-            self._runs_listed = self.storage.save_step(RUNS_KEY, {"runs": self._load_known_runs()})
-        return self._runs_listed
+        with self._runs_lock:
+            if not self._runs_listed:
+                self._runs_listed = self.storage.save_step(RUNS_KEY, {"runs": self._load_known_runs()})
+            return self._runs_listed
 
     def _load_known_runs(self) -> list[str]:
         if self._known_runs is None:
@@ -1065,13 +1267,14 @@ class DurableJournal:
         """
         keys = [key for durable_run in runs for key in durable_run._get_keys()]
         deleted = {durable_run.key for durable_run in runs}
-        known = self._load_known_runs()
-        self._known_runs = [key for key in known if key not in deleted]
-        if not self._known_runs and known:
-            keys.append(RUNS_KEY)
-        self.storage.delete_steps([*keys, *also])
-        if self._known_runs and len(self._known_runs) < len(known):
-            self.storage.save_step(RUNS_KEY, {"runs": self._known_runs})
+        with self._runs_lock:
+            known = self._load_known_runs()
+            self._known_runs = [key for key in known if key not in deleted]
+            if not self._known_runs and known:
+                keys.append(RUNS_KEY)
+            self.storage.delete_steps([*keys, *also])
+            if self._known_runs and len(self._known_runs) < len(known):
+                self.storage.save_step(RUNS_KEY, {"runs": self._known_runs})
 
     def log_summary(self, logger: logging.Logger | Any, *, mode: str) -> None:
         """
@@ -1146,7 +1349,9 @@ def get_executing_step() -> JournalStep | None:
 # a long-lived worker) never reuses the first attempt's runs.
 _task_journal: tuple[str, DurableJournal] | None = None
 
-_LISTENER_LOCK = threading.Lock()
+# Held while the journal is looked up and opened, as agents may start in several threads: each would
+# open one of its own, and registering the listener twice raises.
+_TASK_JOURNAL_LOCK = threading.Lock()
 
 
 @contextmanager
@@ -1202,8 +1407,8 @@ def current_journal() -> DurableJournal | None:
     until the task succeeds, and creating it registers the listener that deletes them then.
     For a sensor, an iteration of ``.iterate()``, a capability given to ``AgentOperator``, and
     ``airflow tasks test`` on Airflow 2, it deletes the steps of each run as soon as that run
-    succeeds instead. In a task that resumed in another method after a deferral, its runs come
-    after the ones that finished before it (:meth:`DurableJournal.skip_earlier_runs`). Outside
+    succeeds instead. In a task that resumed after a deferral, its runs do not replay the ones
+    that finished before it (:meth:`DurableJournal.skip_earlier_runs`). Outside
     a task there is nothing to replay into, so durable execution is off and the agent runs as
     it would without it. To read the journal without creating it, use :func:`find_active_journal`.
     """
@@ -1214,19 +1419,20 @@ def current_journal() -> DurableJournal | None:
     if (found := _get_task_context_and_attempt()) is None:
         return None
     context, attempt = found
-    if (journal := _find_attempt_journal(attempt)) is not None:
+    with _TASK_JOURNAL_LOCK:
+        if (journal := _find_attempt_journal(attempt)) is not None:
+            return journal
+        ti = context["task_instance"]
+        is_kept = _should_keep_until_success(ti)
+        journal = DurableJournal(
+            build_task_storage(context), clean_up_after_run=not is_kept, note_completed_runs=is_kept
+        )
+        if (next_method := _get_resume_method(ti)) is not None:
+            journal.skip_earlier_runs(starts_over=next_method == "execute")
+        if is_kept:
+            _register_listener()
+        _task_journal = (attempt, journal)
         return journal
-    ti = context["task_instance"]
-    is_kept = _should_keep_until_success(ti)
-    journal = DurableJournal(
-        build_task_storage(context), clean_up_after_run=not is_kept, note_completed_runs=is_kept
-    )
-    if _is_resumed_in_another_method(ti):
-        journal.skip_earlier_runs()
-    if is_kept:
-        _register_listener()
-    _task_journal = (attempt, journal)
-    return journal
 
 
 def _should_keep_until_success(ti: Any) -> bool:
@@ -1248,22 +1454,20 @@ def _should_keep_until_success(ti: Any) -> bool:
     return not hasattr(task, "_is_durable_run")
 
 
-def _is_resumed_in_another_method(ti: Any) -> bool:
-    """Whether ``ti`` goes on after a deferral in a method other than the one it started in."""
+def _get_resume_method(ti: Any) -> str | None:
+    """Return the method in which ``ti`` goes on after a deferral, or ``None`` if it did not defer."""
     # Airflow 3 keeps it in the context the API server sent, Airflow 2 on the task instance.
     server_context = getattr(ti, "_ti_context_from_server", None)
     next_method = getattr(ti if server_context is None else server_context, "next_method", None)
     # ``request_input()`` resumes in ``resume_with_input``, which runs the callable again from the top.
-    return next_method is not None and next_method != "resume_with_input"
+    return None if next_method == "resume_with_input" else next_method
 
 
 def _register_listener() -> None:
     """Register the listener that deletes the journal when the task succeeds."""
     # Not through a plugin: while a plugin has listeners, Airflow refuses to load any Dag with an
-    # operator that sets ``end_from_trigger=True``. Under a lock, since agents may start in several
-    # threads and registering the listener twice raises.
-    with _LISTENER_LOCK:
-        get_listener_manager().add_listener(durable_journal_listener)
+    # operator that sets ``end_from_trigger=True``.
+    get_listener_manager().add_listener(durable_journal_listener)
 
 
 def delete_ended_task_journal(ti: Any) -> None:

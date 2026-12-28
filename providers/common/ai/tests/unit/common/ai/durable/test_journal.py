@@ -696,6 +696,12 @@ class TestPause:
             "paused": False,
             "tool_failure": None,
             "last_model": None,
+            "first_step": {
+                "name": "a",
+                "fingerprint": "a",
+                "input_fingerprint": None,
+                "agent_name": None,
+            },
         }
         resumed = DurableJournal(memory_storage).start_run()
         with mock.patch.object(journal_module, "log", spec=["debug", "info", "warning"]) as log:

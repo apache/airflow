@@ -252,7 +252,7 @@ async def run_durably(
     # Without a running task there is no Dag to check the templates against.
     if notifiers and (task_context := _get_task_context_and_attempt()) is not None:
         check_notifier_templates(notifiers, dag=task_context[0]["dag"])
-    durable_run = journal.start_run()
+    durable_run = journal.start_run(agent_name=starting_agent.name)
     config = copy.copy(run_config) if run_config is not None else RunConfig()
     config.model_provider = _DurableModelProvider(config.model_provider, durable_run)
     if isinstance(config.model, Model):

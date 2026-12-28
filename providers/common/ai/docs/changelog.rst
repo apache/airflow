@@ -124,7 +124,8 @@ Changelog
   same answer without paying for it again. A task that raises because it does not accept the
   answer therefore raises again on every retry. Check the answer inside the agent run instead:
   with ``output_type`` or an output validator in pydantic-ai, or an output guardrail in the
-  OpenAI Agents SDK. Sensors still ask the agent again on every poke. See
+  OpenAI Agents SDK. Sensors still ask the agent again on every poke, and so does an operator
+  that resumes after a deferral, unless the deferral cut the agent run short. See
   :ref:`durable-plain-task`.
 
 .. warning::

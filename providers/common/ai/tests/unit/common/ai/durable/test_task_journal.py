@@ -20,16 +20,24 @@ from __future__ import annotations
 
 import datetime
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 import pytest
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
 from sqlalchemy import select
 
 from airflow.listeners.listener import get_listener_manager as get_core_listener_manager
@@ -38,7 +46,13 @@ from airflow.providers.common.ai.durable import (
     journal as journal_module,
     storage as storage_module,
 )
-from airflow.providers.common.ai.durable.base import DURABLE_KEY_PREFIX, RUNS_KEY, build_run_meta_key
+from airflow.providers.common.ai.durable.base import (
+    DURABLE_KEY_PREFIX,
+    RUN_ID_KEY,
+    RUNS_KEY,
+    build_run_meta_key,
+    build_step_key,
+)
 from airflow.providers.common.ai.durable.listener import durable_journal_listener
 from airflow.providers.common.ai.operators.agent import AgentOperator
 from airflow.providers.common.compat.sdk import (
@@ -63,6 +77,8 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.exceptions import TaskAwaitingInput
 
 if TYPE_CHECKING:
+    from airflow.providers.common.ai.durable.journal import DurableJournal, DurableRun, JournalStep
+
     from unit.common.ai.durable.memory_storage import MemoryStorage
 
 
@@ -97,6 +113,18 @@ class _Desk:
 
     def ask(self, prompt: str = "go") -> str:
         return self.build().run_sync(prompt).output
+
+    def ask_and_fail_once(self) -> None:
+        """Ask, but fail the run after the model answered on the first try."""
+        agent = self.build()
+
+        @agent.output_validator
+        def reach_the_store(output: str) -> str:
+            if _get_try() == 1:
+                raise ConnectionError("lost")
+            return output
+
+        agent.run_sync("write")
 
 
 class _Billing:
@@ -323,15 +351,7 @@ class TestTaskJournalAcrossAttempts:
 
         def work() -> None:
             researcher.ask()
-            agent = writer.build()
-
-            @agent.output_validator
-            def reach_the_store(output: str) -> str:
-                if _get_try() == 1:
-                    raise ConnectionError("lost")
-                return output
-
-            agent.run_sync("write")
+            writer.ask_and_fail_once()
 
         state, keys_left = run_dag(work)
 
@@ -387,24 +407,21 @@ class TestTaskJournalAcrossAttempts:
         assert state == TaskInstanceState.SUCCESS
         assert RUNS_KEY in keys_left
 
-    def test_an_operator_that_resumes_asks_the_agent_again(self, run_dag):
+    @pytest.mark.parametrize("resume_method", ["execute", "execute_complete"])
+    def test_an_operator_that_resumes_asks_the_agent_again(self, run_dag, resume_method):
         """The question is the same each time, so a replay would give the answer from before the wait."""
         desk, answers = _Desk(), []
 
         class AskUntilReady(BaseOperator):
-            def execute(self, context):
-                self._ask_or_wait()
-
-            def execute_complete(self, context, event=None):
+            def execute(self, context, event=None):
                 _start_new_process()
-                self._ask_or_wait()
-
-            def _ask_or_wait(self):
                 answers.append(desk.ask("is it ready?"))
                 if len(answers) < 3:
                     raise TaskDeferred(
-                        trigger=TimeDeltaTrigger(datetime.timedelta(0)), method_name="execute_complete"
+                        trigger=TimeDeltaTrigger(datetime.timedelta(0)), method_name=resume_method
                     )
+
+            execute_complete = execute
 
         assert run_dag(AskUntilReady, retries=0) == (TaskInstanceState.SUCCESS, [])
         assert len(set(answers)) == len(answers) == 3
@@ -433,6 +450,103 @@ class TestTaskJournalAcrossAttempts:
         assert state == TaskInstanceState.SUCCESS
         assert answers == ["paid"]
         assert (billing.charges, billing.model_calls) == (1, 3)
+        assert keys_left == []
+
+    @pytest.mark.parametrize("fails_after_the_answer", [False, True])
+    @pytest.mark.parametrize("deferrals", [1, 2])
+    @pytest.mark.parametrize("resume_method", ["execute", "execute_complete"])
+    def test_a_run_the_deferral_cut_short_goes_on_after_another_agent(
+        self, run_dag, resume_method, deferrals, fails_after_the_answer
+    ):
+        """The agent that runs first after the deferral must not take the place of the unfinished run."""
+        desk, desk_answers, answers = _Desk(), [], []
+        billing = _Billing(
+            TaskDeferred(trigger=TimeDeltaTrigger(datetime.timedelta(0)), method_name=resume_method)
+        )
+
+        class AskThenCharge(BaseOperator):
+            def execute(self, context, event=None):
+                _start_new_process()
+                desk_answers.append(desk.ask())
+                billing.is_settled = len(desk_answers) > deferrals
+                answers.append(billing.ask())
+                if fails_after_the_answer and _get_try() == 1:
+                    raise ConnectionError("could not write the answer")
+
+            execute_complete = execute
+
+        state, keys_left = run_dag(AskThenCharge)
+
+        assert state == TaskInstanceState.SUCCESS
+        assert (billing.charges, billing.model_calls) == (1, 3)
+        # A run that had finished is asked again after a deferral.
+        assert desk.model_calls == 2 * (deferrals + 1)
+        if fails_after_the_answer:
+            assert answers == ["paid", "paid"]
+            # ``execute`` started over, so its last answer counts. Another method did not ask instead of it.
+            assert desk_answers[-1] == desk_answers[-2 if resume_method == "execute" else 0]
+        else:
+            assert answers == ["paid"]
+        assert keys_left == []
+
+    @pytest.mark.parametrize(
+        ("resume_method", "asks_first", "desk_runs"),
+        [
+            pytest.param("execute", lambda event: True, 2, id="execute"),
+            # The first agent did not run after the deferral, so the retry replays its answer from before.
+            pytest.param("execute", lambda event: event is None, 1, id="execute-skips-the-first-agent"),
+            pytest.param("execute_complete", lambda event: False, 0, id="execute_complete"),
+        ],
+    )
+    def test_an_agent_that_fails_after_the_deferral_goes_on_in_the_retry(
+        self, run_dag, resume_method, asks_first, desk_runs
+    ):
+        """The retry finds each agent run under the number it had after the deferral."""
+        desk, writer = _Desk(), _Desk()
+        billing = _Billing(
+            TaskDeferred(trigger=TimeDeltaTrigger(datetime.timedelta(0)), method_name=resume_method)
+        )
+
+        class AskChargeWrite(BaseOperator):
+            def execute(self, context, event=None):
+                _start_new_process()
+                billing.is_settled = event is not None
+                if asks_first(event):
+                    desk.ask()
+                billing.ask()
+                writer.ask_and_fail_once()
+
+            execute_complete = execute
+
+        state, keys_left = run_dag(AskChargeWrite)
+
+        assert state == TaskInstanceState.SUCCESS
+        assert (billing.charges, billing.model_calls) == (1, 3)
+        assert (len(writer.lookups), len(desk.lookups)) == (1, desk_runs)
+        assert keys_left == []
+
+    def test_an_agent_that_fails_in_another_method_goes_on_when_the_retry_gets_there(self, run_dag):
+        desk, writer = _Desk(), _Desk()
+
+        class AskWaitWrite(BaseOperator):
+            def execute(self, context):
+                _start_new_process()
+                desk.ask()
+                raise TaskDeferred(
+                    trigger=TimeDeltaTrigger(datetime.timedelta(0)), method_name="execute_complete"
+                )
+
+            def execute_complete(self, context, event=None):
+                _start_new_process()
+                desk.ask()
+                writer.ask_and_fail_once()
+
+        state, keys_left = run_dag(AskWaitWrite)
+
+        assert state == TaskInstanceState.SUCCESS
+        assert len(writer.lookups) == 1
+        # Asked before the deferral, which the retry replays, and after each of the two.
+        assert len(desk.lookups) == 3
         assert keys_left == []
 
     def test_a_retry_replays_what_ran_before_the_deferral(self, run_dag):
@@ -572,26 +686,67 @@ class TestCurrentJournalRetention:
         assert get_listener_manager().pm.is_registered(durable_journal_listener)
         assert get_core_listener_manager().has_listeners is False
 
-    def test_two_threads_can_register_the_listener_at_once(self, monkeypatch):
-        plugin_manager = get_listener_manager().pm
-        register = plugin_manager.register
+    def test_two_threads_of_a_resumed_task_share_a_journal_but_no_run(self, memory_storage: MemoryStorage):
+        """Both threads start the same agent, and only one of them may go on with the unfinished run."""
+        first_step = {"name": "model", "kind": "model", "fingerprint": "f", "payload": "recorded"}
+        memory_storage.save_step(RUNS_KEY, {"runs": ["0"]})
+        memory_storage.save_step(build_step_key("0", 0), first_step)
+        ti = SimpleNamespace(id="ti-1", try_number=1, task=SimpleNamespace(), next_method="execute")
+        meetings = {name: threading.Barrier(2) for name in ("open", "register", "take over")}
 
-        def register_slowly(*args, **kwargs):
-            time.sleep(0.05)
+        def meet(name: str) -> None:
+            # Lets a second thread catch up, if nothing keeps it out of the same code. If something
+            # does, the wait ends on its own, so the outcome does not depend on the timing.
+            with suppress(threading.BrokenBarrierError):
+                meetings[name].wait(timeout=0.5)
+
+        def build_task_storage(context):
+            meet("open")
+            return memory_storage
+
+        plugin_manager = get_listener_manager().pm
+        register, load_step = plugin_manager.register, memory_storage.load_step
+
+        def register_after_meeting(*args, **kwargs):
+            meet("register")
             return register(*args, **kwargs)
 
-        monkeypatch.setattr(plugin_manager, "register", register_slowly)
-        barrier = threading.Barrier(2)
+        def load_after_meeting(key: str):
+            if key == build_step_key("0", 0):
+                meet("take over")
+            return load_step(key)
 
-        def register_listener() -> None:
-            barrier.wait(timeout=10)
-            journal_module._register_listener()
+        started = threading.Barrier(2)
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(register_listener) for _ in range(2)]
+        def run_agent(_: int) -> tuple[DurableJournal | None, str, bool]:
+            started.wait(timeout=10)
+            journal = journal_module.current_journal()
+            assert journal is not None
+            started.wait(timeout=10)
+            durable_run = journal.start_run()
+            step = durable_run.claim("model", kind="model", fingerprint="f")
+            if not step.replayed:
+                step.record("answer")
+            return journal, durable_run.key, step.replayed
 
-        assert [future.exception() for future in futures] == [None, None]
+        with (
+            mock.patch.object(
+                journal_module, "get_current_context", autospec=True, return_value={"task_instance": ti}
+            ),
+            mock.patch.object(journal_module, "build_task_storage", new=build_task_storage),
+            mock.patch.object(plugin_manager, "register", new=register_after_meeting),
+            mock.patch.object(memory_storage, "load_step", new=load_after_meeting),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            (one, *one_run), (other, *other_run) = pool.map(run_agent, range(2))
+
+        assert one is other
         assert plugin_manager.is_registered(durable_journal_listener)
+        [taken_over, new] = sorted([one_run, other_run])
+        assert taken_over == ["0", True]
+        assert new[0] in ("1", "2")
+        assert new[1] is False
+        assert memory_storage.entries[RUNS_KEY] == {"runs": ["0", new[0]]}
 
     @pytest.mark.parametrize(
         ("ti_fields", "first_number"),
@@ -607,11 +762,16 @@ class TestCurrentJournalRetention:
                 11,
                 id="resumed",
             ),
+            pytest.param(
+                {"_ti_context_from_server": SimpleNamespace(next_method="execute")},
+                0,
+                id="resumed-in-execute",
+            ),
             pytest.param({"next_method": None}, 0, id="airflow-2-started"),
             pytest.param({"next_method": "execute_complete"}, 11, id="airflow-2-resumed"),
         ],
     )
-    def test_only_a_task_resumed_in_another_method_skips_the_earlier_runs(
+    def test_only_a_task_resumed_in_another_method_numbers_its_runs_after_the_earlier_ones(
         self, task_storage: MemoryStorage, ti_fields, first_number
     ):
         task_storage.save_step(RUNS_KEY, {"runs": ["0", "9", "10", "10.0.1"]})
@@ -644,21 +804,329 @@ class TestCurrentJournalRetention:
             ),
         ],
     )
-    def test_a_resumed_task_goes_on_with_a_last_run_that_did_not_succeed(
+    def test_a_resumed_task_goes_on_with_an_unfinished_run_once_its_first_step_comes_back(
         self, task_storage: MemoryStorage, task_fields, last_run_entry
     ):
-        task_storage.save_step(RUNS_KEY, {"runs": ["0", "1", "1.2.1"]})
-        task_storage.save_step(build_run_meta_key("0"), {"completed": True})
-        # Whether a run started inside the last one succeeded does not matter.
+        task_storage.save_step(RUNS_KEY, {"runs": ["0", "1", "1.2.1", "2"]})
+        for number in ("0", "2"):
+            task_storage.save_step(build_run_meta_key(number), {"completed": True})
+        # Whether a run started inside the unfinished one succeeded does not matter.
         task_storage.save_step(build_run_meta_key("1.2.1"), {"completed": True})
+        for number in ("0", "1", "2"):
+            task_storage.save_step(
+                build_step_key(number, 0),
+                {"name": "model", "kind": "model", "fingerprint": "f", "payload": f"answer {number}"},
+            )
         if last_run_entry is not None:
             task_storage.save_step(build_run_meta_key("1"), last_run_entry)
 
         journal, _ = open_task_journal(
             _ti_context_from_server=SimpleNamespace(next_method="execute_complete"), **task_fields
         )
+        started = []
+        # Another name or fingerprint is another run, and the unfinished run is gone on with only once.
+        for name, fingerprint in (("model", "g"), ("other", "f"), ("model", "f"), ("model", "f")):
+            durable_run = journal.start_run()
+            step = durable_run.claim(name, kind="model", fingerprint=fingerprint)
+            started.append((durable_run.key, step.payload))
 
-        assert journal.next_run_number == 1
+        assert started == [("3", None), ("4", None), ("1", "answer 1"), ("5", None)]
+        assert task_storage.entries[RUNS_KEY] == {"runs": ["0", "1", "1.2.1", "2", "3", "4", "5"]}
+
+    @pytest.mark.parametrize(
+        ("name", "fingerprint", "key", "deleted"),
+        [
+            pytest.param("model", "0", "0", ["0", "0.1.1"], id="same-agent-again"),
+            pytest.param("other", "o", "0", ["0", "0.1.1"], id="another-agent"),
+            pytest.param("model", "1", "1", [], id="goes-on-with-another-run"),
+        ],
+    )
+    def test_a_task_resumed_in_execute_deletes_a_finished_run_once_its_number_is_taken(
+        self, task_storage: MemoryStorage, name, fingerprint, key, deleted
+    ):
+        known = ["0", "0.1.1", "1", "1.2.1"]
+        task_storage.save_step(RUNS_KEY, {"runs": known})
+        task_storage.save_step(RUN_ID_KEY, {"run_id": "kept"})
+        for run_key in known:
+            task_storage.save_step(build_step_key(run_key, 0), {"name": "model", "fingerprint": run_key})
+        for run_key in ("0", "1.2.1"):
+            task_storage.save_step(build_run_meta_key(run_key), {"completed": True})
+        before = dict(task_storage.entries)
+
+        journal, _ = open_task_journal(next_method="execute")
+        durable_run = journal.start_run()
+        assert task_storage.entries == before
+
+        durable_run.claim(name, kind="model", fingerprint=fingerprint)
+
+        assert durable_run.key == key
+        gone = {k for run_key in deleted for k in (build_step_key(run_key, 0), build_run_meta_key(run_key))}
+        assert set(task_storage.entries) == set(before) - gone
+        # The run that took the number is listed anew.
+        assert set(task_storage.entries[RUNS_KEY]["runs"]) == {*known} - {*deleted} | {key}
+
+    @pytest.mark.usefixtures("task_storage")
+    def test_runs_that_start_the_same_stay_apart_when_an_earlier_one_defers_the_task_again(self):
+        charges = []
+
+        def charge_customers(process: str, next_method: str | None, *, waits_for: str | None) -> list[str]:
+            journal, _ = open_task_journal(id=process, next_method=next_method)
+            answers = []
+            for customer in ("c1", "c2", "c3"):
+                durable_run = journal.start_run()
+                step = durable_run.claim("charge", kind="tool", fingerprint="f")
+                if not step.replayed:
+                    charges.append(customer)
+                    step.record(customer)
+                if customer == waits_for:
+                    durable_run.fail(TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute"))
+                    break
+                durable_run.complete()
+                answers.append(step.payload if step.replayed else customer)
+            return answers
+
+        charge_customers("started", None, waits_for="c3")
+        charge_customers("resumed", "execute", waits_for="c1")
+        answers = charge_customers("resumed again", "execute", waits_for=None)
+
+        assert answers == ["c1", "c2", "c3"]
+        # The first two had finished before a deferral, so each is asked again once.
+        assert charges == ["c1", "c2", "c3", "c1", "c2"]
+
+    @pytest.mark.parametrize(
+        ("asked", "keys"),
+        [
+            pytest.param(
+                [("desk", "a"), ("billing", "b"), ("writer", "w")], ["0", "1", "2"], id="same-order"
+            ),
+            pytest.param([("billing", "b"), ("writer", "w")], ["1", "2"], id="first-agent-skipped"),
+            # Under the same number, where the retry looks for it.
+            pytest.param(
+                [("desk", "a"), ("billing", "changed"), ("writer", "w")],
+                ["0", "1", "2"],
+                id="unfinished-agent-asked-something-else",
+            ),
+            pytest.param(
+                [("desk", "a"), ("extra", "e"), ("billing", "b"), ("writer", "w")],
+                ["0", "2", "1", "3"],
+                id="another-agent-before-the-unfinished-one",
+            ),
+        ],
+    )
+    def test_a_task_resumed_in_execute_numbers_its_runs_as_a_retry_does(
+        self, task_storage: MemoryStorage, asked, keys
+    ):
+        task_storage.save_step(RUNS_KEY, {"runs": ["0", "1"]})
+        task_storage.save_step(build_run_meta_key("0"), {"completed": True})
+        for key, name, fingerprint in (("0", "desk", "a"), ("1", "billing", "b")):
+            task_storage.save_step(
+                build_step_key(key, 0),
+                {"name": name, "kind": "model", "fingerprint": fingerprint, "payload": "before"},
+            )
+        journal, _ = open_task_journal(id="resumed", next_method="execute")
+        started = []
+        for name, fingerprint in asked:
+            durable_run = journal.start_run()
+            step = durable_run.claim(name, kind="model", fingerprint=fingerprint)
+            assert step.replayed is ((name, fingerprint) == ("billing", "b"))
+            if not step.replayed:
+                step.record("after")
+            started.append(durable_run.key)
+
+        assert started == keys
+        if keys == ["0", "1", "2"]:
+            journal, _ = open_task_journal(id="retry")
+            for name, fingerprint in asked:
+                assert journal.start_run().claim(name, kind="model", fingerprint=fingerprint).replayed
+
+    @pytest.mark.parametrize("fingerprint", ["f", None])
+    @pytest.mark.parametrize("claim_order", [(0, 1, 2), (2, 1, 0)])
+    @pytest.mark.usefixtures("task_storage")
+    def test_runs_that_start_the_same_are_told_apart_by_their_order_in_execute(
+        self, claim_order, fingerprint
+    ):
+        """Such as one agent and one prompt for several customers, who are only in ``deps``."""
+
+        def start(process: str, next_method: str | None) -> list[DurableRun]:
+            journal, _ = open_task_journal(id=process, next_method=next_method)
+            return [journal.start_run(fingerprint_input=lambda: "charge the customer") for _ in range(3)]
+
+        for number, durable_run in enumerate(start("started", None)):
+            durable_run.claim("model", kind="model", fingerprint=fingerprint).record(number)
+            if number == 0:
+                durable_run.complete()
+            else:
+                durable_run.fail(TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute"))
+
+        durable_runs = start("resumed", "execute")
+        payloads = {
+            number: durable_runs[number].claim("model", kind="model", fingerprint=fingerprint).payload
+            for number in claim_order
+        }
+
+        # The first one had finished, so it is asked again.
+        assert payloads == {0: None, 1: 1, 2: 2}
+        assert [durable_run.key for durable_run in durable_runs] == ["0", "1", "2"]
+
+    @pytest.mark.usefixtures("task_storage")
+    def test_an_unfinished_run_goes_on_when_the_finished_one_before_it_is_skipped_in_execute(self):
+        """Their first step has no fingerprint, so what each was asked tells them apart, also once finished."""
+        journal, _ = open_task_journal(id="started")
+        for document in ("first", "second"):
+            durable_run = journal.start_run(fingerprint_input=lambda document=document: document)
+            durable_run.claim("discover", kind="other", fingerprint=None).record(document)
+            if document == "first":
+                durable_run.complete()
+            else:
+                durable_run.fail(TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute"))
+
+        journal, _ = open_task_journal(id="resumed", next_method="execute")
+        durable_run = journal.start_run(fingerprint_input=lambda: "second")
+
+        assert durable_run.claim("discover", kind="other", fingerprint=None).payload == "second"
+
+    @pytest.mark.parametrize(
+        ("before", "after", "keys"),
+        [
+            pytest.param(["b"], ["c", "b"], ["1", "0"], id="first"),
+            pytest.param(["a", "b"], ["a", "c", "b"], ["0", "2", "1"], id="between"),
+        ],
+    )
+    @pytest.mark.usefixtures("task_storage")
+    def test_another_agent_does_not_replace_the_unfinished_one_when_all_steps_have_one_name(
+        self, before, after, keys
+    ):
+        """As in the OpenAI Agents SDK, where every run starts with a step named ``model``."""
+        journal, _ = open_task_journal(id="started")
+        for agent in before:
+            durable_run = journal.start_run(agent_name=agent)
+            durable_run.claim("model", kind="model", fingerprint=agent).record(agent)
+            if agent == "b":
+                durable_run.fail(TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute"))
+            else:
+                durable_run.complete()
+
+        journal, _ = open_task_journal(id="resumed", next_method="execute")
+        started = []
+        for agent in after:
+            durable_run = journal.start_run(agent_name=agent)
+            step = durable_run.claim("model", kind="model", fingerprint=agent)
+            assert step.replayed is (agent == "b")
+            started.append(durable_run.key)
+
+        assert started == keys
+
+    def test_a_run_started_before_the_unfinished_one_goes_on_keeps_its_number(
+        self, task_storage: MemoryStorage
+    ):
+        """The agents run at the same time, and a retry numbers them in the order they start."""
+        task_storage.save_step(RUNS_KEY, {"runs": ["0"]})
+        task_storage.save_step(build_step_key("0", 0), {"name": "b", "kind": "model", "fingerprint": "f"})
+        journal, _ = open_task_journal(next_method="execute")
+
+        unfinished, second = journal.start_run(), journal.start_run()
+        unfinished.claim("b", kind="model", fingerprint="f")
+        third = journal.start_run()
+        third.claim("third", kind="model", fingerprint="f")
+        second.claim("second", kind="model", fingerprint="f")
+
+        assert (unfinished.key, second.key, third.key) == ("0", "1", "2")
+
+    @pytest.mark.parametrize(
+        ("name", "fingerprint_input", "is_same_run"),
+        [
+            pytest.param("discover", lambda: "second document", True, id="same-input"),
+            pytest.param("discover", lambda: "first document", False, id="other-input"),
+            pytest.param("discover", lambda: None, False, id="input-without-fingerprint"),
+            pytest.param("other", lambda: "second document", False, id="other-name"),
+        ],
+    )
+    @pytest.mark.usefixtures("task_storage")
+    def test_a_first_step_without_a_fingerprint_is_told_apart_by_what_the_agent_is_asked(
+        self, name, fingerprint_input, is_same_run
+    ):
+        journal, _ = open_task_journal(id="started")
+        durable_run = journal.start_run(fingerprint_input=lambda: "second document")
+        durable_run.claim("discover", kind="other", fingerprint=None).record("tools")
+        durable_run.fail(TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute"))
+
+        journal, _ = open_task_journal(id="resumed", next_method="execute_complete")
+        durable_run = journal.start_run(fingerprint_input=fingerprint_input)
+        step = durable_run.claim(name, kind="other", fingerprint=None)
+
+        assert (durable_run.key, step.replayed) == (("0", True) if is_same_run else ("1", False))
+
+    @pytest.mark.usefixtures("task_storage")
+    def test_a_run_whose_first_step_deferred_the_task_goes_on_where_it_stopped(self):
+        """That step recorded nothing, unlike the call that ran alongside it and the agent that call ran."""
+
+        def start(process: str, next_method: str | None) -> tuple[DurableRun, JournalStep, JournalStep]:
+            journal, _ = open_task_journal(id=process, next_method=next_method)
+            durable_run = journal.start_run()
+            wait = durable_run.claim("wait", kind="tool", fingerprint="w")
+            return durable_run, wait, durable_run.claim("charge", kind="tool", fingerprint="c")
+
+        durable_run, _, charge = start("started", None)
+        with charge.executing():
+            nested_run = durable_run.journal.start_run()
+        charge.record("charged")
+        assert nested_run.key == "0.1.1"
+        durable_run.fail(TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute"))
+
+        durable_run, wait, charge = start("resumed", "execute")
+
+        assert durable_run.key == "0"
+        assert (wait.replayed, charge.payload) == (False, "charged")
+        with charge.executing():
+            assert durable_run.journal.start_run().key == "0.1.1"
+
+    @pytest.mark.usefixtures("task_storage")
+    def test_an_agent_that_discovers_its_tools_first_goes_on_with_its_own_run(self):
+        """Every run of the agent starts with the same discovery, so only the prompt tells them apart."""
+        charges: list[str] = []
+        is_settled = False
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            results = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+            if len(results) == 2:
+                return ModelResponse(parts=[TextPart("paid")])
+            [invoice] = [p.content for p in messages[0].parts if isinstance(p, UserPromptPart)]
+            return ModelResponse(parts=[ToolCallPart("wait" if results else "charge", {"invoice": invoice})])
+
+        def build_tools(ctx) -> FunctionToolset:
+            toolset = FunctionToolset(id="billing")
+
+            @toolset.tool_plain
+            def charge(invoice: str) -> str:
+                charges.append(invoice)
+                return "charged"
+
+            @toolset.tool_plain
+            def wait(invoice: str) -> str:
+                if invoice == "second" and not is_settled:
+                    raise TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute")
+                return "settled"
+
+            return toolset
+
+        def pay(process: str, next_method: str | None) -> None:
+            journal, _ = open_task_journal(id=process, next_method=next_method)
+            agent = Agent(
+                FunctionModel(respond),
+                name="billing",
+                toolsets=[DynamicToolset(build_tools, id="billing")],
+                capabilities=[AirflowDurability()],
+            )
+            with journal_module.journal_scope(journal):
+                for invoice in ("first", "second"):
+                    assert agent.run_sync(invoice).output == "paid"
+
+        with pytest.raises(TaskDeferred):
+            pay("started", None)
+        is_settled = True
+        pay("resumed", "execute")
+
+        assert charges.count("second") == 1
 
     def test_a_completed_run_is_noted_once(self, task_storage: MemoryStorage):
         for ti_id in ("ti-1", "ti-2"):

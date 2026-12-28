@@ -167,14 +167,12 @@ class ReplayUsageLedger:
         the first request reaches the durable layer; without the credit, a retry whose
         seeded ``requests`` already equals ``request_limit`` could not start even when
         every step would replay for free. Steps recorded before the first model request
-        (tool discovery, capability operations) are skipped over.
+        (tool discovery, capability operations) are skipped over. A run that may still go on
+        with an unfinished one is credited for that one's request; the credit goes back, and the
+        limit is checked again, if the request runs live after all.
         """
-        position = durable_run.position
-        while (entry := durable_run.peek(position)) is not None:
-            if entry.get("kind") == "model":
-                self.credit_request()
-                return
-            position += 1
+        if durable_run.may_replay_model_request():
+            self.credit_request()
 
     def credit_successors(self, durable_run: DurableRun, position: int) -> None:
         """
