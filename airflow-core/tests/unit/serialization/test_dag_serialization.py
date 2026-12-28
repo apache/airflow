@@ -5266,6 +5266,27 @@ class TestDeserializationDefaultsResolution:
             deserialized_task2 = DagSerialization.from_dict(serialized).get_task("task2")
             assert deserialized_task2.retries == 2
 
+    @pytest.mark.parametrize(
+        ("default_args", "task_kwargs", "expected"),
+        [
+            pytest.param({}, {"weight_rule": "downstream"}, "downstream", id="task-argument"),
+            pytest.param({"weight_rule": "downstream"}, {}, "downstream", id="default-args"),
+            pytest.param({}, {}, "absolute", id="unset-uses-client-default"),
+        ],
+    )
+    def test_weight_rule_equal_to_schema_default(
+        self, default_args, task_kwargs, expected, operator_defaults
+    ):
+        with operator_defaults({"weight_rule": "absolute"}):
+            with DAG(dag_id="test_explicit_weight_rule", default_args=default_args) as dag:
+                BashOperator(task_id="task", bash_command="echo 1", **task_kwargs)
+
+            serialized = DagSerialization.to_dict(dag)
+            assert serialized["client_defaults"]["tasks"]["weight_rule"] == "absolute"
+
+            deserialized_task = DagSerialization.from_dict(serialized).get_task("task")
+            assert deserialized_task.weight_rule == validate_and_load_priority_weight_strategy(expected)
+
 
 class TestMappedOperatorSerializationAndClientDefaults:
     """Test MappedOperator serialization with client defaults and callback properties."""
@@ -5328,6 +5349,28 @@ class TestMappedOperatorSerializationAndClientDefaults:
 
             deserialized_task = DagSerialization.from_dict(serialized).get_task("mapped_task")
             assert deserialized_task.retries == expected_retries
+
+    @pytest.mark.parametrize(
+        ("partial_kwargs", "expected"),
+        [
+            pytest.param({"weight_rule": "downstream"}, "downstream", id="partial-downstream"),
+            pytest.param({}, "absolute", id="unset-uses-client-default"),
+        ],
+    )
+    def test_mapped_operator_weight_rule_equal_to_schema_default(
+        self, partial_kwargs, expected, operator_defaults
+    ):
+        with operator_defaults({"weight_rule": "absolute"}):
+            with DAG(dag_id="test_mapped_explicit_weight_rule") as dag:
+                BashOperator.partial(task_id="mapped_task", **partial_kwargs).expand(
+                    bash_command=["echo 1", "echo 2"]
+                )
+
+            serialized = DagSerialization.to_dict(dag)
+            assert serialized["client_defaults"]["tasks"]["weight_rule"] == "absolute"
+
+            deserialized_task = DagSerialization.from_dict(serialized).get_task("mapped_task")
+            assert deserialized_task.weight_rule == validate_and_load_priority_weight_strategy(expected)
 
     @pytest.mark.parametrize(
         ("task_config", "dag_id", "task_id", "non_default_fields"),

@@ -483,10 +483,7 @@ class BaseSerialization:
                 serialized_object[key] = encode_timetable(value)
             elif key == "weight_rule" and value is not None:
                 encoded_priority_weight_strategy = _encode_priority_weight_strategy(value)
-
-                # Exclude if it is just default
-                default_pri_weight_stra = cls.get_schema_defaults("operator").get(key, None)
-                if default_pri_weight_stra != encoded_priority_weight_strategy:
+                if not cls._is_excluded(encoded_priority_weight_strategy, key, object_to_serialize):
                     serialized_object[key] = encoded_priority_weight_strategy
 
             else:
