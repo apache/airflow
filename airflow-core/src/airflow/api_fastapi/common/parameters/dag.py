@@ -103,6 +103,7 @@ class _TagFilterModel(BaseModel):
 
     tags: list[str]
     tags_match_mode: Literal["any", "all"] | None
+    exclude_tags: list[str] = []
 
 
 class _TagsFilter(BaseParam[_TagFilterModel]):
@@ -112,7 +113,13 @@ class _TagsFilter(BaseParam[_TagFilterModel]):
         if self.skip_none is False:
             raise ValueError(f"Cannot set 'skip_none' to False on a {type(self)}")
 
-        if not self.value or not self.value.tags:
+        if not self.value:
+            return select
+
+        if self.value.exclude_tags:
+            select = select.where(~DagModel.tags.any(DagTag.name.in_(self.value.exclude_tags)))
+
+        if not self.value.tags:
             return select
 
         conditions = [DagModel.tags.any(DagTag.name == tag) for tag in self.value.tags]
@@ -124,8 +131,13 @@ class _TagsFilter(BaseParam[_TagFilterModel]):
         cls,
         tags: list[str] = Query(default_factory=list),
         tags_match_mode: Literal["any", "all"] | None = None,
+        exclude_tags: list[str] = Query(
+            default_factory=list, description="Exclude Dags having any of these tags."
+        ),
     ) -> _TagsFilter:
-        return cls().set_value(_TagFilterModel(tags=tags, tags_match_mode=tags_match_mode))
+        return cls().set_value(
+            _TagFilterModel(tags=tags, tags_match_mode=tags_match_mode, exclude_tags=exclude_tags)
+        )
 
 
 class _OwnersFilter(BaseParam[list[str]]):

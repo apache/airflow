@@ -71,6 +71,7 @@ const {
   DAG_FOLDER,
   DAG_RUN_STATE,
   DAG_RUN_STATE_WITHIN_HOURS,
+  EXCLUDE_TAGS,
   FAVORITE,
   HAS_ASSET_SCHEDULE,
   HAS_IMPORT_ERRORS,
@@ -182,6 +183,7 @@ export const DagsList = () => {
   const withinHours =
     Number.isFinite(withinHoursParam) && withinHoursParam > 0 ? withinHoursParam : undefined;
   const selectedTags = searchParams.getAll(TAGS);
+  const excludedTags = searchParams.getAll(EXCLUDE_TAGS);
   const selectedMatchMode = searchParams.get(TAGS_MATCH_MODE) === "all" ? "all" : "any";
   const pendingReviews = searchParams.get(NEEDS_REVIEW);
   const owners = searchParams.getAll(OWNERS).filter((value) => value !== "");
@@ -281,6 +283,7 @@ export const DagsList = () => {
     dagRunState,
     dagRunStateWithinHours: dagRunState ? withinHours : undefined,
     excludeStale: hasImportErrors !== true,
+    excludeTags: excludedTags,
     hasAssetSchedule,
     hasImportErrors,
     isFavorite,
