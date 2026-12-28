@@ -20,7 +20,7 @@ import subprocess
 import sys
 from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import ANY, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -37,7 +37,7 @@ from airflow.providers.common.ai.operators.llm import DecisionPolicy
 from airflow.providers.common.ai.operators.llm_sql import LLMSQLQueryOperator
 from airflow.providers.common.ai.utils.sql_validation import DATAFUSION_DIALECT_READINGS, SQLSafetyError
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
-from airflow.providers.common.compat.sdk import DAG, TaskDeferred
+from airflow.providers.common.compat.sdk import DAG, BaseHook, TaskDeferred
 from airflow.providers.common.sql.config import DataSourceConfig
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
@@ -335,7 +335,7 @@ class TestLLMSQLQueryOperator:
             schema_context="Table: users\nColumns: id INT",
             fallback_conn_ids=["conn_a", "conn_b"],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": None, "fallback_conn_ids": ["conn_a", "conn_b"]}
@@ -353,7 +353,7 @@ class TestLLMSQLQueryOperator:
             llm_conn_id="my_llm",
             schema_context="Table: users\nColumns: id INT, name TEXT, active BOOLEAN",
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == "SELECT id, name FROM users WHERE active = true"
         mock_agent.run_sync.assert_called_once_with(
@@ -425,7 +425,7 @@ class TestLLMSQLQueryOperator:
         op = LLMSQLQueryOperator(task_id="test", prompt="Delete everything", llm_conn_id="my_llm")
 
         with pytest.raises(SQLSafetyError, match="not allowed"):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
 
     @patch.object(
         LLMSQLQueryOperator,
@@ -480,7 +480,7 @@ class TestLLMSQLQueryOperator:
         )
 
         op = LLMSQLQueryOperator(task_id="test", prompt="Drop it", llm_conn_id="my_llm", validate_sql=False)
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == "DROP TABLE users"
 
@@ -498,7 +498,7 @@ class TestLLMSQLQueryOperator:
             model_settings={"temperature": 0},
             output_retries=3,
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         create_agent_call = mock_hook_cls.get_hook.return_value.create_agent.call_args
         assert create_agent_call.kwargs["retries"] == 3
@@ -517,7 +517,7 @@ class TestLLMSQLQueryOperator:
             llm_conn_id="my_llm",
             system_prompt="Always use LEFT JOINs.",
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         instructions = mock_hook_cls.get_hook.return_value.create_agent.call_args[1]["instructions"]
         assert "Always use LEFT JOINs." in instructions
@@ -658,8 +658,8 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             table_names=["users"],
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
-            result = op.execute(context=MagicMock())
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
+            result = op.execute(context=_make_context())
 
         assert result == "SELECT id FROM users"
         mock_db_hook.get_table_schema.assert_called_once_with("users")
@@ -682,7 +682,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             table_names=["nonexistent_table"],
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
             with pytest.raises(ValueError, match="None of the requested tables"):
                 op._introspect_schemas()
 
@@ -760,7 +760,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             datasource_config=ds_config,
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
             result = op._introspect_schemas()
 
         assert "Table: local_table" in result
@@ -809,7 +809,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             table_names=["missing_table"],
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
             with pytest.raises(ValueError, match="None of the requested tables"):
                 op._introspect_schemas()
 
@@ -853,8 +853,8 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             datasource_config=ds_config,
         )
 
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
-            result = op.execute(context=MagicMock())
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
+            result = op.execute(context=_make_context())
 
         assert "SELECT" in result
         instructions = mock_hook_cls.get_hook.return_value.create_agent.call_args[1]["instructions"]
@@ -874,7 +874,7 @@ class TestLLMSQLQueryOperatorDialect:
         mock_db_hook.dialect_name = "postgresql"
 
         op = LLMSQLQueryOperator(task_id="test", prompt="test", llm_conn_id="my_llm", db_conn_id="pg_default")
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
             assert op._resolved_dialect == "postgres"
 
     def test_resolved_dialect_none_when_nothing_set(self):
@@ -892,7 +892,7 @@ class TestLLMSQLQueryOperatorDbHook:
     @patch("airflow.providers.common.ai.operators.llm_sql.BaseHook", autospec=True)
     def test_db_hook_raises_for_non_dbapi_hook(self, mock_base_hook):
         mock_conn = MagicMock(spec=["get_hook"])
-        mock_conn.get_hook.return_value = MagicMock()  # Not a DbApiHook
+        mock_conn.get_hook.return_value = MagicMock(spec=BaseHook)
         mock_base_hook.get_connection.return_value = mock_conn
 
         op = LLMSQLQueryOperator(task_id="test", prompt="test", llm_conn_id="my_llm", db_conn_id="bad_conn")
@@ -903,9 +903,16 @@ class TestLLMSQLQueryOperatorDbHook:
 
 def _make_context(ti_id=None):
     ti_id = ti_id or uuid4()
-    ti = MagicMock()
-    ti.id = ti_id
-    return MagicMock(**{"__getitem__": lambda self, key: {"task_instance": ti}[key]})
+    ti = MagicMock(
+        spec=["id", "dag_id", "task_id", "run_id", "map_index", "try_number", "xcom_push"],
+        id=ti_id,
+        dag_id="dag",
+        task_id="task",
+        run_id="run",
+        map_index=-1,
+        try_number=1,
+    )
+    return {"task_instance": ti}
 
 
 def _make_allowed_tables_operator(**overrides):
@@ -1213,7 +1220,7 @@ class TestLLMSQLQueryOperatorApproval:
         assert op.approval_timeout is None
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_defers(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1241,7 +1248,7 @@ class TestLLMSQLQueryOperatorApproval:
         mock_upsert.assert_called_once()
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_validates_before_deferring(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1265,7 +1272,7 @@ class TestLLMSQLQueryOperatorApproval:
         mock_upsert.assert_not_called()
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_and_modifications(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1292,7 +1299,7 @@ class TestLLMSQLQueryOperatorApproval:
         assert "output" in upsert_kwargs["params"]
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_and_timeout(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1334,12 +1341,12 @@ class TestLLMSQLQueryOperatorApproval:
             llm_conn_id="my_llm",
             require_approval=False,
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == "SELECT 1"
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_strips_code_fences_before_deferring(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result

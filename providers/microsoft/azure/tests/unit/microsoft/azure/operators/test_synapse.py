@@ -103,7 +103,7 @@ class TestAzureSynapseRunSparkBatchOperator:
         self, mock_run_spark_job, mock_get_job_run_status
     ):
         mock_get_job_run_status.return_value = "success"
-        mock_run_spark_job.return_value = MagicMock(**JOB_RUN_RESPONSE)
+        mock_run_spark_job.return_value = MagicMock(spec=["id"], id=JOB_RUN_RESPONSE["id"])
         op = AzureSynapseRunSparkBatchOperator(
             task_id="test", azure_synapse_conn_id=AZURE_SYNAPSE_CONN_ID, spark_pool="test_pool", payload={}
         )
@@ -118,7 +118,7 @@ class TestAzureSynapseRunSparkBatchOperator:
     )
     def test_azure_synapse_run_spark_batch_operator_error(self, mock_run_spark_job, mock_get_job_run_status):
         mock_get_job_run_status.return_value = "error"
-        mock_run_spark_job.return_value = MagicMock(**JOB_RUN_RESPONSE)
+        mock_run_spark_job.return_value = MagicMock(spec=["id"], id=JOB_RUN_RESPONSE["id"])
         op = AzureSynapseRunSparkBatchOperator(
             task_id="test", azure_synapse_conn_id=AZURE_SYNAPSE_CONN_ID, spark_pool="test_pool", payload={}
         )
@@ -141,7 +141,7 @@ class TestAzureSynapseRunSparkBatchOperator:
         self, mock_cancel_job_run, mock_run_spark_job, mock_get_job_run_status
     ):
         mock_get_job_run_status.return_value = "success"
-        mock_run_spark_job.return_value = MagicMock(**JOB_RUN_RESPONSE)
+        mock_run_spark_job.return_value = MagicMock(spec=["id"], id=JOB_RUN_RESPONSE["id"])
         op = AzureSynapseRunSparkBatchOperator(
             task_id="test", azure_synapse_conn_id=AZURE_SYNAPSE_CONN_ID, spark_pool="test_pool", payload={}
         )
@@ -215,7 +215,7 @@ class TestAzureSynapseRunPipelineOperator:
     @patch.object(
         AzureSynapsePipelineHook,
         "run_pipeline",
-        return_value=MagicMock(**PIPELINE_RUN_RESPONSE),
+        return_value=MagicMock(spec=["run_id"], run_id=PIPELINE_RUN_RESPONSE["run_id"]),
         autospec=True,
     )
     @pytest.mark.parametrize(
@@ -307,7 +307,7 @@ class TestAzureSynapseRunPipelineOperator:
     @patch.object(
         AzureSynapsePipelineHook,
         "run_pipeline",
-        return_value=MagicMock(**PIPELINE_RUN_RESPONSE),
+        return_value=MagicMock(spec=["run_id"], run_id=PIPELINE_RUN_RESPONSE["run_id"]),
         autospec=True,
     )
     def test_execute_no_wait_for_termination(self, mock_run_pipeline):

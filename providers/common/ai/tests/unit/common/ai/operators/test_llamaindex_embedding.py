@@ -16,11 +16,12 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, call, create_autospec, patch, sentinel
 
 import pytest
-from llama_index.core import MockEmbedding
-from llama_index.core.schema import MetadataMode
+from llama_index.core import MockEmbedding, VectorStoreIndex
+from llama_index.core.node_parser import SentenceSplitter
+from llama_index.core.schema import MetadataMode, TextNode
 from llama_index.core.vector_stores.simple import SimpleVectorStore
 from llama_index.core.vector_stores.types import BasePydanticVectorStore, FilterOperator
 
@@ -36,15 +37,15 @@ from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 @pytest.fixture
 def _li(monkeypatch):
     """Patch the two LlamaIndex constructors the operator uses inside execute()."""
-    VectorStoreIndex = MagicMock(name="VectorStoreIndex")
-    SentenceSplitter = MagicMock(name="SentenceSplitter")
-    monkeypatch.setattr("llama_index.core.VectorStoreIndex", VectorStoreIndex)
-    monkeypatch.setattr("llama_index.core.node_parser.SentenceSplitter", SentenceSplitter)
-    return {"VectorStoreIndex": VectorStoreIndex, "SentenceSplitter": SentenceSplitter}
+    index_cls = create_autospec(VectorStoreIndex)
+    splitter_cls = create_autospec(SentenceSplitter)
+    monkeypatch.setattr("llama_index.core.VectorStoreIndex", index_cls)
+    monkeypatch.setattr("llama_index.core.node_parser.SentenceSplitter", splitter_cls)
+    return {"VectorStoreIndex": index_cls, "SentenceSplitter": splitter_cls}
 
 
 def _node(text: str = "chunk text", metadata: dict | None = None):
-    node = MagicMock()
+    node = MagicMock(spec=TextNode, relationships={})
     node.text = text
     node.metadata = metadata or {}
     node.embedding = None
@@ -80,7 +81,7 @@ class TestEmbeddingOperatorInit:
 
 
 class TestEmbeddingOperatorExecute:
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model")
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model", autospec=True)
     def test_string_embed_model_goes_through_hook(self, mock_get_embed, _li):
         # `embed_model` as a string -> hook builds OpenAIEmbedding.
         _li["SentenceSplitter"].return_value.get_nodes_from_documents.return_value = [
@@ -94,7 +95,7 @@ class TestEmbeddingOperatorExecute:
             embed_model="text-embedding-3-small",
             llm_conn_id="my_conn",
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         mock_get_embed.assert_called_once()
         assert result["document_count"] == 1
@@ -102,7 +103,7 @@ class TestEmbeddingOperatorExecute:
         assert result["chunks"][0]["text"] == "chunk a"
         assert result["chunks"][0]["vector"] == [0.1, 0.2]
 
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook")
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook", autospec=True)
     def test_string_embed_model_forwards_embed_conn_id(self, mock_hook_cls, _li):
         # ``embed_conn_id`` overrides ``llm_conn_id`` for the embedding API.
         _li["SentenceSplitter"].return_value.get_nodes_from_documents.return_value = [_node()]
@@ -116,7 +117,7 @@ class TestEmbeddingOperatorExecute:
             embed_conn_id="my_embed_conn",
             embedding_kwargs={"dimensions": 128},
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         mock_hook_cls.assert_called_once_with(
             llm_conn_id="my_llm_conn",
@@ -144,7 +145,7 @@ class TestEmbeddingOperatorExecute:
             embed_model=byo,
             embedding_kwargs=embedding_kwargs,
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         byo.get_text_embedding_batch.assert_called_once()
         assert result["chunks"][0]["vector"] == [0.5]
@@ -163,7 +164,7 @@ class TestEmbeddingOperatorExecute:
             embed_model=12345,
         )
         with pytest.raises(TypeError, match="embed_model must be"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
     def test_chunks_carry_text_metadata_vector(self, _li):
         _li["SentenceSplitter"].return_value.get_nodes_from_documents.return_value = [
@@ -176,7 +177,7 @@ class TestEmbeddingOperatorExecute:
             documents=[{"text": "doc"}],
             embed_model=_byo_embedding(vectors=[[1.0, 2.0], [3.0, 4.0]]),
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert result["chunks"] == [
             {"text": "x", "metadata": {"k": "v"}, "vector": [1.0, 2.0]},
@@ -197,7 +198,7 @@ class TestEmbeddingOperatorExecute:
             documents=[{"text": "doc"}],
             embed_model=byo,
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         node.get_content.assert_called_once_with(metadata_mode=MetadataMode.EMBED)
         byo.get_text_embedding_batch.assert_called_once()
@@ -213,7 +214,7 @@ class TestEmbeddingOperatorExecute:
             documents=[{"text": "doc"}],
             embed_model=_byo_embedding(),
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         _li["VectorStoreIndex"].assert_not_called()
 
@@ -228,7 +229,7 @@ class TestEmbeddingOperatorExecute:
             documents=[{"text": "hello world", "metadata": {"src": "a"}}],
             embed_model=MockEmbedding(embed_dim=8),
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert result["chunk_count"] >= 1
         assert all(chunk["vector"] is not None for chunk in result["chunks"])
@@ -612,15 +613,15 @@ class TestEmbeddingOperatorPersist:
             embed_model=CountingMockEmbedding(embed_dim=8),
             persist_dir=str(persist_dir),
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert result["chunk_count"] == 1
         assert len(embedded_texts) == result["chunk_count"]
         assert all(chunk["vector"] is not None for chunk in result["chunks"])
         assert any(persist_dir.iterdir())
 
-    @patch("os.makedirs")
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model")
+    @patch("os.makedirs", autospec=True)
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model", autospec=True)
     def test_local_persist_dir_calls_makedirs_and_storage_persist(
         self, mock_get_embed, mock_makedirs, _li, tmp_path
     ):
@@ -635,7 +636,7 @@ class TestEmbeddingOperatorPersist:
             embed_model="text-embedding-3-small",
             persist_dir=str(tmp_path / "idx"),
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         mock_makedirs.assert_called_once_with(str(tmp_path / "idx"), exist_ok=True)
         index.storage_context.persist.assert_called_once_with(persist_dir=str(tmp_path / "idx"))
@@ -645,16 +646,16 @@ class TestEmbeddingOperatorPersist:
         nodes_arg = _li["VectorStoreIndex"].call_args.args[0]
         assert nodes_arg[0].embedding == [0.1]
 
-    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath")
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model")
+    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath", autospec=True)
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model", autospec=True)
     def test_cloud_uri_persist_dir_uses_object_storage_path(self, mock_get_embed, mock_osp_cls, _li):
         # ``ObjectStoragePath.__str__`` returns ``<scheme>://<conn_id>@<bucket>/...``
         # when ``conn_id`` is set, which fsspec misinterprets. The operator must
         # pass the **raw** user URI to ``persist_dir=`` and supply
         # ``fs=target.fs`` for credentials. Asserting against the raw URI here
         # catches a regression where ``str(target)`` is used instead.
-        target = MagicMock()
-        target.fs = MagicMock(name="s3fs")
+        target = MagicMock(spec=ObjectStoragePath)
+        target.fs = sentinel.s3fs
         mock_osp_cls.return_value = target
 
         node = _node()
@@ -669,7 +670,7 @@ class TestEmbeddingOperatorPersist:
             persist_dir="s3://bucket/idx/",
             persist_conn_id="aws_default",
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         mock_osp_cls.assert_called_once_with("s3://bucket/idx/", conn_id="aws_default")
         target.mkdir.assert_called_once_with(parents=True, exist_ok=True)

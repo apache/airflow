@@ -33,7 +33,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock, Mock, call, create_autospec, patch
+from unittest.mock import MagicMock, Mock, call, create_autospec, patch
 
 import jinja2
 import pytest
@@ -1890,7 +1890,7 @@ class TestIterableOperator:
                 patch.object(
                     IndexedTaskLifecycle,
                     "_push_result",
-                    new=AsyncMock(spec=IndexedTaskLifecycle._push_result),
+                    new=create_autospec(IndexedTaskLifecycle._push_result),
                 ) as axcom_push,
             ):
                 result = iterable_op.execute(context=context)
@@ -1920,7 +1920,7 @@ class TestIterableOperator:
                 patch.object(
                     IndexedTaskLifecycle,
                     "_push_result",
-                    new=AsyncMock(spec=IndexedTaskLifecycle._push_result),
+                    new=create_autospec(IndexedTaskLifecycle._push_result),
                 ) as axcom_push,
             ):
                 iterable_op.execute(context=context)

@@ -18,7 +18,10 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import os
+import sys
+from types import ModuleType
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -113,3 +116,18 @@ class TestOracleToAzureDataLakeTransfer:
 
         mock_oracle_hook.assert_called_once_with(oracle_conn_id=oracle_conn_id)
         mock_data_lake_hook.assert_called_once_with(azure_data_lake_conn_id=azure_data_lake_conn_id)
+
+
+def test_oracle_hook_from_old_path(monkeypatch):
+    """The hook comes from the old path when only an older apache-airflow-providers-oracle is installed."""
+    old_hook_module = ModuleType("airflow.providers.oracle.hooks.oracle")
+    old_hook_module.OracleHook = type("OracleHook", (), {})
+    monkeypatch.setitem(sys.modules, "airflow.providers.oracle.oracledb.hooks.oracle", None)
+    monkeypatch.setitem(sys.modules, old_hook_module.__name__, old_hook_module)
+    # A separate copy, so that the module that the other tests patch stays as it is.
+    spec = importlib.util.find_spec("airflow.providers.microsoft.azure.transfers.oracle_to_azure_data_lake")
+    module = importlib.util.module_from_spec(spec)
+
+    spec.loader.exec_module(module)
+
+    assert module.OracleHook is old_hook_module.OracleHook

@@ -17,19 +17,25 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.messaging.triggers.msg_queue import MessageQueueTrigger
-from airflow.triggers.base import BaseEventTrigger
+from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
 from tests_common.test_utils.common_msg_queue import (
     collect_queue_param_deprecation_warning,
 )
 
 USED_FIXTURES = [collect_queue_param_deprecation_warning]
+
+
+class QueueTrigger(BaseEventTrigger):
+    """Signature of the trigger class returned by the mocked providers."""
+
+    def __init__(self, processed_queue=None, param1=None, param2=None): ...
 
 
 class MockProvider:
@@ -142,12 +148,13 @@ class TestMessageQueueTrigger:
         """Test that kwargs are passed correctly to the selected provider."""
         provider = MockProvider(PROVIDER_1_NAME, PROVIDER_1_PATTERN)
 
-        mock_trigger_class = MagicMock()
         mock_trigger_instance = MagicMock(spec=BaseEventTrigger)
-        mock_trigger_class.return_value = mock_trigger_instance
+        mock_trigger_class = create_autospec(QueueTrigger, return_value=mock_trigger_instance)
 
-        provider.trigger_class = MagicMock(return_value=mock_trigger_class)
-        provider.trigger_kwargs = MagicMock(return_value={"processed_queue": "test://processed"})
+        provider.trigger_class = create_autospec(provider.trigger_class, return_value=mock_trigger_class)
+        provider.trigger_kwargs = create_autospec(
+            provider.trigger_kwargs, return_value={"processed_queue": "test://processed"}
+        )
 
         with mock.patch(MESSAGE_QUEUE_PROVIDERS_PATH, [provider]):
             trigger = MessageQueueTrigger(queue=PROVIDER_1_QUEUE, param1="value1", param2="value2")
@@ -172,9 +179,9 @@ class TestMessageQueueTrigger:
         mock_trigger_instance = MagicMock(spec=BaseEventTrigger)
         mock_trigger_instance.serialize.return_value = ("test.module.TestTrigger", {"param": "value"})
 
-        mock_trigger_class = MagicMock(return_value=mock_trigger_instance)
-        provider.trigger_class = MagicMock(return_value=mock_trigger_class)
-        provider.trigger_kwargs = MagicMock(return_value={})
+        mock_trigger_class = create_autospec(QueueTrigger, return_value=mock_trigger_instance)
+        provider.trigger_class = create_autospec(provider.trigger_class, return_value=mock_trigger_class)
+        provider.trigger_kwargs = create_autospec(provider.trigger_kwargs, return_value={})
 
         with mock.patch(MESSAGE_QUEUE_PROVIDERS_PATH, [provider]):
             trigger = MessageQueueTrigger(queue=PROVIDER_1_QUEUE)
@@ -192,13 +199,13 @@ class TestMessageQueueTrigger:
         mock_trigger_instance = MagicMock(spec=BaseEventTrigger)
 
         async def mock_run():
-            yield MagicMock()
+            yield TriggerEvent("message")
 
         mock_trigger_instance.run.return_value = mock_run()
 
-        mock_trigger_class = MagicMock(return_value=mock_trigger_instance)
-        provider.trigger_class = MagicMock(return_value=mock_trigger_class)
-        provider.trigger_kwargs = MagicMock(return_value={})
+        mock_trigger_class = create_autospec(QueueTrigger, return_value=mock_trigger_instance)
+        provider.trigger_class = create_autospec(provider.trigger_class, return_value=mock_trigger_class)
+        provider.trigger_kwargs = create_autospec(provider.trigger_kwargs, return_value={})
 
         with mock.patch(MESSAGE_QUEUE_PROVIDERS_PATH, [provider]):
             trigger = MessageQueueTrigger(queue=PROVIDER_1_QUEUE)
@@ -340,12 +347,11 @@ class TestMessageQueueTriggerScheme:
         """Test that kwargs are passed correctly with scheme parameter."""
         provider = MockProvider(PROVIDER_1_NAME, PROVIDER_1_PATTERN, scheme=PROVIDER_1_SCHEME)
 
-        mock_trigger_class = MagicMock()
         mock_trigger_instance = MagicMock(spec=BaseEventTrigger)
-        mock_trigger_class.return_value = mock_trigger_instance
+        mock_trigger_class = create_autospec(QueueTrigger, return_value=mock_trigger_instance)
 
-        provider.trigger_class = MagicMock(return_value=mock_trigger_class)
-        provider.trigger_kwargs = MagicMock()
+        provider.trigger_class = create_autospec(provider.trigger_class, return_value=mock_trigger_class)
+        provider.trigger_kwargs = create_autospec(provider.trigger_kwargs)
 
         with mock.patch(MESSAGE_QUEUE_PROVIDERS_PATH, [provider]):
             msg_queue = MessageQueueTrigger(scheme=PROVIDER_1_SCHEME, param1="value1", param2="value2")
@@ -362,19 +368,13 @@ class TestMessageQueueTriggerScheme:
 
 class TestMessageQueueTriggerIntegration:
     @pytest.mark.usefixtures("collect_queue_param_deprecation_warning")
-    @mock.patch(
-        MESSAGE_QUEUE_PROVIDERS_PATH,
-        new_callable=mock.PropertyMock,
-    )
-    def test_provider_integrations_with_queue(self, _):
+    @mock.patch(MESSAGE_QUEUE_PROVIDERS_PATH, [])
+    def test_provider_integrations_with_queue(self):
         trigger_by_queue = MessageQueueTrigger(queue="any queue")
         assert trigger_by_queue is not None
 
-    @mock.patch(
-        MESSAGE_QUEUE_PROVIDERS_PATH,
-        new_callable=mock.PropertyMock,
-    )
-    def test_provider_integrations_with_scheme(self, _):
+    @mock.patch(MESSAGE_QUEUE_PROVIDERS_PATH, [])
+    def test_provider_integrations_with_scheme(self):
         trigger_by_scheme = MessageQueueTrigger(scheme="any scheme")
         assert trigger_by_scheme is not None
 

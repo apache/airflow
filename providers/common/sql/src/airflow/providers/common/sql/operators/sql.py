@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -40,6 +41,8 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.utils.helpers import merge_dicts
 
 if TYPE_CHECKING:
+    import jinja2
+
     from airflow.providers.common.compat.sdk import Context
     from airflow.providers.openlineage.extractors import OperatorLineage
 
@@ -168,6 +171,54 @@ class SQLCheckResult:
 
     params: dict | None = None
     """Arbitrary key-value pairs with check-specific context, e.g. accept_none or partition_clause."""
+
+
+def _build_sql_with_variables(
+    operator: Any, value_ids: set[int], context: Context, jinja_env: jinja2.Environment
+) -> tuple[Any, Context]:
+    """
+    Build the SQL of an operator so that rendering it leaves the given values as they are.
+
+    The SQL reads each value from a Jinja variable, such as ``FROM {{ _sql_values[0] | safe }}``. The
+    ``_build_sql()`` method of the operator must use its arguments unchanged. Does not change *operator* or
+    *context*.
+
+    :param value_ids: ids of the values that must not be rendered, such as values from upstream tasks.
+    :return: the SQL, and a copy of *context* that holds the values.
+    """
+    sql_values: list[Any] = []
+
+    def replace(value: Any, *, replace_keys: bool = False) -> Any:
+        if isinstance(value, dict):
+            # Top-level keys are check or column names in the SQL. Nested keys, such as "check_statement",
+            # are looked up by name.
+            return {(replace(k) if replace_keys else k): replace(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [replace(v) for v in value]
+        # ``if partition_clause`` must stay false for an empty value, and days_back is used inside a Jinja
+        # expression.
+        if value is None or isinstance(value, (int, float)) or (isinstance(value, str) and not value):
+            return value
+        sql_values.append(value)
+        # "safe" stops a Dag with autoescape from escaping the value for HTML.
+        variable = f"_sql_values[{len(sql_values) - 1}] | safe"
+        return f"{jinja_env.variable_start_string} {variable} {jinja_env.variable_end_string}"
+
+    operator_copy = copy.copy(operator)
+    for name, value in vars(operator).items():
+        if id(value) in value_ids:
+            setattr(operator_copy, name, replace(value, replace_keys=True))
+    context_copy = copy.copy(context)
+    context_copy["_sql_values"] = sql_values  # type: ignore[typeddict-unknown-key]
+    return operator_copy._build_sql(), context_copy
+
+
+def _warn_about_mismatched_sql(operator: BaseSQLOperator) -> None:
+    operator.log.warning(
+        "The SQL of %s does not match its arguments, so values from upstream tasks in it can be rendered as "
+        "templates. To change the SQL, override the method that builds it.",
+        type(operator).__name__,
+    )
 
 
 class BaseSQLOperator(BaseOperator):
@@ -694,15 +745,37 @@ class SQLColumnCheckOperator(BaseSQLOperator):
         self.partition_clause = _initialize_partition_clause(partition_clause)
         self.accept_none = accept_none
 
-        def _build_checks_sql():
-            for column, checks in self.column_mapping.items():
-                for check, check_values in checks.items():
-                    self._column_mapping_validation(check, check_values)
-                yield self._generate_sql_query(column, checks)
+        for checks in self.column_mapping.values():
+            for check, check_values in checks.items():
+                self._column_mapping_validation(check, check_values)
 
-        checks_sql = "UNION ALL".join(_build_checks_sql())
+        self.sql = self._build_sql()
 
-        self.sql = f"SELECT col_name, check_type, check_result FROM ({checks_sql}) AS check_columns"
+    def _build_sql(self) -> str:
+        checks_sql = "UNION ALL".join(
+            self._generate_sql_query(column, checks) for column, checks in self.column_mapping.items()
+        )
+        return f"SELECT col_name, check_type, check_result FROM ({checks_sql}) AS check_columns"
+
+    def _do_render_template_fields(
+        self,
+        parent: Any,
+        template_fields: Iterable[str],
+        context: Context,
+        jinja_env: jinja2.Environment,
+        seen_oids: set[int],
+    ) -> None:
+        """
+        Render the template fields, except the values in ``sql`` whose ids are in *seen_oids*.
+
+        Builds ``sql`` again if *seen_oids* is not empty, unless it no longer matches the arguments.
+        """
+        if parent is self and seen_oids:
+            if self.sql == self._build_sql():
+                self.sql, context = _build_sql_with_variables(self, seen_oids, context, jinja_env)
+            else:
+                _warn_about_mismatched_sql(self)
+        super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):
         hook = self.get_db_hook()
@@ -1014,7 +1087,30 @@ class SQLTableCheckOperator(BaseSQLOperator):
         self.checks = checks
         self.partition_clause = _initialize_partition_clause(partition_clause)
         self.accept_none = accept_none
-        self.sql = f"SELECT check_name, check_result FROM ({self._generate_sql_query()}) AS check_table"
+        self.sql = self._build_sql()
+
+    def _build_sql(self) -> str:
+        return f"SELECT check_name, check_result FROM ({self._generate_sql_query()}) AS check_table"
+
+    def _do_render_template_fields(
+        self,
+        parent: Any,
+        template_fields: Iterable[str],
+        context: Context,
+        jinja_env: jinja2.Environment,
+        seen_oids: set[int],
+    ) -> None:
+        """
+        Render the template fields, except the values in ``sql`` whose ids are in *seen_oids*.
+
+        Builds ``sql`` again if *seen_oids* is not empty, unless it no longer matches the arguments.
+        """
+        if parent is self and seen_oids:
+            if self.sql == self._build_sql():
+                self.sql, context = _build_sql_with_variables(self, seen_oids, context, jinja_env)
+            else:
+                _warn_about_mismatched_sql(self)
+        super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):
         hook = self.get_db_hook()
@@ -1425,13 +1521,40 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
         self.metrics_sorted = sorted(metrics_thresholds.keys())
         self.date_filter_column = date_filter_column
         self.days_back = -abs(days_back)
-        sqlexp = ", ".join(self.metrics_sorted)
-        sqlt = f"SELECT {sqlexp} FROM {table} WHERE {date_filter_column}="
-
-        self.sql1 = f"{sqlt}'{{{{ ds }}}}'"
-        self.sql2 = f"{sqlt}'{{{{ macros.ds_add(ds, {self.days_back}) }}}}'"
         # Save all queries as `sql` attr - similar to other sql operators (to be used by listeners).
-        self.sql: list[str] = [self.sql1, self.sql2]
+        self.sql: list[str] = self._build_sql()
+        self.sql1 = self.sql[0]
+        self.sql2 = self.sql[1]
+
+    def _build_sql(self) -> list[str]:
+        select = f"SELECT {', '.join(self.metrics_sorted)} FROM {self.table} WHERE {self.date_filter_column}="
+        return [f"{select}'{{{{ ds }}}}'", f"{select}'{{{{ macros.ds_add(ds, {self.days_back}) }}}}'"]
+
+    def _do_render_template_fields(
+        self,
+        parent: Any,
+        template_fields: Iterable[str],
+        context: Context,
+        jinja_env: jinja2.Environment,
+        seen_oids: set[int],
+    ) -> None:
+        """
+        Render the template fields, except the values in ``sql1`` and ``sql2`` whose ids are in *seen_oids*.
+
+        Builds ``sql1`` and ``sql2`` again if *seen_oids* is not empty, unless they no longer match the arguments.
+        """
+        if parent is self and seen_oids:
+            if [self.sql1, self.sql2] == self._build_sql():
+                value_ids = set(seen_oids)
+                if id(self.metrics_thresholds) in seen_oids:
+                    # metrics_sorted is a new list of the metrics_thresholds keys, so its id is not in seen_oids.
+                    value_ids.add(id(self.metrics_sorted))
+                (self.sql1, self.sql2), context = _build_sql_with_variables(
+                    self, value_ids, context, jinja_env
+                )
+            else:
+                _warn_about_mismatched_sql(self)
+        super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):
         # Re-set with templated queries

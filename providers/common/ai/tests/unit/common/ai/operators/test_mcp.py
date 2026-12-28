@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -108,10 +108,12 @@ class TestMCPToolOperator:
 
     def test_execute_calls_the_tool_once_and_returns_the_default_value(self):
         op = MCPToolOperator(task_id="t", tool_name="add", arguments={"a": 1, "b": 2}, timeout=9)
-        with patch.object(MCPHook, "call_tool", return_value=_result(structured={"result": 3})) as call:
+        with patch.object(
+            MCPHook, "call_tool", return_value=_result(structured={"result": 3}), autospec=True
+        ) as call:
             assert op.execute(context={}) == {"result": 3}
 
-        call.assert_called_once_with("add", {"a": 1, "b": 2}, timeout=9)
+        call.assert_called_once_with(ANY, "add", {"a": 1, "b": 2}, timeout=9)
 
     def test_response_filter_gets_the_raw_result_and_named_context(self):
         result = _result(structured={"id": "LIN-1"})
@@ -122,7 +124,7 @@ class TestMCPToolOperator:
             return res.structured_content["id"]
 
         op = MCPToolOperator(task_id="t", tool_name="create_issue", response_filter=response_filter)
-        with patch.object(MCPHook, "call_tool", return_value=result):
+        with patch.object(MCPHook, "call_tool", return_value=result, autospec=True):
             assert op.execute(context={"ds": "2026-12-02", "run_id": "r"}) == "LIN-1"
 
         assert seen == {"result": result, "ds": "2026-12-02"}
@@ -130,8 +132,10 @@ class TestMCPToolOperator:
     def test_log_response_logs_the_default_value(self):
         op = MCPToolOperator(task_id="t", tool_name="echo", log_response=True)
         with (
-            patch.object(MCPHook, "call_tool", return_value=_result(TextContent(type="text", text="hi"))),
-            patch.object(op.log, "info") as log_info,
+            patch.object(
+                MCPHook, "call_tool", return_value=_result(TextContent(type="text", text="hi")), autospec=True
+            ),
+            patch.object(op.log, "info", autospec=True) as log_info,
         ):
             op.execute(context={})
 
@@ -142,8 +146,10 @@ class TestMCPToolOperator:
             task_id="t", tool_name="echo", log_response=True, response_filter=lambda result: "filtered"
         )
         with (
-            patch.object(MCPHook, "call_tool", return_value=_result(TextContent(type="text", text="hi"))),
-            patch.object(op.log, "info") as log_info,
+            patch.object(
+                MCPHook, "call_tool", return_value=_result(TextContent(type="text", text="hi")), autospec=True
+            ),
+            patch.object(op.log, "info", autospec=True) as log_info,
         ):
             assert op.execute(context={}) == "filtered"
 
@@ -152,8 +158,10 @@ class TestMCPToolOperator:
     def test_does_not_log_the_response_by_default(self):
         op = MCPToolOperator(task_id="t", tool_name="echo")
         with (
-            patch.object(MCPHook, "call_tool", return_value=_result(TextContent(type="text", text="hi"))),
-            patch.object(op.log, "info") as log_info,
+            patch.object(
+                MCPHook, "call_tool", return_value=_result(TextContent(type="text", text="hi")), autospec=True
+            ),
+            patch.object(op.log, "info", autospec=True) as log_info,
         ):
             op.execute(context={})
 
@@ -177,7 +185,9 @@ class TestMCPToolOperator:
             task_id="add", mcp_conn_id="test_mcp", tool_name="add", arguments={"a": 4, "b": 5}, timeout=30
         )
         fail = MCPToolOperator(task_id="fail", mcp_conn_id="test_mcp", tool_name="fail", timeout=30)
-        with patch.object(MCPHook, "get_connection", return_value=conn):
+        with patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection", return_value=conn, autospec=True
+        ):
             assert add.execute(context={}) == {"result": 9}
             with pytest.raises(MCPToolCallError, match="returned an error"):
                 fail.execute(context={})

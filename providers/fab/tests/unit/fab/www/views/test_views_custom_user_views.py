@@ -23,6 +23,7 @@ from unittest import mock
 import pytest
 from cachetools import TTLCache
 from flask.sessions import SecureCookieSessionInterface
+from flask_login import current_user
 from sqlalchemy import delete, event, func, select
 from sqlalchemy.exc import OperationalError
 
@@ -347,6 +348,50 @@ class TestSecurity:
 
         with pytest.raises(ValueError, match=error):
             auth_manager.deserialize_user(token)
+
+
+class TestPasswordChange:
+    @pytest.fixture(autouse=True)
+    def signed_in_client(self, app):
+        # No app context is kept open for the requests: they would share ``g``, and with it the user.
+        with app.app_context():
+            self.other_user_id = create_user(app, username="test_new_user", role_name="role_test_new_user").id
+            self.user_id = create_user(
+                app,
+                username="has_access",
+                role_name="role_has_access",
+                permissions=[
+                    (permissions.ACTION_CAN_EDIT, permissions.RESOURCE_MY_PASSWORD),
+                    (permissions.ACTION_CAN_EDIT, permissions.RESOURCE_PASSWORD),
+                ],
+            ).id
+        self.client = client_with_login(app, username="has_access", password="has_access")
+        yield
+        with app.app_context():
+            delete_user(app, "has_access")
+            delete_user(app, "test_new_user")
+
+    def change_password(self, url: str):
+        self.client.post(url, data={"password": "changed", "conf_password": "changed"})
+
+    @pytest.mark.parametrize("url", ["/resetmypassword/form", "/resetpassword/form?pk={user_id}"])
+    def test_own_password_change_continues_in_a_new_session(self, url):
+        with self.client.session_transaction() as session:
+            session["from_old_session"] = "value"
+
+        with self.client:
+            self.change_password(url.format(user_id=self.user_id))
+            assert current_user.is_authenticated
+
+        with self.client.session_transaction() as session:
+            assert "from_old_session" not in session
+        check_content_in_response("Password Changed", self.client.get("/login/"))
+
+    def test_password_change_of_another_user_keeps_the_current_session(self):
+        self.change_password(f"/resetpassword/form?pk={self.other_user_id}")
+
+        # The login page redirects users who are signed in.
+        assert self.client.get("/login/").status_code == 302
 
 
 class TestResetUserSessions:
