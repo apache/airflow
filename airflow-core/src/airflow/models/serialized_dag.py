@@ -1061,16 +1061,9 @@ class SerializedDagModel(Base):
             def load_json(deps_data):
                 return json.loads(zlib.decompress(deps_data))["dag"]["dag_dependencies"] if deps_data else []
 
-        latest_sdag_subquery = (
-            select(cls.dag_id, func.max(cls.created_at).label("max_created")).group_by(cls.dag_id).subquery()
-        )
         query = session.execute(
-            select(cls.dag_id, data_col_to_select)
-            .join(
-                latest_sdag_subquery,
-                (cls.dag_id == latest_sdag_subquery.c.dag_id)
-                & (cls.created_at == latest_sdag_subquery.c.max_created),
-            )
+            cls._latest_by_version_select()
+            .with_only_columns(cls.dag_id, data_col_to_select)
             .join(cls.dag_model)
             .where(~DagModel.is_stale)
         )
