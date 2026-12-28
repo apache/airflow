@@ -3442,6 +3442,44 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
         assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
 
+    @pytest.mark.parametrize("serialized_state", ["asset_added", "not_yet_partitioned"])
+    def test_rejects_asset_missing_from_serialized_definition(
+        self, test_client, session, dag_maker, serialized_state
+    ):
+        # Both cases put the Dag's database rows ahead of its serialized definition.
+        asset = Asset(name="scoped-event-a")
+        if serialized_state == "asset_added":
+            added_asset = Asset(name="scoped-event-b")
+            self._sync_consumer(dag_maker, session, self.TARGET, asset)
+            self._sync_consumer(dag_maker, session, self.SIBLING, added_asset)
+            asset = added_asset
+        else:
+            with dag_maker(
+                dag_id=self.TARGET, schedule=[asset], is_paused_upon_creation=False, session=session
+            ):
+                EmptyOperator(task_id="consume")
+        asset_id = session.scalar(select(AssetModel.id).where(AssetModel.name == asset.name))
+        if serialized_state == "asset_added":
+            session.add(DagScheduleAssetReference(dag_id=self.TARGET, asset_id=asset_id))
+        else:
+            session.get(DagModel, self.TARGET).timetable_partitioned = True
+        session.commit()
+
+        response = test_client.post(
+            "/assets/events",
+            json={"asset_id": asset_id, "partition_key": self.KEY, "consumer_dag_id": self.TARGET},
+        )
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == (
+            "The serialized definition of Dag `scoped-event-consumer` does not yet schedule partitions "
+            "on this asset. Wait until the latest definition is serialized, then send the event again."
+        )
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+        assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+
     @pytest.mark.parametrize(
         ("consumer_dag_id", "error_type"),
         [

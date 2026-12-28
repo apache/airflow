@@ -525,6 +525,58 @@ class TestAssetManager:
             new_apdr = session.get(AssetPartitionDagRun, key_log.asset_partition_dag_run_id)
             assert new_apdr.rollup_fingerprint == self._compute_routing_fingerprint(session)
 
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    @pytest.mark.parametrize(
+        "asset_ref",
+        [
+            pytest.param(Asset.ref(name="routing-asset"), id="name_ref"),
+            pytest.param(Asset.ref(uri="test://routing/asset"), id="uri_ref"),
+        ],
+    )
+    def test_register_asset_change_accepts_scoped_event_for_asset_ref(self, session, dag_maker, asset_ref):
+        asset_model = AssetModel(name="routing-asset", uri="test://routing/asset", group="asset")
+        session.add(asset_model)
+        session.commit()
+        with dag_maker(
+            dag_id="routing-consumer",
+            schedule=PartitionedAssetTimetable(assets=asset_ref, default_partition_mapper=IdentityMapper()),
+            is_paused_upon_creation=False,
+            session=session,
+        ):
+            EmptyOperator(task_id="consume")
+        session.commit()
+
+        event = AssetManager.register_asset_change(
+            asset=asset_model.to_serialized(),
+            consumer_dag_id="routing-consumer",
+            partition_key="k",
+            session=session,
+        )
+        session.flush()
+
+        assert session.scalars(select(PartitionedAssetKeyLog.asset_event_id)).all() == [event.id]
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_register_asset_change_queues_unscoped_event_for_asset_not_yet_serialized(
+        self, session, dag_maker
+    ):
+        self._sync_routing_consumer(dag_maker, session, IdentityMapper())
+        # A reference that is newer than the serialized Dag.
+        added_asset = AssetModel(name="added-asset", uri="test://added/asset", group="asset")
+        added_asset.scheduled_dags = [DagScheduleAssetReference(dag_id="routing-consumer")]
+        session.add(added_asset)
+        session.commit()
+
+        event = AssetManager.register_asset_change(
+            asset=added_asset.to_serialized(), partition_key="k", session=session
+        )
+        session.flush()
+
+        assert session.scalars(select(AssetEvent.id)).all() == [event.id]
+        assert session.scalars(select(PartitionedAssetKeyLog.target_dag_id)).all() == ["routing-consumer"]
+
     def test_register_asset_change_with_alias(
         self, session, dag_maker, mock_task_instance, testing_dag_bundle
     ):
