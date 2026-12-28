@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
+from airflow.providers.qdrant.hooks.qdrant import QdrantHook
 from airflow.providers.qdrant.operators.qdrant import QdrantIngestOperator
 
 qdrant_client = pytest.importorskip("qdrant_client")
@@ -50,7 +51,7 @@ class TestQdrantIngestOperator:
             )
 
         with patch(
-            "airflow.providers.qdrant.operators.qdrant.QdrantIngestOperator.hook"
+            "airflow.providers.qdrant.operators.qdrant.QdrantIngestOperator.hook", spec=QdrantHook
         ) as mock_hook_instance:
             task.execute(context={})
             mock_hook_instance.conn.upload_collection.assert_called_once_with(

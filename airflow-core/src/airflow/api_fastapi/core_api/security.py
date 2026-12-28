@@ -1507,12 +1507,30 @@ def requires_access_trigger_logs(
     return inner
 
 
+# The type the asset and asset alias routes declare for their id path parameters. The id is
+# parsed with it so the authorization decision is about the row the handler acts on: pydantic's
+# lax mode reads "+1", "01", " 1 " and "1_0" as integers, which the raw path string would not match.
+_ASSET_PATH_ID_ADAPTER: TypeAdapter[int] = TypeAdapter(int)
+
+
+def _parse_asset_path_id(raw_id: str | None) -> int | None:
+    """Parse an id from the path as the route does, or return ``None`` when the route rejects it."""
+    if raw_id is None:
+        return None
+    try:
+        return _ASSET_PATH_ID_ADAPTER.validate_python(raw_id)
+    except ValidationError:
+        return None
+
+
 def _build_asset_details(asset_id: str | None) -> AssetDetails:
     """Resolve the name and uri of the asset so an auth manager can authorize on more than the id."""
-    if asset_id is None or not asset_id.isdigit():
+    parsed_id = _parse_asset_path_id(asset_id)
+    if parsed_id is None:
         # A non-numeric id fails the route's own path validation; there is nothing to look up.
         return AssetDetails(id=asset_id)
-    name_and_uri = AssetModel.get_name_and_uri(int(asset_id))
+    asset_id = str(parsed_id)
+    name_and_uri = AssetModel.get_name_and_uri(parsed_id)
     if name_and_uri is None:
         return AssetDetails(id=asset_id)
     name, uri = name_and_uri
@@ -1604,6 +1622,8 @@ def requires_access_asset_alias(method: ResourceMethod) -> Callable[[Request, Ba
         user: GetUserDep,
     ) -> None:
         asset_alias_id: str | None = request.path_params.get("asset_alias_id")
+        if (parsed_id := _parse_asset_path_id(asset_alias_id)) is not None:
+            asset_alias_id = str(parsed_id)
 
         _requires_access(
             is_authorized_callback=lambda: get_auth_manager().is_authorized_asset_alias(

@@ -19,7 +19,6 @@
 
 package org.apache.airflow.sdk.execution
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.EdgeLabel
@@ -28,13 +27,14 @@ import org.apache.airflow.sdk.GroupEdges
 import org.apache.airflow.sdk.GroupExpansion
 import org.apache.airflow.sdk.LiteralArg
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.Param
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.TriggerDagRun
+import org.apache.airflow.sdk.checkSetupDownstream
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
-import org.apache.airflow.sdk.internal.Field
-import org.apache.airflow.sdk.internal.SchemaFields
+import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import java.nio.file.InvalidPathException
 import java.nio.file.Paths
 import java.time.Duration
@@ -44,8 +44,6 @@ import java.time.OffsetDateTime
 // Serializes Dags to Airflow DagSerialization v3 JSON, mirroring the TypeScript
 // SDK's serde (ts-sdk/src/coordinator/serde.ts), which in turn matches Python's
 // DagSerialization output.
-
-private val defaultsMapper = ObjectMapper()
 
 // Python drops both unless the operator names an email recipient. A Java task
 // has no email field to name one, so they are never written.
@@ -96,6 +94,7 @@ internal fun serializeDag(
   // Group edges mean tasks only once the Dag is complete, so they are worked
   // out here rather than carried on the groups themselves.
   val expansion = dag.expandGroupEdges()
+  checkSetupDownstream(dag, expansion)
   val downstream = linkedMapOf<String, MutableList<String>>()
   dag.tasks.forEach { (taskId, def) ->
     expansion.upstreamsOf(def).forEach { upstream ->
@@ -103,6 +102,8 @@ internal fun serializeDag(
     }
   }
 
+  checkScheduledParams(dag)
+  val dagTaskParams = dag.params.mapValues { (name, param) -> listOf(name, serializeParam(param, "dag")) }
   val dagQueue = dag.dagConfig["queue"] as String?
   val result =
     linkedMapOf<String, Any?>(
@@ -111,16 +112,70 @@ internal fun serializeDag(
       "relative_fileloc" to relativeFileloc,
       "timezone" to dagTimezone(dag.dagConfig),
       "timetable" to serializeTimetable(dag.id, dag.dagConfig),
-      "tasks" to dag.tasks.map { (taskId, def) -> serializeTask(taskId, def, downstream[taskId], dagQueue) },
+      "tasks" to dag.tasks.map { (taskId, def) -> serializeTask(taskId, def, downstream[taskId], dagQueue, dagTaskParams) },
       "dag_dependencies" to serializeDagDependencies(dag),
       "task_group" to serializeTaskGroups(dag, expansion),
       "edge_info" to serializeEdgeInfo(dag, expansion),
-      "params" to emptyList<Any?>(),
+      "params" to serializeParams(dag.params),
       "deadline" to null,
       "allowed_run_types" to null,
     )
   applyDagConfig(result, dag.dagConfig)
   return result
+}
+
+/**
+ * [params] as Python's `_serialize_params_dict` writes them: a list of `[name, param]` pairs, which keeps the order
+ * the trigger form lists them in. Each param has a null source, as Python writes the Dag's own list.
+ */
+private fun serializeParams(params: Map<String, Param>): List<List<Any?>> =
+  params.map { (name, param) -> listOf(name, serializeParam(param, null)) }
+
+/**
+ * What Python serializes as a task's params: the Dag's params, already serialized and marked `"dag"` (once per Dag,
+ * not once per task), with the task's own on top, each marked `"task"`. A task param replaces the Dag's of the same
+ * name where it stands, as `ParamsDict.update` does. The coordinator resolves a task's params from this list alone.
+ */
+private fun serializeTaskParams(
+  dagParams: Map<String, List<Any?>>,
+  taskParams: Map<String, Param>,
+): List<List<Any?>> {
+  val merged = LinkedHashMap(dagParams)
+  taskParams.forEach { (name, param) -> merged[name] = listOf(name, serializeParam(param, "task")) }
+  return merged.values.toList()
+}
+
+/**
+ * One param as Python's `_serialize_param` writes it. A required param has no default, which Python
+ * encodes as `arg_not_set`, so the server tells it from a default of `null`.
+ */
+private fun serializeParam(
+  param: Param,
+  source: String?,
+): Map<String, Any?> =
+  linkedMapOf(
+    "__class" to "airflow.sdk.definitions.param.Param",
+    "default" to
+      if (param.isRequired) mapOf("__type" to "arg_not_set", "__var" to null) else serializeValue(param.default),
+    "description" to param.description,
+    "schema" to serializeValue(param.schema),
+    "source" to source,
+  )
+
+/**
+ * Rejects a Dag with a schedule and a required param, as Python's `DAG` does: a scheduled run has no conf, so
+ * every one of them would fail validation.
+ *
+ * This is less than Python's `DAG._validate_params`, which also rejects a default that does not match its schema.
+ * The SDK has no JSON Schema validator, so it does not check that: Airflow validates the params when it creates
+ * a run, and the scheduler then logs "Failed creating DagRun" and creates none.
+ */
+private fun checkScheduledParams(dag: DagDef) {
+  val required = dag.params.filterValues { it.isRequired }.keys
+  require(dag.dagConfig["schedule"] == null || required.isEmpty()) {
+    "Dag '${dag.id}' is not allowed to define a schedule, as the param(s) " +
+      "${required.joinToString { "'$it'" }} are required and have no default value"
+  }
 }
 
 /**
@@ -133,6 +188,7 @@ private fun serializeTask(
   def: TaskDef,
   downstream: List<String>?,
   dagQueue: String?,
+  dagParams: Map<String, List<Any?>>,
 ): Map<String, Any?> {
   val data = linkedMapOf<String, Any?>("task_id" to taskId)
   val trigger = def.trigger
@@ -154,6 +210,8 @@ private fun serializeTask(
   // resolves per instance for a runtime outside Python, as `@task.stub` does on
   // the Python side. `get_arg_bindings` reads nothing without it.
   data["is_stub"] = true
+  // Python writes a task's params only when it has some, and a task has the Dag's too.
+  if (dagParams.isNotEmpty() || def.params.isNotEmpty()) data["params"] = serializeTaskParams(dagParams, def.params)
   // Airflow reads _needs_expansion as a strict bool when it builds a loop's context
   // from the loop's terminal task, so a task that leaves it out fails every task of
   // the loop as it starts. A Java task cannot be mapped yet.
@@ -163,16 +221,22 @@ private fun serializeTask(
   // The worker picks a runtime by queue, so a trigger task takes the Dag's queue too.
   val config =
     if (dagQueue == null || "queue" in def.configValues) def.configValues else def.configValues + ("queue" to dagQueue)
-  // Emit only config entries that differ from their schema default, mirroring
-  // Python BaseSerialization's "omit hard-coded default" behavior, which the Go
-  // and TypeScript SDKs mirror too. Operator fields are stored unwrapped, so the
-  // __type encoding is stripped. If core grows a task-level fill_config_defaults,
-  // every SDK has to keep explicitly set values instead, or an explicit retries=0
-  // reads as unset and picks up the configured default.
+  // Preserve every task config entry explicitly set by the Dag author, even
+  // when it equals the schema default. Core fills omitted config-backed fields
+  // from its own config; dropping an explicit default here would let that fill
+  // override the author's value. Operator fields are stored unwrapped, so strip
+  // the __type encoding.
   config.forEach { (key, value) ->
-    if (key !in OMITTED_TASK_KEYS && !matchesSchemaDefault(SchemaFields.TASK[key], value)) {
+    if (key !in OMITTED_TASK_KEYS) {
       data[key] = unwrapTypeEncoding(serializeValue(value))
     }
+  }
+  // The role comes from the verb that declared the task, never from configuration.
+  if (def.isSetup) data["is_setup"] = true
+  if (def.isTeardown) {
+    data["is_teardown"] = true
+    data["trigger_rule"] = TEARDOWN_TRIGGER_RULE
+    if (def.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true
   }
   if (!downstream.isNullOrEmpty()) {
     data["downstream_task_ids"] = downstream.sorted()
@@ -628,22 +692,6 @@ internal fun unwrapTypeEncoding(value: Any?): Any? {
   val map = value as? Map<*, *> ?: return value
   if ("__type" !in map) return value
   return if ("__var" in map) map["__var"] else value
-}
-
-/** Whether a config value equals the schema default and can be omitted. */
-private fun matchesSchemaDefault(
-  field: Field?,
-  value: Any,
-): Boolean {
-  val defaultJson = field?.defaultJson ?: return false
-  val node = defaultsMapper.readTree(defaultJson)
-  return when (value) {
-    is String -> node.isTextual && node.asText() == value
-    is Boolean -> node.isBoolean && node.asBoolean() == value
-    is Number -> node.isNumber && node.asDouble() == value.toDouble()
-    is Duration -> node.isNumber && node.asDouble() == value.toNanos() / 1e9
-    else -> false
-  }
 }
 
 private fun computeRelativeFileloc(

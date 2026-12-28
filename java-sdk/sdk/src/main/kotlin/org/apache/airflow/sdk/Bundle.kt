@@ -34,7 +34,8 @@ import java.lang.reflect.Method
  * @property dags Dags declared in Java, keyed by [DagDef.id].
  * @throws IllegalArgumentException if any two Dags share the same ID, if a
  *    task depends on an upstream that is not registered in its own Dag, or if
- *    the dependencies of a Dag contain a cycle.
+ *    the dependencies of a Dag contain a cycle, or if a task after a setup that is not a teardown has a
+ *    trigger rule other than `all_success`.
  */
 class Bundle(
   dags: Iterable<DagDef>,
@@ -68,7 +69,8 @@ class Bundle(
    *    handlers are already registered against it, a task depends on an
    *    upstream not registered in the same Dag, a task that decides which task
    *    runs is not declared with `If` or `Switch`, a task loop is one Airflow
-   *    cannot run (see [LoopRef]), or the dependencies contain a cycle.
+   *    cannot run (see [LoopRef]), the dependencies contain a cycle, or a task after a
+   *    setup that is not a teardown has a trigger rule other than `all_success`.
    * @throws IllegalStateException if [Server.serve] has already been called.
    */
   fun register(dag: DagDef): Bundle {
@@ -109,7 +111,10 @@ class Bundle(
           }
         }
       }
-      checkNoCycle(dag)
+      // Both checks read the task edges that the group edges expand into, so expand them once.
+      val expansion = dag.expandGroupEdges()
+      checkNoCycle(dag, expansion)
+      checkSetupDownstream(dag, expansion)
       require(dags.putIfAbsent(dag.id, dag) == null) {
         "Dags in bundle have duplicate ID: ${dag.id}"
       }
@@ -228,8 +233,10 @@ private val DECIDER_TYPES = listOf(ConditionTask::class.java, SwitchTask::class.
 // Reject cycles produced by before and after at registration time. This is (non-tailrec-eligible)
 // recursive and could blow up with deep dependency chains. I kept the recursive implementation
 // for readability since the scenario is unlikely; feel free to rewrite if it blows up for you.
-private fun checkNoCycle(dag: DagDef) {
-  val expansion = dag.expandGroupEdges()
+private fun checkNoCycle(
+  dag: DagDef,
+  expansion: GroupExpansion,
+) {
   val visiting = mutableSetOf<String>()
   val done = mutableSetOf<String>()
 
@@ -244,6 +251,33 @@ private fun checkNoCycle(dag: DagDef) {
   }
 
   dag.tasks.values.forEach(::visit)
+}
+
+/**
+ * Python's `DAG.validate_setup_teardown`: every task right after a setup, except a teardown, keeps the
+ * `all_success` trigger rule, so that clearing a setup behaves the same whichever way it is reached.
+ * Python raises this when it validates the Dag; the Java SDK does when the Dag is registered, and
+ * again when it is serialized, since a task or group can be added after registration.
+ *
+ * @throws IllegalArgumentException if such a task has another trigger rule.
+ */
+internal fun checkSetupDownstream(
+  dag: DagDef,
+  expansion: GroupExpansion,
+) {
+  val setups = dag.tasks.filterValues { it.isSetup }.keys
+  if (setups.isEmpty()) return
+  for (def in dag.tasks.values) {
+    if (def.isTeardown) continue
+    val rule = def.configValues["trigger_rule"] ?: "all_success"
+    if (rule == "all_success") continue
+    expansion.upstreamsOf(def).firstOrNull { it in setups }?.let { setup ->
+      throw IllegalArgumentException(
+        "Setup tasks must be followed with trigger rule 'all_success', but task '${def.id}' after setup " +
+          "'$setup' has trigger rule '$rule', in Dag '${dag.id}'",
+      )
+    }
+  }
 }
 
 /**

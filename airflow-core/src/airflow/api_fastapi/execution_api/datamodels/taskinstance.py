@@ -484,6 +484,34 @@ class LoopContext(BaseModel):
     """The first iteration ``region_id`` holds. Absent for the original region, which holds them from 1."""
 
 
+class TaskParamSource(str, Enum):
+    """Who declared a param of a stub task."""
+
+    DAG = "dag"
+    TASK = "task"
+
+
+class TaskParam(BaseModel):
+    """One param of a stub task, as its serialized Dag stores it."""
+
+    value: JsonValue = None
+    """
+    The param's default. Absent when ``required`` is true.
+
+    A null default is a value, so it is sent as ``null`` with ``required`` false.
+    """
+
+    required: bool = False
+    """True when the param has no default and a value must come from the Dag run conf."""
+
+    description: str | None = None
+
+    json_schema: dict[str, JsonValue] = Field(default_factory=dict)
+    """The JSON schema the value is validated against."""
+
+    source: TaskParamSource | None = None
+
+
 class TIRunContext(BaseModel):
     """Response schema for TaskInstance run context."""
 
@@ -546,6 +574,9 @@ class TIRunContext(BaseModel):
     Ordered argument binding spec for stub (foreign-runtime) tasks.
 
     ``None`` for regular tasks and for stub tasks that declare no parameters.
+
+    For a mapped instance of a Python Dag with stub TaskHandler, the supervisor replaces them with
+    the sidecar's ``LiteralArgBinding`` and ``XComSequenceArgBinding`` results before ``StartupDetails``.
     """
 
     needs_mapped_length: bool | None = None
@@ -563,6 +594,23 @@ class TIRunContext(BaseModel):
             "Unset when the task sets none. Zero means no timeout and a negative value has already "
             "elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, "
             "and gets no value here."
+        ),
+    )
+
+    # The title keeps the generated Go model from reusing another field's untyped ``Params`` type.
+    params: Annotated[dict[str, TaskParam] | None, Field(title="TaskParams")] = None
+    """
+    The params of a stub (foreign-runtime) task, in order: the Dag's params with the task's own on top.
+
+    From the API server, they are as the serialized Dag stores them. The supervisor replaces each value with
+    the resolved one before the runtime sees them. ``None`` for a regular task, and empty for a stub with no
+    params.
+    """
+    returns_dag_result: bool = Field(
+        default=False,
+        description=(
+            "Whether the task's return value is part of the Dag run's result. Set only for a task a language "
+            "SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true."
         ),
     )
 

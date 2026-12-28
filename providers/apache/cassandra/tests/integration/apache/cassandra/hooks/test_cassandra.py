@@ -21,7 +21,6 @@ import re
 from unittest import mock
 
 import pytest
-from cassandra.cluster import Cluster
 from cassandra.policies import (
     DCAwareRoundRobinPolicy,
     RoundRobinPolicy,
@@ -73,17 +72,18 @@ class TestCassandraHook:
         hook.shutdown_cluster()
 
     def test_get_conn(self):
-        with mock.patch.object(Cluster, "__init__") as mock_cluster_ctor:
-            mock_cluster_ctor.return_value = None
+        with mock.patch(
+            "airflow.providers.apache.cassandra.hooks.cassandra.Cluster", autospec=True
+        ) as mock_cluster_cls:
             CassandraHook(cassandra_conn_id="cassandra_test")
-            mock_cluster_ctor.assert_called_once_with(
+            mock_cluster_cls.assert_called_once_with(
                 contact_points=["host-1", "host-2"],
                 port=9042,
                 protocol_version=4,
                 load_balancing_policy=mock.ANY,
             )
 
-            assert isinstance(mock_cluster_ctor.call_args.kwargs["load_balancing_policy"], TokenAwarePolicy)
+            assert isinstance(mock_cluster_cls.call_args.kwargs["load_balancing_policy"], TokenAwarePolicy)
 
     def test_get_lb_policy_with_no_args(self):
         # test LB policies with no args
@@ -105,13 +105,13 @@ class TestCassandraHook:
         fake_addr_info = [
             ["family", "sockettype", "proto", "canonname", ("2606:2800:220:1:248:1893:25c8:1946", 80, 0, 0)]
         ]
-        with mock.patch("socket.getaddrinfo", return_value=fake_addr_info):
+        with mock.patch("socket.getaddrinfo", return_value=fake_addr_info, autospec=True):
             self._assert_get_lb_policy(
                 "WhiteListRoundRobinPolicy", {"hosts": ["host1", "host2"]}, WhiteListRoundRobinPolicy
             )
 
         # test TokenAwarePolicy with args
-        with mock.patch("socket.getaddrinfo", return_value=fake_addr_info):
+        with mock.patch("socket.getaddrinfo", return_value=fake_addr_info, autospec=True):
             self._assert_get_lb_policy(
                 "TokenAwarePolicy",
                 {

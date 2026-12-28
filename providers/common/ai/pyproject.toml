@@ -76,10 +76,11 @@ dependencies = [
     # (AirflowDurability) builds on the durable backend API pydantic-ai-slim published in 2.36.0;
     # 2.46.0 is the first release whose CombinedToolset passes a tool call the tool definition it
     # was handed, so tool metadata a wrapper sets (SetToolMetadata's replay opt-out) reaches it.
-    # 2.66.0 is the release @task.llm_batch's pydantic-ai backend is tested against. The Model.batch_*
-    # methods it drives first shipped in 2.62.0 and have the same signatures there, but 2.62 to 2.66 changed
-    # the batch encoders (2.62 rejects max_retries in the settings, 2.66 drops it), so only 2.66 is tested.
-    "pydantic-ai-slim>=2.66.0",
+    # 2.69.0 is the release that pydantic-ai-harness 0.69.0, the lower bound of the memory and skills
+    # extras, pins, so a lowest-dependency run tests the floor declared here. It is also new enough for
+    # @task.llm_batch's pydantic-ai backend: the Model.batch_* methods it drives shipped in 2.62.0, and
+    # their encoders drop max_retries from the settings, rather than raise on it, from 2.64.0.
+    "pydantic-ai-slim>=2.69.0",
     # Airflow 3 brings structlog in through the Task SDK; Airflow 2 does not. 24.2.0 is the first
     # release whose render_to_log_kwargs hands ``stacklevel`` to stdlib logging under that name.
     "structlog>=24.2.0",
@@ -90,14 +91,14 @@ dependencies = [
 [project.optional-dependencies]
 # @task.llm_batch drives the OpenAI, Anthropic and Gemini batch APIs through pydantic-ai's
 # Model.batch_* methods, so the anthropic and openai floors (1.15.0 and 3.31.0) are the ones
-# pydantic-ai-slim[anthropic] and pydantic-ai-slim[openai] 2.66 ask for.
+# pydantic-ai-slim[anthropic] and pydantic-ai-slim[openai] 2.69 ask for.
 # anthropic is capped below 2 because pydantic-ai's Anthropic model (up to 2.59.0) calls
 # BetaMessageParam(...), which anthropic 2 turned into a Union that cannot be instantiated.
-"anthropic" = ["pydantic-ai-slim[anthropic]>=2.66.0", "anthropic>=1.15.0,<2"]
+"anthropic" = ["pydantic-ai-slim[anthropic]>=2.69.0", "anthropic>=1.15.0,<2"]
 "bedrock" = ["pydantic-ai-slim[bedrock]>=2.46.0"]
-# google-genai 2.30.0 is the floor pydantic-ai-slim[google] 2.66 asks for; Gemini batch mode needs it.
-"google" = ["pydantic-ai-slim[google]>=2.66.0", "google-genai>=2.30.0"]
-"openai" = ["pydantic-ai-slim[openai]>=2.66.0", "openai>=3.31.0"]
+# google-genai 2.30.0 is the floor pydantic-ai-slim[google] 2.69 asks for; Gemini batch mode needs it.
+"google" = ["pydantic-ai-slim[google]>=2.69.0", "google-genai>=2.30.0"]
+"openai" = ["pydantic-ai-slim[openai]>=2.69.0", "openai>=3.31.0"]
 # TypeSafe Jev: answers typed questions (pick one of N, a bounded score, a yes/no
 # probability) and cannot emit text, so it fits a branch or a classification but not a
 # summary. It arrives through pydantic-ai's own ``typesafe:`` provider, so the hook needs
@@ -133,6 +134,28 @@ dependencies = [
 # 0.35.0 is the first release that caps pydantic-monty below 1.0; earlier releases also
 # accept monty 1.x, which they cannot run code with.
 "code-mode" = ["pydantic-ai-harness[codemode]>=0.35.0"]
+# Agent memory: the Memory capability and its stores, for AgentOperator(capabilities=[Memory(...)]).
+# 0.69.0 is the first release with the FileMemoryStore and InMemoryMemoryStore names that the docs and
+# example use. 0.68.0 already takes `workspace=`, under the FileStore name, which 0.69.0 keeps as a
+# deprecated alias, as it does InMemoryStore; SqliteMemoryStore and PostgresMemoryStore kept their
+# names. pydantic-ai-harness 0.69.0 pins pydantic-ai-slim==2.69.0, which is this provider's slim floor.
+# It is pre-1.0, so it stays an opt-in extra.
+"memory" = ["pydantic-ai-harness>=0.69.0"]
+# Agent memory kept in a Git repository, for GitWorkspaceBackend. It adds the git provider, which brings
+# GitHook and GitPython. 1.0.0 is the first release of the provider that hands a token to git
+# through a credential helper instead of putting it in the repository url, so the token never
+# reaches .git/config or an error message. That helper needs git 2.31 or newer on the worker.
+# 1.0.1 closes the ssh askpass helper before ssh runs it, which ssh key connections need.
+# The GitPython floor is the one of the git provider: GitPython only runs local commands here, and the
+# backend applies the time limit of the commands that talk to the remote itself.
+# psutil finds and stops the child processes of a git command that hangs; 5.8.0 is the floor of
+# apache-airflow-core. The harness floor is the one of the `memory` extra.
+"memory-git" = [
+    "apache-airflow-providers-git>=1.0.1",
+    "GitPython>=3.1.44",
+    "psutil>=5.8.0",
+    "pydantic-ai-harness>=0.69.0",
+]
 # Shield capabilities such as InputGuard, OutputGuard, ToolGuard, and CostTracking.
 "shields" = ["pydantic-ai-shields>=0.3.4"]
 # Agent Skills (agentskills.io) support. pydantic-ai-harness's Skills capability discovers the
@@ -141,10 +164,10 @@ dependencies = [
 # removed in pydantic-ai-skills 2.0, so it stays below 2. It leaves this extra when
 # AgentSkillsToolset is removed. The git provider supplies GitHook +
 # GitPython for cloning GitSkills with credentials from a `git` connection.
-# harness pins pydantic-ai-slim exactly, so 0.66.0 is the only floor that matches pydantic-ai-slim>=2.66.0.
+# harness pins pydantic-ai-slim exactly, so 0.69.0 is the floor that matches pydantic-ai-slim>=2.69.0.
 "skills" = [
     "apache-airflow-providers-git>=0.4.0",
-    "pydantic-ai-harness[skills]>=0.66.0",
+    "pydantic-ai-harness[skills]>=0.69.0",
     "pydantic-ai-skills>=1.2.0,<2",
 ]
 # Islo-hosted microVM sandboxes for SandboxToolset: like modal, needs no host-level
@@ -226,8 +249,8 @@ dev = [
     "openai>=3.31.0",
     "anthropic>=1.15.0,<2",
     "google-genai>=2.30.0",
-    # The code-mode extra, so the tests that run a real CodeMode under durable execution run.
-    "pydantic-ai-harness[codemode,skills]>=0.66.0",
+    # The memory tests import FileMemoryStore, a name added in 0.69.0.
+    "pydantic-ai-harness[codemode,skills]>=0.69.0",
     "boat-sdk>=1.9.3",
     "islo>=0.3.19",
     "opensandbox>=1.1.0",
