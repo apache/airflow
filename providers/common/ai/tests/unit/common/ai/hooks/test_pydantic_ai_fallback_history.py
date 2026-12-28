@@ -289,7 +289,7 @@ def parse_azure_responses(body: dict) -> list[Turn]:
     # Item IDs belong to the service that issued them; only ``call_id`` may cross over.
     assert all("id" not in call for call in calls)
 
-    turns = []
+    turns: list[Turn] = []
     index = 0
     while index < len(items):
         turn_calls = []
