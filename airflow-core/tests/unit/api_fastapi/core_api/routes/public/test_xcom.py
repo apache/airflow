@@ -1066,8 +1066,7 @@ class TestCreateXComEntry(TestXComEndpoint):
                 run_id,
                 XComCreateBody(key=TEST_XCOM_KEY, value=TEST_XCOM_VALUE, map_index=99),
                 404,
-                f"Task instance with map_index: `99` not found for task: `{TEST_TASK_ID}` "
-                f"in Dag Run: `{run_id}`",
+                "Task instance not found for selected coordinates",
                 id="task-instance-not-found",
             ),
             # Test case: XCom entry already exists

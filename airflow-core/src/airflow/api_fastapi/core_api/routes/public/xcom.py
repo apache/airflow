@@ -393,11 +393,7 @@ def create_xcom_entry(
         )
     )
     if task_instance_id is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            f"Task instance with map_index: `{scope.region_index}` not found for task: `{task_id}` "
-            f"in Dag Run: `{dag_run_id}`",
-        )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Task instance not found for selected coordinates")
 
     # Check existing XCom
     xcom_read = XComModel.get_many(
