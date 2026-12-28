@@ -42,6 +42,7 @@ from airflow_breeze.utils.fork_ci_gate import GateConfig
 from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
 from airflow_breeze.utils.fork_ci_messages import (
     CANCELLED_JOBS_CONTEXT,
+    CI_FILE_PATH_MAX_LENGTH,
     CI_PASSED_CHANGES_CI_DESCRIPTION,
     CI_PASSED_CONTEXT,
     CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
@@ -252,6 +253,26 @@ def test_needs_project_ci_records_the_ci_files_once(marker, listings, files, mor
     assert (recorded.ci_files, recorded.ci_files_more) == (files, more)
     assert len(calls) == listings
     assert f"- `{files[0]}`" in plan.marker_comment
+
+
+def test_needs_project_ci_records_a_long_path_cut_to_its_end():
+    long_path = ".github/" + "d/" * 2000 + "ci-amd.yml"
+
+    plan = classify(
+        _pr(),
+        ForkObservation(),
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: True,
+        list_ci_files=lambda: [long_path],
+    )
+
+    assert parse_marker(plan.marker_comment).ci_files == (
+        "..." + long_path[-(CI_FILE_PATH_MAX_LENGTH - 3) :],
+    )
+    assert len(plan.marker_comment) < 2 * CI_FILE_PATH_MAX_LENGTH + 5000
 
 
 def test_needs_project_ci_for_a_shared_head_lists_no_files():

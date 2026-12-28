@@ -777,7 +777,9 @@ comment: unless that status already records `green` for the head commit, written
 retarget, the files are listed again before the state becomes `green`. For `needs_project_ci` the
 marker also keeps the first 10 CI-defining files (`ci_files`) and how many more there are
 (`ci_files_more`), which the state comment lists, so later runs show them without listing the files
-again. The names are the contributor's, so `>` is written as `\u003e` in the marker, which keeps a
+again. A path longer than 200 characters is kept as its last 197, after `...`, so that the
+comment, which holds each listed path twice, stays within GitHub's 65,536-character limit. The
+names are the contributor's, so `>` is written as `\u003e` in the marker, which keeps a
 name from ending the HTML comment it is in, and the comment shows them sanitized. A marker written
 before the field existed lists the files once, and the answer is recorded with the next state
 comment the reconciler writes; a failed run whose jobs cannot be read keeps the old comment, so the files are

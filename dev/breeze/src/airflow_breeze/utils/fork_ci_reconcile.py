@@ -100,6 +100,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     nudge_comment,
     parse_marker,
     rebase_needed_description,
+    shorten_ci_path,
     should_withhold_for_project_ci,
     split_job_counts,
     stale_ci_passed_description,
@@ -996,7 +997,7 @@ def classify(
             ci_files, ci_files_more = head_marker.ci_files, head_marker.ci_files_more
         elif changes_ci:
             paths = list_ci_files()
-            ci_files = tuple(paths[:MAX_LISTED_CI_FILES])
+            ci_files = tuple(shorten_ci_path(path) for path in paths[:MAX_LISTED_CI_FILES])
             ci_files_more = max(len(paths) - MAX_LISTED_CI_FILES, 0)
         _enter_state(plan, pr, labels, ForkState.NEEDS_PROJECT_CI)
         author_draft = _is_author_draft(pr)

@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from airflow_breeze.utils.fork_ci_messages import (
+    CI_FILE_PATH_MAX_LENGTH,
     CI_MODIFICATION_MARKER,
     CI_PASSED_REVOKED_DESCRIPTION,
     CONTRIBUTING_URL,
@@ -44,6 +45,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     JobCounts,
     Marker,
     TurnCase,
+    build_ci_file_list,
     cancelled_jobs_status,
     ci_modification_note_comment,
     ci_passed_description,
@@ -118,6 +120,17 @@ def test_needs_project_ci_comment_lists_the_ci_files():
 
     assert "- `dev/breeze/?evil?.py`\n- `.github/workflows/ci-amd.yml`\n- and 3 more" in comment
     assert "ci-amd.yml" not in state_comment(replace(marker, ci_files=None), fork="u/airflow", run_url=None)
+
+
+def test_ci_file_list_cuts_a_long_path_and_keeps_its_file_name():
+    long_path = ".github/" + "d/" * 2000 + "ci-amd.yml"
+
+    listed = build_ci_file_list([long_path, ".github/a.yml"])
+
+    first = listed.split("\n")[0]
+    assert first == f"- `...{long_path[-(CI_FILE_PATH_MAX_LENGTH - 3) :]}`"
+    assert len(first) == CI_FILE_PATH_MAX_LENGTH + 4
+    assert listed.endswith("\n- `.github/a.yml`")
 
 
 def test_marker_without_base_keeps_its_rendering():

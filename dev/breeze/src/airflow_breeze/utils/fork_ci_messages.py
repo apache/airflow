@@ -793,9 +793,21 @@ def _sanitize_path(path: str) -> str:
     return "".join(char if char.isprintable() and char != "`" else "?" for char in path)
 
 
+# A path can run to thousands of characters, and the state comment holds each listed path twice (in
+# its list and its marker) within GitHub's 65,536-character limit on a comment.
+CI_FILE_PATH_MAX_LENGTH = 200
+
+
+def shorten_ci_path(path: str) -> str:
+    """The path, cut to ``CI_FILE_PATH_MAX_LENGTH`` from its start, so that its file name stays."""
+    if len(path) <= CI_FILE_PATH_MAX_LENGTH:
+        return path
+    return "..." + path[-(CI_FILE_PATH_MAX_LENGTH - 3) :]
+
+
 def build_ci_file_list(ci_files: Sequence[str], *, more: int = 0) -> str:
     """:param more: files left out of ``ci_files`` before, counted with those left out here."""
-    listed = [f"- `{_sanitize_path(path)}`" for path in ci_files[:MAX_LISTED_CI_FILES]]
+    listed = [f"- `{_sanitize_path(shorten_ci_path(path))}`" for path in ci_files[:MAX_LISTED_CI_FILES]]
     more += max(len(ci_files) - MAX_LISTED_CI_FILES, 0)
     if more:
         listed.append(f"- and {more} more")
