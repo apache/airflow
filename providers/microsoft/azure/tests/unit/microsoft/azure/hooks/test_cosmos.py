@@ -38,7 +38,7 @@ MODULE = "airflow.providers.microsoft.azure.hooks.cosmos"
 
 if os.environ.get("_AIRFLOW_SKIP_DB_TESTS") == "true":
     # Handle collection of the test by non-db case
-    Connection = mock.MagicMock()  # type: ignore[misc]
+    Connection = mock.create_autospec(Connection)  # type: ignore[misc]
 
 
 class TestAzureCosmosDbHook:

@@ -86,7 +86,7 @@ class TestMSGraphFS:
         )
         assert result == mock_fs_instance
 
-    @patch("msgraphfs.MSGDriveFS")
+    @patch("msgraphfs.MSGDriveFS", autospec=True)
     def test_get_fs_no_connection(self, mock_msgdrivefs):
         mock_fs_instance = mock_msgdrivefs.return_value
 

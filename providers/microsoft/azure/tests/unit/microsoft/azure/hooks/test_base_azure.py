@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import os
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 from azure.identity import AzureAuthorityHosts
@@ -30,7 +30,7 @@ pytestmark = pytest.mark.db_test
 
 if os.environ.get("_AIRFLOW_SKIP_DB_TESTS") == "true":
     # Handle collection of the test by non-db case
-    Connection = MagicMock()  # type: ignore[misc]
+    Connection = create_autospec(Connection)  # type: ignore[misc]
 
 MODULE = "airflow.providers.microsoft.azure.hooks.base_azure"
 UTILS = "airflow.providers.microsoft.azure.utils"

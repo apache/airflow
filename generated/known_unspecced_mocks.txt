@@ -459,15 +459,6 @@ providers/google/tests/unit/google/suite/transfers/test_gcs_to_sheets.py::5
 providers/google/tests/unit/google/suite/transfers/test_local_to_drive.py::1
 providers/google/tests/unit/google/suite/transfers/test_sql_to_sheets.py::2
 providers/google/tests/unit/google/test_go_module.py::2
-providers/microsoft/azure/tests/unit/microsoft/azure/fs/test_adls.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/fs/test_msgraph.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_adx.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_base_azure.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_container_registry.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_container_volume.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_cosmos.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_data_factory.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_wasb.py::1
 providers/mysql/tests/unit/mysql/hooks/test_mysql.py::30
 providers/mysql/tests/unit/mysql/hooks/test_mysql_connector_python.py::6
 providers/mysql/tests/unit/mysql/transfers/test_presto_to_mysql.py::4
