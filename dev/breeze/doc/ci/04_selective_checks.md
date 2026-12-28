@@ -729,6 +729,8 @@ when some files are not changed. Those are the rules implemented:
   * check-provider-yaml-valid
   * lint-helm-chart
   * mypy-providers
+* The `check-i18n-en-keys` check is skipped if the PR has the `skip translation key check` label, also in
+  "full tests" mode
 * If "full tests" mode is detected, no more prek hooks are skipped - we run all of them
 * The following checks are skipped if those files are not changed:
   * if no `All Providers Python files` changed - `mypy-providers` check is skipped
@@ -1070,6 +1072,7 @@ This table summarizes the labels you can use on PRs to control the selective che
 | include success outputs          | include-success-outputs          | If set, outputs of successful parallel tests are shown not only failed outputs.           |
 | latest versions only             | *-versions-*, *-versions-*       | If set, the number of Python, Kubernetes, DB versions will be limited to the latest ones. |
 | non committer build              | is-committer-build               | If set, the scripts used for images are used from target branch for committers.           |
+| skip translation key check       | skip-prek-hooks                  | If set, the text of an English UI string can change without a new key, for example for a typo fix. |
 | upgrade to newer dependencies    | upgrade-to-newer-dependencies    | If set to true (default false) then dependencies in the CI image build are upgraded.      |
 
 -----

@@ -4196,6 +4196,19 @@ def test_mypy_hook_skipped(files: tuple[str, ...], hook: str, skipped: bool):
     assert (hook in skip_prek_hooks.split(",")) is skipped
 
 
+@pytest.mark.parametrize("other_labels", [(), ("full tests needed",)])
+@pytest.mark.parametrize("skipped", [True, False])
+def test_translation_key_check_is_skipped_only_with_its_label(other_labels, skipped):
+    skip_prek_hooks = SelectiveChecks(
+        files=("airflow-core/src/airflow/ui/public/i18n/locales/en/dag.json",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=(*other_labels, *(("skip translation key check",) if skipped else ())),
+        default_branch="main",
+    ).skip_prek_hooks
+    assert ("check-i18n-en-keys" in skip_prek_hooks.split(",")) is skipped
+
+
 @pytest.mark.parametrize(
     ("labels", "expected_outputs"),
     [

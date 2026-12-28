@@ -126,7 +126,13 @@ English is the source of truth. When contributors add, rename, or substantially 
 should make downstream translation work easy.
 
 - New or materially changed strings should be easy to detect in other locales.
-- If a key is rephrased significantly, renaming the key is preferred so missing translations are visible.
+- If the content of a text changes, rename its key, so that the missing translations are visible. Remove the old
+  key from the other locales. If any text refers to the old key with `$t()`, point it to the new key.
+  The `check-i18n-en-keys` prek hook enforces the rename. It ignores changes to letter case, spacing and
+  number formats.
+- If the existing translations are still correct, for example after a typo fix or when the text looks the same in
+  the UI, the key can stay. A committer then adds the `skip translation key check` label to the PR. The label
+  takes effect after a new commit, or after the PR is closed and reopened.
 - If a key is only moved or renamed without changing meaning, the contributor making that refactor should update
   the locale files rather than leaving cleanup to translation owners.
 - In some cases, it may be more cost-effective to update the non-English locales in the same PR as the default-locale change, for example by using LLM-assisted translation. In that case, separate explicit approval from translation owners or code owners for each locale update is not required.

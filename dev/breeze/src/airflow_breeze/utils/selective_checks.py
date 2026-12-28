@@ -116,6 +116,7 @@ RUNS_ON_TRIGGERING_EVENTS = (GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEve
 USE_SELF_HOSTED_RUNNERS_LABEL = "use self-hosted runners"
 ALLOW_PROVIDER_DEPENDENCY_BUMP_LABEL = "allow provider dependency bump"
 SKIP_COMMON_COMPAT_CHECK_LABEL = "skip common compat check"
+SKIP_TRANSLATION_KEY_CHECK_LABEL = "skip translation key check"
 AREA_E2E_TESTS_LABEL = "area:e2e-tests"
 AREA_KUBERNETES_TESTS_LABEL = "area:kubernetes-tests"
 
@@ -2490,6 +2491,8 @@ class SelectiveChecks:
     def skip_prek_hooks(self) -> str:
         prek_hooks_to_skip = set()
         prek_hooks_to_skip.add("identity")
+        if SKIP_TRANSLATION_KEY_CHECK_LABEL in self._pr_labels:
+            prek_hooks_to_skip.add("check-i18n-en-keys")
         if self._default_branch != "main":
             # Skip those tests on all "release" branches
             prek_hooks_to_skip.update(
