@@ -31,6 +31,11 @@ from airflow.configuration import conf
 STATE_STORE_REFERENCE_KEY = "__airflow_state_ref__"
 
 
+def has_state_store_reference(value: JsonValue) -> bool:
+    """Tell whether a value carries :data:`STATE_STORE_REFERENCE_KEY` at the top level."""
+    return isinstance(value, dict) and STATE_STORE_REFERENCE_KEY in value
+
+
 def check_state_store_reference(value: JsonValue, stored: str | None) -> None:
     """
     Reject a value carrying :data:`STATE_STORE_REFERENCE_KEY` unless it equals the stored value.
@@ -39,7 +44,7 @@ def check_state_store_reference(value: JsonValue, stored: str | None) -> None:
     different one is not. ``stored`` is the JSON-encoded value currently stored for the key, if any.
     The error has the same shape as a request body validation error.
     """
-    if not isinstance(value, dict) or STATE_STORE_REFERENCE_KEY not in value:
+    if not has_state_store_reference(value):
         return
     if stored is not None and json.loads(stored) == value:
         return

@@ -35,6 +35,7 @@ from airflow.api_fastapi.core_api.datamodels.task_state_store import (
     TaskStateStorePatchBody,
     TaskStateStoreResponse,
     check_state_store_reference,
+    has_state_store_reference,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import requires_access_dag
@@ -304,20 +305,21 @@ def set_task_state_store(
     session: SessionDep,
 ) -> None:
     """Set a task state store value. Creates or overwrites the key."""
-    stored = session.scalar(
-        with_row_locks(
-            select(TaskStateStoreModel.value).where(
-                TaskStateStoreModel.dag_id == scope.dag_id,
-                TaskStateStoreModel.run_id == scope.run_id,
-                TaskStateStoreModel.task_id == scope.task_id,
-                TaskStateStoreModel.region_id == scope.region_id,
-                TaskStateStoreModel.region_index == scope.region_index,
-                TaskStateStoreModel.key == key,
-            ),
-            session=session,
+    if has_state_store_reference(body.value):
+        stored = session.scalar(
+            with_row_locks(
+                select(TaskStateStoreModel.value).where(
+                    TaskStateStoreModel.dag_id == scope.dag_id,
+                    TaskStateStoreModel.run_id == scope.run_id,
+                    TaskStateStoreModel.task_id == scope.task_id,
+                    TaskStateStoreModel.region_id == scope.region_id,
+                    TaskStateStoreModel.region_index == scope.region_index,
+                    TaskStateStoreModel.key == key,
+                ),
+                session=session,
+            )
         )
-    )
-    check_state_store_reference(body.value, stored)
+        check_state_store_reference(body.value, stored)
     expires_at = _resolve_expires_at(body.expires_at)
     try:
         _get_db_backend().set(scope, key, json.dumps(body.value), expires_at=expires_at, session=session)
@@ -340,19 +342,18 @@ def patch_task_state_store(
     session: SessionDep,
 ) -> None:
     """Update the value of an existing task state store key."""
-    existing = session.execute(
-        with_row_locks(
-            select(TaskStateStoreModel.expires_at, TaskStateStoreModel.value).where(
-                TaskStateStoreModel.dag_id == scope.dag_id,
-                TaskStateStoreModel.run_id == scope.run_id,
-                TaskStateStoreModel.task_id == scope.task_id,
-                TaskStateStoreModel.region_id == scope.region_id,
-                TaskStateStoreModel.region_index == scope.region_index,
-                TaskStateStoreModel.key == key,
-            ),
-            session=session,
-        )
-    ).one_or_none()
+    query = select(TaskStateStoreModel.expires_at, TaskStateStoreModel.value).where(
+        TaskStateStoreModel.dag_id == scope.dag_id,
+        TaskStateStoreModel.run_id == scope.run_id,
+        TaskStateStoreModel.task_id == scope.task_id,
+        TaskStateStoreModel.region_id == scope.region_id,
+        TaskStateStoreModel.region_index == scope.region_index,
+        TaskStateStoreModel.key == key,
+    )
+    if has_state_store_reference(body.value):
+        # Only a reference is compared with the stored value, so other writes do not need the lock.
+        query = with_row_locks(query, session=session)
+    existing = session.execute(query).one_or_none()
 
     if existing is None:
         raise HTTPException(
