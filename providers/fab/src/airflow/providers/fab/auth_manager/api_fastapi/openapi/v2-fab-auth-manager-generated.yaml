@@ -103,8 +103,8 @@ paths:
       tags:
       - FabAuthManager
       summary: Logout
-      description: Clear the API token cookie and redirect to the Flask logout view,
-        which ends the session.
+      description: Revoke the API tokens, clear their cookie and redirect to the Flask
+        view that ends the session.
       operationId: logout
       responses:
         '307':
@@ -112,6 +112,8 @@ paths:
           content:
             application/json:
               schema: {}
+      security:
+      - HTTPBearer: []
   /auth/fab/v1/roles:
     post:
       tags:
@@ -1115,6 +1117,9 @@ components:
       - type
       title: ValidationError
   securitySchemes:
+    HTTPBearer:
+      type: http
+      scheme: bearer
     OAuth2PasswordBearer:
       type: oauth2
       description: To authenticate Airflow API requests, clients must include a JWT
@@ -1129,6 +1134,3 @@ components:
         password:
           scopes: {}
           tokenUrl: /auth/token
-    HTTPBearer:
-      type: http
-      scheme: bearer

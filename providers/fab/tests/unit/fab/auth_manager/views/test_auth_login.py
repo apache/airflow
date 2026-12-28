@@ -173,6 +173,22 @@ class TestEndSessionOnLogout:
         assert response.status_code == 302
         assert response.location == expected_location
 
+    @mock.patch.object(AuthView, "logout", autospec=True, return_value=Response(status=302))
+    @mock.patch(f"{MODULE}.revoke_api_tokens", autospec=True)
+    def test_logout_revokes_and_deletes_the_token_cookies(self, revoke_api_tokens, parent_logout, flask_app):
+        flask_app.secret_key = "test-secret"
+        view = CustomAuthDBView()
+        view.appbuilder = mock.Mock(spec=AppBuilder, get_url_for_login="/login/")
+        # A browser sends one token cookie per path when an older one is left at another path.
+        with flask_app.test_request_context("/logout/", headers={"Cookie": "_token=subpath; _token=root"}):
+            response = view.logout()
+
+        revoke_api_tokens.assert_called_once_with(["subpath", "root"])
+        token_cookies = [c for c in response.headers.getlist("Set-Cookie") if c.startswith("_token=")]
+        assert len(token_cookies) == 1
+        assert "Max-Age=0" in token_cookies[0]
+        assert "HttpOnly" in token_cookies[0]
+
 
 def test_module_uses_token_setting_redirect():
     from airflow.providers.fab.www import views

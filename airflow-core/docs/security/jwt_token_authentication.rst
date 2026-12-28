@@ -190,7 +190,7 @@ Revoked tokens are tracked in the ``revoked_token`` database table by their ``jt
 On logout or explicit revocation, the token's ``jti`` and ``exp`` are inserted into this
 table. Expired entries are automatically cleaned up at a cadence of ``2× jwt_expiration_time``.
 
-The ``/auth/logout`` endpoint always invokes ``auth_manager.revoke_token()`` before any
+The ``/api/v2/auth/logout`` endpoint always invokes ``auth_manager.revoke_token()`` before any
 redirect or cookie deletion. This includes deployments where the configured auth manager
 (for example ``FabAuthManager`` or ``KeycloakAuthManager``) redirects the user to an external
 logout URL — the JWT is invalidated in Airflow's ``revoked_token`` table regardless of what

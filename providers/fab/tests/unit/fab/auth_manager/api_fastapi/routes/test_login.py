@@ -20,14 +20,21 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+from fastapi import Request
+from fastapi.security import HTTPAuthorizationCredentials
 from flask import session
 from flask_login import login_user
 from sqlalchemy import select
 
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
 from airflow.providers.fab.auth_manager.api_fastapi.datamodels.login import LoginResponse
+from airflow.providers.fab.auth_manager.api_fastapi.routes.login import collect_request_tokens_compat
 
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS
 from unit.fab.auth_manager.test_utils import create_user, delete_user
+
+if AIRFLOW_V_3_2_PLUS:
+    from airflow.models.revoked_token import RevokedToken
 
 SUBPATH = "/team-a/"
 
@@ -136,6 +143,31 @@ class TestLogin:
         finally:
             with flask_app.app_context():
                 delete_user(flask_app, "test_logout_user")
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Token revocation was added in Airflow 3.2.0")
+    @pytest.mark.parametrize(
+        "credential_header",
+        [
+            pytest.param(lambda token: {"Authorization": f"Bearer {token}"}, id="bearer"),
+            pytest.param(lambda token: {"Cookie": f"{COOKIE_NAME_JWT_TOKEN}={token}"}, id="cookie"),
+        ],
+    )
+    def test_logout_revokes_the_token(self, real_app_client, credential_header):
+        auth_manager, client = real_app_client
+        flask_app = auth_manager.flask_app
+        with flask_app.app_context():
+            user = create_user(flask_app, "test_logout_revoke_user", role_name="test_logout_revoke_role")
+            token = auth_manager.generate_jwt(user)
+        try:
+            jti = auth_manager._get_token_validator().validated_claims(token)["jti"]
+
+            response = client.get("/logout", headers=credential_header(token), follow_redirects=False)
+
+            assert response.status_code == 307
+            assert RevokedToken.is_revoked(jti)
+        finally:
+            with flask_app.app_context():
+                delete_user(flask_app, "test_logout_revoke_user")
 
 
 @pytest.mark.db_test
@@ -269,3 +301,12 @@ class TestLoginRateLimit:
         statuses = [client.post("/api/v1/security/refresh").status_code for _ in range(6)]
 
         assert 429 not in statuses
+
+
+class TestCollectRequestTokensCompat:
+    def test_returns_the_bearer_token_and_every_token_cookie(self):
+        # A browser sends one token cookie per path when an older one is left at another path.
+        request = Request({"type": "http", "headers": [(b"cookie", b"_token=subpath; other=x; _token=root")]})
+        bearer_credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="bearer")
+
+        assert collect_request_tokens_compat(request, bearer_credentials) == ["bearer", "subpath", "root"]

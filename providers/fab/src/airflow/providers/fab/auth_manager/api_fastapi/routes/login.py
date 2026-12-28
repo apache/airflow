@@ -21,8 +21,10 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
-from fastapi import Body, HTTPException, Request, status
+from fastapi import Body, Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.requests import cookie_parser
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
@@ -31,15 +33,44 @@ from airflow.providers.common.compat.sdk import conf
 from airflow.providers.fab.auth_manager.api_fastapi.datamodels.login import LoginResponse
 from airflow.providers.fab.auth_manager.api_fastapi.routes.router import auth_router
 from airflow.providers.fab.auth_manager.api_fastapi.services.login import FABAuthManagerLogin
-from airflow.providers.fab.version_compat import AIRFLOW_V_3_1_8_PLUS
-from airflow.providers.fab.www.utils import get_fab_auth_manager
+from airflow.providers.fab.version_compat import AIRFLOW_V_3_1_8_PLUS, AIRFLOW_V_3_4_1_PLUS
+from airflow.providers.fab.www.utils import get_fab_auth_manager, revoke_api_tokens
 
 if AIRFLOW_V_3_1_8_PLUS:
     from airflow.api_fastapi.app import get_cookie_path
 else:
     get_cookie_path = lambda: "/"
 
+
+def collect_request_tokens_compat(
+    request: Request, bearer_credentials: HTTPAuthorizationCredentials | None
+) -> list[str]:
+    """Return the bearer token and every ``_token`` cookie of the request, as core does from Airflow 3.4.1."""
+    tokens = []
+    if bearer_credentials and bearer_credentials.scheme.lower() == "bearer":
+        tokens.append(bearer_credentials.credentials)
+    # A browser sends one ``_token`` cookie per path, e.g. one left at ``/`` after a move behind a subpath,
+    # and ``request.cookies`` keeps only the last one.
+    tokens.extend(
+        value
+        for header in request.headers.getlist("cookie")
+        for chunk in header.split(";")
+        for name, value in cookie_parser(chunk).items()
+        if name == COOKIE_NAME_JWT_TOKEN
+    )
+    return tokens
+
+
+if AIRFLOW_V_3_4_1_PLUS:
+    from airflow.api_fastapi.core_api.security import collect_request_tokens
+else:
+    collect_request_tokens = collect_request_tokens_compat
+
+
 log = logging.getLogger(__name__)
+
+# Core's ``bearer_scheme`` only exists from Airflow 3.2.0.
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _get_flask_app():
@@ -148,8 +179,13 @@ def create_token_cli(request: Request, body: dict[str, Any] = Body(...)) -> Logi
     "/logout",
     status_code=status.HTTP_307_TEMPORARY_REDIRECT,
 )
-def logout(request: Request) -> RedirectResponse:
-    """Clear the API token cookie and redirect to the Flask logout view, which ends the session."""
+def logout(
+    request: Request,
+    bearer_credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> RedirectResponse:
+    """Revoke the API tokens, clear their cookie and redirect to the Flask view that ends the session."""
+    revoke_api_tokens(collect_request_tokens(request, bearer_credentials))
+
     # The trailing slash routes to the Flask app's own logout view. The ``session`` cookie is
     # left in place so that the browser sends it there and the Flask session it points at is
     # signed out.
