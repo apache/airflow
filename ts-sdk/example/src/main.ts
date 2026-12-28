@@ -28,6 +28,8 @@ import { Bundle, getClient, getContext, NEVER_EXPIRE, TaskHandler } from "@apach
 
 import { loadDynamicDags } from "./dynamic.js";
 import { dag as loopDag } from "./loop.js";
+import { mappedStubHandlers } from "./mapped-stubs.js";
+import { mappedDag, mappedFailuresDag, mappedLoopDag } from "./mapped-tasks.js";
 import { dag as nativeDag } from "./native.js";
 import { dag as paramsDag } from "./params.js";
 import {
@@ -114,8 +116,8 @@ export async function readConnection() {
 // is bound to and never by the task_id alone.
 //
 // One bundle serves both authoring modes: handlers for the Dags a Python file declares, and the
-// natively declared Dags from `native.ts`, `loop.ts`, `params.ts` and `setup-teardown.ts`, whose
-// graphs this side owns outright. It also serves the native Dags `dynamic.ts` generates from a YAML
+// natively declared Dags from `native.ts`, `loop.ts`, `params.ts`, `setup-teardown.ts` and
+// `mapped-tasks.ts`, whose graphs this side owns outright. It also serves the native Dags `dynamic.ts` generates from a YAML
 // file next to the bundle, when there is one.
 const bundle = new Bundle();
 bundle.register(
@@ -125,6 +127,9 @@ bundle.register(
   setupTeardownDag,
   setupTeardownStrictDag,
   setupTeardownWorkFailsDag,
+  mappedDag,
+  mappedFailuresDag,
+  mappedLoopDag,
   ...loadDynamicDags(),
   new TaskHandler("typescript_example", "build_message", buildMessage),
   new TaskHandler("typescript_example", "read_connection", readConnection),
@@ -134,5 +139,6 @@ bundle.register(
   new TaskHandler("typescript_taskflow_example", "summarize", summarize),
   new TaskHandler("typescript_taskflow_example", "report", report),
   new TaskHandler("typescript_taskflow_example", "build_message", buildSummaryMessage),
+  ...mappedStubHandlers,
 );
 await bundle.serve();

@@ -41,11 +41,15 @@ import type {
   GetXComSequenceItem,
   GetXComSequenceSlice,
   SetXCom,
+  ResolveArgBindings,
+  ArgBindingsResult,
+  ArgBindingsFailed,
   GetConnection,
   SkipDownstreamTasks,
   TriggerDagRun,
   GetDagRunState,
   GetDag,
+  SetRenderedMapIndex,
   ClearTaskStateStore,
   DeleteTaskStateStore,
   GetTaskStateStore,
@@ -87,6 +91,12 @@ function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
     task_id: opts.taskId ?? ctx.taskId,
     run_id: opts.runId ?? ctx.runId,
   };
+}
+
+function isArgBindingsReply(
+  body: Record<string, unknown> | null,
+): body is Record<string, unknown> & (ArgBindingsResult | ArgBindingsFailed) {
+  return body?.type === "ArgBindingsResult" || body?.type === "ArgBindingsFailed";
 }
 
 function isWireConnection(
@@ -159,6 +169,15 @@ export interface CoordinatorClient extends TaskClient {
     opts: XComSequenceOpts & { readonly start?: number; readonly stop?: number },
   ): Promise<JsonValue[]>;
 
+  /**
+   * Have the supervisor's Python sidecar resolve this mapped instance's arguments from `dag`, the
+   * serialized Dag the Dag processor reads. Answers what the sidecar sent: the bindings, or how to
+   * end the task when it could not resolve them.
+   */
+  resolveArgBindings(
+    dag: ResolveArgBindings["dag"],
+  ): Promise<ArgBindingsResult | ArgBindingsFailed>;
+
   /** Mark direct downstream tasks of the running task as skipped; none is a no-op. */
   skipDownstreamTasks(taskIds: readonly string[]): Promise<void>;
 
@@ -192,6 +211,10 @@ const TASK_STATE_STORE_ABSENT_POLICY: AbsentRowPolicy = {
   codes: ["TASK_STORE_NOT_FOUND"],
   apiServer404: false,
 };
+
+// The supervisor gives its sidecar 60 s to resolve and answers `ArgBindingsFailed` when that passes,
+// so the runtime waits longer to hear it rather than give up first.
+const RESOLVE_ARG_BINDINGS_TIMEOUT_MS = 150_000;
 
 // A language SDK runtime cannot read Airflow config, so the coordinator passes
 // `[state_store] default_retention_days` at launch
@@ -285,9 +308,10 @@ export function createCoordinatorClient(
     extract: (body: Record<string, unknown> | null) => T,
     absent: AbsentRowPolicy,
     allowedError?: string,
+    timeoutMs?: number,
   ): Promise<T | null> {
     logs?.debug(`${op} request`);
-    const frame = await comm.request(request);
+    const frame = await comm.request(request, timeoutMs === undefined ? {} : { timeoutMs });
     const err = parseFrameError(frame);
     if (err) {
       if (err.code === allowedError) {
@@ -497,9 +521,39 @@ export function createCoordinatorClient(
       return values!;
     },
 
+    async resolveArgBindings(
+      dag: ResolveArgBindings["dag"],
+    ): Promise<ArgBindingsResult | ArgBindingsFailed> {
+      const msg: ResolveArgBindings = { type: "ResolveArgBindings", dag };
+      const reply = await rpc(
+        "ResolveArgBindings",
+        null,
+        msg,
+        (body) => {
+          if (!isArgBindingsReply(body)) {
+            throw new Error(
+              `ResolveArgBindings: unexpected response type ${JSON.stringify(body?.type)}`,
+            );
+          }
+          return body;
+        },
+        "throw",
+        undefined,
+        RESOLVE_ARG_BINDINGS_TIMEOUT_MS,
+      );
+      return reply!;
+    },
+
     async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
       const { value } = await client.getXComEntry(opts);
       return (value as T) ?? null;
+    },
+
+    async setRenderedMapIndex(label: string): Promise<void> {
+      // The API server refuses an empty label, and a non-string never gets a reply.
+      assertKey(label, "rendered map index label");
+      const msg: SetRenderedMapIndex = { type: "SetRenderedMapIndex", rendered_map_index: label };
+      await rpc("SetRenderedMapIndex", null, msg, () => undefined, "throw");
     },
 
     async setXCom<T>(opts: SetXComOpts<T>): Promise<void> {

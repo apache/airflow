@@ -1,0 +1,238 @@
+{
+  "__version": 3,
+  "dag": {
+    "dag_id": "typescript_mapping_loop",
+    "fileloc": "/bundles/app/bundle.mjs",
+    "relative_fileloc": "bundle.mjs",
+    "timezone": "UTC",
+    "timetable": { "__type": "airflow.timetables.simple.NullTimetable", "__var": {} },
+    "tasks": [
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "rounds.produce",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "queue": "typescript",
+          "downstream_task_ids": ["rounds.double"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "rounds.double",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "name": "n", "kind": "param" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "n": {
+                  "__type": "xcomref",
+                  "__var": { "task_id": "rounds.produce", "key": "return_value" }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          },
+          "downstream_task_ids": ["rounds.__loop_gate"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "collect",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "_arg_bindings": [{ "name": "values", "kind": "sequence", "task_id": "rounds.double" }],
+          "queue": "typescript"
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "grow.seed",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "queue": "typescript",
+          "downstream_task_ids": ["grow.step"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "grow.step",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "name": "n", "kind": "param" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "n": {
+                  "__type": "xcomref",
+                  "__var": { "task_id": "grow.seed", "key": "return_value" }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          },
+          "downstream_task_ids": ["grow.__loop_gate"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "history",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "_arg_bindings": [{ "name": "values", "kind": "sequence", "task_id": "grow.step" }],
+          "queue": "typescript"
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "rounds.__loop_gate",
+          "task_type": "LoopGateOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "queue": "typescript",
+          "downstream_task_ids": ["collect", "grow.seed"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "grow.__loop_gate",
+          "task_type": "LoopGateOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "_arg_bindings": [{ "name": "values", "kind": "sequence", "task_id": "grow.step" }],
+          "queue": "typescript",
+          "downstream_task_ids": ["history"]
+        }
+      }
+    ],
+    "dag_dependencies": [],
+    "task_group": {
+      "_group_id": null,
+      "group_display_name": "",
+      "prefix_group_id": true,
+      "tooltip": "",
+      "ui_color": "CornflowerBlue",
+      "ui_fgcolor": "#000",
+      "children": {
+        "collect": ["operator", "collect"],
+        "history": ["operator", "history"],
+        "rounds": [
+          "taskgroup",
+          {
+            "_group_id": "rounds",
+            "group_display_name": "",
+            "prefix_group_id": true,
+            "tooltip": "",
+            "ui_color": "CornflowerBlue",
+            "ui_fgcolor": "#000",
+            "children": {
+              "rounds.produce": ["operator", "rounds.produce"],
+              "rounds.double": ["operator", "rounds.double"],
+              "rounds.__loop_gate": ["operator", "rounds.__loop_gate"]
+            },
+            "upstream_group_ids": [],
+            "downstream_group_ids": ["grow"],
+            "upstream_task_ids": [],
+            "downstream_task_ids": [],
+            "loop": {
+              "max_iterations": 3,
+              "has_until": false,
+              "terminal_task_id": "rounds.double",
+              "gate_task_id": "rounds.__loop_gate"
+            }
+          }
+        ],
+        "grow": [
+          "taskgroup",
+          {
+            "_group_id": "grow",
+            "group_display_name": "",
+            "prefix_group_id": true,
+            "tooltip": "",
+            "ui_color": "CornflowerBlue",
+            "ui_fgcolor": "#000",
+            "children": {
+              "grow.seed": ["operator", "grow.seed"],
+              "grow.step": ["operator", "grow.step"],
+              "grow.__loop_gate": ["operator", "grow.__loop_gate"]
+            },
+            "upstream_group_ids": ["rounds"],
+            "downstream_group_ids": [],
+            "upstream_task_ids": ["rounds.__loop_gate"],
+            "downstream_task_ids": [],
+            "loop": {
+              "max_iterations": 6,
+              "has_until": true,
+              "terminal_task_id": "grow.step",
+              "gate_task_id": "grow.__loop_gate"
+            }
+          }
+        ]
+      },
+      "upstream_group_ids": [],
+      "downstream_group_ids": [],
+      "upstream_task_ids": [],
+      "downstream_task_ids": []
+    },
+    "edge_info": {},
+    "params": [],
+    "deadline": null,
+    "allowed_run_types": null
+  }
+}

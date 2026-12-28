@@ -25,7 +25,7 @@ import type { CommChannel } from "../../src/coordinator/comm-channel.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import type { GetXComOpts, SetXComOpts } from "../../src/sdk/client-types.js";
 import type { TaskContext } from "../../src/sdk/task.js";
-import { fakeOf } from "../helpers/casts.js";
+import { fakeOf, untyped } from "../helpers/casts.js";
 
 const RETENTION_ENV_VAR = "AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS";
 
@@ -40,6 +40,7 @@ const FAKE_CTX: TaskContext = {
   runId: "r",
   tryNumber: 1,
   mapIndex: -1,
+  expandedTiCount: null,
   dagRun: {
     dagId: "d",
     runId: "r",
@@ -554,6 +555,60 @@ describe("getConnectionOrThrow", () => {
   });
 });
 
+describe("setRenderedMapIndex", () => {
+  it("sends SetRenderedMapIndex with the label", async () => {
+    const { client: c, sent } = recordingClient(null, MAPPED_CTX);
+
+    await expect(c.setRenderedMapIndex("a.csv")).resolves.toBeUndefined();
+
+    expect(sent).toEqual([{ type: "SetRenderedMapIndex", rendered_map_index: "a.csv" }]);
+  });
+
+  it("sends the label unchanged, whitespace and all", async () => {
+    const { client: c, sent } = recordingClient(null, MAPPED_CTX);
+
+    await c.setRenderedMapIndex(" eu / uk ");
+
+    expect(sent[0]).toMatchObject({ rendered_map_index: " eu / uk " });
+  });
+
+  it("sends every call, so the last label wins at the supervisor", async () => {
+    const { client: c, sent } = recordingClient(null, MAPPED_CTX);
+
+    await c.setRenderedMapIndex("first");
+    await c.setRenderedMapIndex("second");
+
+    expect(sent.map((m) => (m as { rendered_map_index: string }).rendered_map_index)).toEqual([
+      "first",
+      "second",
+    ]);
+  });
+
+  it("rejects an empty label without sending a request", async () => {
+    const { client: c, sent } = recordingClient();
+    await expect(c.setRenderedMapIndex("")).rejects.toThrow(RangeError);
+    expect(sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["number", 3],
+  ])("rejects a %s label without sending a request", async (_label, label) => {
+    const { client: c, sent } = recordingClient();
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    await expect(c.setRenderedMapIndex(label)).rejects.toThrow(TypeError);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("throws on an error reply", async () => {
+    const c = client([{ body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }]);
+    await expect(c.setRenderedMapIndex("x")).rejects.toThrow(
+      /SetRenderedMapIndex failed: API_SERVER_ERROR/,
+    );
+  });
+});
+
 describe("taskStateStore.get", () => {
   it("sends GetTaskStateStore with the bound ti_id and returns the stored value", async () => {
     const { client: c, sent } = recordingClient({ type: "TaskStateStoreResult", value: { n: 1 } });
@@ -769,5 +824,64 @@ describe("taskStateStore.clear", () => {
     await expect(c.taskStateStore.clear()).resolves.toBeUndefined();
 
     expect(sent[0]).toEqual({ type: "ClearTaskStateStore", ti_id: FAKE_TI_ID });
+  });
+});
+
+describe("resolveArgBindings", () => {
+  const DAG = { dag_id: "d", tasks: [{ __type: "operator", __var: { task_id: "t" } }] };
+
+  function askingClient(frame: { body: unknown; error?: unknown }) {
+    const requests: { body: unknown; opts: unknown }[] = [];
+    const comm = untyped<CommChannel>({
+      request: async (body: unknown, opts?: unknown) => {
+        requests.push({ body, opts });
+        return frame;
+      },
+    });
+    return { client: createCoordinatorClient(comm, MAPPED_CTX, FAKE_TI_ID), requests };
+  }
+
+  it("sends the serialized Dag and waits longer than the sidecar may take", async () => {
+    const { client, requests } = askingClient({
+      body: { type: "ArgBindingsResult", bindings: [] },
+    });
+
+    await client.resolveArgBindings(DAG);
+
+    expect(requests).toEqual([
+      { body: { type: "ResolveArgBindings", dag: DAG }, opts: { timeoutMs: 150_000 } },
+    ]);
+  });
+
+  it("answers the bindings the sidecar resolved", async () => {
+    const bindings = [{ name: "row", kind: "literal", value: "a", apply_map: true }];
+    const { client } = askingClient({ body: { type: "ArgBindingsResult", bindings } });
+
+    expect(await client.resolveArgBindings(DAG)).toEqual({ type: "ArgBindingsResult", bindings });
+  });
+
+  it("answers how the sidecar says to end the task when it could not resolve them", async () => {
+    const failed = { type: "ArgBindingsFailed", outcome: "skip", error: "c.csv is not wanted" };
+    const { client } = askingClient({ body: failed });
+
+    expect(await client.resolveArgBindings(DAG)).toEqual(failed);
+  });
+
+  it("throws on any other reply", async () => {
+    const { client } = askingClient({ body: { type: "XComResult", key: "k", value: 1 } });
+
+    await expect(client.resolveArgBindings(DAG)).rejects.toThrowError(
+      'ResolveArgBindings: unexpected response type "XComResult"',
+    );
+  });
+
+  it("throws on an error frame", async () => {
+    const { client } = askingClient({
+      body: { type: "ErrorResponse", error: "API_SERVER_ERROR", detail: { status_code: 404 } },
+    });
+
+    await expect(client.resolveArgBindings(DAG)).rejects.toThrowError(
+      "ResolveArgBindings failed: API_SERVER_ERROR",
+    );
   });
 });

@@ -34,7 +34,6 @@ SUPPORTED_FEATURES: list[str] = [
     "derived_gate_names",
     "setup_teardown",
     "params",
-    "map_index_template",
 ]
 
 if __name__ not in ("__main__", "__mp_main__"):

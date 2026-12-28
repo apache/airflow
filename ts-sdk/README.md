@@ -133,17 +133,17 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `dag-test` | SHOULD † | ✗ | – | – | no local Dag runner yet; the "airflow dags test" command does not take a TypeScript Dag |
 | capability: `asset-definition` | MAY † | ✗ | – | – |  |
 | capability: `asset-scheduling` | MAY † | ✗ | – | – |  |
-| capability: `mapped-task-groups` | MAY † | ✗ | – | – |  |
-| capability: `mapped-operator-tasks` | MAY † | ✗ | – | – |  |
-| capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
-| capability: `mapped-tasks` | MAY † | ✗ | – | – |  |
+| capability: `mapped-task-groups` | MAY † | ✗ | – | – | dag.taskGroup takes no inputs to expand over |
+| capability: `mapped-operator-tasks` | MAY † | ✗ | – | – | triggerDagRun takes no arguments to expand |
+| capability: `mapped-deciders` | MAY † | ✗ | – | – | dag.if and dag.switch take no expand |
+| capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | expand, expandKwargs, partial, map, zip, concat and a reduce over a mapped task |
 | capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no returnsDagResult task option yet |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
-| capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 | mapped stubs excluded |
-| capability: `mapped-tasks` | MAY | ✗ | – | – | Airflow does not bind arguments to mapped stubs yet |
+| capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
+| capability: `mapped-tasks` | MAY | ✓ | 3.5.0 | 1.1.0 | each instance gets the arguments Airflow resolved for its map index |
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
@@ -165,7 +165,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
-| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | triggerDagRun with skipWhenAlreadyExists only |
+| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | SkipError, and triggerDagRun with skipWhenAlreadyExists |
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | triggerDagRun with deferrable only |
 | state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
 | state: `awaiting_input` | MAY | ✓ | 3.4.0 | 1.0.0 | approval() / hitl() in a Dag definition |

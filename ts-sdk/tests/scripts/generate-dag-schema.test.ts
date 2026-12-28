@@ -118,6 +118,7 @@ describe("task field selection", () => {
     ["an object ref", "executor_config"],
     ["an anyOf", "render_template_as_native_obj"],
     ["an excluded Python-only concern", "is_setup"],
+    ["a Jinja template no other language renders", "map_index_template"],
   ])("skips %s", (_label, schemaKey) => {
     const keys = selectTaskFields(readSchema()).map((field) => field.key);
     expect(keys).not.toContain(schemaKey);
@@ -145,6 +146,14 @@ describe("task field selection", () => {
     ).toThrowError(
       /EXCLUDED_TASK_FIELDS entry "has_retry_policy" matches no eligible schema property/,
     );
+  });
+
+  it("keeps the mapped-task limit of a Dag run while dropping the label template", () => {
+    expect(TASK_SCHEMA_FIELDS).not.toHaveProperty("mapIndexTemplate");
+    expect(TASK_SCHEMA_FIELDS.maxActiveTisPerDagrun).toEqual({
+      key: "max_active_tis_per_dagrun",
+      type: "number",
+    });
   });
 
   it("admits the display name Python's task_display_name argument sets", () => {

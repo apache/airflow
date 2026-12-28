@@ -69,6 +69,12 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
   readonly tryNumber: number;
   /** -1 for non-mapped tasks, 0..N-1 for mapped instances. */
   readonly mapIndex: number;
+  /**
+   * How many instances the mapped task this one belongs to has, for "instance 3 of 10", or `null`
+   * for a task that is not mapped. Inside a loop it counts the instances of the current iteration.
+   * It is the count when the instance started, so it does not change if the expansion does.
+   */
+  readonly expandedTiCount: number | null;
   /** The Dag run that this task instance belongs to. */
   readonly dagRun: DagRun<TConf>;
   /**

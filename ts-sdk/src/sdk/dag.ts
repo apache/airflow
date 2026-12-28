@@ -34,10 +34,33 @@ import { buildDagGraph } from "./dag-graph.js";
 import { errorMessage } from "./error-message.js";
 import type { UntilCallable } from "./loop.js";
 import { createLoopGate } from "./loop-gate.js";
+import {
+  addSourceMethods,
+  getSourceNode,
+  getSourceRefs,
+  isMappedTaskRef,
+  isSource,
+  makeMappedTaskRef,
+  type ConcatSource,
+  type ElementOf,
+  type ElementsOf,
+  type ElementsOrFill,
+  type Expandable,
+  type FillValue,
+  type HasElements,
+  type HasItems,
+  type MapCallable,
+  type MappableTask,
+  type MappedTaskRef,
+  type MapSource,
+  type ZipOptions,
+  type ZipSource,
+} from "./mapping.js";
 import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
 import { isOperator, isOwnOperator, type Operator } from "./operator.js";
 import { checkParams, type Param, type Params } from "./param.js";
+import { toPlainJson } from "./plain-json.js";
 import { isPlainRecord } from "./plain-record.js";
 import { getClient, type TaskFunction } from "./task.js";
 
@@ -185,10 +208,11 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
   readonly params?: Readonly<Record<string, Param>>;
 }
 
-// Carries a reference's return type without carrying a value. Not exported, so
-// the property cannot be read or written from outside; it exists only so
-// `TaskRef<boolean>` and `TaskRef<number>` are different types to the compiler.
-declare const RETURN_TYPE: unique symbol;
+// Carries a reference's return type without carrying a value. It is only declared, so there is no
+// symbol at run time to read or write the property with; it exists so `TaskRef<boolean>` and
+// `TaskRef<number>` are different types to the compiler. Exported for the mapping types, which
+// read the return type off it.
+export declare const RETURN_TYPE: unique symbol;
 
 /**
  * A reference to the result of one task, returned by `dag.task(...)`.
@@ -253,6 +277,35 @@ export interface TaskRef<TReturn = unknown> extends Node {
    * order does.
    */
   after(...upstream: readonly Node[]): TaskRef<TReturn>;
+  /**
+   * Apply `fn` to each element of this task's list or record, as a source for `expand`.
+   *
+   * ```ts
+   * dag.task("measure", measure).expand({ path: files.map((path) => path.trim()) });
+   * ```
+   */
+  map<U>(this: TaskRef<HasElements>, fn: MapCallable<ElementOf<TReturn>, U>): MapSource<U>;
+  /**
+   * Pair this task's items with the others', by position, as a source for `expand`. It takes a task
+   * that returns an array: Python's zip has no position to read a record's entries by, so map a
+   * record first.
+   */
+  zip<const S extends readonly Expandable[]>(
+    this: TaskRef<HasItems>,
+    ...others: S
+  ): ZipSource<[ElementOf<TReturn>, ...ElementsOf<S>]>;
+  zip<const S extends readonly Expandable[], F extends FillValue>(
+    this: TaskRef<HasItems>,
+    ...others: [...S, ZipOptions<F>]
+  ): ZipSource<[ElementOf<TReturn> | F, ...ElementsOrFill<S, F>]>;
+  /**
+   * Append the others' items to this task's, as a source for `expand`. It takes a task that returns
+   * an array: Python's concat yields a record's keys rather than its entries, so map a record first.
+   */
+  concat(
+    this: TaskRef<HasItems>,
+    ...others: readonly Expandable<ElementOf<TReturn>>[]
+  ): ConcatSource<ElementOf<TReturn>>;
 }
 
 /**
@@ -281,6 +334,21 @@ export interface TaskGroupRef extends Node {
     inputs: TaskArgs<NoInfer<TArgs>>[0],
     options: TaskOptions,
   ): TaskRef<TResult>;
+  /**
+   * Declare a task in this group without its inputs, to map it: see {@link Dag.task}. Its id is
+   * prefixed the same way.
+   */
+  task<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    inputs?: undefined,
+    options?: TaskOptions,
+  ): UnwiredTask<TArgs, TReturn>;
+  task<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    inputs?: undefined,
+    options?: TaskOptions,
+  ): UnwiredTask<TArgs, TReturn>;
   /** Declare and place a task in this group; its id carries the group prefix unless it is turned off. */
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
@@ -356,12 +424,12 @@ export interface TaskGroupRef extends Node {
   /** Declare a switch in this group; its id is prefixed as a task's is. */
   switch<TArgs extends object | void = void>(
     taskId: string,
-    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    handler: (args: TArgs) => BranchTarget | Promise<BranchTarget>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   /** Declare a switch whose id is the handler's function name, prefixed the same way. */
   switch<TArgs extends object | void = void>(
-    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    handler: (args: TArgs) => BranchTarget | Promise<BranchTarget>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   /**
@@ -396,6 +464,10 @@ export interface TaskGroupRef extends Node {
    * returns: an order-only edge from a body task to a task outside the loop is rejected too, since it
    * would follow one iteration. A loop cannot be nested in another. Call it once per group, after or
    * before filling the group.
+   *
+   * A body task can be mapped and expands again in every iteration. Only a task of the same loop can
+   * expand over a body task's output, and the Dag is rejected when it is read otherwise. The terminal
+   * task can be mapped too: `getPrevious` and the gate then read its instances as an `XComSequence`.
    */
   loop(options: LoopOptions): LoopRef;
   /**
@@ -458,12 +530,21 @@ export interface LoopRef extends Node {
    * dag.task("report", report, { history: loop.all(evaluated) }); // XComSequence<Metrics>
    * ```
    *
+   * A mapped task of the loop gives every instance of every iteration, ordered by iteration and
+   * then by map index:
+   *
+   * ```ts
+   * const doubled = body.task(double).expand({ n: produce });
+   * report({ values: loop.all(doubled) }); // XComSequence<number>
+   * ```
+   *
    * The reading task runs after the last iteration. The reference it returns cannot be ordered:
    * order the whole loop through the {@link LoopRef} instead.
    *
    * @throws when `task` is not a task of this loop, or when the returned reference is used with
    * `before()`, `after()`, `Label.of(...).on()`, `whenTrue()`, `whenFalse()` or `case()`.
    */
+  all<TElement>(task: MappedTaskRef<TElement>): TaskRef<XComSequence<TElement>>;
   all<TReturn>(task: TaskRef<TReturn>): TaskRef<XComSequence<TReturn>>;
   before(...downstream: readonly Node[]): LoopRef;
   after(...upstream: readonly Node[]): LoopRef;
@@ -566,7 +647,7 @@ function isTaskGroupRef(value: unknown): value is TaskGroupRef {
 
 /** The ID an edge endpoint is recorded under: a task ID or a group ID. */
 function nodeId(node: Node): string | undefined {
-  if (isTaskRef(node)) return node.taskId;
+  if (isTaskRef(node) || isMappedTaskRef(node)) return node.taskId;
   if (isTaskGroupRef(node)) return node.groupId;
   return undefined;
 }
@@ -576,12 +657,21 @@ export function isTaskRef(value: unknown): value is TaskRef {
   return hasBrand(value, "TaskRef");
 }
 
+function isBranchTarget(value: unknown): value is BranchTarget {
+  return isTaskRef(value) || isMappedTaskRef(value);
+}
+
+/** A reference or a map(), zip() or concat() result: an object that is not a record of inputs. */
+function isReferenceLike(value: unknown): boolean {
+  return isBranchTarget(value) || isSource(value);
+}
+
 // What a placed construct stands for at either end of an edge: a condition or branch its deciding
 // task, a loop its group.
 const placedNodes = new WeakMap<object, Node>();
 
 // Each reference a loop's `all()` returned, to the body task whose every iteration it reads.
-const allIterationReads = new WeakMap<object, TaskRef>();
+const allIterationReads = new WeakMap<object, TaskRef | MappedTaskRef>();
 
 const labelledNodes = new WeakMap<
   object,
@@ -717,12 +807,17 @@ function isLabelledNode(value: unknown): boolean {
  * TypeScript rejects that for a well-typed argument, so this catches the `any`,
  * the cast and the plain-JavaScript caller.
  */
-function findNestedTaskRef(value: unknown, seen: WeakSet<object>): TaskRef | undefined {
+function findNestedTaskRef(
+  value: unknown,
+  seen: WeakSet<object>,
+): { readonly taskId: string } | undefined {
   // Before the object check: a reference is a function, so that calling it can explain itself.
-  if (isTaskRef(value)) return value;
+  if (isBranchTarget(value)) return value;
   if (typeof value !== "object" || value === null) return undefined;
+  const source = getSourceNode(value);
+  if (source !== undefined) return getSourceRefs(source)[0];
   const labelled = labelledNodes.get(value);
-  if (labelled !== undefined) return labelled.nodes.find(isTaskRef);
+  if (labelled !== undefined) return labelled.nodes.find(isBranchTarget);
   // A literal that refers back to itself is not JSON either, but it reaches
   // here before anything else has rejected it.
   if (seen.has(value)) return undefined;
@@ -746,7 +841,11 @@ export type TaskInput<TValue> = TaskRef<TValue> | JsonCompatible<TValue>;
 
 /** The inputs of a task, keyed by the name of the argument each one supplies. */
 export type TaskInputs<TArgs> = {
-  [K in keyof TArgs]: TaskRef | JsonCompatible<TArgs[K]>;
+  [K in keyof TArgs]:
+    | TaskRef
+    | JsonCompatible<TArgs[K]>
+    // A mapped task is read whole, as a reduce, only where the argument is a sequence.
+    | (TArgs[K] extends XComSequence<infer E> ? MappedTaskRef<E> : never);
 };
 
 /**
@@ -756,6 +855,18 @@ export type TaskInputs<TArgs> = {
  * field is an error rather than a task that quietly ignores it.
  */
 export type TaskOptions = TaskSpec;
+
+/**
+ * What `task` returns when a handler's inputs are left out: a {@link MappableTask} for a handler that
+ * takes arguments, which only `expand` or `expandKwargs` places, and the reference of a task that
+ * takes none.
+ */
+export type UnwiredTask<TArgs extends object | void, TReturn> = [TArgs] extends [void]
+  ? TaskRef<TReturn>
+  : MappableTask<TArgs & object, TReturn>;
+
+/** What a branch can run or skip: a task, or a mapped task as a whole, as in Python. */
+export type BranchTarget = TaskRef | MappedTaskRef;
 
 /**
  * The options of a teardown: a task's, without `triggerRule`, plus `onFailureFailDagrun`.
@@ -780,9 +891,9 @@ export interface Condition extends Node {
   /** Airflow task ID of the deciding task. */
   readonly taskId: string;
   /** Name the task that runs when the condition is true; it is skipped otherwise. */
-  whenTrue(taskRef: TaskRef | Condition | Branch): Condition;
+  whenTrue(target: BranchTarget | Condition | Branch): Condition;
   /** Name the task that runs when the condition is false; it is skipped otherwise. */
-  whenFalse(taskRef: TaskRef | Condition | Branch): Condition;
+  whenFalse(target: BranchTarget | Condition | Branch): Condition;
   before(...downstream: readonly Node[]): Condition;
   after(...upstream: readonly Node[]): Condition;
 }
@@ -823,7 +934,7 @@ export type TeardownArgs<TArgs extends object | void> = [TArgs] extends [void]
 export interface Branch extends Node {
   /** Airflow task ID of the deciding task. */
   readonly taskId: string;
-  case(taskRef: TaskRef): Branch;
+  case(target: BranchTarget): Branch;
   before(...downstream: readonly Node[]): Branch;
   after(...upstream: readonly Node[]): Branch;
 }
@@ -881,8 +992,8 @@ type TaskBody =
   | { readonly fn?: never; readonly operator: Operator<never, unknown> };
 
 interface ConditionRecord {
-  whenTrue?: TaskRef;
-  whenFalse?: TaskRef;
+  whenTrue?: BranchTarget;
+  whenFalse?: BranchTarget;
 }
 
 // Mirrors `SkipMixin.skip` in `task-sdk/src/airflow/sdk/bases/skipmixin.py`.
@@ -915,12 +1026,26 @@ export async function skipTasks(
  * bindings therefore win over anything recorded here, and the two never have to
  * be reconciled: a native Dag's wiring is what produced its bindings.
  */
-export type RecordedInputs = Readonly<Record<string, TaskRef | JsonValue>>;
+export type RecordedInputs = Readonly<Record<string, TaskRef | MappedTaskRef | JsonValue>>;
+
+/**
+ * Internal: how a mapped task was called. `partial` holds its fixed arguments, keyed by name, and
+ * either `expand` the source of each expanded argument or `expandKwargs` the source of each
+ * instance's arguments.
+ */
+export interface MappingRecord {
+  readonly partial: RecordedInputs;
+  readonly expand?: Readonly<Record<string, unknown>>;
+  readonly expandKwargs?: unknown;
+}
+
+type MappingCall = Pick<MappingRecord, "expand" | "expandKwargs">;
 
 // Assigned inside Dag's static block: gives package-internal code access to
 // Dag's private state without public accessors on the class.
 let taskRecordsOf: (dag: Dag) => ReadonlyMap<string, TaskRecord>;
 let inputsOf: (dag: Dag) => ReadonlyMap<string, RecordedInputs>;
+let mappingsOf: (dag: Dag) => ReadonlyMap<string, MappingRecord>;
 let orderEdgesOf: (dag: Dag) => readonly OrderEdge[];
 let labellingsOf: (dag: Dag) => readonly EdgeLabelling[];
 let definedInOf: (dag: Dag) => string | undefined;
@@ -957,6 +1082,12 @@ export class Dag {
   readonly spec: DagSpec;
   readonly #tasks = new Map<string, TaskRecord>();
   readonly #inputs = new Map<string, RecordedInputs>();
+  readonly #mappings = new Map<string, MappingRecord>();
+  // The one reference each mapped task was handed out as, checked by identity like a task's.
+  readonly #mappedRefs = new Map<string, MappedTaskRef>();
+  // Tasks declared without their inputs, which only expanding places: the Dag fails when it is read
+  // while one is left. The value says whether a partial() was taken, which names the failure.
+  readonly #unexpanded = new Map<string, { readonly partial: boolean }>();
   // Keyed by the two task ids, so declaring an edge twice records it once, and
   // insertion-ordered so the serialized Dag reads as written.
   readonly #orderEdges = new Map<string, OrderEdge>();
@@ -966,7 +1097,7 @@ export class Dag {
   readonly #labellings: EdgeLabelling[] = [];
   readonly #definedIn: string | undefined;
   readonly #conditions = new Map<string, ConditionRecord>();
-  readonly #branches = new Map<string, readonly TaskRef[]>();
+  readonly #branches = new Map<string, readonly BranchTarget[]>();
   // Keyed by full group ID; a group's own record holds what it declares, so
   // the tree is reconstructed by walking from the roots.
   readonly #groups = new Map<string, MutableTaskGroupRecord>();
@@ -978,12 +1109,13 @@ export class Dag {
   readonly #loopDeclarations = new Map<string, LoopDeclaration>();
   readonly #loops = new Map<string, LoopRecord>();
   // Each body task's reference to the one a loop's all() returned for it.
-  readonly #allIterationRefs = new WeakMap<TaskRef, TaskRef>();
+  readonly #allIterationRefs = new WeakMap<TaskRef | MappedTaskRef, TaskRef>();
   #finalized = false;
 
   static {
     taskRecordsOf = (dag) => dag.#tasks;
     inputsOf = (dag) => dag.#inputs;
+    mappingsOf = (dag) => dag.#mappings;
     orderEdgesOf = (dag) => [...dag.#orderEdges.values()];
     labellingsOf = (dag) => [...dag.#labellings];
     definedInOf = (dag) => dag.#definedIn;
@@ -1034,6 +1166,31 @@ export class Dag {
     options: TaskOptions,
   ): TaskRef<TResult>;
   /**
+   * Declare a task without its inputs, to map it: one instance per element it expands over.
+   *
+   * For a handler that takes arguments, this returns a {@link MappableTask}, whose `expand`,
+   * `expandKwargs` and `partial` read as Python's `.partial(...).expand(...)`. Only expanding it
+   * places the task, and the Dag fails when it is read while a task is left unexpanded. A handler
+   * that takes no arguments has nothing to expand, so this places it and returns its reference.
+   *
+   * ```ts
+   * const files = dag.task("list_files", async (): Promise<string[]> => ["a.csv", "b.csv"]);
+   * const sizes = dag.task("measure", measure).partial({ bucket: "raw" }).expand({ path: files });
+   * dag.task("retried", measure, undefined, { retries: 2 }).expand({ path: files, bucket: ["raw"] });
+   * ```
+   */
+  task<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    inputs?: undefined,
+    options?: TaskOptions,
+  ): UnwiredTask<TArgs, TReturn>;
+  task<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    inputs?: undefined,
+    options?: TaskOptions,
+  ): UnwiredTask<TArgs, TReturn>;
+  /**
    * Declare a task of this Dag and place it, returning its reference.
    *
    * A handler takes one object of named arguments, which the inputs after it supply (see
@@ -1064,8 +1221,8 @@ export class Dag {
   task(
     taskIdOrBody: string | ((args: never) => unknown) | Operator<never, unknown>,
     ...args: readonly unknown[]
-  ): TaskRef {
-    return this.#addTask(undefined, taskIdOrBody, args);
+  ): TaskRef | MappableTask<object, unknown> {
+    return this.#addTask(undefined, taskIdOrBody, args, "dag.task", undefined, true);
   }
 
   /**
@@ -1204,7 +1361,10 @@ export class Dag {
     });
 
     const named = new Set<"whenTrue" | "whenFalse">();
-    const name = (side: "whenTrue" | "whenFalse", target: TaskRef | Condition | Branch): void => {
+    const name = (
+      side: "whenTrue" | "whenFalse",
+      target: BranchTarget | Condition | Branch,
+    ): void => {
       if (named.has(side)) {
         throw new Error(
           `Condition "${taskId}" of Dag "${this.dagId}" already has a "${side}" branch; ` +
@@ -1213,9 +1373,9 @@ export class Dag {
       }
       this.#rejectLabel(target, `The "${side}" branch of "${taskId}"`, taskId);
       rejectAllIterations(target, "whenTrue() or whenFalse()");
-      const taskRef = resolveNode(target) as TaskRef;
+      const taskRef = resolveNode(target) as BranchTarget;
       this.#validateOwnNode(taskRef, `the "${side}" branch of "${taskId}"`);
-      if (!isTaskRef(taskRef)) {
+      if (!isBranchTarget(taskRef)) {
         throw new Error(
           `The "${side}" branch of Dag "${this.dagId}" condition "${taskId}" has to be a task, ` +
             "not a task group",
@@ -1286,15 +1446,15 @@ export class Dag {
    */
   switch<TArgs extends object | void = void>(
     taskId: string,
-    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    handler: (args: TArgs) => BranchTarget | Promise<BranchTarget>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   switch<TArgs extends object | void = void>(
-    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    handler: (args: TArgs) => BranchTarget | Promise<BranchTarget>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   switch(
-    taskIdOrHandler: string | ((args: never) => TaskRef | Promise<TaskRef>),
+    taskIdOrHandler: string | ((args: never) => BranchTarget | Promise<BranchTarget>),
     ...args: readonly unknown[]
   ): Branch {
     return this.#placeBranch("dag.switch", undefined, taskIdOrHandler, args);
@@ -1319,17 +1479,18 @@ export class Dag {
     taskIdOrHandler: unknown,
     args: readonly unknown[],
   ): Branch {
-    const decider = this.#addTask(groupId, taskIdOrHandler, args, method) as TaskRef<TaskRef>;
+    const decider = this.#addTask(groupId, taskIdOrHandler, args, method) as TaskRef<BranchTarget>;
     const taskId = decider.taskId;
-    const candidates: TaskRef[] = [];
+    const candidates: BranchTarget[] = [];
     this.#branches.set(taskId, candidates);
     this.#wrapDecider(method, taskId, async (chosen: unknown) => {
       const known = candidates.map((ref) => ref.taskId);
-      const picked = isTaskRef(chosen) && chosen.dagId === this.dagId ? chosen.taskId : undefined;
+      const picked =
+        isBranchTarget(chosen) && chosen.dagId === this.dagId ? chosen.taskId : undefined;
       if (picked === undefined || !known.includes(picked)) {
         throw new Error(
           `Task "${taskId}" of Dag "${this.dagId}" chose ` +
-            `${isTaskRef(chosen) ? `"${chosen.taskId}"` : describeValue(chosen)}, ` +
+            `${isBranchTarget(chosen) ? `"${chosen.taskId}"` : describeValue(chosen)}, ` +
             `which is not one of its cases: ${known.join(", ")}`,
         );
       }
@@ -1343,7 +1504,7 @@ export class Dag {
         this.#rejectLabel(taskRef, `A case of "${taskId}"`, taskId);
         rejectAllIterations(taskRef, "case()");
         this.#validateOwnNode(taskRef, `a case of "${taskId}"`);
-        if (!isTaskRef(taskRef)) {
+        if (!isBranchTarget(taskRef)) {
           throw new Error(
             `A case of Dag "${this.dagId}" branch "${taskId}" has to be a task, not a task group`,
           );
@@ -1380,14 +1541,32 @@ export class Dag {
     return this.#addGroup(undefined, groupId, options);
   }
 
-  // `method` is the call the author made, so the hints below show the one they can copy.
+  // `method` is the call the author made, so the hints below show the one they can copy. Only
+  // `task` itself is `mappable`: a handler that takes arguments, declared there without its inputs,
+  // gives a MappableTask instead of a placed task.
+  #addTask(
+    groupId: string | undefined,
+    taskIdOrBody: unknown,
+    rest: readonly unknown[],
+    method?: string,
+    role?: SetupOrTeardown,
+  ): TaskRef;
+  #addTask(
+    groupId: string | undefined,
+    taskIdOrBody: unknown,
+    rest: readonly unknown[],
+    method: string,
+    role: SetupOrTeardown | undefined,
+    mappable: true,
+  ): TaskRef | MappableTask<object, unknown>;
   #addTask(
     groupId: string | undefined,
     taskIdOrBody: unknown,
     rest: readonly unknown[],
     method = "dag.task",
     role?: SetupOrTeardown,
-  ): TaskRef {
+    mappable = false,
+  ): TaskRef | MappableTask<object, unknown> {
     const idGiven = typeof taskIdOrBody === "string";
     const body = idGiven ? rest[0] : taskIdOrBody;
     const args = idGiven ? rest.slice(1) : rest;
@@ -1506,8 +1685,16 @@ export class Dag {
           `${operator.executionTimeoutAlternative} instead`,
       );
     }
+    // A handler that takes arguments, declared without its inputs, is only placed once it is
+    // expanded (ts-sdk ADR-0004, decision 1).
+    const mapped =
+      mappable &&
+      operator === undefined &&
+      role === undefined &&
+      inputs === undefined &&
+      handler.length > 0;
     // Checked before the task is registered, so a bad input leaves no half-added task behind.
-    const recorded = this.#checkInputs(taskId, this.#inputsByName(taskId, inputs));
+    const recorded = mapped ? {} : this.#checkInputs(taskId, this.#inputsByName(taskId, inputs));
     this.#reserveNodeId(taskId, "Task");
     const task = this.#createTaskRef(taskId);
     if (groupId !== undefined) this.#groups.get(groupId)!.taskIds.push(taskId);
@@ -1528,8 +1715,264 @@ export class Dag {
       ...(role === "teardown" && { isTeardown: true }),
       ...(onFailureFailDagrun !== undefined && { onFailureFailDagrun }),
     });
+    if (mapped) {
+      this.#unexpanded.set(taskId, { partial: false });
+      return this.#mappableTask(taskId, task);
+    }
     this.#inputs.set(taskId, recorded);
     return task;
+  }
+
+  /** What `task` returns for a handler that takes arguments, declared without its inputs. */
+  #mappableTask(taskId: string, task: TaskRef): MappableTask<object, unknown> {
+    const expanders = (partial?: Record<string, unknown>) => ({
+      expand: (inputs: unknown) =>
+        this.#wireMapped(taskId, task, partial, {
+          expand: this.#checkExpandInputs(taskId, inputs),
+        }),
+      expandKwargs: (source: unknown) =>
+        this.#wireMapped(taskId, task, partial, { expandKwargs: source }),
+    });
+    return Object.freeze({
+      ...expanders(),
+      partial: (inputs: unknown) => {
+        if (!isPlainRecord(inputs) || isReferenceLike(inputs)) {
+          throw new Error(
+            `partial() of task "${taskId}" of Dag "${this.dagId}" takes one object naming its inputs`,
+          );
+        }
+        this.#refuseProtoKey(taskId, "partial()", inputs);
+        // Checked and copied now, so a change the author makes to the object afterwards changes
+        // nothing.
+        const fixed = this.#copyLiterals(taskId, this.#checkInputs(taskId, inputs));
+        // Only expanding it places the task, so a partial() that is never expanded is reported
+        // when the Dag is read.
+        if (this.#unexpanded.has(taskId)) this.#unexpanded.set(taskId, { partial: true });
+        return Object.freeze(expanders(fixed));
+      },
+    }) as MappableTask<object, unknown>;
+  }
+
+  #checkExpandInputs(taskId: string, inputs: unknown): Record<string, unknown> {
+    if (!isPlainRecord(inputs) || isReferenceLike(inputs)) {
+      throw new Error(
+        `expand() of task "${taskId}" of Dag "${this.dagId}" takes one object naming the ` +
+          'arguments it expands over: dag.task("measure", measure).expand({ path: files })',
+      );
+    }
+    if (Object.keys(inputs).length === 0) {
+      throw new Error(
+        `expand() of task "${taskId}" of Dag "${this.dagId}" names no argument to expand over`,
+      );
+    }
+    this.#refuseProtoKey(taskId, "expand()", inputs);
+    // Object.entries, which the call reads its sources with, would step over a symbol key.
+    const [symbol] = Object.getOwnPropertySymbols(inputs);
+    if (symbol !== undefined) {
+      throw new Error(
+        `Input "${String(symbol)}" of expand() of task "${taskId}" is keyed by a symbol; ` +
+          "an argument name is a string",
+      );
+    }
+    // #wireMapped builds the stored record from this one, so a key added afterwards reaches nothing.
+    return inputs;
+  }
+
+  /**
+   * Refuse an argument named `__proto__`. Assigning that key sets an object's prototype, so the
+   * serialized expand input would drop it while the argument bindings kept it.
+   */
+  #refuseProtoKey(taskId: string, what: string, record: object): void {
+    if (Object.hasOwn(record, "__proto__")) {
+      throw new Error(
+        `${what} of task "${taskId}" of Dag "${this.dagId}" names an argument "__proto__", which ` +
+          "no handler can take; rename it",
+      );
+    }
+  }
+
+  /**
+   * A copy of checked inputs in which each literal is a copy of its JSON value, so a change the
+   * author makes to it afterwards changes nothing. A reference stays as it is.
+   */
+  #copyLiterals(taskId: string, inputs: RecordedInputs): RecordedInputs {
+    const copy: Record<string, TaskRef | MappedTaskRef | JsonValue> = {};
+    for (const [key, value] of Object.entries(inputs)) {
+      copy[key] =
+        isTaskRef(value) || isMappedTaskRef(value)
+          ? value
+          : toPlainJson(value, `Input "${key}" of task "${taskId}" of Dag "${this.dagId}"`);
+    }
+    return Object.freeze(copy);
+  }
+
+  /**
+   * A copy of an expand source checked by `#checkExpandSource`: a `map()`, `zip()` or `concat()`
+   * result or a reference stays as it is, and a literal is copied as its JSON value. For
+   * `expandKwargs`, the list and each of its objects are copied.
+   */
+  #copyExpandSource(taskId: string, what: string, value: unknown, method: string): unknown {
+    if (getSourceNode(value) !== undefined) return value;
+    const label = `${what} of task "${taskId}" of Dag "${this.dagId}"`;
+    if (method === "expandKwargs") {
+      return (value as readonly unknown[]).map((item, index) => {
+        this.#refuseProtoKey(taskId, `Item ${index} of expandKwargs()`, item as object);
+        for (const key of Reflect.ownKeys(item as object)) {
+          if (typeof key === "symbol") {
+            throw new Error(
+              `Item ${index} of ${label} has a key that is a symbol; an argument name is a string`,
+            );
+          }
+        }
+        return toPlainJson(item, `Item ${index} of ${label}`);
+      });
+    }
+    return toPlainJson(value, label);
+  }
+
+  #wireMapped(
+    taskId: string,
+    task: TaskRef,
+    partial: Record<string, unknown> | undefined,
+    how: MappingCall,
+  ): MappedTaskRef {
+    if (this.#finalized) {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" was expanded after the Dag was read; ` +
+          "declare and expand every task while the module is loading",
+      );
+    }
+    if (!this.#unexpanded.has(taskId)) {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" was already expanded; a task has one place in ` +
+          "a Dag, so expand it once and reuse the reference",
+      );
+    }
+    const fixed = this.#copyLiterals(taskId, this.#checkInputs(taskId, partial ?? {}));
+    let readsUpstream = false;
+    const stored: MappingCall = {};
+    if (how.expand !== undefined) {
+      const expand: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(how.expand)) {
+        if (Object.hasOwn(fixed, key)) {
+          throw new Error(
+            `Input "${key}" of task "${taskId}" is given by both partial() and expand(); give it once`,
+          );
+        }
+        readsUpstream =
+          this.#checkExpandSource(taskId, `Input "${key}"`, value, "expand", fixed) ||
+          readsUpstream;
+        expand[key] = this.#copyExpandSource(taskId, `Input "${key}"`, value, "expand");
+      }
+      Object.assign(stored, { expand: Object.freeze(expand) });
+    }
+    if (how.expandKwargs !== undefined) {
+      readsUpstream = this.#checkExpandSource(
+        taskId,
+        "expandKwargs()",
+        how.expandKwargs,
+        "expandKwargs",
+        fixed,
+      );
+      Object.assign(stored, {
+        expandKwargs: this.#copyExpandSource(
+          taskId,
+          "expandKwargs()",
+          how.expandKwargs,
+          "expandKwargs",
+        ),
+      });
+    }
+    // Python rejects it the same way: the task would run even when what it expands over is missing.
+    if (readsUpstream && this.#tasks.get(taskId)?.spec.triggerRule === "always") {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" expands over another task's output, which is not ` +
+          "allowed with trigger rule 'always': it would run even when that task failed and left " +
+          "nothing to expand over",
+      );
+    }
+    this.#unexpanded.delete(taskId);
+    this.#inputs.set(taskId, fixed);
+    this.#mappings.set(taskId, { partial: fixed, ...stored });
+    const mappedRef: MappedTaskRef = makeMappedTaskRef({
+      dagId: this.dagId,
+      taskId,
+      before: (...downstream: readonly Node[]) => {
+        task.before(...downstream);
+        return mappedRef;
+      },
+      after: (...upstream: readonly Node[]) => {
+        task.after(...upstream);
+        return mappedRef;
+      },
+    });
+    this.#mappedRefs.set(taskId, mappedRef);
+    return Object.freeze(mappedRef);
+  }
+
+  /** Check one expand source, and report whether it reads another task's output. */
+  #checkExpandSource(
+    taskId: string,
+    what: string,
+    value: unknown,
+    method: "expand" | "expandKwargs",
+    partial: RecordedInputs,
+  ): boolean {
+    const node = getSourceNode(value);
+    if (node !== undefined) {
+      for (const ref of getSourceRefs(node)) {
+        if (ref.dagId !== this.dagId) {
+          throw new Error(
+            `${what} of task "${taskId}" comes from Dag "${ref.dagId}", not "${this.dagId}"`,
+          );
+        }
+        if (this.#getHandedOut(ref.owner as Node, ref.taskId) !== ref.owner) {
+          throw new Error(
+            `${what} of task "${taskId}" was not returned by this Dag's "${ref.taskId}"; it comes ` +
+              `from another Dag object with the same ID, or ${DUPLICATE_COPY_HINT}`,
+          );
+        }
+      }
+      return true;
+    }
+    if (typeof value === "object" && value !== null && allIterationReads.has(value)) {
+      throw new Error(
+        `${what} of task "${taskId}" of Dag "${this.dagId}" is a loop's all(), whose sequence no ` +
+          "expand can read; only a task of the same loop can expand over a body task's output",
+      );
+    }
+    const items: readonly unknown[] = Array.isArray(value) ? value : [];
+    const hasElements =
+      method === "expand"
+        ? Array.isArray(value) || (isPlainRecord(value) && !isReferenceLike(value))
+        : Array.isArray(value) &&
+          items.every((item) => isPlainRecord(item) && !isReferenceLike(item));
+    if (!hasElements) {
+      throw new Error(
+        `${what} of task "${taskId}" of Dag "${this.dagId}" has no elements to expand over; give ` +
+          (method === "expand"
+            ? "it a list, a record, a task's reference, or a map(), zip() or concat() result"
+            : "it a list of objects, each one instance's arguments, a task's reference, or a map() result"),
+      );
+    }
+    const nested = findNestedTaskRef(value, new WeakSet());
+    if (nested) {
+      throw new Error(
+        `${what} of task "${taskId}" holds a reference to "${nested.taskId}" inside a literal ` +
+          "value, which no instance can read; expand over that task's reference instead",
+      );
+    }
+    if (method === "expandKwargs") {
+      const overlap = items
+        .flatMap((item) => Object.keys(item as object))
+        .find((key) => Object.hasOwn(partial, key));
+      if (overlap !== undefined) {
+        throw new Error(
+          `${what} of task "${taskId}" gives "${overlap}", which partial() already sets`,
+        );
+      }
+    }
+    return false;
   }
 
   /**
@@ -1586,6 +2029,13 @@ export class Dag {
     }
     const spec: Record<string, unknown> = {};
     for (const key of Reflect.ownKeys(value)) {
+      if (key === "mapIndexTemplate") {
+        throw new Error(
+          `mapIndexTemplate in the spec for Dag "${this.dagId}" task "${taskId}" is no longer ` +
+            "an option, since nothing renders its Jinja template; label an instance from its " +
+            "handler with getClient().setRenderedMapIndex(label)",
+        );
+      }
       if (typeof key !== "string" || !TASK_SPEC_KEYS.has(key)) {
         throw new Error(
           `Unknown option "${String(key)}" in the spec for Dag "${this.dagId}" task "${taskId}"`,
@@ -1715,8 +2165,15 @@ export class Dag {
     const group: TaskGroupRef = {
       dagId: this.dagId,
       groupId,
-      task: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
-        this.#addTask(groupId, taskIdOrBody, args, `taskGroup("${groupId}").task`),
+      task: ((taskIdOrBody: unknown, ...args: readonly unknown[]) =>
+        this.#addTask(
+          groupId,
+          taskIdOrBody,
+          args,
+          `taskGroup("${groupId}").task`,
+          undefined,
+          true,
+        )) as TaskGroupRef["task"],
       setup: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
         this.#addTask(groupId, taskIdOrBody, args, `taskGroup("${groupId}").setup`, "setup"),
       teardown: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
@@ -1822,8 +2279,7 @@ export class Dag {
     const placed: LoopRef = {
       dagId: this.dagId,
       groupId,
-      all: <TReturn>(task: TaskRef<TReturn>) =>
-        this.#readAllIterations(groupId, task) as TaskRef<XComSequence<TReturn>>,
+      all: ((task: unknown) => this.#readAllIterations(groupId, task)) as LoopRef["all"],
       before: (...downstream) => {
         group.before(...downstream);
         return placed;
@@ -2012,7 +2468,7 @@ export class Dag {
     for (const [taskId, inputs] of this.#inputs) {
       const ownLoop = this.#findEnclosingLoop(taskId);
       for (const [name, value] of Object.entries(inputs)) {
-        if (!isTaskRef(value)) continue;
+        if (!isTaskRef(value) && !isMappedTaskRef(value)) continue;
         const producer = value.taskId;
         const loop = this.#findEnclosingLoop(producer);
         const label = `Input "${name}" of task "${taskId}" of Dag "${this.dagId}"`;
@@ -2032,6 +2488,22 @@ export class Dag {
         }
       }
     }
+    for (const [taskId, mapping] of this.#mappings) {
+      const ownLoop = this.#findEnclosingLoop(taskId);
+      for (const source of [...Object.values(mapping.expand ?? {}), mapping.expandKwargs]) {
+        const node = getSourceNode(source);
+        if (node === undefined) continue;
+        for (const { taskId: producer } of getSourceRefs(node)) {
+          const loop = this.#findEnclosingLoop(producer);
+          if (loop === undefined || loop === ownLoop) continue;
+          throw new Error(
+            `Task "${taskId}" of Dag "${this.dagId}" cannot expand over "${producer}", a task of ` +
+              `loop "${loop}", from outside that loop; only a task of the same loop can expand ` +
+              "over its output",
+          );
+        }
+      }
+    }
   }
 
   #createTaskRef(taskId: string): TaskRef {
@@ -2046,18 +2518,21 @@ export class Dag {
           `dag.task("${taskId}", handler, { ...inputs })`,
       );
     };
-    const task = Object.assign(placed, {
-      dagId,
-      taskId,
-      before: (...downstream: readonly Node[]) => {
-        for (const other of downstream) this.#addOrderEdge(task, other, "before");
-        return task;
-      },
-      after: (...upstream: readonly Node[]) => {
-        for (const other of upstream) this.#addOrderEdge(other, task, "after");
-        return task;
-      },
-    }) as TaskRef;
+    const task = addSourceMethods(
+      Object.assign(placed, {
+        dagId,
+        taskId,
+        before: (...downstream: readonly Node[]) => {
+          for (const other of downstream) this.#addOrderEdge(task, other, "before");
+          return task;
+        },
+        after: (...upstream: readonly Node[]) => {
+          for (const other of upstream) this.#addOrderEdge(other, task, "after");
+          return task;
+        },
+      }),
+      { kind: "ref", dagId, taskId, owner: placed },
+    ) as TaskRef;
     brand(task, "TaskRef");
     return Object.freeze(task);
   }
@@ -2065,7 +2540,7 @@ export class Dag {
   /** The reference that reads every iteration of `task`, a task of loop `loopId`: one per task. */
   #readAllIterations(loopId: string, task: unknown): TaskRef {
     const label = `all() of loop "${loopId}" of Dag "${this.dagId}"`;
-    if (!isTaskRef(task) || allIterationReads.has(task)) {
+    if (!(isTaskRef(task) || isMappedTaskRef(task)) || allIterationReads.has(task)) {
       throw new Error(`${label} takes a task reference, not ${describeValue(task)}`);
     }
     if (task.dagId !== this.dagId || this.#findEnclosingLoop(task.taskId) !== loopId) {
@@ -2073,18 +2548,19 @@ export class Dag {
     }
     const cached = this.#allIterationRefs.get(task);
     if (cached !== undefined) return cached;
-    const every: TaskRef = {
+    // Not a source: its value is a sequence, which the types keep from map, zip and concat.
+    const every = {
       dagId: this.dagId,
       taskId: task.taskId,
-      before: (...downstream) => {
+      before: (...downstream: readonly Node[]) => {
         for (const other of downstream) this.#addOrderEdge(every, other, "before");
         return every;
       },
-      after: (...upstream) => {
+      after: (...upstream: readonly Node[]) => {
         for (const other of upstream) this.#addOrderEdge(other, every, "after");
         return every;
       },
-    };
+    } as TaskRef;
     brand(every, "TaskRef");
     allIterationReads.set(every, task);
     this.#allIterationRefs.set(task, Object.freeze(every));
@@ -2212,7 +2688,7 @@ export class Dag {
     // second resolved copy of this package brands its own nodes. A group is
     // checked the same way — matching on the ID alone would silently retarget
     // the edge at this Dag's own group of that name.
-    if (isTaskRef(node) ? this.#tasks.get(id)?.task !== node : this.#groupRefs.get(id) !== node) {
+    if (this.#getHandedOut(node, id) !== node) {
       throw new Error(
         `${context} was given a reference to "${id}" that this Dag did not hand out; ` +
           `it comes from another Dag object with the same ID, or ${DUPLICATE_COPY_HINT}`,
@@ -2220,11 +2696,17 @@ export class Dag {
     }
   }
 
+  #getHandedOut(node: Node, id: string): Node | undefined {
+    if (isTaskRef(node)) return this.#tasks.get(id)?.task;
+    if (isMappedTaskRef(node)) return this.#mappedRefs.get(id);
+    return this.#groupRefs.get(id);
+  }
+
   #inputsByName(taskId: string, inputs: unknown): Record<string, unknown> {
     if (inputs === undefined) return {};
     // A reference is a plain object too, so `dag.task("load", load, extracted)` would otherwise
     // read as a map of argument names.
-    if (!isPlainRecord(inputs) || isTaskRef(inputs)) {
+    if (!isPlainRecord(inputs) || isReferenceLike(inputs)) {
       throw new Error(
         `Task "${taskId}" of Dag "${this.dagId}" takes one object naming its inputs: ` +
           'dag.task("load", load, { rows, region })',
@@ -2249,6 +2731,26 @@ export class Dag {
           `Input "${key}" of task "${taskId}" was given Label.of(...).on(...), which only goes ` +
             "into before() or after(); pass the reference itself",
         );
+      }
+      if (isSource(value)) {
+        throw new Error(
+          `Input "${key}" of task "${taskId}" receives a whole map(), zip() or concat() result; ` +
+            "only an expand argument can use one",
+        );
+      }
+      if (isMappedTaskRef(value)) {
+        if (value.dagId !== this.dagId) {
+          throw new Error(
+            `Input "${key}" of task "${taskId}" comes from Dag "${value.dagId}", not "${this.dagId}"`,
+          );
+        }
+        if (this.#mappedRefs.get(value.taskId) !== value) {
+          throw new Error(
+            `Input "${key}" of task "${taskId}" was not returned by this Dag's "${value.taskId}"; ` +
+              `it comes from another Dag object with the same ID, or ${DUPLICATE_COPY_HINT}`,
+          );
+        }
+        continue;
       }
       // Anything unbranded is a literal argument, including a look-alike
       // `{dagId, taskId}` object: only a real reference makes an edge.
@@ -2277,7 +2779,8 @@ export class Dag {
       // Identity, not just the ID pair: two Dag objects can carry the same
       // dagId, and a second resolved copy of this package brands its own
       // references, so matching IDs do not make a reference this Dag handed out.
-      if (upstream.task !== (allIterationReads.get(value) ?? value)) {
+      const read = allIterationReads.get(value) ?? value;
+      if ((isMappedTaskRef(read) ? this.#mappedRefs.get(read.taskId) : upstream.task) !== read) {
         throw new Error(
           `Input "${key}" of task "${taskId}" was not returned by this Dag's "${value.taskId}"; ` +
             `it comes from another Dag object with the same ID, or ${DUPLICATE_COPY_HINT}`,
@@ -2289,6 +2792,18 @@ export class Dag {
 
   #finalize(): void {
     if (this.#finalized) return;
+    const [unexpanded] = this.#unexpanded;
+    if (unexpanded !== undefined) {
+      const [taskId, { partial }] = unexpanded;
+      throw new Error(
+        partial
+          ? `partial() of task "${taskId}" of Dag "${this.dagId}" was never expanded, so the task ` +
+              "has no place in the Dag; follow it with expand(...) or expandKwargs(...)"
+          : `Task "${taskId}" of Dag "${this.dagId}" was declared without its inputs, which maps ` +
+              "it, but never expanded, so it has no place in the Dag; follow it with " +
+              "expand(...) or expandKwargs(...), or give dag.task its inputs after the handler",
+      );
+    }
     this.#addLoopGates();
     for (const [taskId, branches] of this.#conditions) {
       if (branches.whenTrue === undefined) {
@@ -2522,6 +3037,14 @@ export function getAllIterationsArgNames(dag: Dag, taskId: string): ReadonlySet<
   );
 }
 
+/**
+ * Internal: the body task whose every iteration a reference returned by a loop's `all()` reads, or
+ * `undefined` for any other reference.
+ */
+export function getAllIterationsRead(ref: TaskRef): TaskRef | MappedTaskRef | undefined {
+  return allIterationReads.get(ref);
+}
+
 /** Internal: every task group of a Dag, keyed by full group ID. */
 export function getDagTaskGroups(dag: Dag): ReadonlyMap<string, TaskGroupRecord> {
   return groupsOf(dag);
@@ -2541,6 +3064,11 @@ export function getDagEdgeLabellings(dag: Dag): readonly EdgeLabelling[] {
  *  A task that has not been called is absent. */
 export function getDagTaskInputs(dag: Dag): ReadonlyMap<string, RecordedInputs> {
   return inputsOf(dag);
+}
+
+/** Internal: how each mapped task of a Dag was called, keyed by task ID. */
+export function getDagTaskMappings(dag: Dag): ReadonlyMap<string, MappingRecord> {
+  return mappingsOf(dag);
 }
 
 /** Internal: the source file the Dag was constructed from, captured from

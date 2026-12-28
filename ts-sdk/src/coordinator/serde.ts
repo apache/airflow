@@ -36,26 +36,31 @@ import { relative as relativePath } from "node:path";
 
 import {
   DAG_SCHEMA_FIELDS,
+  SERIALIZATION_VERSION,
   TASK_SCHEMA_FIELDS,
   type SchemaField,
 } from "../generated/dag-schema-fields.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import {
   DOWNSTREAM_JOIN_SUFFIX,
+  getAllIterationsRead,
   getDagEdgeLabellings,
   getDagLoops,
   getDagTaskGroups,
   getDagTaskInputs,
+  getDagTaskMappings,
   getDagTaskRecords,
   isTaskRef,
   UPSTREAM_JOIN_SUFFIX,
   type Dag,
   type LoopRecord,
+  type MappingRecord,
   type RecordedInputs,
   type TaskGroupRecord,
   type TaskRecord,
 } from "../sdk/dag.js";
 import { buildDagGraph, type DagGraph } from "../sdk/dag-graph.js";
+import { getSourceNode, isMappedTaskRef, type SourceNode } from "../sdk/mapping.js";
 import type { Param, Params } from "../sdk/param.js";
 import { describeType, toPlainJson } from "../sdk/plain-json.js";
 
@@ -188,6 +193,7 @@ export function serializeDag(
   const graph = buildDagGraph(dag);
   validateSetupTeardown(dag, graph);
   const inputs = getDagTaskInputs(dag);
+  const mappings = getDagTaskMappings(dag);
   const dagDependencies: SerializedValue[] = [];
   const data: Record<string, SerializedValue> = {
     dag_id: dag.dagId,
@@ -209,6 +215,7 @@ export function serializeDag(
         inputs.get(taskId),
         dag.spec.queue,
         dag.spec.params,
+        mappings.get(taskId),
       );
     }),
     dag_dependencies: dagDependencies,
@@ -225,6 +232,21 @@ export function serializeDag(
   // own config when it receives the Dag.
   applySchemaFields(data, dag.spec, DAG_FIELD_RULES, `Dag "${dag.dagId}"`);
   return data;
+}
+
+/**
+ * The Dag as the supervisor's Python sidecar reads it to resolve a mapped task's arguments: the
+ * document the Dag processor receives, `{ __version, dag }`. The sidecar reads only the tasks and
+ * task groups, so the file location is the bundle-relative path the task was started with.
+ */
+export function serializeDagForSupervisor(
+  dag: Dag,
+  relativeFileloc: string,
+): Record<string, SerializedValue> {
+  return {
+    __version: SERIALIZATION_VERSION,
+    dag: serializeDag(dag, relativeFileloc, relativeFileloc),
+  };
 }
 
 /**
@@ -248,6 +270,7 @@ function serializeTask(
   inputs: RecordedInputs | undefined,
   dagQueue: string | undefined,
   dagParams: Params | undefined,
+  mapping: MappingRecord | undefined,
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
@@ -265,9 +288,8 @@ function serializeTask(
     // nothing without it.
     is_stub: true,
     // Python's serializer always writes it, and core reads it unguarded: a loop's
-    // `terminal_is_mapped` is this flag of its terminal task. No TypeScript task
-    // is mapped.
-    _needs_expansion: false,
+    // `terminal_is_mapped` is this flag of its terminal task.
+    _needs_expansion: mapping !== undefined,
   };
   const label = `task "${taskId}" of Dag "${dagId}"`;
   if (record.operator) {
@@ -278,7 +300,8 @@ function serializeTask(
     }
     Object.assign(data, record.operator.serialize?.(label));
   }
-  const bindings = serializeArgBindings(inputs, label);
+  const bindings =
+    mapping === undefined ? serializeArgBindings(inputs, label) : serializeMappedBindings(mapping);
   if (bindings) data["_arg_bindings"] = bindings;
   // setup() and teardown() set these on the record, so they are no task option.
   if (record.isSetup) data["is_setup"] = true;
@@ -288,13 +311,118 @@ function serializeTask(
   }
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
-  applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);
+  // A mapped task keeps its settings in `partial_kwargs`, where Python writes them.
+  const partialKwargs = mapping === undefined ? undefined : serializeMapping(data, mapping, label);
+  applySchemaFields(
+    data,
+    withDagQueue(record.spec, dagQueue),
+    TASK_FIELD_RULES,
+    label,
+    partialKwargs,
+  );
+  // Python writes a task's params only when it has some, and at the top level for a mapped task
+  // too: `_serialize_node` writes them for every operator.
   const params = serializeTaskParams(dagParams, record.spec.params);
   if (params.length > 0) data["params"] = params;
   if (downstream?.size) {
     data["downstream_task_ids"] = [...downstream].sort();
   }
   return { __type: "operator", __var: data };
+}
+
+const RETURN_VALUE_KEY = "return_value";
+
+/**
+ * Mark the task as mapped and write its expand input, as Python's decorated mapped operator does:
+ * `expandKwargs` is `list-of-dicts` and `expand` is `dict-of-lists`, each read from the
+ * `op_kwargs_expand_input` its `_expand_input_attr` names. Returns the task's `partial_kwargs`,
+ * holding the `partial` values, for the task's own settings to join.
+ *
+ * The keys keep the order the author wrote them in, since it decides the order of a cross product.
+ */
+function serializeMapping(
+  data: Record<string, SerializedValue>,
+  mapping: MappingRecord,
+  label: string,
+): Record<string, SerializedValue> {
+  data["_is_mapped"] = true;
+  data["_expand_input_attr"] = "op_kwargs_expand_input";
+  // Only `expandKwargs` reads it: Python's `strict`, which rejects a key that `partial` also sets.
+  data["_disallow_kwargs_override"] = mapping.expandKwargs !== undefined;
+  data["op_kwargs_expand_input"] = serializeExpandInput(mapping, label);
+  const fixed: Record<string, SerializedValue> = {};
+  for (const [name, value] of Object.entries(mapping.partial)) {
+    fixed[name] = encodeMappedInput(value, `Input "${name}" of ${label}`);
+  }
+  const partialKwargs: Record<string, SerializedValue> = {
+    op_kwargs: { __type: "dict", __var: fixed },
+    op_args: [],
+  };
+  data["partial_kwargs"] = partialKwargs;
+  return partialKwargs;
+}
+
+function serializeExpandInput(mapping: MappingRecord, label: string): SerializedValue {
+  const { expand, expandKwargs } = mapping;
+  if (expandKwargs !== undefined) {
+    const what = `expandKwargs() of ${label}`;
+    return {
+      type: "list-of-dicts",
+      value:
+        getSourceNode(expandKwargs) === undefined
+          ? (expandKwargs as readonly unknown[]).map((item) =>
+              serializeValue(toPlainJson(item, `An item of ${what}`)),
+            )
+          : encodeMappedInput(expandKwargs, what),
+    };
+  }
+  const expanded: Record<string, SerializedValue> = {};
+  for (const [name, source] of Object.entries(expand ?? {})) {
+    expanded[name] = encodeMappedInput(source, `Input "${name}" of ${label}`);
+  }
+  return { type: "dict-of-lists", value: { __type: "dict", __var: expanded } };
+}
+
+/**
+ * One `partial` value or expand source: a literal as plain JSON, or what reads another task's
+ * output. A reference or a `map`, `zip` or `concat` result is the outermost `xcomref`, whose nested
+ * sources are bare dicts, as `serialize_xcom_arg` writes them.
+ */
+function encodeMappedInput(value: unknown, label: string): SerializedValue {
+  const node = getSourceNode(value);
+  if (node !== undefined) return { __type: "xcomref", __var: encodeSource(node, label) };
+  // Every reference has a source node but the one that reads every iteration of a loop.
+  if (isTaskRef(value)) {
+    throw new Error(`${label} reads every iteration of a loop, which a mapped task cannot take`);
+  }
+  return serializeValue(toPlainJson(value, label));
+}
+
+/**
+ * A source tree as Python writes an `XComArg`. `callables` holds each `map` function's source text
+ * for the UI to show: core never reads it, since the runtime applies the real functions.
+ */
+function encodeSource(node: SourceNode, label: string): Record<string, SerializedValue> {
+  switch (node.kind) {
+    case "ref":
+      return { task_id: node.taskId, key: RETURN_VALUE_KEY };
+    case "map":
+      return {
+        type: "map",
+        arg: encodeSource(node.arg, label),
+        callables: node.fns.map((fn) => fn.toString()),
+      };
+    case "zip":
+      return {
+        type: "zip",
+        args: node.args.map((arg) => encodeSource(arg, label)),
+        ...(node.padding !== undefined && {
+          fillvalue: serializeValue(toPlainJson(node.padding.value, `zip() padding of ${label}`)),
+        }),
+      };
+    case "concat":
+      return { type: "concat", args: node.args.map((arg) => encodeSource(arg, label)) };
+  }
 }
 
 /**
@@ -359,11 +487,30 @@ function serializeArgBindings(
   if (inputs === undefined) return undefined;
   const entries = Object.entries(inputs);
   if (entries.length === 0) return undefined;
-  return entries.map(([name, value]): SerializedValue =>
-    isTaskRef(value)
-      ? { name, kind: "xcom", task_id: value.taskId }
-      : { name, kind: "literal", value: toPlainJson(value, `Input "${name}" of ${label}`) },
-  );
+  return entries.map(([name, value]): SerializedValue => {
+    // Core turns the xcom read of any other loop task into a sequence. A mapped task's instances
+    // are one already, so it is written as one.
+    if (isTaskRef(value)) {
+      const kind = isMappedTaskRef(getAllIterationsRead(value)) ? "sequence" : "xcom";
+      return { name, kind, task_id: value.taskId };
+    }
+    // A mapped task read whole is a reduce: every instance's result, as a lazy sequence.
+    if (isMappedTaskRef(value)) return { name, kind: "sequence", task_id: value.taskId };
+    return { name, kind: "literal", value: toPlainJson(value, `Input "${name}" of ${label}`) };
+  });
+}
+
+/**
+ * The bindings of a mapped task: one `param` per argument `partial` and `expand` name, in that
+ * order, which the supervisor's sidecar resolves per map index. `expandKwargs` names no argument,
+ * so it adds one `kwargs` entry for the rest, which the runtime spreads into the handler's
+ * arguments.
+ */
+function serializeMappedBindings(mapping: MappingRecord): SerializedValue[] {
+  const names = [...Object.keys(mapping.partial), ...Object.keys(mapping.expand ?? {})];
+  const bindings: SerializedValue[] = names.map((name) => ({ name, kind: "param" }));
+  if (mapping.expandKwargs !== undefined) bindings.push({ kind: "kwargs" });
+  return bindings;
 }
 
 /**
@@ -589,14 +736,26 @@ function simpleTimetable(type: string): SerializedValue {
 }
 
 /**
+ * The fields a mapped task keeps on the task itself, as Python's mapped operator does. Every other
+ * setting of a mapped task belongs to its `partial_kwargs`, under the name of the operator argument.
+ */
+const MAPPED_TASK_OWN_FIELDS: ReadonlySet<string> = new Set(["start_date", "end_date"]);
+const PARTIAL_KWARG_NAMES: Readonly<Record<string, string>> = {
+  _task_display_name: "task_display_name",
+};
+
+/**
  * Write the fields a spec set onto `data`, skipping any left at its schema
  * default — Python's serializer omits what the scheduler re-derives.
+ *
+ * Given a mapped task's `partialKwargs`, the settings go there, encoded as Python encodes them.
  */
 function applySchemaFields(
   data: Record<string, SerializedValue>,
   spec: object,
   rules: FieldRules,
   label: string,
+  partialKwargs?: Record<string, SerializedValue>,
 ): void {
   const values = spec as Record<string, unknown>;
   for (const [name, field] of Object.entries(rules.fields)) {
@@ -606,6 +765,10 @@ function applySchemaFields(
     const value = values[name];
     if (value === undefined || value === field.default) continue;
     const encoded = encodeField(field, value, `${name} for ${label}`);
+    if (partialKwargs !== undefined && !MAPPED_TASK_OWN_FIELDS.has(field.key)) {
+      partialKwargs[PARTIAL_KWARG_NAMES[field.key] ?? field.key] = encoded;
+      continue;
+    }
     data[field.key] = rules.decorated.has(field.key) ? encoded : unwrapTypeEncoding(encoded);
   }
 }

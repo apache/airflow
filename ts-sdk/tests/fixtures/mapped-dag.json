@@ -1,0 +1,418 @@
+{
+  "__version": 3,
+  "dag": {
+    "dag_id": "typescript_mapping_example",
+    "fileloc": "/bundles/app/bundle.mjs",
+    "relative_fileloc": "bundle.mjs",
+    "timezone": "UTC",
+    "timetable": { "__type": "airflow.timetables.simple.NullTimetable", "__var": {} },
+    "tasks": [
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "list_files",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "queue": "typescript",
+          "downstream_task_ids": ["locate", "measure", "pair", "picky"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "list_other_files",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "queue": "typescript",
+          "downstream_task_ids": ["picky"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "list_sizes",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "queue": "typescript",
+          "downstream_task_ids": ["pair"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "measure",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [
+            { "name": "bucket", "kind": "param" },
+            { "name": "path", "kind": "param" }
+          ],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "path": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "type": "map",
+                    "arg": { "task_id": "list_files", "key": "return_value" },
+                    "callables": ["(path) => path.trim()"]
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": { "bucket": "raw" } },
+            "op_args": [],
+            "queue": "typescript"
+          },
+          "downstream_task_ids": ["audit", "summarize"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "picky",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "name": "path", "kind": "param" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "path": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "type": "map",
+                    "arg": {
+                      "type": "concat",
+                      "args": [
+                        { "task_id": "list_files", "key": "return_value" },
+                        { "task_id": "list_other_files", "key": "return_value" }
+                      ]
+                    },
+                    "callables": ["(path) => path.trim()"]
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          }
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "grid",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [
+            { "name": "x", "kind": "param" },
+            { "name": "y", "kind": "param" }
+          ],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": { "__type": "dict", "__var": { "x": [1, 2], "y": ["a", "b"] } }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          }
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "tag",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "name": "entry", "kind": "param" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": { "entry": { "__type": "dict", "__var": { "env": "prod", "team": "data" } } }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          }
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "pair",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "name": "p", "kind": "param" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "p": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "type": "zip",
+                    "args": [
+                      { "task_id": "list_files", "key": "return_value" },
+                      { "task_id": "list_sizes", "key": "return_value" }
+                    ],
+                    "fillvalue": null
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          }
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "sized",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "kind": "kwargs" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": true,
+          "op_kwargs_expand_input": {
+            "type": "list-of-dicts",
+            "value": [
+              { "__type": "dict", "__var": { "path": "a.csv" } },
+              { "__type": "dict", "__var": { "path": "bb.csv", "min": 10 } }
+            ]
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          }
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "locate",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "name": "bucket", "kind": "param" }, { "kind": "kwargs" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": true,
+          "op_kwargs_expand_input": {
+            "type": "list-of-dicts",
+            "value": {
+              "__type": "xcomref",
+              "__var": {
+                "type": "map",
+                "arg": { "task_id": "list_files", "key": "return_value" },
+                "callables": ["(path) => ({ path: path.trim() })"]
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": { "bucket": "raw" } },
+            "op_args": [],
+            "queue": "typescript"
+          }
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "audit",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "name": "size", "kind": "param" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "size": {
+                  "__type": "xcomref",
+                  "__var": { "task_id": "measure", "key": "return_value" }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          }
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "nulls",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "queue": "typescript",
+          "downstream_task_ids": ["show_null"]
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "show_null",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": true,
+          "_arg_bindings": [{ "name": "v", "kind": "param" }],
+          "_is_mapped": true,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_disallow_kwargs_override": false,
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "v": { "__type": "xcomref", "__var": { "task_id": "nulls", "key": "return_value" } }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_kwargs": { "__type": "dict", "__var": {} },
+            "op_args": [],
+            "queue": "typescript"
+          }
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "task_id": "summarize",
+          "task_type": "TypeScriptOperator",
+          "_task_module": "airflow.sdk.coordinators.node",
+          "language": "typescript",
+          "template_fields": [],
+          "is_stub": true,
+          "_needs_expansion": false,
+          "_arg_bindings": [{ "name": "sizes", "kind": "sequence", "task_id": "measure" }],
+          "queue": "typescript"
+        }
+      }
+    ],
+    "dag_dependencies": [],
+    "task_group": {
+      "_group_id": null,
+      "group_display_name": "",
+      "prefix_group_id": true,
+      "tooltip": "",
+      "ui_color": "CornflowerBlue",
+      "ui_fgcolor": "#000",
+      "children": {
+        "list_files": ["operator", "list_files"],
+        "list_other_files": ["operator", "list_other_files"],
+        "list_sizes": ["operator", "list_sizes"],
+        "measure": ["operator", "measure"],
+        "picky": ["operator", "picky"],
+        "grid": ["operator", "grid"],
+        "tag": ["operator", "tag"],
+        "pair": ["operator", "pair"],
+        "sized": ["operator", "sized"],
+        "locate": ["operator", "locate"],
+        "audit": ["operator", "audit"],
+        "nulls": ["operator", "nulls"],
+        "show_null": ["operator", "show_null"],
+        "summarize": ["operator", "summarize"]
+      },
+      "upstream_group_ids": [],
+      "downstream_group_ids": [],
+      "upstream_task_ids": [],
+      "downstream_task_ids": []
+    },
+    "edge_info": {},
+    "params": [],
+    "deadline": null,
+    "allowed_run_types": null
+  }
+}

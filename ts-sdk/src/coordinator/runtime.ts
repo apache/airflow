@@ -70,9 +70,16 @@ import {
   type Bundle,
   type BundleTask,
 } from "../sdk/bundle.js";
-import { finalizeDag, getAllIterationsArgNames, getDagTaskRecords, type Dag } from "../sdk/dag.js";
+import {
+  finalizeDag,
+  getAllIterationsArgNames,
+  getDagTaskMappings,
+  getDagTaskRecords,
+  type Dag,
+} from "../sdk/dag.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
-import { computeRelativeFileloc, serializeDag } from "./serde.js";
+import { computeRelativeFileloc, serializeDag, serializeDagForSupervisor } from "./serde.js";
+import { ArgBindingFailure, type MappedTask } from "./mapped-args.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
 import type { OperatorContext, OperatorOutcome } from "../sdk/operator.js";
 import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeout.js";
@@ -85,6 +92,7 @@ import {
 } from "../sdk/task.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
+import { isSkipError } from "../sdk/skip.js";
 
 export const ABORT_GRACE_PERIOD_MS = 30_000;
 export const COORDINATOR_RESPONSE_TIMEOUT_MS = 30_000;
@@ -462,17 +470,12 @@ async function handleTask(
   };
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
   const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
+  const mapped = mappedInstanceOf(task.dag, details);
   if (task.kind === BundleTaskKind.HANDLER) {
-    return runHandler(
-      details,
-      task.fn,
-      scope,
-      client,
-      logs,
-      timeout,
-      doXcomPush,
-      allIterationsArgs,
-    );
+    return runHandler(details, task.fn, scope, client, logs, timeout, doXcomPush, {
+      ...(allIterationsArgs && { allIterationsArgs }),
+      ...(mapped && { mapped }),
+    });
   }
 
   try {
@@ -509,6 +512,21 @@ function readsAllIterations(dag: Dag | undefined, taskId: string): ReadonlySet<s
 }
 
 /**
+ * What a mapped instance of a Dag definition's task needs to have its arguments resolved: the
+ * supervisor stores them as `param` and `kwargs` bindings, which its Python sidecar resolves from
+ * this Dag. None for any other task, including a Python Dag's, whose bindings arrive resolved.
+ */
+function mappedInstanceOf(dag: Dag | undefined, details: StartupDetails): MappedTask | undefined {
+  if (dag === undefined || (details.ti.map_index ?? -1) < 0) return undefined;
+  if ((details.ti_context.arg_bindings ?? []).length === 0) return undefined;
+  let serialized: ReturnType<typeof serializeDagForSupervisor> | undefined;
+  return {
+    serializedDag: () => (serialized ??= serializeDagForSupervisor(dag, details.dag_rel_path)),
+    record: getDagTaskMappings(dag).get(details.ti.task_id),
+  };
+}
+
+/**
  * Whether task `taskId` pushes its return value, as its `doXcomPush` says. Always for a Python Dag's
  * task, whose options this bundle does not hold.
  */
@@ -516,14 +534,27 @@ function pushesReturnValue(dag: Dag | undefined, taskId: string): boolean {
   return dag === undefined || (getDagTaskRecords(dag).get(taskId)?.spec.doXcomPush ?? true);
 }
 
-/** Bind a handler's arguments, or the failure to report when they cannot be bound. */
+/** How a handler's arguments are bound, beside its stored bindings. */
+interface HandlerBinding {
+  /** The arguments the task reads every iteration of a loop task through. */
+  readonly allIterationsArgs?: ReadonlySet<string>;
+  /** Set for a mapped instance of a Dag definition's task, whose arguments the sidecar resolves. */
+  readonly mapped?: MappedTask;
+}
+
+/** The response that ends a task as skipped, which pushes no XCom. */
+function buildSkippedTask(): RuntimeTaskState {
+  return { type: "TaskState", state: "skipped", end_date: new Date().toISOString() };
+}
+
+/** Bind a handler's arguments, or the response to end the task with when they cannot be bound. */
 async function bindArgs(
   details: StartupDetails,
   handler: TaskFunction,
   scope: TaskScope,
   client: CoordinatorClient,
   logs: LogChannel,
-  allIterationsArgs?: ReadonlySet<string>,
+  { allIterationsArgs, mapped }: HandlerBinding,
 ): Promise<BoundArgs | RuntimeRetryTask | RuntimeTaskState> {
   try {
     return await resolveArgs(details.ti_context?.arg_bindings, {
@@ -532,15 +563,22 @@ async function bindArgs(
       logs,
       argNames: getArgNames(handler),
       ...(allIterationsArgs && { allIterationsArgs }),
+      ...(mapped && { mapped }),
     });
   } catch (err) {
     // Before the handler ran, so nothing it might have written is at stake.
     const message = errorMessage(err);
+    const outcome = err instanceof ArgBindingFailure ? err.outcome : "fail";
+    if (outcome === "skip") {
+      logs.info("Skipping this task instance", { task_id: scope.ctx.taskId, reason: message });
+      return buildSkippedTask();
+    }
     logs.error("Cannot bind this task's call arguments", {
       task_id: scope.ctx.taskId,
       error: message,
+      stack: errorStack(err instanceof ArgBindingFailure ? (err.cause ?? err) : err),
     });
-    return buildFailureResponse(details, message);
+    return buildFailureResponse(details, message, { retry: outcome !== "fail_without_retry" });
   }
 }
 
@@ -553,10 +591,10 @@ async function runHandler(
   logs: LogChannel,
   timeout: ExecutionTimeout,
   doXcomPush: boolean,
-  allIterationsArgs?: ReadonlySet<string>,
+  binding: HandlerBinding,
 ): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
   const { ctx } = scope;
-  const bound = await bindArgs(details, handler, scope, client, logs, allIterationsArgs);
+  const bound = await bindArgs(details, handler, scope, client, logs, binding);
   if (!("args" in bound)) return bound;
   // Startup-details fields already logged above (`Received task
   // startup details`); this line just marks the handler-call boundary.
@@ -583,6 +621,11 @@ async function runHandler(
     };
     return response;
   } catch (err) {
+    // Thrown by the handler to skip this instance, as Python's AirflowSkipException does.
+    if (isSkipError(err)) {
+      logs.info("Skipping this task instance", { task_id: ctx.taskId, reason: err.message });
+      return buildSkippedTask();
+    }
     // A handler that destructured a bound argument under a name nothing
     // folds to gets no error of its own, so a failing task says what its
     // call actually delivered.
@@ -700,6 +743,7 @@ function buildContext(details: StartupDetails, signal: AbortSignal, logs: LogCha
     runId: details.ti.run_id,
     tryNumber: details.ti.try_number,
     mapIndex: details.ti.map_index ?? -1,
+    expandedTiCount: details.ti_context.expanded_ti_count ?? null,
     dagRun: {
       dagId: dagRun.dag_id,
       runId: dagRun.run_id,
