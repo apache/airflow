@@ -49,7 +49,8 @@ describe("TaskHandler", () => {
 
   it("rejects a handler that is not a function", () => {
     expect(
-      () => new TaskHandler("etl", "transform", "not a function" as unknown as () => void),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      () => new TaskHandler("etl", "transform", "not a function"),
     ).toThrowError(/handler for Dag "etl" task "transform" must be a function/);
   });
 
@@ -218,7 +219,8 @@ describe("a bundle of task handlers", () => {
     // only that it says why.
     const foreign = { dagId: "etl", taskId: "transform" };
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.TaskHandler"), { value: true });
-    expect(() => new Bundle(foreign as unknown as TaskHandler)).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Bundle(foreign)).toThrowError(
       /Task handler for Dag "etl" task "transform" comes from a different copy/,
     );
   });

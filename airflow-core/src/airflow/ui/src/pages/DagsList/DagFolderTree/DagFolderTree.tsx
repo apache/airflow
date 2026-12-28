@@ -181,7 +181,7 @@ export const DagFolderTree = ({
             {translate("folders.all")}
           </Button>
           {nodes.length === 0 ? (
-            <Box color="fg.muted" fontSize="sm" pl="4px" py={1}>
+            <Box color="fg.muted" fontSize="sm" pl={1} py={1}>
               {translate("folders.empty")}
             </Box>
           ) : (

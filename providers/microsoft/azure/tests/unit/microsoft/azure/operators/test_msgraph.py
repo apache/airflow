@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import locale
+import logging
 import warnings
 from base64 import b64encode
 from http import HTTPStatus
@@ -31,6 +32,7 @@ from httpx import Headers
 from msgraph_core import APIVersion
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.models import TaskInstance
 from airflow.models.trigger import Trigger
 from airflow.providers.common.compat.sdk import DAG, AirflowException, Context, TaskDeferred, timezone
 from airflow.providers.microsoft.azure.exceptions import (
@@ -405,7 +407,7 @@ class TestMSGraphAsyncOperator:
         context = mock_context(task=operator)
         response = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
 
-        with mock.patch.object(operator, "defer") as mock_defer:
+        with mock.patch.object(operator, "defer", autospec=True) as mock_defer:
             operator.trigger_next_link(response, method_name="execute_complete", context=context)
 
         trigger = mock_defer.call_args.kwargs["trigger"]
@@ -425,7 +427,7 @@ class TestMSGraphAsyncOperator:
         context = mock_context(task=operator)
         messages = load_json_from_resources(dirname(__file__), "..", "resources", "messages.json")
 
-        with mock.patch.object(operator, "defer") as mock_defer:
+        with mock.patch.object(operator, "defer", autospec=True) as mock_defer:
             operator.trigger_next_link(messages, method_name="execute_complete", context=context)
 
         trigger = mock_defer.call_args.kwargs["trigger"]
@@ -447,7 +449,7 @@ class TestMSGraphAsyncOperator:
         )
         event = {"status": "success", "type": "builtins.dict", "response": json.dumps(second_messages)}
 
-        with mock.patch.object(operator, "defer") as mock_defer:
+        with mock.patch.object(operator, "defer", autospec=True) as mock_defer:
             operator.execute_complete(
                 context=context,
                 event=event,
@@ -483,7 +485,7 @@ class TestMSGraphAsyncOperator:
 
             execute_operator(operator)
 
-        urls = [call.args[0].url for call in mock_get_http_response.call_args_list]
+        urls = [call.args[1].url for call in mock_get_http_response.call_args_list]
 
         assert urls == [
             "users/48d31887-5fad-4d73-a9f5-3c356e68a038/mailFolders/inbox/messages?%24top=12&%24count=true",
@@ -511,7 +513,7 @@ class TestMSGraphAsyncOperator:
 
             execute_operator(operator)
 
-        requests = [call.args[0] for call in mock_get_http_response.call_args_list]
+        requests = [call.args[1] for call in mock_get_http_response.call_args_list]
 
         assert len(requests) == 2
         for request in requests:
@@ -601,7 +603,7 @@ class TestDurableMSGraphAsyncOperator:
     def test_keeps_the_page_and_the_link_to_the_next_one(self):
         operator = users_operator(durable=True)
         task_state_store = TaskStateStore()
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(TaskDeferred) as exc:
             operator.execute_complete(context=context, event=users_event("users.json"))
@@ -622,7 +624,7 @@ class TestDurableMSGraphAsyncOperator:
     def test_keeps_a_page_whose_result_is_none(self):
         operator = users_operator(durable=True)
         task_state_store = TaskStateStore()
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
         page_without_value = {
             "@odata.nextLink": "https://graph.microsoft.com/v1.0/users/delta()?$skiptoken=abc"
         }
@@ -639,7 +641,7 @@ class TestDurableMSGraphAsyncOperator:
             **{f"{_PAGE_KEY_PREFIX}{page}": {"result": [{"id": str(page)}]} for page in range(3)},
             **{_CURSOR_KEY: kept_cursor(pages=3)},
         )
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(TaskDeferred):
             operator.execute_complete(context=context, event=users_event("users.json"))
@@ -655,7 +657,10 @@ class TestDurableMSGraphAsyncOperator:
             "query_parameters": {"$top": 12, "$skip": 12},
             "pages": 1,
         }
-        context = {"ti": mock.MagicMock(), "task_state_store": TaskStateStore(**{_CURSOR_KEY: cursor})}
+        context = {
+            "ti": mock.MagicMock(spec=TaskInstance),
+            "task_state_store": TaskStateStore(**{_CURSOR_KEY: cursor}),
+        }
 
         with pytest.raises(TaskDeferred) as exc:
             operator.execute(context)
@@ -677,7 +682,7 @@ class TestDurableMSGraphAsyncOperator:
                 "written_by_the_dag": "kept",
             }
         )
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         results = operator.execute_complete(context=context, event=users_event("next_users.json"))
 
@@ -693,7 +698,7 @@ class TestDurableMSGraphAsyncOperator:
                 "written_by_the_dag": "kept",
             }
         )
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(MSGraphPageNotInTaskStateStoreError, match="Page 2 is no longer"):
             operator.execute_complete(context=context, event=users_event("next_users.json"))
@@ -716,7 +721,7 @@ class TestDurableMSGraphAsyncOperator:
                 "written_by_the_dag": "kept",
             }
         )
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(MSGraphPageNotInTaskStateStoreError, match="earlier version of the provider"):
             operator.execute_complete(context=context, event=users_event(event))
@@ -733,7 +738,7 @@ class TestDurableMSGraphAsyncOperator:
                 "written_by_the_dag": "kept",
             }
         )
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(TaskDeferred) as exc:
             operator.execute(context)
@@ -745,7 +750,7 @@ class TestDurableMSGraphAsyncOperator:
     def test_keeps_the_result_of_a_request_that_is_not_a_get(self):
         operator = users_operator(durable=True, method="POST", data={"requestBody": "value"})
         task_state_store = TaskStateStore()
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         results = operator.execute_complete(context=context, event=users_event("next_users.json"))
 
@@ -759,7 +764,7 @@ class TestDurableMSGraphAsyncOperator:
                 _CURSOR_KEY: kept_cursor(),
             }
         )
-        context = {"ti": mock.MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": mock.MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         results = operator.execute_complete(context=context, event=users_event("next_users.json"))
 
@@ -769,11 +774,11 @@ class TestDurableMSGraphAsyncOperator:
     def test_execute_returns_the_kept_result_without_sending_the_request_again(self):
         operator = users_operator(durable=True, method="POST", data={"requestBody": "value"})
         context = {
-            "ti": mock.MagicMock(),
+            "ti": mock.MagicMock(spec=TaskInstance),
             "task_state_store": TaskStateStore(**{_COMPLETED_KEY: {"result": [{"id": "1"}]}}),
         }
 
-        with mock.patch.object(operator, "defer") as mock_defer:
+        with mock.patch.object(operator, "defer", autospec=True) as mock_defer:
             assert operator.execute(context) == [{"id": "1"}]
 
         mock_defer.assert_not_called()
@@ -789,7 +794,7 @@ class TestDurableMSGraphAsyncOperator:
 
         assert task_state_store.values == {}
 
-    @mock.patch.object(MSGraphAsyncOperator, "log", new_callable=mock.PropertyMock)
+    @mock.patch.object(MSGraphAsyncOperator, "log", spec=logging.Logger)
     def test_durable_without_task_state_store_keeps_pages_in_xcom(self, mock_log):
         operator = users_operator(durable=True)
         context = mock_context(task=operator)
@@ -798,9 +803,9 @@ class TestDurableMSGraphAsyncOperator:
             operator.execute_complete(context=context, event=users_event("users.json"))
 
         assert context["ti"].xcom_pull(task_ids=operator.task_id, dag_id=operator.dag_id, key="return_value")
-        mock_log.return_value.warning.assert_not_called()
+        mock_log.warning.assert_not_called()
 
-    @mock.patch.object(MSGraphAsyncOperator, "log", new_callable=mock.PropertyMock)
+    @mock.patch.object(MSGraphAsyncOperator, "log", spec=logging.Logger)
     def test_durable_without_task_state_store_warns_in_execute(self, mock_log):
         operator = users_operator(durable=True)
         context = mock_context(task=operator)
@@ -808,7 +813,7 @@ class TestDurableMSGraphAsyncOperator:
         with pytest.raises(TaskDeferred):
             operator.execute(context)
 
-        mock_log.return_value.warning.assert_called_once_with(
+        mock_log.warning.assert_called_once_with(
             "task_state_store not available in context, crash recovery is disabled for this run"
         )
 
@@ -1051,7 +1056,7 @@ class TestMSGraphAsyncOperatorStartFromTrigger:
         ):
             events = run_trigger(trigger)
 
-        request = mock_get_http_response.call_args.args[0]
+        request = mock_get_http_response.call_args.args[1]
 
         assert request.url == "users/me/messages?%24top=12"
         assert request.headers.try_get("ConsistencyLevel") == {"eventual"}
@@ -1080,7 +1085,7 @@ class TestMSGraphAsyncOperatorStartFromTrigger:
         # The first page is requested by the trigger the scheduler created, with the url it rendered
         # itself, and the worker only takes over from there to follow the pagination.
         mock_execute.assert_not_called()
-        assert mock_get_http_response.call_args_list[0].args[0].url == "users"
+        assert mock_get_http_response.call_args_list[0].args[1].url == "users"
         assert mock_get_http_response.call_count == 2
         assert results == users.get("value") + next_users.get("value")
         assert [event.payload["response"] for event in events] == [

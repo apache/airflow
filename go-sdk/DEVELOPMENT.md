@@ -188,12 +188,15 @@ Airflow's deserializer and compares the two serializations field by field. CI ru
 python3 scripts/ci/lang_sdk_serialization/check_go_sdk.py
 ```
 
-The check runs every Dag of the file, including the ones that `requires` a feature that only some SDKs
-have. [`go_native.json`](../airflow-core/tests/unit/dag_processing/lang_sdk_fixtures/go_native.json)
-holds the Go output for the same Dags, so that the Airflow core tests check that Airflow loads it.
-`TestSerializeConformanceDags` says how to rewrite it.
+The check runs the Dags of the file that need only features this SDK has, which is every feature but
+`retry_policy`. [`go_native.json`](../airflow-core/tests/unit/dag_processing/lang_sdk_fixtures/go_native.json)
+holds the Go output for every Dag of the file, including the ones the check leaves out, so that the
+Airflow core tests check that Airflow loads it. `TestSerializeConformanceDags` says how to rewrite it.
 
 ## Calling a release vote
+
+SDK releases ship together with Airflow core, from its release branch: see
+[Release cycle](../dev/README_RELEASE_LANGUAGE_SDKS.md#release-cycle).
 
 Every release needs a `[VOTE]` on `dev@airflow.apache.org`. The vote is on the
 signed source package in `dist/dev`. Go has no binary artifacts: the module is
@@ -214,7 +217,7 @@ towncrier builds from the [newsfragments](#newsfragments) in
 `go-sdk/newsfragments/`:
 
 ```bash
-uv run --project devel-common towncrier build --draft --version <VERSION> \
+uv run --project devel-common --extra devscripts towncrier build --draft --version <VERSION> \
   --date <YYYY-MM-DD> --dir go-sdk --config go-sdk/newsfragments/config.toml
 ```
 

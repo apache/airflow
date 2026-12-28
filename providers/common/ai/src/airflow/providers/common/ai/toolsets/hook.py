@@ -29,11 +29,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Union, get_args, get_origin, get_type_hints
 
-from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, SkipToolExecution, ToolFailed
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import ToolsetTool
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.providers.common.ai.utils.attempt_failure import mark_attempt_failing
 from airflow.providers.common.ai.utils.tool_definition import (
     build_args_validator,
     return_schema_kwargs,
@@ -345,7 +346,16 @@ class HookToolset(AirflowToolset):
         # or datetimes upstream of this point would make such calls unverifiable on durable replay.
         tool_args = _decode_string_args(tool_args, self._encoded_params[method_name])
         # A copy per call, so a method that modifies an argument it is given cannot change the pin.
-        result = await self.run_blocking(method, **tool_args, **copy.deepcopy(self._pinned))
+        try:
+            result = await self.run_blocking(method, **tool_args, **copy.deepcopy(self._pinned))
+        except (ModelRetry, ToolFailed, CallDeferred, ApprovalRequired, SkipToolExecution):
+            raise
+        except Exception as e:
+            # Called directly, the error fails the attempt; this keeps it doing so from CodeMode's run_code.
+            marked = mark_attempt_failing(e)
+            if marked is e:
+                raise
+            raise marked
         return serialize_for_llm(result)
 
 

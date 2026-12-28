@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import oracledb
+
 from airflow.providers.oracle.hooks.handlers import (
     fetch_all_handler,
     fetch_one_handler,
@@ -29,7 +31,7 @@ from unit.oracle.test_utils import mock_oracle_lob
 
 class TestHandlers:
     def test_fetch_all_handler(self):
-        cursor = MagicMock()
+        cursor = MagicMock(spec=oracledb.Cursor)
         cursor.description = [("col1", "int"), ("col2", "string")]
         cursor.fetchall.return_value = [(1, mock_oracle_lob("hello"))]
 
@@ -39,7 +41,7 @@ class TestHandlers:
         assert fetch_all_handler(cursor) is None
 
     def test_fetch_one_handler(self):
-        cursor = MagicMock()
+        cursor = MagicMock(spec=oracledb.Cursor)
         cursor.description = [("col1", "int")]
         cursor.fetchone.return_value = (mock_oracle_lob("hello"),)
 

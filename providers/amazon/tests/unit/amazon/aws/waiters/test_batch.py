@@ -36,7 +36,7 @@ class TestCustomBatchServiceWaiters:
     @pytest.fixture
     def mock_describe_jobs(self):
         """Mock ``BatchClientHook.Client.describe_jobs`` method."""
-        with mock.patch.object(self.client, "describe_jobs") as m:
+        with mock.patch.object(self.client, "describe_jobs", autospec=True) as m:
             yield m
 
     def test_service_waiters(self):
