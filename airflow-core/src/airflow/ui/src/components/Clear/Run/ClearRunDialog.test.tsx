@@ -93,10 +93,35 @@ describe("ClearRunDialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: /options\.queueNew/iu }));
 
     expect(screen.queryByRole("checkbox", { name: /keepTaskState/iu })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /includeDependentDags/iu })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: /modal\.confirm/iu }));
 
     await waitFor(() => expect(clearBody).toBeDefined());
     expect(clearBody?.only_new).toBe(true);
     expect(clearBody?.keep_task_state).toBe(false);
+    expect(clearBody?.include_dependent_dags).toBe(false);
+  });
+
+  it("clears dependent Dags by default", async () => {
+    render(<ClearRunDialog dagRun={dagRun} onClose={vi.fn()} open />, { wrapper: Wrapper });
+
+    expect(screen.getByRole("checkbox", { name: /includeDependentDags/iu })).toBeChecked();
+    fireEvent.click(await screen.findByRole("button", { name: /modal\.confirm/iu }));
+
+    await waitFor(() => expect(clearBody).toBeDefined());
+    expect(clearBody?.include_dependent_dags).toBe(true);
+  });
+
+  it("omits dependent Dags when the checkbox is unticked", async () => {
+    render(<ClearRunDialog dagRun={dagRun} onClose={vi.fn()} open />, { wrapper: Wrapper });
+
+    const dependentCheckbox = screen.getByRole("checkbox", { name: /includeDependentDags/iu });
+
+    fireEvent.click(dependentCheckbox);
+    expect(dependentCheckbox).not.toBeChecked();
+    fireEvent.click(await screen.findByRole("button", { name: /modal\.confirm/iu }));
+
+    await waitFor(() => expect(clearBody).toBeDefined());
+    expect(clearBody?.include_dependent_dags).toBe(false);
   });
 });

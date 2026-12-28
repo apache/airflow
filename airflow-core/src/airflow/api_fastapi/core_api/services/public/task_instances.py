@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from uuid import UUID
 
 import structlog
@@ -83,6 +83,9 @@ from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.state.metastore import _get_db_backend
 from airflow.utils.helpers import chunks
 from airflow.utils.state import DagRunState, TaskInstanceState
+
+if TYPE_CHECKING:
+    from airflow.api_fastapi.core_api.datamodels.dag_run import BaseDAGRunClear
 
 log = structlog.get_logger(__name__)
 MutationAction = TypeVar(
@@ -833,7 +836,12 @@ def build_dag_clear_check(user: BaseUser, *, session: Session) -> Callable[[str]
 def clear_dependent_runs(
     clears: list[DependentClear],
     *,
-    body: ClearTaskInstancesBody,
+    body: ClearTaskInstancesBody | BaseDAGRunClear | None = None,
+    only_failed: bool = False,
+    only_running: bool = False,
+    run_on_latest_version: bool | None = None,
+    prevent_running_task: bool = False,
+    keep_task_state: bool = False,
     dag_run_state: DagRunState | Literal[False],
     session: Session,
 ) -> list[TI]:
@@ -844,6 +852,15 @@ def clear_dependent_runs(
     selection still holds. Each Dag clears under its own ``rerun_with_latest_version``, and
     ``SerializedDAG.clear`` archives the later passes of any loop gate it clears.
     """
+    if body is not None:
+        only_failed = body.only_failed
+        only_running = body.only_running if isinstance(body, ClearTaskInstancesBody) else False
+        run_on_latest_version = body.run_on_latest_version
+        prevent_running_task = (
+            body.prevent_running_task if isinstance(body, ClearTaskInstancesBody) else False
+        )
+        keep_task_state = body.keep_task_state
+
     cleared: list[TI] = []
     for clear in clears:
         task_ids = sorted(clear.task_ids)
@@ -851,15 +868,15 @@ def clear_dependent_runs(
         clear.dag.clear(
             task_ids=task_ids,
             run_id=clear.run_id,
-            only_failed=body.only_failed,
-            only_running=body.only_running,
+            only_failed=only_failed,
+            only_running=only_running,
             exclude_task_ids=clear.exclude_task_ids,
             dag_run_state=dag_run_state,
             run_on_latest_version=resolve_run_on_latest_version(
-                body.run_on_latest_version, clear.dag.dag_id, session
+                run_on_latest_version, clear.dag.dag_id, session
             ),
-            prevent_running_task=body.prevent_running_task,
-            keep_task_state=body.keep_task_state,
+            prevent_running_task=prevent_running_task,
+            keep_task_state=keep_task_state,
             session=session,
         )
         # A cleared execution continues as a new attempt with a new id, so find the live rows again.

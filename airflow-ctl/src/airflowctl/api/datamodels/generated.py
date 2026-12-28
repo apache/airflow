@@ -557,6 +557,13 @@ class DAGRunClearBody(BaseModel):
             title="Only New",
         ),
     ] = False
+    include_dependent_dags: Annotated[
+        bool | None,
+        Field(
+            description="Also clear the tasks in other Dags that the cleared tasks recorded as external clear targets (for example through ``ExternalTaskMarker``), with their downstream tasks.",
+            title="Include Dependent Dags",
+        ),
+    ] = True
     run_on_latest_version: Annotated[
         bool | None,
         Field(
@@ -2276,6 +2283,13 @@ class BulkDAGRunClearBody(BaseModel):
             title="Only New",
         ),
     ] = False
+    include_dependent_dags: Annotated[
+        bool | None,
+        Field(
+            description="Also clear the tasks in other Dags that the cleared tasks recorded as external clear targets (for example through ``ExternalTaskMarker``), with their downstream tasks.",
+            title="Include Dependent Dags",
+        ),
+    ] = True
     run_on_latest_version: Annotated[
         bool | None,
         Field(

@@ -53,6 +53,7 @@ from airflow.models.callback import Callback
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.dagrun import lock_dag_runs
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import DynamicRegion
@@ -60,9 +61,9 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import TaskInstance, clear_task_instances
 from airflow.models.team import Team
-from airflow.models.xcom import XComModel
+from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG, Asset, Param, result, task, task_group
+from airflow.sdk import DAG, Asset, ExternalClearTarget, Param, result, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert as SDKDeadlineAlert, DeadlineReference
@@ -3081,6 +3082,226 @@ class TestClearDagRun:
         )
         assert response.status_code == 200
         assert response.json()["conf"]["one_time_code"] == "***"
+
+
+class TestClearDagRunDependentDags:
+    LOGICAL_DATE = datetime(2026, 10, 1, tzinfo=timezone.utc)
+
+    @staticmethod
+    def _record(ti, target, session):
+        XComModel.set_for_attempt(
+            task_instance_id=ti.id,
+            key=EXTERNAL_CLEAR_TARGET_XCOM_KEY,
+            value=target.serialize(),
+            session=session,
+        )
+
+    @pytest.fixture
+    def linked_runs(self, dag_maker, configure_git_connection_for_dag_bundle, session):
+        """A parent run whose ``mark`` recorded a target in a child run: ``prep >> wait >> load``."""
+        with dag_maker("dep_child_dag", serialized=True):
+            EmptyOperator(task_id="prep") >> EmptyOperator(task_id="wait") >> EmptyOperator(task_id="load")
+        child_run = dag_maker.create_dagrun(logical_date=self.LOGICAL_DATE, state=DagRunState.SUCCESS)
+        with dag_maker("dep_parent_dag", serialized=True):
+            EmptyOperator(task_id="setup_task") >> EmptyOperator(task_id="mark")
+        parent_run = dag_maker.create_dagrun(logical_date=self.LOGICAL_DATE, state=DagRunState.SUCCESS)
+        for ti in [
+            *child_run.get_task_instances(session=session),
+            *parent_run.get_task_instances(session=session),
+        ]:
+            ti.state = TaskInstanceState.SUCCESS
+        target = ExternalClearTarget(dag_id="dep_child_dag", task_id="wait", logical_date=self.LOGICAL_DATE)
+        self._record(parent_run.get_task_instance("mark", session=session), target, session)
+        session.commit()
+        return parent_run, child_run
+
+    @pytest.mark.parametrize(
+        ("body", "includes_child"),
+        [
+            pytest.param({}, True, id="default"),
+            pytest.param({"include_dependent_dags": True}, True, id="opt-in"),
+            pytest.param({"include_dependent_dags": False}, False, id="opt-out"),
+        ],
+    )
+    def test_dry_run_lists_dependent_dag_tasks_per_include_dependent_dags(
+        self, test_client, linked_runs, body, includes_child
+    ):
+        parent_run, _ = linked_runs
+
+        response = test_client.post(
+            f"/dags/{parent_run.dag_id}/dagRuns/{parent_run.run_id}/clear",
+            json={"dry_run": True, **body},
+        )
+
+        assert response.status_code == 200, response.text
+        listed = {(ti["dag_id"], ti["task_id"]) for ti in response.json()["task_instances"]}
+        expected = {("dep_parent_dag", "setup_task"), ("dep_parent_dag", "mark")}
+        if includes_child:
+            expected |= {("dep_child_dag", "wait"), ("dep_child_dag", "load")}
+        assert listed == expected
+
+    def test_clear_dag_run_resets_dependent_dag_tasks(self, test_client, linked_runs, session):
+        parent_run, child_run = linked_runs
+
+        response = test_client.post(
+            f"/dags/{parent_run.dag_id}/dagRuns/{parent_run.run_id}/clear",
+            json={"dry_run": False, "note": "cascade clear"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["dag_id"] == parent_run.dag_id
+        assert response.json()["state"] == "queued"
+        assert response.json()["note"] == "cascade clear"
+        session.expire_all()
+        child_states = {ti.task_id: ti.state for ti in child_run.get_task_instances(session=session)}
+        assert child_states == {"prep": TaskInstanceState.SUCCESS, "wait": None, "load": None}
+        refreshed_child = session.scalar(select(DagRun).where(DagRun.id == child_run.id))
+        assert refreshed_child.state == DagRunState.QUEUED
+        assert refreshed_child.note is None
+
+    def test_clear_dag_run_only_failed_cascades_only_failed_targets(self, test_client, linked_runs, session):
+        parent_run, child_run = linked_runs
+        parent_run.get_task_instance("mark", session=session).state = TaskInstanceState.FAILED
+        child_run.get_task_instance("load", session=session).state = TaskInstanceState.FAILED
+        session.commit()
+
+        response = test_client.post(
+            f"/dags/{parent_run.dag_id}/dagRuns/{parent_run.run_id}/clear",
+            json={"dry_run": False, "only_failed": True},
+        )
+
+        assert response.status_code == 200, response.text
+        session.expire_all()
+        child_states = {ti.task_id: ti.state for ti in child_run.get_task_instances(session=session)}
+        assert child_states == {
+            "prep": TaskInstanceState.SUCCESS,
+            "wait": TaskInstanceState.SUCCESS,
+            "load": None,
+        }
+
+    def test_clear_dag_run_only_new_skips_dependent_dags(self, test_client, linked_runs, session):
+        parent_run, child_run = linked_runs
+
+        response = test_client.post(
+            f"/dags/{parent_run.dag_id}/dagRuns/{parent_run.run_id}/clear",
+            json={"dry_run": False, "only_new": True},
+        )
+
+        assert response.status_code == 200, response.text
+        session.expire_all()
+        child_states = {ti.task_id: ti.state for ti in child_run.get_task_instances(session=session)}
+        assert child_states == {
+            "prep": TaskInstanceState.SUCCESS,
+            "wait": TaskInstanceState.SUCCESS,
+            "load": TaskInstanceState.SUCCESS,
+        }
+
+    def test_clear_dag_run_locks_source_and_dependent_runs_in_one_batch(self, test_client, linked_runs):
+        parent_run, child_run = linked_runs
+
+        with mock.patch(
+            "airflow.api_fastapi.core_api.services.public.dag_run.lock_dag_runs",
+            autospec=True,
+            side_effect=lock_dag_runs,
+        ) as route_lock:
+            response = test_client.post(
+                f"/dags/{parent_run.dag_id}/dagRuns/{parent_run.run_id}/clear",
+                json={"dry_run": False},
+            )
+
+        assert response.status_code == 200, response.text
+        first_batch = set(route_lock.call_args_list[0].args[1])
+        assert first_batch == {("dep_parent_dag", parent_run.run_id), ("dep_child_dag", child_run.run_id)}
+
+    def test_clear_dag_run_leaves_out_dags_caller_cannot_clear(self, test_client, linked_runs, session):
+        parent_run, child_run = linked_runs
+
+        with mock.patch(
+            "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+            autospec=True,
+            side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+                details is None or details.id != "dep_child_dag"
+            ),
+        ):
+            dry_response = test_client.post(
+                f"/dags/{parent_run.dag_id}/dagRuns/{parent_run.run_id}/clear",
+                json={"dry_run": True},
+            )
+            assert dry_response.status_code == 200, dry_response.text
+            assert {ti["dag_id"] for ti in dry_response.json()["task_instances"]} == {"dep_parent_dag"}
+
+            clear_response = test_client.post(
+                f"/dags/{parent_run.dag_id}/dagRuns/{parent_run.run_id}/clear",
+                json={"dry_run": False},
+            )
+            assert clear_response.status_code == 200, clear_response.text
+
+        session.expire_all()
+        child_states = {ti.task_id: ti.state for ti in child_run.get_task_instances(session=session)}
+        assert child_states == {
+            "prep": TaskInstanceState.SUCCESS,
+            "wait": TaskInstanceState.SUCCESS,
+            "load": TaskInstanceState.SUCCESS,
+        }
+
+    def test_clear_dag_run_rejects_targets_deeper_than_recursion_depth(
+        self, test_client, linked_runs, dag_maker, session
+    ):
+        parent_run, child_run = linked_runs
+        with dag_maker("dep_grandchild_dag", serialized=True):
+            EmptyOperator(task_id="wait")
+        dag_maker.create_dagrun(logical_date=self.LOGICAL_DATE, state=DagRunState.SUCCESS)
+        self._record(
+            child_run.get_task_instance("load", session=session),
+            ExternalClearTarget(dag_id="dep_grandchild_dag", task_id="wait", logical_date=self.LOGICAL_DATE),
+            session,
+        )
+        self._record(
+            parent_run.get_task_instance("mark", session=session),
+            ExternalClearTarget(
+                dag_id="dep_child_dag", task_id="wait", logical_date=self.LOGICAL_DATE, recursion_depth=1
+            ),
+            session,
+        )
+        session.commit()
+
+        response = test_client.post(
+            f"/dags/{parent_run.dag_id}/dagRuns/{parent_run.run_id}/clear",
+            json={"dry_run": True},
+        )
+
+        assert response.status_code == 400
+        assert "more than 1 levels" in response.json()["detail"]
+
+    def test_bulk_clear_dag_runs_cascades_dependent_dags(self, test_client, linked_runs, session):
+        parent_run, child_run = linked_runs
+
+        dry_resp = test_client.post(
+            "/dags/~/clearDagRuns",
+            json={
+                "dry_run": True,
+                "dag_runs": [{"dag_id": parent_run.dag_id, "dag_run_id": parent_run.run_id}],
+            },
+        )
+        assert dry_resp.status_code == 200, dry_resp.text
+        assert {(ti["dag_id"], ti["task_id"]) for ti in dry_resp.json()["task_instances"]} == {
+            ("dep_parent_dag", "setup_task"),
+            ("dep_parent_dag", "mark"),
+            ("dep_child_dag", "wait"),
+            ("dep_child_dag", "load"),
+        }
+
+        clear_resp = test_client.post(
+            "/dags/~/clearDagRuns",
+            json={
+                "dry_run": False,
+                "dag_runs": [{"dag_id": parent_run.dag_id, "dag_run_id": parent_run.run_id}],
+            },
+        )
+        assert clear_resp.status_code == 200, clear_resp.text
+        session.expire_all()
+        child_states = {ti.task_id: ti.state for ti in child_run.get_task_instances(session=session)}
+        assert child_states == {"prep": TaskInstanceState.SUCCESS, "wait": None, "load": None}
 
 
 class TestBulkClearDagRuns:
