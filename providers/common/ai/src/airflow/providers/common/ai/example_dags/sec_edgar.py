@@ -55,6 +55,8 @@ class EdgarSource(BaseModel, extra="forbid", frozen=True):
     # For an annual report, the numbers to take from SEC's company facts. Metadata key: the US GAAP
     # tags a company may report the number under, in the order to try them (see :func:`annual_numbers`).
     numbers: dict[str, list[str]] = {}
+    # The numbers whose first tag names a total, of which the other tags can give only a part.
+    totals: list[str] = []
 
 
 # The 10-K examples' source: each company's latest 10-Ks, with the fields the 10-K spec asks for.
@@ -70,16 +72,19 @@ FORM_10K = EdgarSource(
     },
     fiscal_year_from="fiscal_period_end",
     numbers={
-        # Lyft reports both of the first two; Revenues, its total, comes first.
+        # Lyft reports both of the first two; Revenues, its total, comes first. TJX and Valero use
+        # only the third.
         "revenue": [
             "Revenues",
             "RevenueFromContractWithCustomerExcludingAssessedTax",
+            "RevenueFromContractWithCustomerIncludingAssessedTax",
             "SalesRevenueNet",
         ],
         "operating_income": ["OperatingIncomeLoss"],
         # Broadcom reports its net income only as ProfitLoss.
         "net_income": ["NetIncomeLoss", "ProfitLoss"],
     },
+    totals=["revenue"],
 )
 
 
@@ -100,31 +105,49 @@ def fiscal_year(period_end: Any) -> int | None:
 
 
 def annual_numbers(
-    company_facts: dict[str, Any], accession_number: str, period_end: str, tags: dict[str, list[str]]
+    company_facts: dict[str, Any], accession_number: str, period_end: str, source: EdgarSource
 ) -> dict[str, float]:
     """
     Pick the numbers one annual report gives for its own fiscal year, from SEC's company facts.
 
     ``company_facts`` lists every value a company has reported, under each US GAAP tag. A 10-K gives
     earlier years' numbers too, and sometimes a quarter's, so a value counts only when this filing
-    reported it for the year ending on ``period_end``. For each number the first of its ``tags``
-    with such a value is taken. A number with none is left out.
+    reported it for the year ending on ``period_end``. For each of the source's ``numbers`` the first
+    tag with such a value is taken. A number with none is left out, and so is one of the source's
+    ``totals`` when its tags disagree (see :func:`_pick`).
     """
     reported = company_facts.get("facts", {}).get("us-gaap", {})
     numbers = {}
-    for name, candidates in tags.items():
-        for tag in candidates:
-            values = [
-                row["val"]
-                for row in reported.get(tag, {}).get("units", {}).get("USD", [])
-                if row.get("accn") == accession_number
-                and row["end"] == period_end
-                and _is_a_year(row.get("start"), row["end"])
-            ]
-            if values:
-                numbers[name] = values[0]
-                break
+    for name, tags in source.numbers.items():
+        values: dict[str, float] = {}
+        for tag in tags:
+            for row in reported.get(tag, {}).get("units", {}).get("USD", []):
+                if (
+                    row.get("accn") == accession_number
+                    and row["end"] == period_end
+                    and _is_a_year(row.get("start"), row["end"])
+                ):
+                    values.setdefault(tag, row["val"])
+        picked = _pick(values, is_total=name in source.totals)
+        if picked is not None:
+            numbers[name] = values[picked]
+        elif values:
+            log.warning("Left out %s of %s: its tags disagree: %s", name, accession_number, values)
     return numbers
+
+
+def _pick(values: dict[str, float], *, is_total: bool) -> str | None:
+    """
+    Pick the tag to take a number from: the first, unless it should be a total and another gives more.
+
+    Lyft's Revenues is more than its revenue from contracts, which is a part of it. When Revenues is
+    less, it can't be told which is the total: it is Revenues for Williams, and the other tag for
+    Flowserve, whose Revenues is 0. No number is better than a wrong one.
+    """
+    first = next(iter(values), None)
+    if first is not None and is_total and max(values.values()) > values[first]:
+        return None
+    return first
 
 
 def _is_a_year(start: str | None, end: str) -> bool:
@@ -258,9 +281,7 @@ def download_recent_filings(
         )
         for filing in filings:
             filing["metadata"].update(
-                annual_numbers(
-                    company_facts, filing["accession_number"], filing["period_end"], source.numbers
-                )
+                annual_numbers(company_facts, filing["accession_number"], filing["period_end"], source)
             )
     return [_save_filing(cik, ticker, company_name, filing, folder, user_agent) for filing in filings]
 

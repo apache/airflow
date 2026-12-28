@@ -592,18 +592,46 @@ def _row(value, start="2024-10-01", end="2025-09-30", accn="new", unit="USD"):
     return {unit: [{"accn": accn, "start": start, "end": end, "val": value}]}
 
 
+def _annual_numbers(reported: dict[str, dict]) -> dict[str, float]:
+    """The numbers the 10-K examples take from what a filing reported under each tag."""
+    company_facts = {"facts": {"us-gaap": {tag: {"units": units} for tag, units in reported.items()}}}
+    return sec_edgar.annual_numbers(company_facts, "new", "2025-09-30", FORM_10K)
+
+
+CONTRACTS = "RevenueFromContractWithCustomerExcludingAssessedTax"
+CONTRACTS_WITH_TAX = "RevenueFromContractWithCustomerIncludingAssessedTax"
+
+
 @pytest.mark.parametrize(
     ("reported", "expected"),
     [
-        # As Lyft reports them: Revenues is the total, and the other tag a part of it.
-        pytest.param({"Part": _row(5895), "Revenues": _row(6316)}, {"revenue": 6316}, id="first-tag-wins"),
-        pytest.param({"Part": _row(5895)}, {"revenue": 5895}, id="next-tag"),
+        # What each company's latest 10-K reported, in millions of dollars.
+        pytest.param({CONTRACTS: 5895, "Revenues": 6316}, {"revenue": 6316}, id="lyft-total-and-part"),
         pytest.param(
-            {"Revenues": _row(1, end="2024-09-30", start="2023-10-01"), "Part": _row(5895)},
+            {CONTRACTS: 63887, "ProfitLoss": 23126}, {"revenue": 63887, "net_income": 23126}, id="broadcom"
+        ),
+        pytest.param({"NetIncomeLoss": 10053, "ProfitLoss": 10093}, {"net_income": 10053}, id="uber"),
+        pytest.param({CONTRACTS_WITH_TAX: 60372}, {"revenue": 60372}, id="tjx"),
+        # The first tag gives less than another, and which is the total can't be told.
+        pytest.param({"Revenues": 0, CONTRACTS: 4729}, {}, id="flowserve"),
+        pytest.param({"Revenues": 133, CONTRACTS: 979}, {}, id="verra-mobility"),
+        pytest.param({"Revenues": 11950, CONTRACTS: 14899}, {}, id="williams"),
+        pytest.param({"Revenues": 6316, CONTRACTS: 6316}, {"revenue": 6316}, id="tags-agree"),
+    ],
+)
+def test_the_10k_source_picks_the_tag_that_holds_the_number(reported, expected):
+    assert _annual_numbers({tag: _row(value) for tag, value in reported.items()}) == expected
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [
+        pytest.param(
+            {"Revenues": _row(1, end="2024-09-30", start="2023-10-01"), CONTRACTS: _row(5895)},
             {"revenue": 5895},
             id="first-tag-only-for-another-year",
         ),
-        pytest.param({"Revenues": _row(-3)}, {"revenue": -3}, id="negative"),
+        pytest.param({"NetIncomeLoss": _row(-3)}, {"net_income": -3}, id="negative"),
         pytest.param({"Revenues": _row(0)}, {"revenue": 0}, id="zero"),
         pytest.param({"Revenues": _row(6316, start="2025-07-01")}, {}, id="fourth-quarter"),
         pytest.param({"Revenues": _row(6316, start=None)}, {}, id="no-start"),
@@ -612,34 +640,35 @@ def _row(value, start="2024-10-01", end="2025-09-30", accn="new", unit="USD"):
         pytest.param({}, {}, id="nothing-reported"),
     ],
 )
-def test_annual_numbers_takes_the_first_tag_reported_for_the_filings_own_year(reported, expected):
-    company_facts = {"facts": {"us-gaap": {tag: {"units": units} for tag, units in reported.items()}}}
-
-    numbers = sec_edgar.annual_numbers(company_facts, "new", "2025-09-30", {"revenue": ["Revenues", "Part"]})
-
-    assert numbers == expected
+def test_annual_numbers_takes_only_the_filings_own_year(reported, expected):
+    assert _annual_numbers(reported) == expected
 
 
 @pytest.mark.parametrize("name", EXAMPLES)
 @pytest.mark.parametrize(
-    ("tag", "reasons"),
+    ("tag", "problems"),
     [
-        ("RevenueFromContractWithCustomerExcludingAssessedTax", ["missing revenue"]),
+        (CONTRACTS, ["missing revenue"]),
         ("NetIncomeLoss", ["missing net_income"]),
         # Not a line every income statement has.
         ("OperatingIncomeLoss", None),
     ],
 )
-def test_a_filing_without_its_revenue_or_net_income_is_held_back(tag, reasons, name, example, tmp_path):
+def test_a_filing_without_its_revenue_or_net_income_is_kept_and_noted(tag, problems, name, example, tmp_path):
     reported = COMPANY_FACTS["facts"]["us-gaap"]
     example._edgar_get_json.company_facts = {
         "facts": {"us-gaap": {key: value for key, value in reported.items() if key != tag}}
     }
+    _, dag = _index_dag(name)
+    ti = MagicMock(spec=["xcom_push"])
 
-    result, held_back = _check_filings(example, [_load(example, tmp_path, _filing_html(), name=name)], name)
+    result = dag.get_task("check_filings").python_callable(
+        loaded=[_load(example, tmp_path, _filing_html(), name=name)], ti=ti
+    )
 
-    assert [filing["reasons"] for filing in held_back] == ([reasons] if reasons else [])
-    assert len(result) == (0 if reasons else 1)
+    assert len(result) == 1
+    assert _pushed(ti)["held_back"] == []
+    assert [filing["problems"] for filing in _pushed(ti)["noted"]] == ([problems] if problems else [])
 
 
 def test_older_filings_are_read_from_edgars_further_lists_only_as_far_as_needed(example, tmp_path):
