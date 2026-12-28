@@ -304,7 +304,6 @@ class SmtpHook(BaseHook):
         """Test SMTP connectivity from UI."""
         try:
             if isinstance(self._smtp_client, aiosmtplib.SMTP):
-                # An async client is already open; do not disturb it.
                 return False, "An async SMTP connection is already open; use atest_connection() to test it"
             if self._smtp_client is not None:
                 # Reuse the already open connection; entering a nested context
@@ -328,7 +327,6 @@ class SmtpHook(BaseHook):
         """Test SMTP connectivity (async)."""
         try:
             if isinstance(self._smtp_client, smtplib.SMTP):
-                # A sync client is already open; do not disturb it.
                 return False, "A sync SMTP connection is already open; use test_connection() to test it"
             if self._smtp_client is not None:
                 # Reuse the already open connection; entering a nested context
