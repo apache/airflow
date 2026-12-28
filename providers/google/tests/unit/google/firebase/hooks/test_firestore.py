@@ -403,6 +403,25 @@ class TestCloudFirestoreHookWithPassedProjectId:
                 id="unset_snapshot_time_only_matches_unset_operation",
             ),
             pytest.param(
+                {**EXPORT_DOCUMENT_BODY, "snapshotTime": "not-a-timestamp"},
+                [
+                    {
+                        "name": "op-valid-snapshot-time",
+                        "done": False,
+                        "metadata": {
+                            "operationState": "PROCESSING",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                            "snapshotTime": "2026-12-23T09:30:00Z",
+                        },
+                    },
+                ],
+                False,
+                None,
+                None,
+                id="invalid_snapshot_time_does_not_match",
+            ),
+            pytest.param(
                 {"collectionIds": ["test-collection"]},
                 [
                     {
