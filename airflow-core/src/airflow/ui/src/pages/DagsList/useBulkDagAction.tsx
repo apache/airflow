@@ -54,7 +54,7 @@ export const useBulkDagAction = ({ deselectKeys, selectedDags, visibleIds }: Pro
     onSuccessConfirm: onClose,
   });
   const ids = selectedDags.map(getRowKey);
-  const selectionKey = JSON.stringify([...ids].sort());
+  const selectionKey = JSON.stringify([...ids].sort((left, right) => left.localeCompare(right)));
 
   if (confirmation && confirmation.key !== selectionKey) {
     onClose();
