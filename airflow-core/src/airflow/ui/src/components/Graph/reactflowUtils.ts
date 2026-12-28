@@ -37,6 +37,7 @@ export type CustomNodeProps = {
   isGroup?: boolean;
   isLoop?: boolean;
   isMapped?: boolean;
+  isOnLongestPath?: boolean;
   isOpen?: boolean;
   isSelected?: boolean;
   label: string;
@@ -45,6 +46,7 @@ export type CustomNodeProps = {
   mappedInstances?: Array<TaskInstanceResponse>;
   /** How many map indexes the expanded mapped task has, which its pager pages through. */
   mappedTotal?: number;
+  onLongestPathSelect?: (taskId: string) => void;
   operator?: string | null;
   setupTeardownType?: NodeResponse["setup_teardown_type"];
   taskInstance?: LightGridTaskInstanceSummary;
@@ -140,6 +142,7 @@ export type EdgeData = {
   rest: {
     edgeType?: "data" | "scheduling";
     isFiltered?: boolean;
+    isOnLongestPath?: boolean;
     isSelected?: boolean;
     isSetupTeardown?: boolean;
   } & ElkExtendedEdge;

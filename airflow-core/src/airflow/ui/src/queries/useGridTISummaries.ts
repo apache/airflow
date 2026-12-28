@@ -66,6 +66,10 @@ export const useGridTiSummariesStream = ({
   const queryClient = useQueryClient();
   const [summariesByRunId, setSummariesByRunId] = useState<Map<string, GridTISummaries>>(new Map());
   const [refreshTick, setRefreshTick] = useState(0);
+  const [completedStream, setCompletedStream] = useState<{
+    isError: boolean;
+    key: string;
+  }>();
 
   const baseRefetchInterval = useAutoRefresh({ dagId });
   const hasActiveRuns = states?.some((state) => state !== undefined && isStatePending(state)) ?? false;
@@ -85,14 +89,23 @@ export const useGridTiSummariesStream = ({
     }
   });
   const dateFiltersKey = dateFilters.toString();
+  const streamKey = JSON.stringify([dagId, dateFiltersKey, runIdsKey, refreshTick]);
 
   // Stream (or re-stream) whenever the run list or refresh tick changes.
   useEffect(() => {
+    setCompletedStream(undefined);
+
     if (!dagId || runIds.length === 0) {
       return undefined;
     }
 
     const abortController = new AbortController();
+
+    const finishStream = (isError: boolean) => {
+      if (!abortController.signal.aborted) {
+        setCompletedStream({ isError, key: streamKey });
+      }
+    };
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
     const fetchStream = async () => {
@@ -107,6 +120,8 @@ export const useGridTiSummariesStream = ({
         });
 
         if (!response.ok || !response.body) {
+          finishStream(true);
+
           return;
         }
 
@@ -142,7 +157,9 @@ export const useGridTiSummariesStream = ({
             });
           }
         }
+        finishStream(false);
       } catch (error) {
+        finishStream(true);
         if ((error as Error).name !== "AbortError") {
           // eslint-disable-next-line no-console
           console.error("TI summaries stream error:", error);
@@ -161,7 +178,7 @@ export const useGridTiSummariesStream = ({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runIdsKey (stable join) intentionally replaces runIds array to avoid spurious re-streams
-  }, [dagId, dateFiltersKey, runIdsKey, refreshTick]);
+  }, [dagId, dateFiltersKey, runIdsKey, refreshTick, streamKey]);
 
   // Trigger a re-stream periodically while active runs are in flight.
   useEffect(() => {
@@ -240,5 +257,12 @@ export const useGridTiSummariesStream = ({
     };
   }, [queryClient]);
 
-  return { summariesByRunId };
+  const hasStream = Boolean(dagId) && runIds.length > 0;
+  const isStreamComplete = completedStream?.key === streamKey;
+
+  return {
+    isError: hasStream && isStreamComplete && completedStream.isError,
+    isLoading: hasStream && !isStreamComplete,
+    summariesByRunId,
+  };
 };

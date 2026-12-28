@@ -16,19 +16,25 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { render } from "@testing-library/react";
+import type { ReactNode } from "react";
+
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { ReactFlow } from "@xyflow/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
 
+import type { CustomNodeProps } from "src/components/Graph/reactflowUtils";
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
 import { useGroups } from "src/context/groups";
+import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { Graph } from "./Graph";
+import { useHistoricalTaskDurations } from "./hooks/useHistoricalTaskDurations";
 
 // testsSetup.ts globally mocks Graph to null so full-page tests don't need to
 // stub ELK layout data. Unmock it here so we test the real component.
@@ -63,6 +69,14 @@ vi.mock("src/queries/useGridTISummaries.ts", () => ({
   useGridTiSummariesStream: vi.fn(() => ({ summariesByRunId: new Map() })),
 }));
 
+vi.mock("./hooks/useHistoricalTaskDurations", () => ({
+  useHistoricalTaskDurations: vi.fn(() => ({
+    durations: new Map<string, number>(),
+    isError: false,
+    isLoading: false,
+  })),
+}));
+
 vi.mock("src/queries/useMappedTaskInstances", () => ({
   useMappedTaskInstances: vi.fn(() => []),
 }));
@@ -90,10 +104,21 @@ vi.mock("@xyflow/react", async () => {
 
   return {
     ...actual,
-    ReactFlow: vi.fn(() => null),
+    Background: () => null,
+    MiniMap: () => null,
+    Panel: ({ children }: { readonly children?: ReactNode }) => children ?? null,
+    ReactFlow: vi.fn(({ children }: { readonly children?: ReactNode }) => children ?? null),
     useReactFlow: vi.fn(() => ({ fitView: vi.fn(), getZoom: vi.fn() })),
   };
 });
+
+vi.mock("./components/GraphControls", () => ({
+  GraphControls: () => null,
+}));
+
+vi.mock("./components/FitViewOnLayout", () => ({
+  FitViewOnLayout: () => null,
+}));
 
 const mockDagRun = {
   bundle_version: null,
@@ -116,7 +141,132 @@ const mockDagRun = {
   triggering_user_name: null,
 };
 
+const selectTask = (id: string) => {
+  const node = vi.mocked(ReactFlow).mock.lastCall?.[0].nodes?.find((item) => item.id === id);
+  const onSelect = (node?.data as CustomNodeProps | undefined)?.onLongestPathSelect;
+
+  expect(onSelect).toBeDefined();
+  act(() => {
+    onSelect?.(id);
+  });
+};
+
 describe("Graph", () => {
+  it("highlights a collapsed task group and its connecting edges", () => {
+    mockParams = { dagId: "test_dag" };
+
+    vi.mocked(useStructureServiceStructureData).mockReturnValue({
+      data: {
+        edges: [
+          { source_id: "A", target_id: "join" },
+          { source_id: "join", target_id: "C" },
+          { source_id: "C", target_id: "D" },
+        ],
+        nodes: [
+          { id: "A", type: "task" },
+          {
+            children: [
+              {
+                children: [
+                  { id: "join", type: "join" },
+                  { id: "C", type: "task" },
+                ],
+                id: "nested",
+                type: "task",
+              },
+            ],
+            id: "group",
+            type: "task",
+          },
+          { id: "D", type: "task" },
+        ],
+      },
+    } as unknown as ReturnType<typeof useStructureServiceStructureData>);
+
+    vi.mocked(useHistoricalTaskDurations).mockReturnValue({
+      durations: new Map([
+        ["A", 2],
+        ["C", 6],
+        ["D", 1],
+      ]),
+      isError: false,
+      isLoading: false,
+    });
+
+    vi.mocked(useGraphLayout).mockReturnValue({
+      data: {
+        edges: [
+          { data: { rest: {} }, id: "A-group", source: "A", target: "group" },
+          { data: { rest: {} }, id: "group-D", source: "group", target: "D" },
+        ],
+        nodes: ["A", "group", "D"].map((id) => ({
+          data: { isGroup: id === "group", label: id },
+          id,
+          position: { x: 0, y: 0 },
+          type: "task",
+        })),
+      },
+    } as unknown as ReturnType<typeof useGraphLayout>);
+
+    try {
+      render(<Graph />, { wrapper: Wrapper });
+      fireEvent.click(screen.getByRole("button", { pressed: false }));
+
+      selectTask("A");
+      selectTask("D");
+
+      const graph = vi.mocked(ReactFlow).mock.lastCall?.[0];
+
+      expect(graph?.nodes?.find((node) => node.id === "group")?.data.isOnLongestPath).toBe(true);
+      expect(graph?.edges?.find((edge) => edge.id === "A-group")).toMatchObject({
+        data: { rest: { isOnLongestPath: true } },
+      });
+
+      expect(graph?.edges?.find((edge) => edge.id === "group-D")).toMatchObject({
+        data: { rest: { isOnLongestPath: true } },
+      });
+    } finally {
+      vi.mocked(useStructureServiceStructureData).mockReturnValue({
+        data: { edges: [], nodes: [] },
+      } as unknown as ReturnType<typeof useStructureServiceStructureData>);
+
+      vi.mocked(useHistoricalTaskDurations).mockReturnValue({
+        durations: new Map(),
+        isError: false,
+        isLoading: false,
+      });
+
+      vi.mocked(useGraphLayout).mockReturnValue({
+        data: { edges: [], nodes: [] },
+      } as unknown as ReturnType<typeof useGraphLayout>);
+    }
+  });
+
+  it("preloads historical durations and resets path mode when the DAG version changes", () => {
+    mockParams = { dagId: "test_dag" };
+    vi.mocked(useSelectedVersion).mockReturnValue(1);
+
+    try {
+      const { rerender } = render(<Graph />, { wrapper: Wrapper });
+
+      fireEvent.click(screen.getByRole("button", { pressed: false }));
+      expect(vi.mocked(useHistoricalTaskDurations)).toHaveBeenLastCalledWith("test_dag", 1, true);
+
+      vi.mocked(useSelectedVersion).mockReturnValue(2);
+      rerender(<Graph />);
+
+      expect(screen.getByRole("button", { pressed: false })).toBeInTheDocument();
+
+      vi.mocked(useSelectedVersion).mockReturnValue(1);
+      rerender(<Graph />);
+
+      expect(screen.getByRole("button", { pressed: false })).toBeInTheDocument();
+      expect(vi.mocked(useHistoricalTaskDurations)).toHaveBeenLastCalledWith("test_dag", 1, false);
+    } finally {
+      vi.mocked(useSelectedVersion).mockReturnValue(1);
+    }
+  });
+
   it("passes states to useGridTiSummariesStream when a runId is present", () => {
     mockParams = { dagId: "test_dag", runId: "run_1" };
     vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({

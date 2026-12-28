@@ -16,11 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
-import { Box, Spinner, useToken } from "@chakra-ui/react";
-import { Background, MiniMap, ReactFlow, type Node as ReactFlowNode } from "@xyflow/react";
+import { Box, Button, Spinner, Text, useToken } from "@chakra-ui/react";
+import { Background, MiniMap, Panel, ReactFlow, type Node as ReactFlowNode } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
@@ -31,6 +32,7 @@ import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
 import { flattenGraphNodes } from "src/layouts/Details/Grid/utils.ts";
 
 import type { Direction } from "src/components/Graph/DirectionDropdown";
+import { calculateGraphLongestPath } from "src/components/Graph/graphLongestPath";
 import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
 import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
@@ -50,6 +52,7 @@ import { FitViewOnLayout } from "./components/FitViewOnLayout";
 import { GraphControls } from "./components/GraphControls";
 import { useFilteredNodesAndEdges } from "./hooks/useFilteredNodesAndEdges";
 import { useGraphSearchParams } from "./hooks/useGraphSearchParams";
+import { useHistoricalTaskDurations } from "./hooks/useHistoricalTaskDurations";
 import { useGraphFilteredNodes } from "./useGraphFilteredNodes";
 import { nodeColor } from "./utils/nodeColor";
 
@@ -62,6 +65,13 @@ export const Graph = () => {
   const { dagId = "", groupId, runId = "", taskId } = useParams();
 
   const selectedVersion = useSelectedVersion();
+  const { t: translate } = useTranslation("components");
+
+  const [pathSelection, setPathSelection] = useState<{
+    dagId: string;
+    taskIds: Array<string>;
+    versionNumber: number | undefined;
+  }>();
 
   const { depth, filterRoot, graphFilters, hasActiveFilter, includeDownstream, includeUpstream } =
     useGraphSearchParams();
@@ -120,6 +130,79 @@ export const Graph = () => {
     : graphData.nodes;
   const layoutOpenGroupIds = [...openGroupIds, ...(showAllDependencies ? [`dag:${dagId}`] : [])];
 
+  const pathModeAvailable = selectedVersion !== undefined && !hasActiveFilter && !showAllDependencies;
+
+  const activePathSelection =
+    pathModeAvailable && pathSelection?.dagId === dagId && pathSelection.versionNumber === selectedVersion
+      ? pathSelection
+      : undefined;
+
+  useEffect(() => {
+    if (pathSelection !== undefined && activePathSelection === undefined) {
+      setPathSelection(undefined);
+    }
+  }, [activePathSelection, pathSelection]);
+
+  const pathMode = activePathSelection !== undefined;
+  const [pathStart, pathEnd] = activePathSelection?.taskIds ?? [];
+
+  const history = useHistoricalTaskDurations(dagId, selectedVersion, pathMode);
+
+  const selectPathTask = (id: string) => {
+    setPathSelection((previous) => {
+      if (previous === undefined || previous.dagId !== dagId || previous.versionNumber !== selectedVersion) {
+        return previous;
+      }
+
+      if (previous.taskIds.length === 1) {
+        if (previous.taskIds.includes(id)) {
+          return previous;
+        }
+
+        return { ...previous, taskIds: [...previous.taskIds, id] };
+      }
+
+      return { ...previous, taskIds: [id] };
+    });
+  };
+
+  const pathResult =
+    pathStart !== undefined && pathEnd !== undefined && !history.isLoading && !history.isError
+      ? calculateGraphLongestPath({
+          durations: history.durations,
+          edges: graphData.edges,
+          end: pathEnd,
+          nodes: graphData.nodes,
+          start: pathStart,
+        })
+      : undefined;
+
+  const pathIds = pathResult?.status === "found" ? pathResult.path : (activePathSelection?.taskIds ?? []);
+
+  const visiblePathIds = pathIds.map(
+    (id) =>
+      findGroupAncestorIds(graphData.nodes, id).find((ancestorId) => !openGroupIds.includes(ancestorId)) ??
+      id,
+  );
+
+  const pathNodeIds = new Set(visiblePathIds);
+
+  const pathSuccessors = new Map<string, Set<string>>();
+
+  if (pathResult?.status === "found") {
+    for (let i = 1; i < visiblePathIds.length; i++) {
+      const source = visiblePathIds[i - 1];
+      const target = visiblePathIds[i];
+
+      if (source !== undefined && target !== undefined && source !== target) {
+        const successors = pathSuccessors.get(source) ?? new Set<string>();
+
+        successors.add(target);
+        pathSuccessors.set(source, successors);
+      }
+    }
+  }
+
   const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
     enabled: Boolean(runId),
   });
@@ -177,7 +260,11 @@ export const Graph = () => {
       ...node,
       data: {
         ...node.data,
+        isOnLongestPath: pathNodeIds.has(node.id),
         isSelected: isNodeSelected(node.id),
+        ...(pathMode && node.type === "task" && !node.data.isGroup
+          ? { onLongestPathSelect: selectPathTask }
+          : {}),
         mappedInstances: mappedResults.find((result) => result.taskId === node.id)?.data?.task_instances,
         mappedTotal:
           mappedResults.find((result) => result.taskId === node.id)?.data?.total_entries ?? undefined,
@@ -199,7 +286,7 @@ export const Graph = () => {
   const gatePathEdgeIds = data
     ? getGatePathEdgeIdsForSelection(data.nodes, data.edges, isNodeSelected)
     : new Set<string>();
-  const edges =
+  const gateHighlightedEdges =
     gatePathEdgeIds.size > 0
       ? filteredEdges.map((edge) =>
           gatePathEdgeIds.has(edge.id)
@@ -207,6 +294,45 @@ export const Graph = () => {
             : edge,
         )
       : filteredEdges;
+
+  const edges =
+    pathResult?.status === "found"
+      ? gateHighlightedEdges.map((edge) =>
+          edge.data !== undefined && pathSuccessors.get(edge.source)?.has(edge.target)
+            ? {
+                ...edge,
+                data: {
+                  ...edge.data,
+                  rest: { ...edge.data.rest, isOnLongestPath: true },
+                },
+              }
+            : edge,
+        )
+      : gateHighlightedEdges;
+
+  let pathMessage: string | undefined;
+
+  if (pathMode) {
+    if (pathStart === undefined) {
+      pathMessage = translate("graph.longestPathSelectStart");
+    } else if (pathEnd === undefined) {
+      pathMessage = translate("graph.longestPathSelectEnd", { start: pathStart });
+    } else if (history.isError) {
+      pathMessage = translate("graph.longestPathHistoryError");
+    } else if (history.isLoading) {
+      pathMessage = translate("graph.longestPathLoading");
+    } else if (pathResult?.status === "found") {
+      pathMessage = translate("graph.longestPathDuration", {
+        duration: pathResult.duration.toFixed(1),
+      });
+    } else if (pathResult?.status === "unreachable") {
+      pathMessage = translate("graph.longestPathUnreachable");
+    } else if (pathResult?.status === "missingHistory") {
+      pathMessage = translate("graph.longestPathMissingHistory");
+    } else {
+      pathMessage = translate("graph.longestPathUnsupported");
+    }
+  }
 
   const selectedNodeId = taskId ?? groupId;
 
@@ -244,6 +370,28 @@ export const Graph = () => {
         style={getReactFlowThemeStyle(colorMode)}
       >
         <Background />
+        <Panel position="top-right" style={{ marginTop: 56 }}>
+          <Box bg="bg" borderRadius="md" borderWidth={1} maxWidth="320px" p={2}>
+            <Button
+              aria-pressed={pathMode}
+              disabled={!pathModeAvailable}
+              onClick={() =>
+                setPathSelection(
+                  pathMode ? undefined : { dagId, taskIds: [], versionNumber: selectedVersion },
+                )
+              }
+              size="sm"
+              variant="outline"
+            >
+              {translate("graph.longestPath")}
+            </Button>
+            {pathMessage === undefined ? undefined : (
+              <Text as="output" display="block" fontSize="sm" mt={2}>
+                {pathMessage}
+              </Text>
+            )}
+          </Box>
+        </Panel>
         {/* Fit the viewport after each new ELK layout instead of using the
             fitView prop, which re-fires on every re-mount even when nodes are
             served from the React Query cache. */}

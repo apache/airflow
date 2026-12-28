@@ -29,10 +29,11 @@ import type { EdgeData } from "./reactflowUtils";
 type Props = EdgeType<EdgeData>;
 
 const CustomEdge = ({ data, source, target }: Props) => {
-  const [strokeColor, blueColor, dataEdgeColor] = useToken("colors", [
+  const [strokeColor, blueColor, dataEdgeColor, longestPathColor] = useToken("colors", [
     "border.inverted",
     "blue.500",
     "purple.500",
+    "green.500",
   ]);
 
   // Read isSelected directly from the node store so that selection changes
@@ -51,7 +52,13 @@ const CustomEdge = ({ data, source, target }: Props) => {
   // currently selected asset/Dag. See getGatePathEdgeIdsForSelection.
   const isSelected = Boolean(rest.isSelected) || nodesData.some((node) => Boolean(node.data.isSelected));
 
-  const edgeStrokeColor = isSelected ? (rest.edgeType === "data" ? dataEdgeColor : blueColor) : strokeColor;
+  const edgeStrokeColor = rest.isOnLongestPath
+    ? longestPathColor
+    : isSelected
+      ? rest.edgeType === "data"
+        ? dataEdgeColor
+        : blueColor
+      : strokeColor;
 
   return (
     <g {...opacityStyle(rest.isFiltered)}>
@@ -81,7 +88,7 @@ const CustomEdge = ({ data, source, target }: Props) => {
           key={section.id}
           stroke={edgeStrokeColor}
           strokeDasharray={rest.isSetupTeardown ? "10,5" : undefined}
-          strokeWidth={isSelected ? 3 : 1}
+          strokeWidth={rest.isOnLongestPath === true || isSelected ? 3 : 1}
           x={(point: ElkPoint) => point.x}
           y={(point: ElkPoint) => point.y}
         />
