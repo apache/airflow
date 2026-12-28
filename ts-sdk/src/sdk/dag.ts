@@ -357,23 +357,23 @@ export interface TaskGroupRef extends Node {
   if<TArgs extends object | void = void>(
     taskId: string,
     handler: (args: TArgs) => boolean | Promise<boolean>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Condition;
   /** Declare a condition whose id is the handler's function name, prefixed the same way. */
   if<TArgs extends object | void = void>(
     handler: (args: TArgs) => boolean | Promise<boolean>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Condition;
   /** Declare a switch in this group; its id is prefixed as a task's is. */
   switch<TArgs extends object | void = void>(
     taskId: string,
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   /** Declare a switch whose id is the handler's function name, prefixed the same way. */
   switch<TArgs extends object | void = void>(
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   /**
    * Run this group again and again, `maxIterations` times at most, as a task loop.
@@ -825,20 +825,6 @@ export type TeardownArgs<TArgs extends object | void> = [TArgs] extends [void]
   : [inputs: TaskInputs<TArgs>, options?: TeardownOptions];
 
 /**
- * The options of a deciding task, a condition from `if` or a switch from `switch`: a task's,
- * without `returnsDagResult`. Only a task, a setup or a teardown can return the Dag result.
- */
-export type DeciderOptions = Omit<TaskOptions, "returnsDagResult">;
-
-/**
- * The arguments after a deciding task's handler: its inputs, then its {@link DeciderOptions}, as
- * {@link TaskArgs} are for a task.
- */
-export type DeciderArgs<TArgs extends object | void> = [TArgs] extends [void]
-  ? [inputs?: undefined, options?: DeciderOptions]
-  : [inputs: TaskInputs<TArgs>, options?: DeciderOptions];
-
-/**
  * A placed multi-way branch: name each task the decider chooses between.
  *
  * ```ts
@@ -1194,11 +1180,11 @@ export class Dag {
   if<TArgs extends object | void = void>(
     taskId: string,
     handler: (args: TArgs) => boolean | Promise<boolean>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Condition;
   if<TArgs extends object | void = void>(
     handler: (args: TArgs) => boolean | Promise<boolean>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Condition;
   if(
     taskIdOrHandler: string | ((args: never) => boolean | Promise<boolean>),
@@ -1319,11 +1305,11 @@ export class Dag {
   switch<TArgs extends object | void = void>(
     taskId: string,
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   switch<TArgs extends object | void = void>(
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   switch(
     taskIdOrHandler: string | ((args: never) => TaskRef | Promise<TaskRef>),
@@ -1536,7 +1522,6 @@ export class Dag {
     }
     const { rest: ownOptions, onFailureFailDagrun } = this.#splitRoleOptions(taskId, options, role);
     const spec = this.#taskSpecOf(taskId, ownOptions);
-    // TypeScript already says so through DeciderOptions, but plain JavaScript and a cast reach here.
     if (
       decider !== undefined &&
       spec.returnsDagResult !== undefined &&

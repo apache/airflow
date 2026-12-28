@@ -29,8 +29,6 @@ import type {
   DagRun,
   DagRunType,
   DagSpec,
-  DeciderArgs,
-  DeciderOptions,
   GetXComOpts,
   JsonValue,
   LoopContext,
@@ -481,23 +479,9 @@ describe("public API", () => {
     expectTypeOf<TeardownArgs<void>>().toEqualTypeOf<
       [inputs?: undefined, options?: TeardownOptions]
     >();
-    // A condition or a switch takes a task's options without returnsDagResult.
-    expectTypeOf<DeciderOptions>().toEqualTypeOf<Omit<TaskOptions, "returnsDagResult">>();
-    expectTypeOf<DeciderArgs<void>>().toEqualTypeOf<
-      [inputs?: undefined, options?: DeciderOptions]
-    >();
-    const typedDeciders = new Dag("typed_deciders");
-    const picked = typedDeciders.task("a", async () => 1);
-    // Never called: it only has to type-check, and each line below is rejected.
-    const rejectedResults = (scope: Dag | TaskGroupRef) => {
-      // @ts-expect-error only a task, a setup or a teardown returns the Dag result
-      scope.if("c", async () => true, undefined, { returnsDagResult: true });
-      // @ts-expect-error nor does a switch
-      scope.switch("s", async () => picked, undefined, { returnsDagResult: true });
-    };
-    expect(rejectedResults).toBeTypeOf("function");
+    // Never called: it only has to type-check, and the line below is rejected.
     const rejectedGateResult = (group: TaskGroupRef) => {
-      // @ts-expect-error nor does a loop's gate
+      // @ts-expect-error only a task, a setup or a teardown returns the Dag result, not a loop's gate
       group.loop({ maxIterations: 2, returnsDagResult: true });
     };
     expect(rejectedGateResult).toBeTypeOf("function");
