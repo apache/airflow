@@ -183,6 +183,17 @@ def test_empty_timetable_manual_run() -> None:
     assert manual_run_data_interval == DataInterval(start=START_DATE, end=START_DATE)
 
 
+def test_naive_event_dates_are_made_aware(restriction: TimeRestriction):
+    expected = pendulum.DateTime(2021, 9, 8, tzinfo=utc)
+    timetable = EventsTimetable(event_dates=[pendulum.naive(2021, 9, 8)], restrict_to_events=True)
+
+    next_info = timetable.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
+    assert next_info == DagRunInfo.exact(expected)
+
+    manual_run_data_interval = timetable.infer_manual_data_interval(run_after=NON_EVENT_DATE)
+    assert manual_run_data_interval == DataInterval.exact(expected)
+
+
 def test_serialize(unrestricted_timetable: Timetable):
     serialized = unrestricted_timetable.serialize()
     assert serialized == {
