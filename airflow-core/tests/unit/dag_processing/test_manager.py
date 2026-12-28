@@ -2829,6 +2829,7 @@ class TestDagFileProcessorManager:
             filehandle.close()
         assert len(list(tmp_path.rglob("*.log"))) == expected_log_files
 
+    @pytest.mark.execution_timeout(60)
     def test_create_process_stdout_target_logs_once_to_stdout(self, tmp_path, capsys):
         (tmp_path / "my_dag.py").write_text(
             textwrap.dedent(
@@ -2860,6 +2861,7 @@ class TestDagFileProcessorManager:
         assert "dag_file=my_dag.py" in lines[0]
         assert "bundle_name=testing" in lines[0]
 
+    @pytest.mark.execution_timeout(60)
     def test_create_process_stdout_target_keeps_prints_with_processor_level_warning(self, tmp_path, caplog):
         (tmp_path / "my_dag.py").write_text(
             textwrap.dedent(

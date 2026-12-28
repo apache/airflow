@@ -3191,10 +3191,13 @@ class TestDagFileProcessorProcess:
         w.close()
         return instance
 
-    def test_close_without_log_file(self, proc):
+    @patch.object(DagFileProcessorProcess, "cleanup_sockets_after_kill", autospec=True)
+    def test_close_without_log_file(self, mock_cleanup_sockets, proc):
         proc.logger_filehandle = None
 
         proc.close()
+
+        mock_cleanup_sockets.assert_called_once_with(proc)
 
     def test_create_log_forwarder_rewrites_task_prefix_to_dag_processor(self, proc):
         from airflow.sdk.execution_time.supervisor import WatchedSubprocess
