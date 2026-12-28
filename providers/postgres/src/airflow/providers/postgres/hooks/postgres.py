@@ -829,6 +829,8 @@ class PostgresHook(DbApiHook):
         :param array_fields: Column names whose list values should be passed through
             unchanged on psycopg3 (for PostgreSQL array columns) instead of being
             wrapped in ``psycopg.types.json.Json``. Requires ``target_fields``.
+            Has no effect on psycopg2, where list values are already passed through
+            unchanged for driver adaptation.
         """
         array_field_set = set(array_fields) if array_fields else set()
         if array_field_set:

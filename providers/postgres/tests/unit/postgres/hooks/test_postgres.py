@@ -1422,6 +1422,35 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
             "psycopg3's executemany already uses pipelining for optimal performance."
         )
 
+    def test_insert_rows_array_fields_integration(self):
+        table = "test_insert_rows_array_fields_ppg3"
+        hook = PostgresHook()
+        try:
+            hook.run(f"DROP TABLE IF EXISTS {table}")
+            hook.run(f"CREATE TABLE {table} (id INT, tags TEXT[], doc JSONB, meta JSONB)")
+
+            hook.insert_rows(
+                table=table,
+                rows=[(1, ["a", "b"], ["c", "d"], None), (2, [], [], {"k": "v"})],
+                target_fields=["id", "tags", "doc", "meta"],
+                array_fields=["tags"],
+            )
+            # Existing default behavior without array_fields: list goes to JSONB column.
+            hook.insert_rows(
+                table=table,
+                rows=[(3, None, ["x", "y"], {"m": 1})],
+                target_fields=["id", "tags", "doc", "meta"],
+            )
+
+            records = hook.get_records(f"SELECT id, tags, doc, meta FROM {table} ORDER BY id")
+            assert records == [
+                (1, ["a", "b"], ["c", "d"], None),
+                (2, [], [], {"k": "v"}),
+                (3, None, ["x", "y"], {"m": 1}),
+            ]
+        finally:
+            hook.run(f"DROP TABLE IF EXISTS {table}")
+
 
 class TestPostgresHookBulkTableName:
     @pytest.mark.parametrize(
@@ -1597,3 +1626,25 @@ class TestPostgresHookInsertRowsArrayFields:
                 target_fields=["id", "tags"],
                 array_fields=["missing"],
             )
+
+    def test_insert_rows_array_fields_psycopg2_no_effect(self, monkeypatch):
+        monkeypatch.setattr("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", False)
+
+        cur = mock.MagicMock()
+        conn = mock.MagicMock()
+        conn.cursor.return_value = cur
+        hook = PostgresHook()
+        monkeypatch.setattr(hook, "get_conn", lambda: conn)
+        monkeypatch.setattr(hook, "set_autocommit", lambda *args, **kwargs: None)
+
+        hook.insert_rows(
+            table="repro",
+            rows=[(1, ["a", "b"], ["c", "d"])],
+            target_fields=["id", "tags", "doc"],
+            array_fields=["tags"],
+        )
+
+        sent_row = cur.execute.call_args.args[1]
+        assert sent_row == (1, ["a", "b"], ["c", "d"])
+        assert type(sent_row[1]) is list
+        assert type(sent_row[2]) is list
