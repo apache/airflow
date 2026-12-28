@@ -26,8 +26,6 @@ from __future__ import annotations
 
 import base64
 import json
-import struct
-import zlib
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -39,7 +37,6 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, ThinkingPart
 
-from airflow.models.connection import Connection
 from airflow.providers.common.ai.durable.member_stamp import get_member_conn_id
 from airflow.providers.common.ai.hooks.pydantic_ai import (
     PydanticAIAzureHook,
@@ -48,10 +45,11 @@ from airflow.providers.common.ai.hooks.pydantic_ai import (
     PydanticAIVertexHook,
 )
 
-from unit.common.ai.hooks.test_pydantic_ai import _ConnRegistry
-
 PRIMARY_HOST = "primary.invalid"
+ANTHROPIC_HOST = "anthropic.invalid"
 AZURE_HOST = "resource.openai.azure.com"
+INSTRUCTIONS = "Look the cities up before answering."
+ASSISTANT_TEXT = "Let me locate Paris first."
 PROMPT = "Compare the weather in Paris and Tokyo."
 FINAL_ANSWER = "Answered by the target."
 THINKING = "I need the coordinates first."
@@ -97,8 +95,15 @@ class Origin:
     def build_tool_response(self, turn: int) -> dict:
         calls = list(zip(self.build_call_ids()[turn], TOOL_TURNS[turn]))
         if self.sdk == "openai":
-            reasoning = [
-                {"type": "reasoning", "id": "rs_0", "summary": [], "encrypted_content": ENCRYPTED_REASONING}
+            preamble = [
+                {"type": "reasoning", "id": "rs_0", "summary": [], "encrypted_content": ENCRYPTED_REASONING},
+                {
+                    "type": "message",
+                    "id": "msg_0",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": ASSISTANT_TEXT, "annotations": []}],
+                },
             ]
             return {
                 "id": f"resp_{turn}",
@@ -109,7 +114,7 @@ class Origin:
                 "parallel_tool_calls": True,
                 "tool_choice": "auto",
                 "tools": [],
-                "output": (reasoning if turn == 0 else [])
+                "output": (preamble if turn == 0 else [])
                 + [
                     {
                         "type": "function_call",
@@ -122,13 +127,16 @@ class Origin:
                     for call_id, (name, args) in calls
                 ],
             }
-        thinking = [{"type": "thinking", "thinking": THINKING, "signature": SIGNATURE}] if turn == 0 else []
+        preamble = [
+            {"type": "thinking", "thinking": THINKING, "signature": SIGNATURE},
+            {"type": "text", "text": ASSISTANT_TEXT},
+        ]
         return {
             "id": f"msg_{turn}",
             "type": "message",
             "role": "assistant",
             "model": "claude-sonnet-5-5",
-            "content": thinking
+            "content": (preamble if turn == 0 else [])
             + [
                 {"type": "tool_use", "id": call_id, "name": name, "input": args}
                 for call_id, (name, args) in calls
@@ -138,22 +146,24 @@ class Origin:
         }
 
 
-ORIGINS = [
-    pytest.param(Origin("openai", "openai:gpt-5", PRIMARY_HOST, "call_"), id="from-openai"),
-    pytest.param(
-        Origin("anthropic", "anthropic:claude-sonnet-5-5", PRIMARY_HOST, "toolu_"), id="from-anthropic"
-    ),
-]
+ORIGINS = {
+    "from-openai": Origin("openai", "openai:gpt-5", PRIMARY_HOST, "call_"),
+    "from-anthropic": Origin("anthropic", "anthropic:claude-sonnet-5-5", PRIMARY_HOST, "toolu_"),
+}
 
-# One turn of the history as a vendor receives it: the calls as (ID, name, arguments) and the
-# results as (ID, content). Every parser below also checks how the vendor pairs the two.
-Turn = tuple[list[tuple[str, str, dict]], list[tuple[str, object]]]
+# One turn of the history as a vendor receives it: the assistant text, the calls as
+# (ID, name, arguments) and the results as (ID, content). Every parser below also checks how the
+# vendor pairs calls and results.
+Turn = tuple[list[str], list[tuple[str, str, dict]], list[tuple[str, object]]]
 
 
 def parse_bedrock(body: dict) -> list[Turn]:
     messages = body["messages"]
     roles = [message["role"] for message in messages]
     assert roles == ["user", "assistant"] * (len(roles) // 2) + ["user"], "Converse roles must alternate"
+    assert [block.get("text") for block in messages[0]["content"]] == [PROMPT]
+    # The later user turns carry tool results and nothing else.
+    assert all("toolResult" in block for user in messages[2::2] for block in user["content"])
 
     turns = []
     # Converse wants every result of an assistant turn in the user message right after it.
@@ -168,8 +178,39 @@ def parse_bedrock(body: dict) -> list[Turn]:
             contents.append(block["json"] if "json" in block else _maybe_json(block["text"]))
         turns.append(
             (
+                [block["text"] for block in assistant["content"] if "text" in block],
                 [(c["toolUseId"], c["name"], c["input"]) for c in calls],
                 [(r["toolUseId"], content) for r, content in zip(results, contents)],
+            )
+        )
+    return turns
+
+
+def parse_anthropic(body: dict) -> list[Turn]:
+    messages = body["messages"]
+    roles = [message["role"] for message in messages]
+    assert roles == ["user", "assistant"] * (len(roles) // 2) + ["user"], "Messages roles must alternate"
+    assert [block.get("text") for block in messages[0]["content"]] == [PROMPT]
+    assert all(block["type"] == "tool_result" for user in messages[2::2] for block in user["content"])
+
+    turns = []
+    for assistant, user in zip(messages[1::2], messages[2::2]):
+        calls = [block for block in assistant["content"] if block["type"] == "tool_use"]
+        results = [block for block in user["content"] if block["type"] == "tool_result"]
+        assert [r["tool_use_id"] for r in results] == [c["id"] for c in calls]
+        assert not any(r.get("is_error") for r in results)
+        contents = []
+        for result in results:
+            content = result["content"]
+            if isinstance(content, list):
+                (block,) = content
+                content = block["text"]
+            contents.append(_maybe_json(content))
+        turns.append(
+            (
+                [block["text"] for block in assistant["content"] if block["type"] == "text"],
+                [(c["id"], c["name"], c["input"]) for c in calls],
+                [(r["tool_use_id"], content) for r, content in zip(results, contents)],
             )
         )
     return turns
@@ -179,6 +220,8 @@ def parse_gemini(body: dict) -> list[Turn]:
     contents = body["contents"]
     roles = [content["role"] for content in contents]
     assert roles == ["user", "model"] * (len(roles) // 2) + ["user"], "Gemini roles must alternate"
+    assert [part.get("text") for part in contents[0]["parts"]] == [PROMPT]
+    assert all("functionResponse" in part for user in contents[2::2] for part in user["parts"])
 
     turns = []
     # Gemini pairs by position and name: the responses follow their calls, in the same order.
@@ -188,9 +231,13 @@ def parse_gemini(body: dict) -> list[Turn]:
         responses = [part["functionResponse"] for part in user["parts"] if "functionResponse" in part]
         assert [(r["id"], r["name"]) for r in responses] == [(c["id"], c["name"]) for c in calls]
         # The first call of a turn is rejected without a thought signature.
-        assert call_parts[0].get("thoughtSignature")
+        # A call that Gemini did not make has no signature of its own, so the documented
+        # placeholder goes in its place.
+        signature = base64.urlsafe_b64decode(call_parts[0]["thoughtSignature"])
+        assert signature == b"skip_thought_signature_validator"
         turns.append(
             (
+                [part["text"] for part in model["parts"] if "text" in part],
                 [(c["id"], c["name"], c["args"]) for c in calls],
                 [(r["id"], r["response"].get("return_value", r["response"])) for r in responses],
             )
@@ -201,6 +248,7 @@ def parse_gemini(body: dict) -> list[Turn]:
 def parse_azure_chat(body: dict) -> list[Turn]:
     messages = [m for m in body["messages"] if m["role"] not in ("system", "developer")]
     assert messages[0]["role"] == "user"
+    assert messages[0]["content"] == PROMPT
 
     turns = []
     index = 1
@@ -214,6 +262,7 @@ def parse_azure_chat(body: dict) -> list[Turn]:
         assert all(c["type"] == "function" for c in calls)
         turns.append(
             (
+                [assistant["content"]] if assistant.get("content") else [],
                 [(c["id"], c["function"]["name"], json.loads(c["function"]["arguments"])) for c in calls],
                 [(r["tool_call_id"], _maybe_json(r["content"])) for r in results],
             )
@@ -223,9 +272,19 @@ def parse_azure_chat(body: dict) -> list[Turn]:
 
 
 def parse_azure_responses(body: dict) -> list[Turn]:
-    items = [item for item in body["input"] if item.get("type", "message") != "message"]
-    # Anything else, a leaked ``reasoning`` item included, has no place between calls and results.
-    assert {item["type"] for item in items} <= {"function_call", "function_call_output"}
+    types = [item.get("type", "message") for item in body["input"]]
+    first_call = types.index("function_call")
+    # Only the prompt and the assistant text lead up to the first call. From there on nothing else,
+    # a message or a leaked ``reasoning`` item included, has a place between calls and results.
+    assert set(types[:first_call]) == {"message"}
+    assert set(types[first_call:]) <= {"function_call", "function_call_output"}
+    assert [item["content"] for item in body["input"][:first_call] if item.get("role") == "user"] == [PROMPT]
+    items = body["input"][first_call:]
+    texts = [
+        item["content"] if isinstance(item["content"], str) else item["content"][0]["text"]
+        for item in body["input"][:first_call]
+        if item.get("role") == "assistant"
+    ]
     calls = [item for item in items if item["type"] == "function_call"]
     # Item IDs belong to the service that issued them; only ``call_id`` may cross over.
     assert all("id" not in call for call in calls)
@@ -245,6 +304,7 @@ def parse_azure_responses(body: dict) -> list[Turn]:
         index += len(results)
         turns.append(
             (
+                [] if turns else texts,
                 [(c["call_id"], c["name"], json.loads(c["arguments"])) for c in turn_calls],
                 [(r["call_id"], _maybe_json(r["output"])) for r in results],
             )
@@ -257,6 +317,12 @@ def _maybe_json(text: str) -> object:
     return json.loads(text) if text.startswith(("{", "[")) else text
 
 
+def join_texts(texts: list[str]) -> str:
+    # Vendors differ in whether two pieces of text stay separate or are joined, and whether
+    # thinking passed on as text is wrapped in tags.
+    return "\n\n".join(texts).replace("<think>\n", "").replace("\n</think>", "")
+
+
 @dataclass
 class Target:
     """The vendor that takes the run over."""
@@ -267,6 +333,7 @@ class Target:
     model: str
     parse: Callable[[dict], list[Turn]]
     declared_tools: Callable[[dict], list[str]]
+    instructions: Callable[[dict], list[str]]
     response: dict
     password: str | None = None
     host: str | None = None
@@ -292,6 +359,40 @@ def get_chat_tool_names(body: dict) -> list[str]:
 def get_responses_tool_names(body: dict) -> list[str]:
     return [tool["name"] for tool in body["tools"]]
 
+
+def get_anthropic_tool_names(body: dict) -> list[str]:
+    return [tool["name"] for tool in body["tools"]]
+
+
+def get_bedrock_instructions(body: dict) -> list[str]:
+    return [block["text"] for block in body["system"]]
+
+
+def get_gemini_instructions(body: dict) -> list[str]:
+    return [part["text"] for part in body["systemInstruction"]["parts"]]
+
+
+def get_chat_instructions(body: dict) -> list[str]:
+    return [m["content"] for m in body["messages"] if m["role"] in ("system", "developer")]
+
+
+def get_responses_instructions(body: dict) -> list[str]:
+    return [body["instructions"]]
+
+
+def get_anthropic_instructions(body: dict) -> list[str]:
+    return [block["text"] for block in body["system"]]
+
+
+ANTHROPIC_RESPONSE = {
+    "id": "msg_target",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5-5",
+    "content": [{"type": "text", "text": FINAL_ANSWER}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 1, "output_tokens": 1},
+}
 
 BEDROCK_RESPONSE = {
     "output": {"message": {"role": "assistant", "content": [{"text": FINAL_ANSWER}]}},
@@ -339,9 +440,7 @@ _BEDROCK_EXTRA = {
 }
 
 
-def _build_bedrock_target(
-    model_id: str, url_suffix: str, *, keeps_anthropic_thinking: bool = False
-) -> Target:
+def _build_bedrock_target(model_id: str, *, keeps_anthropic_thinking: bool = False) -> Target:
     return Target(
         sdk="boto3",
         hook_class=PydanticAIBedrockHook,
@@ -349,9 +448,10 @@ def _build_bedrock_target(
         model=f"bedrock:{model_id}",
         parse=parse_bedrock,
         declared_tools=get_bedrock_tool_names,
+        instructions=get_bedrock_instructions,
         response=BEDROCK_RESPONSE,
         extra=_BEDROCK_EXTRA,
-        url_suffix=url_suffix,
+        url_suffix="/converse",
         keeps_anthropic_thinking=keeps_anthropic_thinking,
     )
 
@@ -360,6 +460,7 @@ def _build_azure_target(
     prefix: str,
     parse: Callable[[dict], list[Turn]],
     declared_tools: Callable[[dict], list[str]],
+    instructions: Callable[[dict], list[str]],
     response: dict,
     url_suffix: str,
 ) -> Target:
@@ -370,6 +471,7 @@ def _build_azure_target(
         model=f"{prefix}:gpt-5",
         parse=parse,
         declared_tools=declared_tools,
+        instructions=instructions,
         response=response,
         password="test-key",
         host=f"https://{AZURE_HOST}/openai/v1",
@@ -378,94 +480,63 @@ def _build_azure_target(
     )
 
 
-TARGETS = [
-    pytest.param(
-        _build_bedrock_target(
-            "us.anthropic.claude-sonnet-4-5-20250929-v1:0", "/converse-stream", keeps_anthropic_thinking=True
-        ),
-        id="to-bedrock-claude",
+TARGETS = {
+    "to-bedrock-claude": _build_bedrock_target(
+        "us.anthropic.claude-sonnet-4-5-20250929-v1:0", keeps_anthropic_thinking=True
     ),
-    pytest.param(_build_bedrock_target("us.amazon.nova-pro-v1:0", "/converse"), id="to-bedrock-nova"),
-    pytest.param(
-        Target(
-            sdk="google.genai",
-            hook_class=PydanticAIVertexHook,
-            conn_type="pydanticai_vertex",
-            model="google-cloud:gemini-2.5-flash",
-            parse=parse_gemini,
-            declared_tools=get_gemini_tool_names,
-            response=GEMINI_RESPONSE,
-            extra={"api_key": "test-key"},
-            url_suffix=":generateContent",
-        ),
-        id="to-vertex-gemini",
+    "to-bedrock-nova": _build_bedrock_target("us.amazon.nova-pro-v1:0"),
+    "to-vertex-gemini": Target(
+        sdk="google.genai",
+        hook_class=PydanticAIVertexHook,
+        conn_type="pydanticai_vertex",
+        model="google-cloud:gemini-2.5-flash",
+        parse=parse_gemini,
+        declared_tools=get_gemini_tool_names,
+        instructions=get_gemini_instructions,
+        response=GEMINI_RESPONSE,
+        extra={"api_key": "test-key"},
+        url_suffix=":generateContent",
     ),
-    pytest.param(
-        _build_azure_target(
-            "azure", parse_azure_chat, get_chat_tool_names, CHAT_RESPONSE, "/chat/completions"
-        ),
-        id="to-azure-chat",
+    "to-azure-chat": _build_azure_target(
+        "azure",
+        parse_azure_chat,
+        get_chat_tool_names,
+        get_chat_instructions,
+        CHAT_RESPONSE,
+        "/chat/completions",
     ),
-    pytest.param(
-        _build_azure_target(
-            "azure-responses",
-            parse_azure_responses,
-            get_responses_tool_names,
-            RESPONSES_RESPONSE,
-            "/responses",
-        ),
-        id="to-azure-responses",
+    "to-azure-responses": _build_azure_target(
+        "azure-responses",
+        parse_azure_responses,
+        get_responses_tool_names,
+        get_responses_instructions,
+        RESPONSES_RESPONSE,
+        "/responses",
     ),
+}
+
+ANTHROPIC_TARGET = Target(
+    sdk="anthropic",
+    hook_class=PydanticAIHook,
+    conn_type="pydanticai",
+    model="anthropic:claude-sonnet-5-5",
+    parse=parse_anthropic,
+    declared_tools=get_anthropic_tool_names,
+    instructions=get_anthropic_instructions,
+    response=ANTHROPIC_RESPONSE,
+    password="test-key",
+    host=f"https://{ANTHROPIC_HOST}",
+    url_suffix="/v1/messages",
+    request_host=ANTHROPIC_HOST,
+)
+
+CASES = [
+    pytest.param(origin, target, id=f"{origin_id}-{target_id}")
+    for origin_id, origin in ORIGINS.items()
+    for target_id, target in TARGETS.items()
 ]
-
-
-def _render_anthropic_events(message: dict) -> bytes:
-    """Render a Messages API response as the event stream the Anthropic model asks for."""
-    events: list[dict] = [
-        {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}}
-    ]
-    for index, block in enumerate(message["content"]):
-        if block["type"] == "thinking":
-            start = {**block, "thinking": "", "signature": ""}
-            deltas = [
-                {"type": "thinking_delta", "thinking": block["thinking"]},
-                {"type": "signature_delta", "signature": block["signature"]},
-            ]
-        else:
-            start = {**block, "input": {}}
-            deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block["input"])}]
-        events.append({"type": "content_block_start", "index": index, "content_block": start})
-        events.extend({"type": "content_block_delta", "index": index, "delta": delta} for delta in deltas)
-        events.append({"type": "content_block_stop", "index": index})
-    events.append(
-        {"type": "message_delta", "delta": {"stop_reason": message["stop_reason"]}, "usage": message["usage"]}
-    )
-    events.append({"type": "message_stop"})
-    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
-
-
-def _render_bedrock_events(response: dict) -> bytes:
-    """Render a ``Converse`` response in the binary event stream of ``ConverseStream``."""
-    (block,) = response["output"]["message"]["content"]
-    events = [
-        ("messageStart", {"role": "assistant"}),
-        ("contentBlockDelta", {"contentBlockIndex": 0, "delta": block}),
-        ("contentBlockStop", {"contentBlockIndex": 0}),
-        ("messageStop", {"stopReason": response["stopReason"]}),
-        ("metadata", {"usage": response["usage"], "metrics": response["metrics"]}),
-    ]
-    stream = b""
-    for event_type, payload in events:
-        headers = b""
-        for name, value in ((":message-type", "event"), (":event-type", event_type)):
-            # Name length, name, value type 7 (string), value length, value.
-            headers += struct.pack("!B", len(name)) + name.encode()
-            headers += struct.pack("!BH", 7, len(value)) + value.encode()
-        body = json.dumps(payload).encode()
-        prelude = struct.pack("!II", 16 + len(headers) + len(body), len(headers))
-        message = prelude + struct.pack("!I", zlib.crc32(prelude)) + headers + body
-        stream += message + struct.pack("!I", zlib.crc32(message))
-    return stream
+# Only a run from another vendor crosses vendors on its way to the Anthropic API.
+CASES.append(pytest.param(ORIGINS["from-openai"], ANTHROPIC_TARGET, id="from-openai-to-anthropic"))
 
 
 class FakeWire:
@@ -490,12 +561,6 @@ class FakeWire:
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         body = await request.aread()
         status, payload = self._answer(request.url.host, str(request.url), body)
-        if status == 200 and request.url.host == PRIMARY_HOST and json.loads(body).get("stream"):
-            return httpx2.Response(
-                status,
-                content=_render_anthropic_events(payload),
-                headers={"content-type": "text/event-stream"},
-            )
         # Without this the OpenAI and Anthropic SDKs sleep and retry the 503.
         return httpx2.Response(status, json=payload, headers={"x-should-retry": "false"})
 
@@ -504,31 +569,11 @@ class FakeWire:
         from urllib3 import HTTPResponse
 
         status, payload = self._answer("bedrock", request.url, request.body)
-        if request.url.endswith("/converse-stream"):
-            content, content_type = _render_bedrock_events(payload), "application/vnd.amazon.eventstream"
-        else:
-            content, content_type = json.dumps(payload).encode(), "application/json"
-        raw = HTTPResponse(body=BytesIO(content), preload_content=False)
-        return AWSResponse(request.url, status, {"content-type": content_type}, raw)
+        raw = HTTPResponse(body=BytesIO(json.dumps(payload).encode()), preload_content=False)
+        return AWSResponse(request.url, status, {"content-type": "application/json"}, raw)
 
 
-@pytest.fixture
-def registry():
-    reg = _ConnRegistry()
-    with (
-        patch.object(PydanticAIHook, "get_connection", new=reg.get_connection),
-        patch.object(Connection, "get_hook", side_effect=reg.get_hook, autospec=True),
-        patch(
-            "airflow.providers.common.ai.hooks.pydantic_ai._get_registered_hooks",
-            autospec=True,
-            return_value=reg.hooks,
-        ),
-    ):
-        yield reg
-
-
-@pytest.mark.parametrize("target", TARGETS)
-@pytest.mark.parametrize("origin", ORIGINS)
+@pytest.mark.parametrize(("origin", "target"), CASES)
 def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origin, target):
     pytest.importorskip(origin.sdk)
     pytest.importorskip(target.sdk)
@@ -537,6 +582,7 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_CUSTOM_HEADERS",
         "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_DEFAULT_PROFILE",
         "AWS_PROFILE",
         "GOOGLE_CLOUD_LOCATION",
         "GOOGLE_CLOUD_PROJECT",
@@ -591,7 +637,14 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
         bedrock_patch,
     ):
         model = PydanticAIHook(llm_conn_id="primary").get_conn()
-        result = Agent(model, tools=[locate, forecast]).run_sync(PROMPT)
+        agent = Agent(
+            model,
+            instructions=INSTRUCTIONS,
+            tools=[locate, forecast],
+            # Without it, pydantic-ai's default for a model decides whether the request streams.
+            model_settings={"max_tokens": 1024},
+        )
+        result = agent.run_sync(PROMPT)
 
     assert result.output == FINAL_ANSWER
     assert get_member_conn_id(result.response) == "standby"
@@ -605,14 +658,24 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
     if target.request_host:
         assert httpx2.URL(url).host == target.request_host
     assert sorted(target.declared_tools(body)) == ["forecast", "locate"]
+    assert target.instructions(body) == [INSTRUCTIONS]
+    keeps_thinking = origin.sdk == "anthropic" and target.keeps_anthropic_thinking
+    first_text = ASSISTANT_TEXT
+    if origin.sdk == "anthropic" and not keeps_thinking:
+        # Thinking another vendor cannot verify is passed on as text.
+        first_text = f"{THINKING}\n\n{ASSISTANT_TEXT}"
     expected_turns = [
         (
+            text,
             [(call_id, name, args) for call_id, (name, args) in zip(ids, calls)],
             list(zip(ids, results)),
         )
-        for ids, calls, results in zip(origin.build_call_ids(), TOOL_TURNS, EXPECTED_RESULTS)
+        for text, ids, calls, results in zip(
+            [first_text, ""], origin.build_call_ids(), TOOL_TURNS, EXPECTED_RESULTS
+        )
     ]
-    assert target.parse(body) == expected_turns
+    turns = [(join_texts(texts), calls, results) for texts, calls, results in target.parse(body)]
+    assert turns == expected_turns
     sent = json.dumps(body, ensure_ascii=False)
     # The history must hold the vendor's opaque reasoning, or its absence below proves nothing.
     opaque = SIGNATURE if origin.sdk == "anthropic" else ENCRYPTED_REASONING
@@ -624,7 +687,7 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
         if isinstance(part, ThinkingPart)
     ]
     assert PROMPT in sent
-    if origin.sdk == "anthropic" and target.keeps_anthropic_thinking:
+    if keeps_thinking:
         assert body["messages"][1]["content"][0] == {
             "reasoningContent": {"reasoningText": {"text": THINKING, "signature": SIGNATURE}}
         }
@@ -632,5 +695,3 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
         # A thinking signature or encrypted reasoning is only valid at the vendor that issued it.
         assert opaque not in sent
         assert base64.b64encode(opaque.encode()).decode() not in sent
-        if origin.sdk == "anthropic":
-            assert THINKING in sent
