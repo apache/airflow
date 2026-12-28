@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.toolsets.llamaindex_retrieval import LlamaIndexRetrievalToolset
 from airflow.providers.common.ai.toolsets.managed_agent import (
     BaseManagedAgentToolset,
     ManagedAgentToolset,
@@ -33,6 +34,7 @@ __all__ = [
     "DataFusionToolset",
     "HookToolset",
     "HttpToolset",
+    "LlamaIndexRetrievalToolset",
     "MCPToolset",
     "ManagedAgentToolset",
     "ObjectStorageToolset",
