@@ -1765,6 +1765,25 @@ class TestLLMOperatorConfidenceFallback:
         assert record["connection"] == "second"
         assert [entry["connection"] for entry in record["rejected"]] == ["first"]
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
+    @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    def test_require_approval_does_not_reject_a_confident_answer(
+        self, mock_upsert, mock_trigger_cls, mock_hook_cls
+    ):
+        second = _member(("b", None))
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.9))), ("second", second))
+        context = MagicMock(spec=dict)
+        context["task_instance"].id = uuid4()
+
+        with pytest.raises(ApprovalPauseSignal) as exc_info:
+            _fallback_operator(require_approval=True).execute(context)
+
+        record = exc_info.value.kwargs["decision"]
+        assert record["connection"] == "first"
+        assert record["rejected"] == []
+        assert second.calls == []
+
     @pytest.mark.parametrize(
         "policy",
         [

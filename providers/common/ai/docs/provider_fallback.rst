@@ -147,7 +147,9 @@ and lists the ``rejected`` ones, even if the task then fails with
 ``LowConfidenceError``. If a later call raises after an answer was rejected (for
 example with ``FallbackChainExhaustedError`` or ``UsageLimitExceeded``), ``decision``
 is still pushed, with ``connection`` ``null``, ``decided_by`` ``"error"`` and the
-rejected answers in ``rejected``.
+rejected answers in ``rejected``. Only ``LLMBranchOperator`` and ``@task.llm_branch`` record
+what a rejected answer was, in ``proposed``; for ``LLMOperator`` and ``@task.llm`` it is
+``null``.
 
 Costs to know:
 
