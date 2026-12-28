@@ -43,6 +43,20 @@ class TestCliConfigList:
     def teardown_method(self) -> None:
         clear_db_jobs()
 
+    @pytest.mark.parametrize("job_type", ["SchedulerJob", "TriggererJob", "DagProcessorJob"])
+    def test_check_skips_stale_and_missing_heartbeats(self, job_type, stdout_capture):
+        with create_session() as session:
+            for heartbeat in (None, timezone.datetime(2000, 1, 1), timezone.utcnow()):
+                job = Job(job_type=job_type, state=JobState.RUNNING, latest_heartbeat=heartbeat)
+                session.add(job)
+            session.commit()
+
+        with stdout_capture as temp_stdout:
+            jobs_command.check(
+                self.parser.parse_args(["jobs", "check", "--job-type", job_type, "--limit", "0"])
+            )
+        assert "Found one alive job." in temp_stdout.getvalue()
+
     def test_should_report_success_for_one_working_scheduler(self, stdout_capture):
         with create_session() as session:
             self.scheduler_job = Job()

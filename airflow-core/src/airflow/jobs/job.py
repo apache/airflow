@@ -89,7 +89,7 @@ def _resolve_dagrun_model():
 
 
 @lru_cache
-def health_check_threshold(job_type: str, heartrate: int) -> int | float:
+def health_check_threshold(job_type: str | None, heartrate: float) -> int | float:
     grace_multiplier = 2.1
     health_check_threshold_value: int | float
     if job_type == "SchedulerJob":
@@ -219,11 +219,28 @@ class Job(Base, LoggingMixin):
         We define alive as in a state of RUNNING, and having sent a heartbeat
         within a multiple of the heartrate (default of 2.1)
         """
-        threshold_value = health_check_threshold(self.job_type, self.heartrate)
-        return Job._is_alive(
+        return Job.is_alive_from_heartbeat(
             state=self.state,
-            health_check_threshold_value=threshold_value,
+            job_type=self.job_type,
             latest_heartbeat=self.latest_heartbeat,
+            heartrate=self.heartrate,
+        )
+
+    @staticmethod
+    def is_alive_from_heartbeat(
+        *,
+        state: JobState | str | None,
+        job_type: str | None,
+        latest_heartbeat: datetime | None,
+        heartrate: float | None = None,
+    ) -> bool:
+        """Check liveness without requiring a mapped Job instance."""
+        if heartrate is None:
+            heartrate = Job._heartrate(str(job_type))
+        return Job._is_alive(
+            state=state,
+            health_check_threshold_value=health_check_threshold(job_type, heartrate),
+            latest_heartbeat=latest_heartbeat,
         )
 
     @provide_session
