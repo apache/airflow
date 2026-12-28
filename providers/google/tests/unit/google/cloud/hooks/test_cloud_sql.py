@@ -2076,7 +2076,7 @@ class TestCloudSqlProxyRunner:
 
     @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.httpx2.get")
     def test_download_sql_proxy_raises_on_error_status(self, mock_get, tmp_path):
-        mock_get.return_value = mock.Mock(status_code=404, content=b"", reason_phrase="Not Found")
+        mock_get.return_value = mock.Mock(status_code=404, content=b"not found", reason_phrase="Not Found")
         runner = CloudSqlProxyRunner(
             path_prefix=str(tmp_path / "12345678"),
             instance_specification="project:us-east-1:instance",
@@ -2084,6 +2084,53 @@ class TestCloudSqlProxyRunner:
 
         with pytest.raises(AirflowException, match="Status code = 404. Reason = Not Found"):
             runner._download_sql_proxy_if_needed()
+
+        assert not os.path.exists(runner.sql_proxy_path)
+        assert not os.path.exists(runner.sql_proxy_path + ".tmp")
+        assert list(tmp_path.glob("*.tmp")) == []
+
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.httpx2.get")
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.replace")
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.chmod")
+    def test_download_sql_proxy_chmods_unique_tmp_before_replace(
+        self, mock_chmod, mock_replace, mock_get, tmp_path
+    ):
+        mock_get.return_value = mock.Mock(status_code=200, content=b"binary")
+        runner = CloudSqlProxyRunner(
+            path_prefix=str(tmp_path / "12345678"),
+            instance_specification="project:us-east-1:instance",
+        )
+        events = []
+        mock_chmod.side_effect = lambda path, mode: events.append(("chmod", path, mode))
+        mock_replace.side_effect = lambda src, dst: events.append(("replace", src, dst))
+
+        runner._download_sql_proxy_if_needed()
+
+        assert len(events) == 2
+        assert events[0][0] == "chmod"
+        assert events[0][2] == 0o744
+        assert events[1][0] == "replace"
+        tmp_path_used = events[0][1]
+        assert events[1][1] == tmp_path_used
+        assert events[1][2] == runner.sql_proxy_path
+        assert tmp_path_used != runner.sql_proxy_path + ".tmp"
+        assert tmp_path_used.endswith(".tmp")
+        assert runner.sql_proxy_was_downloaded is True
+
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.httpx2.get")
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.replace")
+    def test_download_sql_proxy_cleans_up_tmp_on_replace_error(self, mock_replace, mock_get, tmp_path):
+        mock_get.return_value = mock.Mock(status_code=200, content=b"binary")
+        mock_replace.side_effect = OSError("replace failed")
+        runner = CloudSqlProxyRunner(
+            path_prefix=str(tmp_path / "12345678"),
+            instance_specification="project:us-east-1:instance",
+        )
+
+        with pytest.raises(OSError, match="replace failed"):
+            runner._download_sql_proxy_if_needed()
+
+        assert list(tmp_path.glob("*.tmp")) == []
 
     def test_cloud_sql_proxy_runner_adds_enable_iam_login_flag(self):
         runner = CloudSqlProxyRunner(

@@ -685,22 +685,35 @@ class CloudSqlProxyRunner(LoggingMixin):
             self.log.info("cloud-sql-proxy is already present")
             return
         download_url = self._get_sql_proxy_download_url()
-        proxy_path_tmp = self.sql_proxy_path + ".tmp"
-        self.log.info("Downloading cloud_sql_proxy from %s to %s", download_url, proxy_path_tmp)
+        proxy_dir = os.path.dirname(os.path.abspath(self.sql_proxy_path))
+        os.makedirs(proxy_dir, exist_ok=True)
+        self.log.info("Downloading cloud_sql_proxy from %s to %s", download_url, self.sql_proxy_path)
         response = httpx2.get(download_url, follow_redirects=True)
-        # Downloading to .tmp file first to avoid case where partially downloaded
-        # binary is used by parallel operator which uses the same fixed binary path
-        with open(proxy_path_tmp, "wb") as file:
-            file.write(response.content)
         if response.status_code != 200:
             raise AirflowException(
                 "The cloud-sql-proxy could not be downloaded. "
                 f"Status code = {response.status_code}. Reason = {response.reason_phrase}"
             )
 
-        self.log.info("Moving sql_proxy binary from %s to %s", proxy_path_tmp, self.sql_proxy_path)
-        shutil.move(proxy_path_tmp, self.sql_proxy_path)
-        os.chmod(self.sql_proxy_path, 0o744)  # Set executable bit
+        # Write to a unique temp file in the target directory and chmod before replace
+        # so parallel operators never collide on a shared .tmp file or see a
+        # non-executable binary.
+        proxy_path_tmp: str | None = None
+        try:
+            with NamedTemporaryFile(
+                dir=proxy_dir,
+                prefix=f".{os.path.basename(self.sql_proxy_path)}.",
+                suffix=".tmp",
+                delete=False,
+            ) as file:
+                proxy_path_tmp = file.name
+                file.write(response.content)
+            os.chmod(proxy_path_tmp, 0o744)  # Set executable bit before publishing
+            os.replace(proxy_path_tmp, self.sql_proxy_path)
+        except Exception:
+            if proxy_path_tmp and os.path.exists(proxy_path_tmp):
+                os.unlink(proxy_path_tmp)
+            raise
         self.sql_proxy_was_downloaded = True
 
     def _get_sql_proxy_download_url(self):
