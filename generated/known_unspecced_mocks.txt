@@ -459,7 +459,6 @@ providers/google/tests/unit/google/suite/transfers/test_gcs_to_sheets.py::5
 providers/google/tests/unit/google/suite/transfers/test_local_to_drive.py::1
 providers/google/tests/unit/google/suite/transfers/test_sql_to_sheets.py::2
 providers/google/tests/unit/google/test_go_module.py::2
-providers/odbc/tests/unit/odbc/hooks/test_odbc.py::5
 providers/openfaas/tests/unit/openfaas/hooks/test_openfaas.py::10
 providers/openlineage/tests/unit/openlineage/api/test_core.py::13
 providers/openlineage/tests/unit/openlineage/api/test_datasets.py::24
