@@ -31,6 +31,8 @@ from airflow.providers.amazon.aws.hooks.redshift_data import (
 from airflow.providers.amazon.aws.triggers.redshift_data import RedshiftDataTrigger
 from airflow.triggers.base import TriggerEvent
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 TEST_CONN_ID = "aws_default"
 TEST_TASK_ID = "123"
 POLL_INTERVAL = 4.0
@@ -179,11 +181,11 @@ class TestRedshiftDataTrigger:
         CancelStatement returns ``{"Status": bool}`` (False when Redshift declined, e.g. the
         statement already finished); on_kill must read that shape without error either way.
         """
-        mock_client = mock.AsyncMock()
-        mock_client.cancel_statement.return_value = {"Status": cancel_status}
-        mock_cm = mock.AsyncMock()
-        mock_cm.__aenter__.return_value = mock_client
-        mock_get_async_conn.return_value = mock_cm
+        mock_client = mock.MagicMock(spec=get_client_class("redshift-data"))
+        mock_client.cancel_statement = mock.AsyncMock(
+            spec=["__call__"], return_value={"Status": cancel_status}
+        )
+        mock_get_async_conn.return_value.__aenter__.return_value = mock_client
 
         trigger = RedshiftDataTrigger(
             statement_id="uuid",
@@ -221,11 +223,11 @@ class TestRedshiftDataTrigger:
     @mock.patch.object(RedshiftDataHook, "get_async_conn", autospec=True)
     async def test_on_kill_swallows_cancel_errors(self, mock_get_async_conn):
         """on_kill() logs and swallows exceptions raised while cancelling."""
-        mock_client = mock.AsyncMock()
-        mock_client.cancel_statement.side_effect = Exception("AWS API error")
-        mock_cm = mock.AsyncMock()
-        mock_cm.__aenter__.return_value = mock_client
-        mock_get_async_conn.return_value = mock_cm
+        mock_client = mock.MagicMock(spec=get_client_class("redshift-data"))
+        mock_client.cancel_statement = mock.AsyncMock(
+            spec=["__call__"], side_effect=Exception("AWS API error")
+        )
+        mock_get_async_conn.return_value.__aenter__.return_value = mock_client
 
         trigger = RedshiftDataTrigger(
             statement_id="uuid",

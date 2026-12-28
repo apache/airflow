@@ -68,6 +68,7 @@ if TYPE_CHECKING:
 
 MIXIN = "airflow.providers.common.ai.mixins.hitl_review"
 REVIEW_SUBJECT = "Review the output of task `test_task`"
+_TI_ATTRIBUTES = ["xcom_push", "xcom_pull", "dag_id", "run_id", "task_id", "map_index"]
 
 
 class FakeAgenticOperator(HITLReviewMixin):
@@ -102,12 +103,11 @@ def fake_op():
 
 def _make_mock_ti_with_xcom_from_supervisor(mock_supervisor_comms, map_index: int = -1):
     """Create a mock TI whose xcom_pull delegates to mock_supervisor_comms."""
-    ti = MagicMock(spec=["xcom_push", "xcom_pull", "dag_id", "run_id", "task_id", "map_index"])
+    ti = MagicMock(spec=_TI_ATTRIBUTES)
     ti.dag_id = "test_dag"
     ti.run_id = "run_1"
     ti.task_id = "test_task"
     ti.map_index = map_index
-    ti.xcom_push = MagicMock()
 
     def xcom_pull(key=XCOM_HUMAN_ACTION, task_ids=None, map_indexes=-1, **kwargs):
         if mock_supervisor_comms is None:
@@ -125,7 +125,7 @@ def _make_mock_ti_with_xcom_from_supervisor(mock_supervisor_comms, map_index: in
             return result.value
         return None
 
-    ti.xcom_pull = MagicMock(side_effect=xcom_pull)
+    ti.xcom_pull.side_effect = xcom_pull
     return ti
 
 
@@ -262,7 +262,7 @@ class TestHITLReviewMixin:
         with pytest.raises(HITLRejectException, match="Output rejected"):
             fake_op.run_hitl_review(context, "Rejected output")
 
-    @patch.object(FakeAgenticOperator, "regenerate_with_feedback")
+    @patch.object(FakeAgenticOperator, "regenerate_with_feedback", autospec=True)
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_changes_requested_calls_regenerate_and_pushes_new_output(
         self, mock_sleep, mock_regenerate, fake_op, mock_ti, context, mock_supervisor_comms
@@ -289,6 +289,7 @@ class TestHITLReviewMixin:
 
         assert result == "Revised: Add more detail"
         mock_regenerate.assert_called_once_with(
+            fake_op,
             feedback="Add more detail",
             message_history=None,
         )
@@ -373,7 +374,7 @@ class TestHITLReviewMixin:
 
         assert op.run_hitl_review(context, "Initial") == "Initial"
 
-    @patch.object(FakeAgenticOperator, "regenerate_with_feedback")
+    @patch.object(FakeAgenticOperator, "regenerate_with_feedback", autospec=True)
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_session_renders_a_sequence_prompt(
         self, mock_sleep, mock_regenerate, mock_ti, context, mock_supervisor_comms
@@ -449,7 +450,7 @@ class TestHITLReviewMixin:
 
         assert fake_op.run_hitl_review(context, "Output") == "Output"
 
-    @patch.object(FakeAgenticOperator, "regenerate_with_feedback")
+    @patch.object(FakeAgenticOperator, "regenerate_with_feedback", autospec=True)
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_empty_feedback_with_changes_requested_treats_as_approve(
         self, mock_sleep, mock_regenerate, fake_op, mock_ti, context, mock_supervisor_comms
@@ -494,7 +495,7 @@ class TestHITLReviewMixin:
         fake_op.log.warning.assert_called_with("Malformed human action XCom: %r", "not valid json")
         assert mock_supervisor_comms.send.call_count >= 4
 
-    @patch.object(FakeAgenticOperator, "regenerate_with_feedback")
+    @patch.object(FakeAgenticOperator, "regenerate_with_feedback", autospec=True)
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_older_iteration_ignored(
         self, mock_sleep, mock_regenerate, fake_op, mock_ti, context, mock_supervisor_comms
@@ -525,11 +526,7 @@ class TestHITLReviewMixin:
         op = FakeAgenticOperator()
         op.max_hitl_iterations = 1
 
-        ti = MagicMock()
-        ti.dag_id = "d"
-        ti.run_id = "r"
-        ti.task_id = "t"
-        ti.map_index = -1
+        ti = MagicMock(spec=_TI_ATTRIBUTES, dag_id="d", run_id="r", task_id="t", map_index=-1)
 
         session = AgentSessionData(
             status=SessionStatus.PENDING_REVIEW,
@@ -561,11 +558,7 @@ class TestHITLReviewMixin:
         op = FakeAgenticOperator()
         op.max_hitl_iterations = 5
 
-        ti = MagicMock()
-        ti.dag_id = "d"
-        ti.run_id = "r"
-        ti.task_id = "t"
-        ti.map_index = -1
+        ti = MagicMock(spec=_TI_ATTRIBUTES, dag_id="d", run_id="r", task_id="t", map_index=-1)
 
         session = AgentSessionData(
             status=SessionStatus.PENDING_REVIEW,
@@ -595,11 +588,7 @@ class TestHITLReviewMixin:
         time_machine.move_to("2025-01-01 12:00:00Z")
         op = FakeAgenticOperator()
 
-        ti = MagicMock()
-        ti.dag_id = "d"
-        ti.run_id = "r"
-        ti.task_id = "t"
-        ti.map_index = -1
+        ti = MagicMock(spec=_TI_ATTRIBUTES, dag_id="d", run_id="r", task_id="t", map_index=-1)
 
         session = AgentSessionData(
             status=SessionStatus.PENDING_REVIEW,

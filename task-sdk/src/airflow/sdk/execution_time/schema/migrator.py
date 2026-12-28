@@ -43,7 +43,7 @@ from pydantic import BaseModel, RootModel, ValidationError
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-    from cadwyn_core import VersionBundle
+    from cadwyn_core import VersionBundle, VersionChange
 
 
 @attrs.define
@@ -125,6 +125,17 @@ class SchemaVersionMigrator:
         if v not in self._bundle.version_values:
             raise ValueError(f"Version {v!r} not found in supervisor schema bundle")
         return v
+
+    def get_change_version(self, change: type[VersionChange]) -> str:
+        """Return the version that introduces *change*."""
+        for version in self._bundle.versions:
+            if change in version.changes:
+                return version.value
+        raise ValueError(f"{change.__name__} is not in the supervisor schema bundle")
+
+    def handles(self, version: str, change: type[VersionChange]) -> bool:
+        """Whether a runtime at supervisor schema *version* handles *change*."""
+        return self.resolve_version(version) >= self.get_change_version(change)
 
     def downgrade(
         self,

@@ -23,10 +23,11 @@ from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V
 if not AIRFLOW_V_3_1_PLUS:
     pytest.skip("Human in the loop is only compatible with Airflow >= 3.1.0", allow_module_level=True)
 
+import logging
 from collections.abc import Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, create_autospec, patch
 from uuid import uuid4
 
 from jinja2 import TemplateError
@@ -76,8 +77,8 @@ class FakeOperator(LLMApprovalMixin):
         self.approval_notifiers = approval_notifiers
         self.approval_assigned_users = list(approval_assigned_users or [])
 
-        self.defer = MagicMock()
-        self.log = MagicMock()
+        self.defer = create_autospec(BaseOperator(task_id=task_id).defer)
+        self.log = MagicMock(spec=logging.Logger)
 
 
 class MinimalOperator(LLMApprovalMixin):
@@ -88,7 +89,7 @@ class MinimalOperator(LLMApprovalMixin):
         self.task_id = "test_task"
         self.approval_timeout = None
         self.allow_modifications = False
-        self.defer = MagicMock(spec=BaseOperator.defer)
+        self.defer = create_autospec(BaseOperator(task_id=self.task_id).defer)
 
 
 @pytest.fixture
@@ -103,8 +104,7 @@ def approval_op_with_modifications():
 
 @pytest.fixture
 def context():
-    ti = MagicMock()
-    ti.id = uuid4()
+    ti = MagicMock(spec=["id"], id=uuid4())
     return {"task_instance": ti, "dag": DAG("test_dag")}
 
 
@@ -132,7 +132,7 @@ class _Doubled(BaseModel):
 @patch(AWAIT_INPUT_FLAG_PATH, False)
 class TestDeferForApproval:
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_defers_with_string_output(self, mock_upsert, mock_trigger_cls, approval_op, context):
         ti_id = context["task_instance"].id
 
@@ -152,7 +152,7 @@ class TestDeferForApproval:
         assert defer_kwargs["kwargs"]["generated_output"] == "some LLM output"
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_defers_with_pydantic_output(self, mock_upsert, mock_trigger_cls, approval_op, context):
         class Answer(BaseModel):
             text: str
@@ -191,7 +191,7 @@ class TestDeferForApproval:
         ],
     )
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_non_string_output_is_dumped_for_review(
         self, mock_upsert, mock_trigger_cls, approval_op, context, output, expected
     ):
@@ -201,7 +201,7 @@ class TestDeferForApproval:
         assert defer_kwargs["kwargs"]["generated_output"] == expected
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_allow_modifications_creates_default_output_param(
         self, mock_upsert, mock_trigger_cls, approval_op_with_modifications, context
     ):
@@ -214,7 +214,7 @@ class TestDeferForApproval:
         assert param["schema"] == {"type": "string"}
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_modification_schema_overrides_output_param_schema(
         self, mock_upsert, mock_trigger_cls, approval_op_with_modifications, context
     ):
@@ -226,7 +226,7 @@ class TestDeferForApproval:
         assert param["schema"] == schema
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_array_schema_passes_list_param_value(
         self, mock_upsert, mock_trigger_cls, approval_op_with_modifications, context
     ):
@@ -242,7 +242,7 @@ class TestDeferForApproval:
         assert defer_kwargs["kwargs"]["generated_output"] == '["task_a"]'
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_notifiers_fire_once_the_review_is_open(self, mock_upsert, mock_trigger_cls, context):
         delivered = []
         notifier = CallbackNotifier(lambda ctx: delivered.append((mock_upsert.call_count, ctx)))
@@ -255,7 +255,7 @@ class TestDeferForApproval:
         assert notified_context == {**context, "task": op}
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_notifier_renders_review_subject_and_body_despite_own_template_fields(
         self, mock_upsert, mock_trigger_cls, context
     ):
@@ -279,7 +279,7 @@ class TestDeferForApproval:
         ],
     )
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_notifier_render_error_fails_before_the_review_opens(
         self, mock_upsert, mock_trigger_cls, context, message, error
     ):
@@ -294,7 +294,7 @@ class TestDeferForApproval:
 
     @pytest.mark.parametrize("error", [RuntimeError("smtp down"), TemplateError("email body")])
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     @patch("airflow.providers.common.ai.utils.notifiers.log", autospec=True)
     def test_notifier_failure_does_not_stop_the_review(
         self, mock_log, mock_upsert, mock_trigger_cls, context, error
@@ -314,7 +314,7 @@ class TestDeferForApproval:
         op.defer.assert_called_once()
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_assigned_users_are_forwarded(self, mock_upsert, mock_trigger_cls, context):
         users = [{"id": "u1", "name": "alice"}]
         op = FakeOperator(approval_assigned_users=users)
@@ -324,7 +324,7 @@ class TestDeferForApproval:
         assert mock_upsert.call_args[1]["assigned_users"] == users
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_assigned_users_empty_when_unset(self, mock_upsert, mock_trigger_cls, approval_op, context):
         approval_op.defer_for_approval(context, "output")
 
@@ -342,7 +342,7 @@ class TestDeferForApproval:
         op.defer.assert_called_once()
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_no_modifications_params_empty(self, mock_upsert, mock_trigger_cls, approval_op, context):
         approval_op.defer_for_approval(context, "output")
 
@@ -350,7 +350,7 @@ class TestDeferForApproval:
         assert call_kwargs["params"] == {}
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_body_renders_a_sequence_prompt(self, mock_upsert, mock_trigger_cls, context):
         op = FakeOperator(prompt=["Describe this:", BinaryContent(data=b"\x89PNG", media_type="image/png")])
 
@@ -369,9 +369,9 @@ class TestDeferForApproval:
         with pytest.raises(TypeError, match="custom prompt check"):
             StrictOperator().defer_for_approval(context, "output")
 
-    @patch(UTCNOW_PATH)
+    @patch(UTCNOW_PATH, autospec=True)
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_timeout_sets_timeout_datetime(self, mock_upsert, mock_trigger_cls, mock_utcnow, context):
         from datetime import datetime
 
@@ -387,9 +387,9 @@ class TestDeferForApproval:
 
         assert "timeout" not in op.defer.call_args[1]
 
-    @patch(UTCNOW_PATH)
+    @patch(UTCNOW_PATH, autospec=True)
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_zero_timeout_sets_timeout_datetime_to_now(
         self, mock_upsert, mock_trigger_cls, mock_utcnow, context
     ):
@@ -408,7 +408,7 @@ class TestDeferForApproval:
         [("fail", None), ("approve", ["Approve"]), ("reject", ["Reject"])],
     )
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_on_approval_timeout_sets_hitl_defaults(
         self, mock_upsert, mock_trigger_cls, context, on_approval_timeout, expected_defaults
     ):
@@ -420,7 +420,7 @@ class TestDeferForApproval:
         assert mock_trigger_cls.call_args[1]["defaults"] == expected_defaults
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_no_timeout_passes_none(self, mock_upsert, mock_trigger_cls, approval_op, context):
         approval_op.defer_for_approval(context, "output")
 
@@ -429,7 +429,7 @@ class TestDeferForApproval:
         assert "timeout" not in approval_op.defer.call_args[1]
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_custom_subject_and_body(self, mock_upsert, mock_trigger_cls, approval_op, context):
         approval_op.defer_for_approval(context, "output", subject="Custom Subject", body="Custom **body**")
 
@@ -438,7 +438,7 @@ class TestDeferForApproval:
         assert call_kwargs["body"] == "Custom **body**"
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_default_subject_includes_task_id(self, mock_upsert, mock_trigger_cls, context):
         op = FakeOperator(task_id="my_fancy_task")
 
@@ -448,7 +448,7 @@ class TestDeferForApproval:
         assert "my_fancy_task" in call_kwargs["subject"]
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_default_body_includes_prompt_and_output(self, mock_upsert, mock_trigger_cls, context):
         op = FakeOperator(prompt="Tell me about Paris")
 
@@ -762,7 +762,7 @@ class TestDeferForApproval:
 class TestAwaitInputForApproval:
     """On Airflow 3.3+ the review parks the task in AWAITING_INPUT instead of deferring."""
 
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_parks_task_in_awaiting_input(self, mock_upsert, approval_op, context):
         with pytest.raises(TaskAwaitingInput) as exc_info:
             approval_op.defer_for_approval(context, "some LLM output")
@@ -774,7 +774,7 @@ class TestAwaitInputForApproval:
         assert mock_upsert.call_args[1]["options"] == ["Approve", "Reject"]
         approval_op.defer.assert_not_called()
 
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_notifiers_fire_before_awaiting_input(self, mock_upsert, context):
         notifier = RecordingNotifier()
         op = FakeOperator(approval_notifiers=[notifier])
@@ -784,7 +784,7 @@ class TestAwaitInputForApproval:
 
         assert len(notifier.sent) == 1
 
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_approval_timeout_carried_on_await(self, mock_upsert, context):
         timeout = timedelta(hours=2)
         op = FakeOperator(approval_timeout=timeout)
@@ -798,7 +798,7 @@ class TestAwaitInputForApproval:
         ("on_approval_timeout", "expected_defaults"),
         [("fail", None), ("approve", ["Approve"]), ("reject", ["Reject"])],
     )
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_on_approval_timeout_sets_hitl_defaults_on_await(
         self, mock_upsert, context, on_approval_timeout, expected_defaults
     ):
@@ -809,7 +809,7 @@ class TestAwaitInputForApproval:
 
         assert mock_upsert.call_args[1]["defaults"] == expected_defaults
 
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_pydantic_output_stringified_on_await(self, mock_upsert, approval_op, context):
         class Answer(BaseModel):
             text: str

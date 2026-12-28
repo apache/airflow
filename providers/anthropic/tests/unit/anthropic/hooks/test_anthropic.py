@@ -44,20 +44,33 @@ from airflow.providers.anthropic.hooks.anthropic import (
     evaluate_session_state,
     validate_execute_complete_event,
 )
+from airflow.providers.common.compat.sdk import BaseHook
 
 pytest.importorskip("anthropic")
 
-from anthropic import APIStatusError, AsyncAnthropic, BadRequestError, WorkloadIdentityCredentials
-from anthropic.resources.beta import AsyncBeta
-from anthropic.resources.beta.sessions import AsyncSessions
-from anthropic.resources.beta.sessions.events import AsyncEvents
-from anthropic.resources.messages import AsyncMessages
-from anthropic.resources.messages.batches import AsyncBatches
+from anthropic import Anthropic, APIStatusError, AsyncAnthropic, BadRequestError, WorkloadIdentityCredentials
+from anthropic.resources.beta import AsyncBeta, Beta
+from anthropic.resources.beta.agents import Agents
+from anthropic.resources.beta.environments import Environments
+from anthropic.resources.beta.sessions import AsyncSessions, Sessions
+from anthropic.resources.beta.sessions.events import AsyncEvents, Events
+from anthropic.resources.messages import AsyncMessages, Messages
+from anthropic.resources.messages.batches import AsyncBatches, Batches
+from anthropic.resources.models import Models
 from anthropic.types import BetaMonetaryAmount
-from anthropic.types.beta import BetaManagedAgentsServerToolUsage, BetaManagedAgentsSessionUsage
+from anthropic.types.beta import (
+    BetaManagedAgentsServerToolUsage,
+    BetaManagedAgentsSession,
+    BetaManagedAgentsSessionUsage,
+)
 from anthropic.types.beta.beta_managed_agents_cache_creation_usage import (
     BetaManagedAgentsCacheCreationUsage,
 )
+from anthropic.types.beta.sessions import (
+    BetaManagedAgentsSessionStatusIdleEvent,
+    BetaManagedAgentsUserMessageEvent,
+)
+from anthropic.types.messages import MessageBatch
 
 HOOK_PATH = "airflow.providers.anthropic.hooks.anthropic"
 # One id for both the mocked session object and the id passed to the hook, so an assertion
@@ -74,12 +87,26 @@ def _conn(password="sk-ant-test", host=None, extra=None):
     return conn
 
 
+def _build_client():
+    """Build an autospec'd sync client, specced per resource because autospec skips cached properties."""
+    client = mock.create_autospec(Anthropic, instance=True)
+    client.messages = mock.create_autospec(Messages, instance=True)
+    client.messages.batches = mock.create_autospec(Batches, instance=True)
+    client.models = mock.create_autospec(Models, instance=True)
+    client.beta = mock.create_autospec(Beta, instance=True)
+    client.beta.agents = mock.create_autospec(Agents, instance=True)
+    client.beta.environments = mock.create_autospec(Environments, instance=True)
+    client.beta.sessions = mock.create_autospec(Sessions, instance=True)
+    client.beta.sessions.events = mock.create_autospec(Events, instance=True)
+    return client
+
+
 def _make_hook(extra=None):
     """Build a hook with the cached connection + client pre-injected (no real lookup)."""
     hook = AnthropicHook()
     hook.__dict__["_connection"] = _conn(extra=extra)
     hook.__dict__["platform"] = (extra or {}).get("platform", "anthropic").lower()
-    client = mock.MagicMock()
+    client = _build_client()
     hook.__dict__["conn"] = client
     return hook, client
 
@@ -130,15 +157,17 @@ class TestValidateTriggerEvent:
 
 
 def _session(status, outcome_results=None):
-    s = mock.MagicMock()
-    s.status = status
-    s.id = SESSION_ID
-    s.outcome_evaluations = [mock.MagicMock(result=r) for r in (outcome_results or [])]
-    return s
+    return BetaManagedAgentsSession.construct(
+        id=SESSION_ID,
+        status=status,
+        outcome_evaluations=[{"result": result} for result in (outcome_results or [])],
+    )
 
 
 def _idle_event(reason, event_id="evt_idle"):
-    return mock.MagicMock(type="session.status_idle", id=event_id, stop_reason=mock.MagicMock(type=reason))
+    return BetaManagedAgentsSessionStatusIdleEvent.construct(
+        type="session.status_idle", id=event_id, stop_reason={"type": reason}
+    )
 
 
 class TestEvaluateSessionState:
@@ -268,9 +297,7 @@ class TestPollSessionCompletion:
     async def test_message_no_response_yet_not_done(self, harness):
         # newest event is our kickoff (agent hasn't responded) -> keep waiting (start race)
         harness.set_session(_session("idle"))
-        # Stub event: the SDK's event models are a discriminated union, so there is no single
-        # class to spec against -- only ``type`` and ``id`` are read by the code under test.
-        kickoff = mock.MagicMock(type="user.message", id="evt_kick")  # noqa: spec
+        kickoff = BetaManagedAgentsUserMessageEvent.construct(type="user.message", id="evt_kick")
         harness.set_events([kickoff])
         assert await harness.poll(kickoff_event_id="evt_kick") == SessionPollResult(
             done=False, error_message=None, stop_reason=None
@@ -725,7 +752,7 @@ class TestManagedAgentsHook:
         hook = AnthropicHook()
         hook.__dict__["_connection"] = _conn(extra=extra)
         hook.__dict__["platform"] = (extra or {}).get("platform", "anthropic").lower()
-        client = mock.MagicMock()
+        client = _build_client()
         hook.__dict__["conn"] = client
         return hook, client
 
@@ -770,9 +797,9 @@ class TestManagedAgentsHook:
 
 
 class TestWaitForSession:
-    @mock.patch(f"{HOOK_PATH}.time.sleep")
-    @mock.patch.object(AnthropicHook, "poll_session_completion")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
+    @mock.patch.object(AnthropicHook, "poll_session_completion", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_returns_when_done(self, mock_get_connection, mock_poll, mock_sleep):
         mock_get_connection.return_value = _conn()
         mock_poll.side_effect = [
@@ -782,10 +809,10 @@ class TestWaitForSession:
         AnthropicHook().wait_for_session("sess_1", poll_interval=0.01)
         assert mock_poll.call_count == 2
 
-    @mock.patch(f"{HOOK_PATH}.time.monotonic")
-    @mock.patch(f"{HOOK_PATH}.time.sleep")
-    @mock.patch.object(AnthropicHook, "poll_session_completion")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.time.monotonic", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
+    @mock.patch.object(AnthropicHook, "poll_session_completion", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_raises_on_timeout(self, mock_get_connection, mock_poll, mock_sleep, mock_monotonic):
         mock_get_connection.return_value = _conn()
         mock_poll.return_value = SessionPollResult(done=False, error_message=None, stop_reason=None)
@@ -793,9 +820,9 @@ class TestWaitForSession:
         with pytest.raises(AnthropicAgentSessionTimeout, match="did not reach a terminal status"):
             AnthropicHook().wait_for_session("sess_1", poll_interval=0.01, timeout=10)
 
-    @mock.patch(f"{HOOK_PATH}.time.sleep")
-    @mock.patch.object(AnthropicHook, "poll_session_completion")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
+    @mock.patch.object(AnthropicHook, "poll_session_completion", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_failure_raises(self, mock_get_connection, mock_poll, mock_sleep):
         mock_get_connection.return_value = _conn()
         mock_poll.return_value = SessionPollResult(
@@ -806,7 +833,7 @@ class TestWaitForSession:
 
     @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
     @mock.patch.object(AnthropicHook, "poll_session_completion", autospec=True)
-    @mock.patch.object(AnthropicHook, "get_connection", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_budget_stop_raises_budget_exception(self, mock_get_connection, mock_poll, mock_sleep):
         mock_get_connection.return_value = _conn()
         mock_poll.return_value = SessionPollResult(
@@ -819,16 +846,16 @@ class TestWaitForSession:
 
 
 class TestAnthropicHookGetConn:
-    @mock.patch(f"{HOOK_PATH}.Anthropic")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.Anthropic", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_first_party_uses_password_and_host(self, mock_get_connection, mock_anthropic):
         mock_get_connection.return_value = _conn(password="sk-ant", host="https://gw.example")
         client = AnthropicHook().get_conn()
         mock_anthropic.assert_called_once_with(api_key="sk-ant", base_url="https://gw.example")
         assert client is mock_anthropic.return_value
 
-    @mock.patch(f"{HOOK_PATH}.Anthropic")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.Anthropic", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_client_kwargs_override_api_key_and_base_url(self, mock_get_connection, mock_anthropic):
         mock_get_connection.return_value = _conn(
             password="from-password",
@@ -837,16 +864,16 @@ class TestAnthropicHookGetConn:
         AnthropicHook().get_conn()
         mock_anthropic.assert_called_once_with(api_key="from-extra", base_url=None, max_retries=5)
 
-    @mock.patch(f"{HOOK_PATH}.AnthropicBedrock")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.AnthropicBedrock", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_bedrock_platform(self, mock_get_connection, mock_bedrock):
         mock_get_connection.return_value = _conn(extra={"platform": "bedrock", "aws_region": "us-east-1"})
         client = AnthropicHook().get_conn()
         mock_bedrock.assert_called_once_with(aws_region="us-east-1")
         assert client is mock_bedrock.return_value
 
-    @mock.patch(f"{HOOK_PATH}.AnthropicVertex")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.AnthropicVertex", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_vertex_platform(self, mock_get_connection, mock_vertex):
         mock_get_connection.return_value = _conn(
             extra={"platform": "vertex", "project_id": "p1", "region": "us-central1"}
@@ -855,14 +882,14 @@ class TestAnthropicHookGetConn:
         mock_vertex.assert_called_once_with(project_id="p1", region="us-central1")
 
     @mock.patch(f"{HOOK_PATH}.AnthropicAWS", autospec=True)
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_aws_platform(self, mock_get_connection, mock_aws):
         mock_get_connection.return_value = _conn(extra={"platform": "aws", "aws_region": "us-east-1"})
         AnthropicHook().get_conn()
         mock_aws.assert_called_once_with(aws_region="us-east-1")
 
     @mock.patch(f"{HOOK_PATH}.AnthropicAWS", autospec=True)
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_aws_platform_without_region(self, mock_get_connection, mock_aws):
         # No aws_region configured -> pass None so the SDK can still resolve one from the
         # environment or the AWS profile; it only fails when nothing supplies a region.
@@ -874,13 +901,13 @@ class TestAnthropicHookGetConn:
         ("platform", "client_name"),
         [("bedrock", "AnthropicBedrock"), ("aws", "AnthropicAWS")],
     )
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_unresolvable_aws_region_points_at_the_connection(
         self, mock_get_connection, platform, client_name
     ):
         mock_get_connection.return_value = _conn(extra={"platform": platform})
         sdk_error = ValueError("No AWS region was provided.")
-        with mock.patch(f"{HOOK_PATH}.{client_name}", side_effect=sdk_error):
+        with mock.patch(f"{HOOK_PATH}.{client_name}", side_effect=sdk_error, autospec=True):
             with pytest.raises(AnthropicError) as exc_info:
                 AnthropicHook().get_conn()
         message = str(exc_info.value)
@@ -889,15 +916,17 @@ class TestAnthropicHookGetConn:
         assert "'anthropic_default'" in message
         assert exc_info.value.__cause__ is sdk_error
 
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_sdk_value_error_is_not_masked_when_a_region_is_configured(self, mock_get_connection):
         mock_get_connection.return_value = _conn(extra={"platform": "bedrock", "aws_region": "us-east-1"})
-        with mock.patch(f"{HOOK_PATH}.AnthropicBedrock", side_effect=ValueError("bad profile")):
+        with mock.patch(
+            f"{HOOK_PATH}.AnthropicBedrock", side_effect=ValueError("bad profile"), autospec=True
+        ):
             with pytest.raises(ValueError, match="bad profile"):
                 AnthropicHook().get_conn()
 
-    @mock.patch(f"{HOOK_PATH}.AnthropicFoundry")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.AnthropicFoundry", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_foundry_platform(self, mock_get_connection, mock_foundry):
         mock_get_connection.return_value = _conn(
             password="azkey", extra={"platform": "foundry", "resource": "r1"}
@@ -905,16 +934,16 @@ class TestAnthropicHookGetConn:
         AnthropicHook().get_conn()
         mock_foundry.assert_called_once_with(api_key="azkey", resource="r1")
 
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_unknown_platform_raises(self, mock_get_connection):
         mock_get_connection.return_value = _conn(extra={"platform": "bogus"})
         with pytest.raises(AnthropicError, match="Unknown Anthropic platform"):
             AnthropicHook().get_conn()
 
-    @mock.patch(f"{HOOK_PATH}.Anthropic")
-    @mock.patch(f"{HOOK_PATH}.IdentityTokenFile")
-    @mock.patch(f"{HOOK_PATH}.WorkloadIdentityCredentials")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.Anthropic", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.IdentityTokenFile", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.WorkloadIdentityCredentials", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_workload_identity_federation_explicit(
         self, mock_get_connection, mock_wic, mock_itf, mock_anthropic
     ):
@@ -942,10 +971,10 @@ class TestAnthropicHookGetConn:
         mock_anthropic.assert_called_once_with(credentials=mock_wic.return_value, base_url=None)
 
     @pytest.mark.parametrize("service_account_id", [None, ""])
-    @mock.patch(f"{HOOK_PATH}.Anthropic")
-    @mock.patch(f"{HOOK_PATH}.IdentityTokenFile")
-    @mock.patch(f"{HOOK_PATH}.WorkloadIdentityCredentials")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.Anthropic", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.IdentityTokenFile", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.WorkloadIdentityCredentials", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_workload_identity_federation_service_account_is_optional(
         self, mock_get_connection, mock_wic, mock_itf, mock_anthropic, service_account_id
     ):
@@ -982,7 +1011,7 @@ class TestAnthropicHookGetConn:
             for value in (None, "")
         ],
     )
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_workload_identity_federation_requires_fields(
         self, mock_get_connection, missing_field, missing_value
     ):
@@ -1004,8 +1033,8 @@ class TestAnthropicHookGetConn:
         with pytest.raises(AnthropicError, match=missing_field):
             AnthropicHook().get_conn()
 
-    @mock.patch(f"{HOOK_PATH}.Anthropic")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.Anthropic", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_no_key_lets_sdk_resolve_credentials(self, mock_get_connection, mock_anthropic):
         # No static key and no explicit WIF config: construct without api_key so the SDK
         # resolves env-driven Workload Identity Federation / profile credentials.
@@ -1046,7 +1075,7 @@ class _LoopGuardedConnectionWithAsyncExtra(_LoopGuardedConnection):
 
 
 @pytest.mark.asyncio
-@mock.patch.object(AnthropicHook, "get_connection", autospec=True)
+@mock.patch.object(BaseHook, "get_connection", autospec=True)
 @mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True)
 class TestAnthropicHookGetAsyncConn:
     @pytest.mark.parametrize(
@@ -1208,7 +1237,7 @@ class TestAnthropicHookFeatures:
         # client construction happens.
         hook.__dict__["_connection"] = _conn(extra=extra)
         hook.__dict__["platform"] = (extra or {}).get("platform", "anthropic").lower()
-        client = mock.MagicMock()
+        client = _build_client()
         hook.__dict__["conn"] = client
         return hook, client
 
@@ -1363,23 +1392,21 @@ class TestIsPermanentPollError:
 
 class TestWaitForBatch:
     def _batch(self, status):
-        batch = mock.MagicMock()
-        batch.processing_status = status
-        return batch
+        return MessageBatch.model_construct(processing_status=status)
 
-    @mock.patch(f"{HOOK_PATH}.time.sleep")
-    @mock.patch.object(AnthropicHook, "get_batch")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
+    @mock.patch.object(AnthropicHook, "get_batch", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_returns_when_ended(self, mock_get_connection, mock_get_batch, mock_sleep):
         mock_get_connection.return_value = _conn()
         mock_get_batch.side_effect = [self._batch("in_progress"), self._batch("ended")]
         AnthropicHook().wait_for_batch("batch_1", wait_seconds=0.01)
         assert mock_get_batch.call_count == 2
 
-    @mock.patch(f"{HOOK_PATH}.time.monotonic")
-    @mock.patch(f"{HOOK_PATH}.time.sleep")
-    @mock.patch.object(AnthropicHook, "get_batch")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.time.monotonic", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
+    @mock.patch.object(AnthropicHook, "get_batch", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_raises_on_timeout(self, mock_get_connection, mock_get_batch, mock_sleep, mock_monotonic):
         mock_get_connection.return_value = _conn()
         mock_get_batch.return_value = self._batch("in_progress")
@@ -1387,18 +1414,18 @@ class TestWaitForBatch:
         with pytest.raises(AnthropicBatchTimeout, match="did not reach a terminal status"):
             AnthropicHook().wait_for_batch("batch_1", wait_seconds=0.01, timeout=10)
 
-    @mock.patch(f"{HOOK_PATH}.time.sleep")
-    @mock.patch.object(AnthropicHook, "get_batch")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
+    @mock.patch.object(AnthropicHook, "get_batch", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_tolerates_transient_poll_error(self, mock_get_connection, mock_get_batch, mock_sleep):
         mock_get_connection.return_value = _conn()
         mock_get_batch.side_effect = [RuntimeError("blip"), self._batch("ended")]
         AnthropicHook().wait_for_batch("batch_1", wait_seconds=0.01)
         assert mock_get_batch.call_count == 2
 
-    @mock.patch(f"{HOOK_PATH}.time.sleep")
-    @mock.patch.object(AnthropicHook, "get_batch")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
+    @mock.patch.object(AnthropicHook, "get_batch", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_gives_up_after_consecutive_poll_failures(self, mock_get_connection, mock_get_batch, mock_sleep):
         mock_get_connection.return_value = _conn()
         mock_get_batch.side_effect = RuntimeError("persistent")
@@ -1408,7 +1435,7 @@ class TestWaitForBatch:
 
     @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
     @mock.patch.object(AnthropicHook, "get_batch", autospec=True)
-    @mock.patch.object(AnthropicHook, "get_connection", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_raises_permanent_api_error_without_retry(self, mock_get_connection, mock_get_batch, mock_sleep):
         mock_get_connection.return_value = _conn()
         mock_get_batch.side_effect = _api_status_error(404)
@@ -1419,18 +1446,18 @@ class TestWaitForBatch:
 
 
 class TestTestConnection:
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_first_party_calls_models_list(self, mock_get_connection):
         mock_get_connection.return_value = _conn()
         hook = AnthropicHook()
-        client = mock.MagicMock()
+        client = _build_client()
         hook.__dict__["conn"] = client
         ok, msg = hook.test_connection()
         assert ok is True
         client.models.list.assert_called_once()
 
-    @mock.patch.object(AnthropicHook, "get_conn")
-    @mock.patch.object(AnthropicHook, "get_connection")
+    @mock.patch.object(AnthropicHook, "get_conn", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_non_first_party_skips_live_check(self, mock_get_connection, mock_get_conn):
         mock_get_connection.return_value = _conn(extra={"platform": "bedrock", "aws_region": "us-east-1"})
         ok, msg = AnthropicHook().test_connection()
