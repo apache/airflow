@@ -356,20 +356,22 @@ or when the Dag's current state does not allow it:
   mapper cannot process the key, exceeds its fan-out limit, or produces no partitions.
 * ``403``: the caller may not create events for the asset or runs for the Dag.
 * ``404``: the asset or the Dag does not exist.
-* ``409``: the Dag is paused, draining, or stale; it is a partitioned Dag whose serialized
-  definition does not yet schedule partitions on the asset; or its timetable batches asset
-  events and a partition that the input maps to still has pending inputs from an earlier
-  partition definition (see `Recovering progress from an old definition`_).
+* ``409``: the Dag is a partitioned Dag whose serialized definition does not yet schedule
+  partitions on the asset, or its timetable batches asset events and a partition that the input
+  maps to still has pending inputs from an earlier partition definition (see
+  `Recovering progress from an old definition`_).
+
+  * After changing a Dag's schedule, wait until the latest definition is serialized before
+    sending the event again. :ref:`[core] min_serialized_dag_update_interval
+    <config:core__min_serialized_dag_update_interval>` can delay this.
+
+* ``422``: the request body is invalid, the asset is inactive, or the Dag is paused, draining,
+  or stale.
 
   * Eligibility of a paused or draining Dag is checked only once it is no longer in that state,
     so the request can then still return ``400``.
   * Wait until a stale Dag has been parsed again. If it stays stale, check for import errors,
     and that the Dag file still exists, defines the Dag, and belongs to a configured Dag bundle.
-  * After changing a Dag's schedule, wait until the latest definition is serialized before
-    sending the event again. :ref:`[core] min_serialized_dag_update_interval
-    <config:core__min_serialized_dag_update_interval>` can delay this.
-
-* ``422``: the request body is invalid, or the asset is inactive.
 
 None of these responses creates an asset event. A ``200`` response means that the input was
 queued for the selected Dag, not that a Dag run has been created. For a partitioned Dag, the

@@ -35,6 +35,7 @@ from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import (
     AssetEventConsumerConflict,
+    AssetEventConsumerInactive,
     AssetEventConsumerNotEligible,
     AssetManager,
 )
@@ -192,9 +193,9 @@ class TestAssetManager:
         ("ineligible_reason", "error", "message"),
         [
             ("not_consuming", AssetEventConsumerNotEligible, "is not an eligible consumer"),
-            ("paused", AssetEventConsumerConflict, "is paused"),
-            ("draining", AssetEventConsumerConflict, "is draining"),
-            ("stale", AssetEventConsumerConflict, "is stale"),
+            ("paused", AssetEventConsumerInactive, "is paused"),
+            ("draining", AssetEventConsumerInactive, "is draining"),
+            ("stale", AssetEventConsumerInactive, "is stale"),
         ],
     )
     def test_register_asset_change_rejects_ineligible_consumer(
@@ -216,7 +217,7 @@ class TestAssetManager:
 
         with (
             mock.patch("airflow.assets.manager.stats.incr", autospec=True) as mock_incr,
-            pytest.raises(error, match=message),
+            pytest.raises(error, match=message) as ctx,
         ):
             AssetManager.register_asset_change(
                 asset=asset,
@@ -225,6 +226,8 @@ class TestAssetManager:
                 session=session,
             )
 
+        # The API picks the status code by class, so a subclass is not good enough.
+        assert type(ctx.value) is error
         assert callbacks == []
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0

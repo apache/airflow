@@ -3343,19 +3343,19 @@ class TestPostAssetEventsForConsumer(TestAssets):
             ),
             (
                 "paused",
-                409,
+                422,
                 "Dag `scoped-event-consumer` is paused, so it cannot receive this asset event. Whether "
                 "it is an eligible consumer is checked only once it is no longer paused.",
             ),
             (
                 "draining",
-                409,
+                422,
                 "Dag `scoped-event-consumer` is draining, so it cannot receive this asset event. Whether "
                 "it is an eligible consumer is checked only once it is no longer draining.",
             ),
             (
                 "stale",
-                409,
+                422,
                 "Dag `scoped-event-consumer` is stale. Wait until it has been parsed again, "
                 "then send the event again. If it stays stale, check for import errors, and that the "
                 "Dag file still exists, defines this Dag, and belongs to a configured Dag bundle.",

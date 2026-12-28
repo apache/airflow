@@ -91,6 +91,7 @@ from airflow.api_fastapi.core_api.services.public.assets import load_source_regi
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.assets.manager import (
     AssetEventConsumerConflict,
+    AssetEventConsumerInactive,
     AssetEventConsumerNotEligible,
     asset_manager,
 )
@@ -616,6 +617,8 @@ def create_asset_event(
         )
     except AssetEventConsumerConflict as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
+    except AssetEventConsumerInactive as e:
+        raise HTTPException(HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
     except AssetEventConsumerNotEligible as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
 
