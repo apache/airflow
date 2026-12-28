@@ -53,8 +53,10 @@ automatically: `scripts/`, `dev/`, `.github/`, `Dockerfile.ci`,
    (`git merge-base upstream/main upstream/<branch>`) that touch those paths,
    oldest first (`git log --reverse --format='%H %s' <base>..upstream/main -- <paths>`).
 2. Drop the ones already on the branch. A commit is there when the branch has
-   a commit with the same PR number at the end of its subject (`(#NNNNN)`) or
-   a `(cherry picked from commit <sha>)` trailer naming it. Earlier syncs and
+   a commit with the same PR number anywhere in its subject (`(#NNNNN)`; a
+   backport's subject ends with the backport PR's number, as in
+   `(#77798) (#79303)`) or a `(cherry picked from commit <sha>)` trailer whose
+   SHA is a prefix of the commit's (some trailers have short SHAs). Earlier syncs and
    the branch's own dependency upgrades often carry the change already: check
    the content too, not only the number.
 3. Also list the open `[<branch>]` backport PRs of CI/dev changes
@@ -73,7 +75,10 @@ Show the user the list, grouped, before picking anything:
   - dependency bumps the branch already has, or has newer;
   - changes that depend on product code or features only on `main`;
   - changes that touch product code as well (providers, `airflow-core`,
-    `task-sdk`, `airflow-ctl`) - those are backported on their own, if at all;
+    `task-sdk`, `airflow-ctl`) - those are backported on their own, if at all.
+    Nothing labels them for backport automatically any more, so list for the
+    user the ones with neither a `backport-to-<branch>` label nor a backport
+    PR: a fix among them misses the branch unless someone adds the label;
   - generated files that need a real run to produce (for example skill-eval
     hashes).
 - **Prerequisites**: when a candidate conflicts because it builds on an
@@ -97,7 +102,9 @@ Wait for the user's go-ahead on the list.
 4. Generated files that conflict on almost every breeze change (the command
    image hashes in `dev/breeze/doc/images/output_*.txt`): take either side
    during the picks, and regenerate them once at the end with
-   `prek run update-breeze-cmd-output --all-files`, in a separate commit.
+   `breeze setup regenerate-command-images --force`, in a separate commit.
+   Without `--force` only the `.txt` hashes are compared, so an SVG taken
+   from the other side than its hash stays stale and passes the hook.
 5. Add any fix the branch needs for the changes to work there (a skipped
    job, an exemption `main` added in a change left out) as separate commits
    whose messages say why.
@@ -128,20 +135,29 @@ show the user the PR text before creating it. Title:
 - what was left out, grouped by reason;
 - the open backport PRs it replaces.
 
+Once the PR is open, end the subjects of the commits that have no PR number
+of their own (the regeneration and the fixes) with the sync PR's number,
+`(#<N>)`, and force-push: `dev/airflow-github changelog` lists a commit
+without a PR number under "Uncategorized", even when it touches only CI.
+
 Keep the PR head directly on top of `<branch>`. If `<branch>` moves before
 the merge, rebase onto it and force-push - only after the user approves the
 force-push.
 
 ## 6. Merge and clean up
 
-When the CI is green, a committer fast-forwards the branch to the PR head
-(GitHub has no fast-forward merge button):
+When the CI is green for the PR head, a committer fast-forwards the branch to
+it (GitHub has no fast-forward merge button):
 
 ```bash
-git fetch upstream <branch>
+git fetch upstream <branch> pull/<N>/head
 git merge-base --is-ancestor upstream/<branch> <pr-head-sha>
 git push upstream <pr-head-sha>:refs/heads/<branch>
 ```
+
+After a rebase, wait for a green CI run of the new head before the push:
+`--is-ancestor` checks the order of the commits, not the CI, and a
+committer's push is not held by the required checks.
 
 GitHub marks the PR merged. Then, with the user's approval of the comment
 text, close the backport PRs the sync replaced, pointing to the sync PR.

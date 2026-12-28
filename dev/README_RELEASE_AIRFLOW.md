@@ -197,30 +197,38 @@ full run cancels the full run of the same workflow already in progress on the br
 ## Syncing CI and dev-tooling changes to `vX-Y-test`
 
 CI and dev-tooling changes (`scripts/`, `dev/`, `.github/`, `Dockerfile.ci` and the other CI
-configuration files) are not backported one PR at a time, and do not get a `backport-to-vX-Y-test`
-label. They build on each other: a single backport often conflicts because an earlier change never
+configuration files) are not backported one PR at a time, and no longer get a `backport-to-vX-Y-test`
+label automatically. They build on each other: a single backport often conflicts because an earlier change never
 reached the branch, and the backport PRs pile up as failed or draft PRs, each with its own CI run.
 Instead, they reach `vX-Y-test` in one sync PR:
 
 1. List the CI/dev changes merged to `main` that are not on `vX-Y-test` yet, and decide which apply
    to the branch. Changes to workflows or tools that only run from `main`, dependency bumps the
-   branch already has, and changes that need product code only `main` has are left out.
+   branch already has, and changes that need product code only `main` has are left out. A change that
+   touches product code as well is left out too: if it belongs on the branch, it needs the
+   `backport-to-vX-Y-test` label added by hand, which nothing adds automatically any more.
 2. Cherry-pick them with `git cherry-pick -x` onto a branch made from the tip of `vX-Y-test`, one
    commit per PR, in the order they were merged to `main`. When one conflicts because it builds on an
    earlier change that is not on the branch, add that earlier change before it. Generated files such
-   as the breeze command images are regenerated once, at the end.
+   as the breeze command images are regenerated once, at the end, with
+   `breeze setup regenerate-command-images --force`.
 3. Open one PR, `[vX-Y-test] Sync CI and dev tooling changes from main`, which lists what was
-   included, what was left out and why, and the open backport PRs it replaces.
-4. When its CI has passed, a committer fast-forwards `vX-Y-test` to the PR head instead of merging
+   included, what was left out and why, and the open backport PRs it replaces. Once it is open, end
+   the subjects of the commits that have no PR number of their own (the regeneration and any fixes)
+   with the sync PR's number, `(#<N>)`: `dev/airflow-github changelog` lists a commit without one
+   under "Uncategorized", even when it touches only CI.
+4. When its CI has passed for the PR head, a committer fast-forwards `vX-Y-test` to it instead of merging
    it, so every change keeps its own commit and stays traceable to its PR on `main`:
 
    ```shell script
-   git fetch upstream vX-Y-test
+   git fetch upstream vX-Y-test pull/<N>/head
    git merge-base --is-ancestor upstream/vX-Y-test <pr-head-sha>
    git push upstream <pr-head-sha>:refs/heads/vX-Y-test
    ```
 
-   GitHub marks the PR as merged. If `vX-Y-test` moved in the meantime, rebase the PR onto it first.
+   GitHub marks the PR as merged. If `vX-Y-test` moved in the meantime, rebase the PR onto it first,
+   and push only once CI has passed for the new head: `--is-ancestor` checks the order of the
+   commits, not the CI, and a committer's push is not held by the required checks.
 5. Close the backport PRs it replaced.
 
 Run the sync:
