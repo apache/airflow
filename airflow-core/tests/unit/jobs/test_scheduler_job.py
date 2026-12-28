@@ -8598,6 +8598,98 @@ class TestSchedulerJob:
         waiting = dag_run.get_task_instance("waiting", session=session)
         assert waiting.state == TaskInstanceState.SCHEDULED
 
+    def test_schedule_all_dag_runs_reads_task_instances_of_all_runs_at_once(self, dag_maker, session):
+        """Two queries for any number of runs, and each run gets its own task instances."""
+        dag_runs = []
+        for number in range(3):
+            with dag_maker(f"exam_batch_{number}", session=session):
+                done = BashOperator(task_id="done", bash_command="echo 1")
+                ready = BashOperator(task_id=f"ready_{number}", bash_command="echo 1")
+                done >> ready >> BashOperator(task_id="waiting", bash_command="echo 1")
+            dag_run = dag_maker.create_dagrun(state=DagRunState.RUNNING, start_date=timezone.utcnow())
+            dag_run.get_task_instance("done", session=session).state = TaskInstanceState.SUCCESS
+            dag_runs.append(dag_run)
+        session.commit()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        with (
+            mock.patch.object(DagRun, "fetch_task_instances", autospec=True) as mock_fetch,
+            prohibit_commit(session) as guard,
+        ):
+            self.job_runner._schedule_all_dag_runs(guard, dag_runs, session=session)
+
+        mock_fetch.assert_not_called()
+        session.expire_all()
+        for number, dag_run in enumerate(dag_runs):
+            assert {ti.task_id: ti.state for ti in dag_run.get_task_instances(session=session)} == {
+                "done": TaskInstanceState.SUCCESS,
+                f"ready_{number}": TaskInstanceState.SCHEDULED,
+                "waiting": None,
+            }
+
+    def test_schedule_all_dag_runs_examines_again_after_a_change_the_batch_read_missed(
+        self, dag_maker, session
+    ):
+        with dag_maker("exam_missed_change", session=session):
+            BashOperator(task_id="running", bash_command="echo 1") >> BashOperator(
+                task_id="waiting", bash_command="echo 1"
+            )
+            BashOperator(task_id="other", bash_command="echo 1")
+        dag_run = dag_maker.create_dagrun(state=DagRunState.RUNNING, start_date=timezone.utcnow())
+        for task_id in ("running", "other"):
+            dag_run.get_task_instance(task_id, session=session).state = TaskInstanceState.RUNNING
+        session.commit()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        self.job_runner.job.id = 42
+        prefetch = DagRun.prefetch_task_instances
+
+        with time_machine.travel(timezone.utcnow() + timedelta(minutes=1), tick=False) as traveller:
+
+            def prefetch_then_finish_a_task_instance(dag_runs, *, session):
+                prefetched = prefetch(dag_runs, session=session)
+                # Another process finishes a task instance after the read, then the loop takes long.
+                session.execute(
+                    update(TaskInstance)
+                    .where(TaskInstance.dag_id == dag_run.dag_id, TaskInstance.task_id == "running")
+                    .values(state=TaskInstanceState.SUCCESS, updated_at=timezone.utcnow())
+                )
+                traveller.shift(EXAMINATION_SKIP_CLOCK_SLACK * 2)
+                return prefetched
+
+            with (
+                mock.patch.object(
+                    DagRun, "prefetch_task_instances", side_effect=prefetch_then_finish_a_task_instance
+                ),
+                prohibit_commit(session) as guard,
+            ):
+                self.job_runner._schedule_all_dag_runs(guard, [dag_run], session=session)
+            session.flush()
+
+        found = SchedulerJobRunner._find_runs_that_cannot_progress(
+            [dag_run.id], recently_examined={dag_run.id}, session=session
+        )
+        assert found == set()
+
+    def test_schedule_all_dag_runs_unreadable_task_instance_only_affects_its_run(self, dag_maker, session):
+        dag_runs = []
+        for dag_id in ("exam_unreadable", "exam_healthy"):
+            with dag_maker(dag_id, session=session):
+                BashOperator(task_id="task", bash_command="echo 1")
+            dag_runs.append(dag_maker.create_dagrun(state=DagRunState.RUNNING, start_date=timezone.utcnow()))
+        session.execute(
+            text("UPDATE task_instance SET executor_config = :value WHERE dag_id = 'exam_unreadable'"),
+            {"value": b"not a pickle"},
+        )
+        session.commit()
+        session.expire_all()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        with prohibit_commit(session) as guard:
+            self.job_runner._schedule_all_dag_runs(guard, dag_runs, session=session)
+
+        states = session.execute(select(TaskInstance.dag_id, TaskInstance.state)).all()
+        assert dict(states) == {"exam_unreadable": None, "exam_healthy": TaskInstanceState.SCHEDULED}
+
     def test_schedule_all_dag_runs_examines_a_run_whose_task_instance_finished_during_the_loop(
         self, dag_maker, session
     ):

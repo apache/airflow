@@ -119,7 +119,7 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion, _resolve_ti_callback_bundle_info
 from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
-from airflow.models.dagrun import DagRun
+from airflow.models.dagrun import DagRun, PrefetchedTaskInstances
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.deadline import DAGRUN_EXECUTION_STARTED_TIMING
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, regional_expression
@@ -4660,16 +4660,29 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # A run whose Dag changed is examined even when it has no task instance waiting: checking its integrity
         # can add task instances that are ready at once. A versioned run whose Dag version is gone follows the
         # latest one without that check, so it is always examined.
+        runs_with_unchanged_dag = [
+            run
+            for run in dag_runs
+            if (run.bundle_version and run.created_dag_version_id) or run.id in runs_on_latest
+        ]
         runs_that_cannot_progress = self._find_runs_that_cannot_progress(
-            [
-                run.id
-                for run in dag_runs
-                if (run.bundle_version and run.created_dag_version_id) or run.id in runs_on_latest
-            ],
+            [run.id for run in runs_with_unchanged_dag],
             recently_examined=self._recently_examined_runs,
             session=session,
         )
         examined_run_ids: set[int] = set()
+        try:
+            # Not for a run whose Dag changed: checking its integrity can change its task instances first.
+            prefetched_tis = DagRun.prefetch_task_instances(
+                [run for run in runs_with_unchanged_dag if run.id not in runs_that_cannot_progress],
+                session=session,
+            )
+        except DBAPIError:
+            raise  # let @retry_db_transaction handle DB errors
+        except Exception:
+            # For example an executor_config that cannot be unpickled. It must only affect its own run.
+            self.log.exception("Failed to read the task instances of several Dag runs, reading them per run")
+            prefetched_tis = {}
         for run in dag_runs:
             try:
                 callback = self._schedule_dag_run(
@@ -4680,6 +4693,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     runs_on_latest=runs_on_latest,
                     skipped_examination_at=examined_at if run.id in runs_that_cannot_progress else None,
                     examined_run_ids=examined_run_ids,
+                    prefetched_tis=prefetched_tis.pop(run.id, None),
                 )
                 if callback is not None:
                     callback_tuples.append((run, callback))
@@ -4851,6 +4865,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         runs_on_latest: set[int] | None = None,
         skipped_examination_at: datetime | None = None,
         examined_run_ids: set[int] | None = None,
+        prefetched_tis: PrefetchedTaskInstances | None = None,
     ) -> DagCallbackRequest | None:
         """
         Make scheduling decisions about an individual dag run.
@@ -4865,6 +4880,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             recorded as examined at that time.
         :param examined_run_ids: Gets the id of the run once it is examined in full, unless its Dag has
             depends_on_past tasks.
+        :param prefetched_tis: The task instances of the run, when read in advance for several runs.
         :return: Callback that needs to be executed
         """
         callback: DagCallbackRequest | None = None
@@ -4972,7 +4988,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         dag_run.scheduled_by_job_id = self.job.id
 
         # TODO[HA]: Rename update_state -> schedule_dag_run, ?? something else?
-        schedulable_tis, callback_to_run = dag_run.update_state(session=session, execute_callbacks=False)
+        schedulable_tis, callback_to_run = dag_run.update_state(
+            session=session, execute_callbacks=False, prefetched_tis=prefetched_tis
+        )
 
         if dag_run.state in State.finished_dr_states and dag_run.run_type != DagRunType.BACKFILL_JOB:
             self._set_exceeds_max_active_runs(dag_model=dag_model, session=session)
