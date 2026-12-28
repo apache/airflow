@@ -88,14 +88,14 @@ class Origin:
     host: str
     call_id_prefix: str
 
-    def call_ids(self) -> list[list[str]]:
+    def build_call_ids(self) -> list[list[str]]:
         return [
             [f"{self.call_id_prefix}{turn}{index}AbC9" for index in range(len(calls))]
             for turn, calls in enumerate(TOOL_TURNS)
         ]
 
-    def tool_response(self, turn: int) -> dict:
-        calls = list(zip(self.call_ids()[turn], TOOL_TURNS[turn]))
+    def build_tool_response(self, turn: int) -> dict:
+        calls = list(zip(self.build_call_ids()[turn], TOOL_TURNS[turn]))
         if self.sdk == "openai":
             reasoning = [
                 {"type": "reasoning", "id": "rs_0", "summary": [], "encrypted_content": ENCRYPTED_REASONING}
@@ -277,19 +277,19 @@ class Target:
     request_host: str | None = None
 
 
-def bedrock_tool_names(body: dict) -> list[str]:
+def get_bedrock_tool_names(body: dict) -> list[str]:
     return [tool["toolSpec"]["name"] for tool in body["toolConfig"]["tools"]]
 
 
-def gemini_tool_names(body: dict) -> list[str]:
+def get_gemini_tool_names(body: dict) -> list[str]:
     return [declared["name"] for tool in body["tools"] for declared in tool["functionDeclarations"]]
 
 
-def chat_tool_names(body: dict) -> list[str]:
+def get_chat_tool_names(body: dict) -> list[str]:
     return [tool["function"]["name"] for tool in body["tools"]]
 
 
-def responses_tool_names(body: dict) -> list[str]:
+def get_responses_tool_names(body: dict) -> list[str]:
     return [tool["name"] for tool in body["tools"]]
 
 
@@ -339,14 +339,16 @@ _BEDROCK_EXTRA = {
 }
 
 
-def _bedrock(model_id: str, url_suffix: str, *, keeps_anthropic_thinking: bool = False) -> Target:
+def _build_bedrock_target(
+    model_id: str, url_suffix: str, *, keeps_anthropic_thinking: bool = False
+) -> Target:
     return Target(
         sdk="boto3",
         hook_class=PydanticAIBedrockHook,
         conn_type="pydanticai_bedrock",
         model=f"bedrock:{model_id}",
         parse=parse_bedrock,
-        declared_tools=bedrock_tool_names,
+        declared_tools=get_bedrock_tool_names,
         response=BEDROCK_RESPONSE,
         extra=_BEDROCK_EXTRA,
         url_suffix=url_suffix,
@@ -354,7 +356,7 @@ def _bedrock(model_id: str, url_suffix: str, *, keeps_anthropic_thinking: bool =
     )
 
 
-def _azure(
+def _build_azure_target(
     prefix: str,
     parse: Callable[[dict], list[Turn]],
     declared_tools: Callable[[dict], list[str]],
@@ -378,12 +380,12 @@ def _azure(
 
 TARGETS = [
     pytest.param(
-        _bedrock(
+        _build_bedrock_target(
             "us.anthropic.claude-sonnet-4-5-20250929-v1:0", "/converse-stream", keeps_anthropic_thinking=True
         ),
         id="to-bedrock-claude",
     ),
-    pytest.param(_bedrock("us.amazon.nova-pro-v1:0", "/converse"), id="to-bedrock-nova"),
+    pytest.param(_build_bedrock_target("us.amazon.nova-pro-v1:0", "/converse"), id="to-bedrock-nova"),
     pytest.param(
         Target(
             sdk="google.genai",
@@ -391,7 +393,7 @@ TARGETS = [
             conn_type="pydanticai_vertex",
             model="google-cloud:gemini-2.5-flash",
             parse=parse_gemini,
-            declared_tools=gemini_tool_names,
+            declared_tools=get_gemini_tool_names,
             response=GEMINI_RESPONSE,
             extra={"api_key": "test-key"},
             url_suffix=":generateContent",
@@ -399,19 +401,25 @@ TARGETS = [
         id="to-vertex-gemini",
     ),
     pytest.param(
-        _azure("azure", parse_azure_chat, chat_tool_names, CHAT_RESPONSE, "/chat/completions"),
+        _build_azure_target(
+            "azure", parse_azure_chat, get_chat_tool_names, CHAT_RESPONSE, "/chat/completions"
+        ),
         id="to-azure-chat",
     ),
     pytest.param(
-        _azure(
-            "azure-responses", parse_azure_responses, responses_tool_names, RESPONSES_RESPONSE, "/responses"
+        _build_azure_target(
+            "azure-responses",
+            parse_azure_responses,
+            get_responses_tool_names,
+            RESPONSES_RESPONSE,
+            "/responses",
         ),
         id="to-azure-responses",
     ),
 ]
 
 
-def _anthropic_events(message: dict) -> bytes:
+def _render_anthropic_events(message: dict) -> bytes:
     """Render a Messages API response as the event stream the Anthropic model asks for."""
     events: list[dict] = [
         {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}}
@@ -436,7 +444,7 @@ def _anthropic_events(message: dict) -> bytes:
     return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
 
 
-def _bedrock_events(response: dict) -> bytes:
+def _render_bedrock_events(response: dict) -> bytes:
     """Render a ``Converse`` response in the binary event stream of ``ConverseStream``."""
     (block,) = response["output"]["message"]["content"]
     events = [
@@ -474,7 +482,7 @@ class FakeWire:
             turn = len(self.primary_requests)
             self.primary_requests.append(json.loads(body))
             if turn < len(TOOL_TURNS):
-                return 200, self.origin.tool_response(turn)
+                return 200, self.origin.build_tool_response(turn)
             return 503, {"error": {"type": "overloaded_error", "message": "primary is down"}}
         self.target_requests.append((url, json.loads(body)))
         return 200, self.target.response
@@ -484,7 +492,9 @@ class FakeWire:
         status, payload = self._answer(request.url.host, str(request.url), body)
         if status == 200 and request.url.host == PRIMARY_HOST and json.loads(body).get("stream"):
             return httpx2.Response(
-                status, content=_anthropic_events(payload), headers={"content-type": "text/event-stream"}
+                status,
+                content=_render_anthropic_events(payload),
+                headers={"content-type": "text/event-stream"},
             )
         # Without this the OpenAI and Anthropic SDKs sleep and retry the 503.
         return httpx2.Response(status, json=payload, headers={"x-should-retry": "false"})
@@ -495,7 +505,7 @@ class FakeWire:
 
         status, payload = self._answer("bedrock", request.url, request.body)
         if request.url.endswith("/converse-stream"):
-            content, content_type = _bedrock_events(payload), "application/vnd.amazon.eventstream"
+            content, content_type = _render_bedrock_events(payload), "application/vnd.amazon.eventstream"
         else:
             content, content_type = json.dumps(payload).encode(), "application/json"
         raw = HTTPResponse(body=BytesIO(content), preload_content=False)
@@ -600,7 +610,7 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
             [(call_id, name, args) for call_id, (name, args) in zip(ids, calls)],
             list(zip(ids, results)),
         )
-        for ids, calls, results in zip(origin.call_ids(), TOOL_TURNS, EXPECTED_RESULTS)
+        for ids, calls, results in zip(origin.build_call_ids(), TOOL_TURNS, EXPECTED_RESULTS)
     ]
     assert target.parse(body) == expected_turns
     sent = json.dumps(body, ensure_ascii=False)
