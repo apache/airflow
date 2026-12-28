@@ -1,0 +1,9 @@
+``TaskSpec.MapIndexTemplate`` is deprecated and has no effect
+
+Nothing renders the Jinja template that ``MapIndexTemplate`` holds for a task that Go runs, so a task that sets it now
+logs a warning, and the value is left out of the serialized Dag. The field stays, so code that sets it keeps compiling.
+
+**Migration:**
+
+- Drop ``MapIndexTemplate``, and label an instance of a mapped task from the task itself with
+  ``airflow.SetRenderedMapIndex(ctx, label)``.
