@@ -78,18 +78,6 @@ A new color scale goes in `colors.ts` and in `semanticColors.ts`. Without the se
 A change that alters a look changes every place that uses it, so the PR attaches before and after
 screenshots of those places. Plugins render with the host's theme, so a change restyles them too.
 
-How Chakra merges a theme change:
-
-- A recipe merges over Chakra's own, so it names only what Airflow changes. Slot lists merge by position, so
-  `slots: []` keeps Chakra's list.
-- A `colorPalette` in `defaultVariants` sets nothing; put it in `base`. A default for a property a Chakra
-  variant already sets goes in that variant, since the variant overrides `base`.
-- On some recipes the size variant applies after the variant, so a size can override what a variant sets,
-  such as padding.
-- When a text style or layer style and a style prop set the same property, the one written later wins. Lint
-  sorts props alphabetically, so `<Text fontSize="md" textStyle="xs">` renders `xs`, but
-  `<Box layerStyle="disabled" opacity="1">` keeps `opacity="1"`.
-
 ## Making a component opinionated
 
 1. Give it a folder in Flo, such as `libs/flo/button/`. Move its recipe there from `theme/recipes.ts`, at the
