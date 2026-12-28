@@ -9305,19 +9305,21 @@ def test_run_reconcile_checks_that_pull_requests_tested_a_recent_main(
         assert "checking that pull requests tested a recent main failed" in output.read_text()
 
 
-def _review(association, created_at="2026-11-09T10:00:00Z", login="reviewer"):
-    return {"createdAt": created_at, "author": {"login": login}, "authorAssociation": association}
+def _review(association, submitted_at="2026-11-09T10:00:00Z", login="reviewer"):
+    return {"submittedAt": submitted_at, "author": {"login": login}, "authorAssociation": association}
 
 
 def test_parse_pull_request_reads_the_latest_maintainer_review():
     node = _pr_node(
         1,
-        latestReviews={
+        turnReviews={
             "nodes": [
                 _review("MEMBER", "2026-11-08T10:00:00Z"),
                 _review("COLLABORATOR", "2026-11-09T10:00:00Z"),
                 _review("CONTRIBUTOR", "2026-11-10T10:00:00Z"),
                 _review("MEMBER", "2026-11-10T11:00:00Z", login="github-actions[bot]"),
+                _review("MEMBER", None),
+                _review("MEMBER", "2026-11-10T09:00:00Z", login="Someone"),
             ]
         },
     )
@@ -9325,14 +9327,44 @@ def test_parse_pull_request_reads_the_latest_maintainer_review():
     pr = parse_pull_request(node)
 
     assert pr.last_maintainer_review_at == datetime(2026, 11, 9, 10, 0, tzinfo=UTC)
-    assert pr.last_comment_at == datetime(2026, 11, 10, 10, 0, tzinfo=UTC)
+    assert pr.last_author_activity_at == datetime(2026, 11, 10, 9, 0, tzinfo=UTC)
+
+
+def test_parse_pull_request_reads_the_authors_last_activity_and_ready_for_review():
+    node = _pr_node(
+        1,
+        timelineItems={"nodes": [{"__typename": "ReadyForReviewEvent", "createdAt": "2026-11-07T10:00:00Z"}]},
+        latestComments={
+            "nodes": [
+                {"createdAt": "2026-11-08T10:00:00Z", "author": {"login": "someone"}},
+                {"createdAt": "2026-11-09T10:00:00Z", "author": {"login": "reviewer"}},
+            ]
+        },
+        comments={
+            "nodes": [
+                {
+                    "databaseId": 1,
+                    "body": "hi",
+                    "createdAt": "2026-11-06T10:00:00Z",
+                    "author": {"login": "someone"},
+                }
+            ]
+        },
+    )
+
+    pr = parse_pull_request(node)
+
+    assert pr.last_ready_for_review_at == datetime(2026, 11, 7, 10, 0, tzinfo=UTC)
+    assert pr.last_author_activity_at == datetime(2026, 11, 8, 10, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
     ("marker", "plan_marker", "review_days_ago", "close", "expected_days_ago"),
     [
         pytest.param(_marker("needs_project_ci", days_ago=5), None, None, False, 5, id="needs-project-ci"),
-        pytest.param(_marker("needs_project_ci", days_ago=5), None, 2, False, 2, id="reviewed-since"),
+        pytest.param(
+            _marker("needs_project_ci", days_ago=5), None, 2, False, None, id="reviewed-since-unanswered"
+        ),
         pytest.param(_marker("needs_project_ci", days_ago=5), None, 9, False, 5, id="reviewed-before"),
         pytest.param(
             _marker("running", days_ago=5),
@@ -9368,6 +9400,35 @@ def test_find_maintainer_turn_wait(marker, plan_marker, review_days_ago, close, 
             since=NOW - timedelta(days=expected_days_ago),
             action="review and add `use project ci`",
         )
+
+
+@pytest.mark.parametrize(
+    ("days_ago", "expected_days_ago"),
+    [
+        pytest.param({"ready": 2}, 2, id="ready-for-review-restarts-the-wait"),
+        pytest.param({"review": 2, "author": 3}, None, id="review-the-author-has-not-answered"),
+        pytest.param({"review": 2, "author": 1}, 2, id="review-the-author-answered"),
+        pytest.param({"review": 2, "ready": 1}, 1, id="marked-ready-after-the-review"),
+    ],
+)
+def test_find_maintainer_turn_wait_follows_the_author(days_ago, expected_days_ago):
+    def ago(key):
+        return NOW - timedelta(days=days_ago[key]) if key in days_ago else None
+
+    pr = _pr(
+        marker=_marker("needs_project_ci", days_ago=5),
+        last_maintainer_review_at=ago("review"),
+        last_author_activity_at=ago("author"),
+        last_ready_for_review_at=ago("ready"),
+    )
+
+    wait = find_maintainer_turn_wait(pr, Plan())
+
+    if expected_days_ago is None:
+        assert wait is None
+    else:
+        assert wait is not None
+        assert wait.since == NOW - timedelta(days=expected_days_ago)
 
 
 def test_build_maintainer_turn_digest_lists_the_longest_waits_first():
@@ -9473,6 +9534,55 @@ def test_run_reconcile_posts_the_maintainer_turn_digest_once_a_day(
     if posted:
         assert "#1>: 4 days: review" in (tmp_path / "s.json").read_text()
     expected_record = now.date().isoformat() if posted else recorded
+    assert json.loads(reported_file.read_text()).get(DIGEST_DATE_KEY) == expected_record
+
+
+@pytest.mark.parametrize(
+    ("now", "posted"),
+    [
+        pytest.param(NOW.replace(hour=9), False, id="left-to-the-next-run"),
+        pytest.param(NOW.replace(hour=12), True, id="posted-at-the-cut-off"),
+    ],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.find_maintainer_turn_wait", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_leaves_the_digest_while_a_pull_request_could_not_be_read(
+    mock_classify, mock_reporter, mock_wait, client, tmp_path, now, posted
+):
+    mock_classify.side_effect = [Plan(state=ForkState.GREEN), RuntimeError("rate limited")]
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+    client.dry_run = False
+    mock_wait.return_value = MaintainerTurnWait(number=1, since=now - timedelta(days=4), action="review")
+    reported_file = tmp_path / "reported.json"
+    reported_file.write_text(json.dumps({DIGEST_DATE_KEY: "2026-11-09"}))
+    fork = {"headRepository": {"nameWithOwner": "someone/airflow"}}
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(_pr_node(1, **fork), _pr_node(2, **fork)),
+        _search_result(),
+        {"pr0": {"object": None}, "pr1": {"object": None}},
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.return_value = {"state": "active"}
+
+    run_reconcile(
+        client,
+        CONFIG,
+        now=now,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+        reported_file=reported_file,
+    )
+
+    message = (tmp_path / "s.json").read_text()
+    assert ("#1>: 4 days: review" in message) is posted
+    assert ("1 pull requests could not be read this run, so the list may miss some" in message) is posted
+    expected_record = now.date().isoformat() if posted else "2026-11-09"
     assert json.loads(reported_file.read_text()).get(DIGEST_DATE_KEY) == expected_record
 
 
