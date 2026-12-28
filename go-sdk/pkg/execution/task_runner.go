@@ -40,7 +40,8 @@ import (
 // one of genmodels.SucceedTask, TaskState, RetryTask, RescheduleTask, or DeferTask. A task from airflow.TriggerDagRun
 // is the only one that defers, and RunTask runs it without a Go function. When RunTask cannot
 // resolve the execution_timeout, finds it has already elapsed, or arg_bindings is invalid, the
-// task fails without running. It also fails without running when the supervisor does not accept
+// task fails without running. An execution_timeout that has already elapsed goes to the task's
+// retry policy as a timeout. It also fails without running when the supervisor does not accept
 // the execution_timeout, which the runtime sends after it reads the task's arguments. A task that
 // runs past its execution_timeout fails; see enabledExecutionTimeout.Run.
 //
@@ -69,9 +70,9 @@ func RunTask(
 	}
 
 	client := NewCoordinatorClient(comm, details.TI.ID)
-	failed := &failure{
+	handler := &failureHandler{
 		details:  details,
-		settings: lookupRetrySettings(b, details.TI.DagID, details.TI.TaskID),
+		settings: bundle.RetrySettingsOf(task),
 		client:   client,
 		logger:   logger,
 		now:      time.Now,
@@ -136,35 +137,40 @@ func RunTask(
 			"task_id", details.TI.TaskID,
 			"error", err,
 		)
+		// An execution_timeout that has already elapsed is a timeout, which reaches the policy as
+		// AirflowTaskTimeout does.
+		if errors.Is(err, sdk.TaskTimeout) {
+			return handler.fail(taskCtx, err)
+		}
 		return standardFailure(details.TIContext.ShouldRetry, time.Now(), nil, "")
 	}
 
-	return runTask(taskCtx, task, details, client, timeout, logger, failed)
+	return runTask(taskCtx, task, timeout, handler)
 }
 
 func runTask(
 	ctx context.Context,
 	task bundle.Task,
-	details *genmodels.StartupDetails,
-	client *CoordinatorClient,
 	timeout bundle.ExecutionTimeout,
-	logger *slog.Logger,
-	failed *failure,
+	handler *failureHandler,
 ) any {
+	details, logger := handler.details, handler.logger
 	// The runtime runs a TriggerDagRun task itself. It has no Go function to bind arguments to.
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
 		var result any
 		err := timeout.Run(func() {
-			result = runTriggerDagRun(ctx, details, trigger.Spec, client, logger, defaultTriggerEnv)
+			result = runTriggerDagRun(
+				ctx, details, trigger.Spec, handler.client, logger, defaultTriggerEnv,
+			)
 		})
 		// The policy is asked once: about the timeout when it ended the task, and otherwise about the
 		// error the task failed with.
 		if err != nil {
 			logTaskError(ctx, logger, err)
-			return failed.fail(ctx, err)
+			return handler.fail(ctx, err)
 		}
-		if failure, ok := result.(triggerFailure); ok {
-			return failed.fail(ctx, failure.err)
+		if triggerFail, ok := result.(triggerFailure); ok {
+			return handler.fail(ctx, triggerFail.err)
 		}
 		return result
 	}
@@ -180,9 +186,9 @@ func runTask(
 	}
 
 	if gate, ok := task.(*bundle.LoopGate); ok {
-		return runLoopGate(ctx, gate, args, details, timeout, logger, failed)
+		return runLoopGate(ctx, gate, args, timeout, handler)
 	}
-	return executeTask(ctx, task, args, timeout, logger, failed)
+	return executeTask(ctx, task, args, timeout, handler)
 }
 
 func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
@@ -308,18 +314,18 @@ func executeTask(
 	task bundle.Task,
 	args []binding.Arg,
 	timeout bundle.ExecutionTimeout,
-	logger *slog.Logger,
-	failed *failure,
+	handler *failureHandler,
 ) (result any) {
+	logger := handler.logger
 	defer func() {
 		if r := recover(); r != nil {
-			result = failed.failPanic(ctx, recoveredPanic(r, logger))
+			result = handler.failPanic(ctx, recoveredPanic(r, logger))
 		}
 	}()
 
 	if err := task.Execute(ctx, logger, args, timeout); err != nil {
 		logTaskError(ctx, logger, err)
-		return failed.fail(ctx, err)
+		return handler.fail(ctx, err)
 	}
 
 	return succeedTask()

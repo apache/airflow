@@ -27,7 +27,7 @@ import (
 
 // Evaluate returns the decision of p for a task that failed with err, as Python's
 // ExceptionRetryPolicy and ChainRetryPolicy decide. A policy that panics, or returns a decision
-// that Problem rejects, counts as default, so Evaluate never panics for what a policy did. The
+// that problem rejects, counts as default, so Evaluate never panics for what a policy did. The
 // reason of the decision is the one to report: a chain's names the policy that decided.
 func Evaluate(p Policy, ctx Context, err error, logger *slog.Logger) Decision {
 	return evaluateRecovering(p, ctx, err, logger)
@@ -43,7 +43,7 @@ func evaluateRecovering(p Policy, ctx Context, err error, logger *slog.Logger) (
 		}
 	}()
 	d = evaluate(p, ctx, err, logger)
-	if problem := d.Problem(); problem != "" {
+	if problem := d.problem(); problem != "" {
 		logger.ErrorContext(ctx, "Retry policy returned a decision that is not valid",
 			"policy", Name(p), "problem", problem,
 		)
@@ -126,17 +126,29 @@ func ErrorTypes(err error) []string {
 			return
 		}
 		types = append(types, typeName(reflect.TypeOf(e)))
-		switch u := e.(type) {
-		case interface{ Unwrap() error }:
-			walk(u.Unwrap())
-		case interface{ Unwrap() []error }:
-			for _, child := range u.Unwrap() {
-				walk(child)
-			}
+		for _, child := range unwrapAll(e) {
+			walk(child)
 		}
 	}
 	walk(err)
 	return types
+}
+
+// unwrapAll returns the errors that e wraps. A typed nil pointer such as a nil *url.Error is a
+// non-nil error whose Unwrap panics, so it wraps nothing here.
+func unwrapAll(e error) (children []error) {
+	defer func() {
+		if recover() != nil {
+			children = nil
+		}
+	}()
+	switch u := e.(type) {
+	case interface{ Unwrap() error }:
+		return []error{u.Unwrap()}
+	case interface{ Unwrap() []error }:
+		return u.Unwrap()
+	}
+	return nil
 }
 
 // panicType names the type of a value a policy panicked with: its error type when it is an error.

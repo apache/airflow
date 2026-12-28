@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -125,14 +124,13 @@ func runLoopGate(
 	ctx context.Context,
 	gate *bundle.LoopGate,
 	args []binding.Arg,
-	details *genmodels.StartupDetails,
 	timeout bundle.ExecutionTimeout,
-	logger *slog.Logger,
-	failed *failure,
+	handler *failureHandler,
 ) (result any) {
+	details, logger := handler.details, handler.logger
 	defer func() {
 		if r := recover(); r != nil {
-			result = failed.failPanic(ctx, recoveredPanic(r, logger))
+			result = handler.failPanic(ctx, recoveredPanic(r, logger))
 		}
 	}()
 
@@ -151,19 +149,19 @@ func runLoopGate(
 		Index:         loop.Index,
 		MaxIterations: loop.MaxIterations,
 	})
-	var failure *bundle.GateFailure
+	var gateFailure *bundle.GateFailure
 	switch {
-	case errors.As(err, &failure):
+	case errors.As(err, &gateFailure):
 		logger.ErrorContext(ctx, "Task failed", "error", err)
 		return genmodels.TaskState{
 			State:        genmodels.TaskStateStateFailed,
 			EndDate:      genmodels.TimePtr(time.Now().UTC()),
-			LoopDecision: loopDecisionPayload(failure.Decision),
+			LoopDecision: loopDecisionPayload(gateFailure.Decision),
 		}
 	case err != nil:
 		// An error of the until function fails the gate like any other task.
 		logTaskError(ctx, logger, err)
-		return failed.fail(ctx, err)
+		return handler.fail(ctx, err)
 	}
 	succeeded := succeedTask()
 	succeeded.LoopDecision = loopDecisionPayload(&decision)

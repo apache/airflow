@@ -254,34 +254,14 @@ func (m *dagMap) lookupTask(dagID, taskID string) (bundle.Task, bool) {
 		return nil, false
 	}
 	if ref.triggerDagRun != nil {
-		return &bundle.TriggerTask{Spec: triggerSpec(*ref.triggerDagRun)}, true
+		trigger := &bundle.TriggerTask{Spec: triggerSpec(*ref.triggerDagRun)}
+		trigger.SetRetrySettings(dag.retrySettingsLocked(ref))
+		return trigger, true
 	}
 	if ref.task == nil {
 		return nil, false
 	}
 	return ref.task, true
-}
-
-// lookupRetrySettings returns the retry settings of a task of a registered Dag.
-func (m *dagMap) lookupRetrySettings(dagID, taskID string) (bundle.RetrySettings, bool) {
-	m.mu.Lock()
-	dag, ok := m.dags[dagID]
-	m.mu.Unlock()
-	if !ok {
-		return bundle.RetrySettings{}, false
-	}
-
-	dag.mu.Lock()
-	defer dag.mu.Unlock()
-	ref, ok := dag.tasksByID[taskID]
-	if !ok {
-		return bundle.RetrySettings{}, false
-	}
-	return bundle.RetrySettings{
-		Policy:     dag.retryPolicyLocked(ref),
-		Retries:    ref.spec.Retries,
-		RetryDelay: ref.spec.RetryDelay,
-	}, true
 }
 
 func (m *dagMap) has(dagID string) bool {
@@ -329,10 +309,9 @@ type coordinatorSource struct {
 }
 
 var (
-	_ bundle.Bundle              = coordinatorSource{}
-	_ bundle.DagSerializer       = coordinatorSource{}
-	_ bundle.DagSourceLister     = coordinatorSource{}
-	_ bundle.RetrySettingsLookup = coordinatorSource{}
+	_ bundle.Bundle          = coordinatorSource{}
+	_ bundle.DagSerializer   = coordinatorSource{}
+	_ bundle.DagSourceLister = coordinatorSource{}
 )
 
 func (s coordinatorSource) SerializeDags(fileloc, relativeFileloc string) []bundle.SerializedDag {
@@ -341,10 +320,6 @@ func (s coordinatorSource) SerializeDags(fileloc, relativeFileloc string) []bund
 
 func (s coordinatorSource) ListDagSourceFiles() map[string]string {
 	return s.dags.ListDagSourceFiles()
-}
-
-func (s coordinatorSource) LookupRetrySettings(dagID, taskID string) (bundle.RetrySettings, bool) {
-	return s.dags.lookupRetrySettings(dagID, taskID)
 }
 
 // LookupTask finds a task of a Dag from airflow.Dag, then a task handler. A dag_id belongs to only

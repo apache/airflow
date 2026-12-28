@@ -489,7 +489,7 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		data["params"] = serializeParams(params)
 	}
 	// Python writes has_retry_policy for every task, and false is its schema default.
-	if d.retryPolicyLocked(task) != nil {
+	if d.resolveRetryPolicyLocked(task) != nil {
 		data["has_retry_policy"] = true
 	}
 	if len(task.downstreams) > 0 {

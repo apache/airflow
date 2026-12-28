@@ -28,6 +28,20 @@ type (
 	// it, fail it, reschedule it, or leave it to the task's Retries. Set one on a TaskSpec, or on a
 	// DagSpec for every task that sets none. It is a [RetryPolicyFunc], [RetryRules], [RetryChain]
 	// or [RetryNone], and no other type implements it.
+	//
+	// A policy is asked about an error or a panic of the task's function, of reading its arguments,
+	// of a task from [TriggerDagRun], and of the Until function of a loop's gate, and about a task
+	// that ran past its ExecutionTimeout, or found it had already elapsed. It is not asked when
+	// Airflow stops the task, or when Airflow cannot start the task, such as for a malformed argument
+	// binding: those take the task's Retries. Nor is it asked when the gate of a loop fails on its
+	// own, which is never retried. A policy that panics, or returns a decision that the builders
+	// would reject, counts as [DecideDefault], and a [RetryChain] asks its next policy.
+	//
+	// The reason of a [DecideRetry] or [DecideFail] becomes the task instance's retry_reason, and so
+	// does a reschedule past its bound, with a reason that names the bound, such as "Reschedule
+	// limit reached (max_reschedules=12)". The reason of [DecideDefault], and of a reschedule within
+	// its bounds, only goes to the task log. The error itself only goes to the task log too, so a
+	// task that fails without a decision has no retry_reason.
 	RetryPolicy = retry.Policy
 
 	// RetryPolicyFunc is a retry policy written as a function. A function that panics counts as
@@ -36,7 +50,15 @@ type (
 
 	// RetryContext is what a retry policy reads besides the error. It is a context.Context that the
 	// task's SIGTERM does not cancel, so a call the policy makes, such as an HTTP request, is not cut
-	// short when Airflow stops the task, at its ExecutionTimeout for one.
+	// short when Airflow stops the task, at its ExecutionTimeout for one. It gives the TryNumber,
+	// MaxTries and TaskInstance of the try that failed.
+	//
+	// The policy runs once the task's function has returned. A function that has not returned when
+	// Airflow's SIGTERM arrives after its ExecutionTimeout is left running, and its policy runs
+	// beside it, so a policy that shares state with its task has to synchronize with it. After an
+	// ExecutionTimeout the context is not cancelled, but the policy has only what is left of
+	// [core] killed_task_cleanup_time: a policy still running then is stopped with the task, which
+	// takes the state its exit gives it.
 	RetryContext = retry.Context
 
 	// RetryDecision is what a retry policy decides. Build one with [DecideRetry], [DecideFail],

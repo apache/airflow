@@ -18,6 +18,7 @@
 package airflow
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/retry"
 )
 
 func refine(Context) error { return nil }
@@ -91,7 +93,7 @@ func TestDagAndTaskRejectARetryPolicyTheyCannotUse(t *testing.T) {
 		func() { dag.Task(extract, TaskSpec{RetryPolicy: RetryPolicyFunc(nil)}) })
 }
 
-func TestServeLooksUpTheRetrySettingsOfATaskOfADag(t *testing.T) {
+func TestLookupTaskReturnsATaskWithItsRetrySettings(t *testing.T) {
 	taskPolicy := RetryPolicyFunc(func(RetryContext, error) RetryDecision {
 		return DecideFail("own")
 	})
@@ -103,26 +105,68 @@ func TestServeLooksUpTheRetrySettingsOfATaskOfADag(t *testing.T) {
 	})
 	dag.Task(extract, TaskSpec{TaskID: "inherits"})
 	dag.Task(extract, TaskSpec{TaskID: "opts_out", RetryPolicy: RetryNone(), Retries: 1})
+	dag.Task(
+		TriggerDagRun(TriggerDagRunSpec{DagID: "downstream"}),
+		TaskSpec{TaskID: "trigger", Retries: 2},
+	)
+	group := dag.TaskGroup("improve")
+	group.Task(refine)
+	group.Loop(3)
 	b := Bundle()
 	b.Register(dag, TaskHandler("py_etl", "load", noop))
 	source := coordinatorSource{&b.taskHandlers, &b.dags}
+	settingsOf := func(dagID, taskID string) *retry.Settings {
+		task, ok := source.LookupTask(dagID, taskID)
+		require.True(t, ok, "%s.%s", dagID, taskID)
+		return bundle.RetrySettingsOf(task)
+	}
 
-	own, ok := source.LookupRetrySettings("native_etl", "own")
-	require.True(t, ok)
+	own := settingsOf("native_etl", "own")
+	require.NotNil(t, own)
 	assert.Equal(t, "own", own.Policy.(RetryPolicyFunc)(RetryContext{}, nil).Reason)
 	assert.Equal(t, 3, own.Retries)
 	assert.Equal(t, &delay, own.RetryDelay)
 
-	inherits, ok := source.LookupRetrySettings("native_etl", "inherits")
-	require.True(t, ok)
-	assert.Same(t, dagPolicy, inherits.Policy)
+	assert.Same(t, dagPolicy, settingsOf("native_etl", "inherits").Policy)
+	assert.Equal(t, &retry.Settings{Retries: 1}, settingsOf("native_etl", "opts_out"))
+	assert.Equal(t,
+		&retry.Settings{Policy: dagPolicy, Retries: 2}, settingsOf("native_etl", "trigger"),
+		"a task from TriggerDagRun carries them too",
+	)
+	assert.Same(t, dagPolicy, settingsOf("native_etl", "improve.__loop_gate").Policy)
 
-	optsOut, ok := source.LookupRetrySettings("native_etl", "opts_out")
-	require.True(t, ok)
-	assert.Equal(t, bundle.RetrySettings{Retries: 1}, optsOut)
+	assert.Nil(t, settingsOf("py_etl", "load"), "a task handler has no TaskSpec")
+}
 
-	for _, id := range [][2]string{{"py_etl", "load"}, {"native_etl", "load"}, {"x", "own"}} {
-		_, ok := source.LookupRetrySettings(id[0], id[1])
-		assert.False(t, ok, "%s.%s", id[0], id[1])
+func TestARetryPolicyReachesAConditionAndASwitch(t *testing.T) {
+	policy := RetryRules(RetryOtherwise(DecideRetry()))
+	dag := Dag("branching")
+	then := dag.Task(extract, TaskSpec{TaskID: "then"})
+	chosen := dag.Task(extract, TaskSpec{TaskID: "chosen"})
+	dag.If(isReady, TaskSpec{TaskID: "gate", RetryPolicy: policy, Retries: 2}).Then(then)
+	dag.Switch(pickPath, TaskSpec{TaskID: "pick", RetryPolicy: policy}).Case(chosen)
+	b := Bundle()
+	b.Register(dag)
+	source := coordinatorSource{&b.taskHandlers, &b.dags}
+
+	for taskID, retries := range map[string]int{"gate": 2, "pick": 0} {
+		task, ok := source.LookupTask("branching", taskID)
+		require.True(t, ok, taskID)
+		settings := bundle.RetrySettingsOf(task)
+		require.NotNil(t, settings, taskID)
+		assert.Same(t, policy, settings.Policy, taskID)
+		assert.Equal(t, retries, settings.Retries, taskID)
 	}
+	serialized := serializedDag(t, dag)
+	for _, id := range []string{"gate", "pick"} {
+		assert.Equal(t, true, serializedTask(t, serialized, id)["has_retry_policy"], id)
+	}
+	for _, id := range []string{"then", "chosen"} {
+		assert.NotContains(t, serializedTask(t, serialized, id), "has_retry_policy", id)
+	}
+}
+
+func TestRetryDecisionExportsNoMethod(t *testing.T) {
+	assert.Zero(t, reflect.TypeFor[RetryDecision]().NumMethod(),
+		"RetryDecision is an alias, so a method of the type behind it is public API")
 }

@@ -55,7 +55,9 @@ func resolveExecutionTimeout(
 	case seconds == 0:
 		return bundle.NoExecutionTimeout, nil
 	case seconds < 0:
-		return nil, fmt.Errorf("execution_timeout of %g seconds has already elapsed", seconds)
+		return nil, fmt.Errorf(
+			"%w: execution_timeout of %g seconds has already elapsed", sdk.TaskTimeout, seconds,
+		)
 	}
 	return enabledExecutionTimeout{
 		seconds:  seconds,

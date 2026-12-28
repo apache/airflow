@@ -17,24 +17,35 @@
 
 package bundle
 
-import (
-	"time"
+import "github.com/apache/airflow/go-sdk/internal/retry"
 
-	"github.com/apache/airflow/go-sdk/internal/retry"
-)
-
-// RetrySettings is what a Dag says about retrying one of its tasks.
-type RetrySettings struct {
-	// Policy is the task's retry policy, or else its Dag's. It is nil for a task without one.
-	Policy retry.Policy
-	// Retries is the task's Retries, 0 when the TaskSpec sets none.
-	Retries int
-	// RetryDelay is the task's RetryDelay, nil when the TaskSpec sets none.
-	RetryDelay *time.Duration
+// RetryCarrier is embedded in a Task that comes from airflow.Dag, so that the runtime reads the
+// retry settings of the task it looked up. A task handler has none, since airflow.TaskHandler
+// takes no TaskSpec.
+type RetryCarrier struct {
+	settings *retry.Settings
 }
 
-// RetrySettingsLookup finds the retry settings of a task of a Dag from airflow.Dag. A task handler
-// has none, since airflow.TaskHandler takes no TaskSpec.
-type RetrySettingsLookup interface {
-	LookupRetrySettings(dagID, taskID string) (RetrySettings, bool)
+// RetrySettings returns the retry settings of the task, or nil for a task without any.
+func (c *RetryCarrier) RetrySettings() *retry.Settings { return c.settings }
+
+// SetRetrySettings sets the retry settings of the task, before the runtime looks it up.
+func (c *RetryCarrier) SetRetrySettings(settings *retry.Settings) { c.settings = settings }
+
+// RetrySettingsOf returns the retry settings that task carries, or nil for a task that carries
+// none.
+func RetrySettingsOf(task Task) *retry.Settings {
+	if carrier, ok := task.(interface{ RetrySettings() *retry.Settings }); ok {
+		return carrier.RetrySettings()
+	}
+	return nil
+}
+
+// SetRetrySettings gives settings to task, and reports whether task can carry them.
+func SetRetrySettings(task Task, settings *retry.Settings) bool {
+	carrier, ok := task.(interface{ SetRetrySettings(*retry.Settings) })
+	if ok {
+		carrier.SetRetrySettings(settings)
+	}
+	return ok
 }

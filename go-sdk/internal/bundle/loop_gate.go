@@ -49,6 +49,8 @@ type DecideLoopFunc func(result any) (LoopDecision, error)
 // LoopGate is the task of the gate of a task loop. The runtime runs it with [LoopGate.Decide],
 // not Execute, because its outcome is a decision that travels on the message that ends the task.
 type LoopGate struct {
+	RetryCarrier
+
 	// until is nil for a loop that runs a fixed count.
 	until  *taskFunction
 	decide DecideLoopFunc

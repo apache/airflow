@@ -109,15 +109,15 @@ func build(name string, decision Decision, opts []Option) Decision {
 		}
 		opt(&decision)
 	}
-	if problem := decision.Problem(); problem != "" {
+	if problem := decision.problem(); problem != "" {
 		panic(fmt.Sprintf("%s: %s", name, problem))
 	}
 	return decision
 }
 
-// Problem says what makes d an invalid decision, or returns "" for a valid one. The runtime checks
+// problem says what makes d an invalid decision, or returns "" for a valid one. The runtime checks
 // what a policy returns with it, since a Decision literal skips the builders.
-func (d Decision) Problem() string {
+func (d Decision) problem() string {
 	switch d.Action {
 	case ActionDefault, ActionRetry, ActionFail, ActionReschedule:
 	default:
@@ -191,6 +191,16 @@ func (c Context) TaskInstance() sdk.TaskInstance { return c.ti }
 // the only kinds.
 type Policy interface{ policy() }
 
+// Settings is what a Dag says about retrying one of its tasks.
+type Settings struct {
+	// Policy is the task's retry policy, or else its Dag's. It is nil for a task without one.
+	Policy Policy
+	// Retries is the task's Retries, 0 when the TaskSpec sets none.
+	Retries int
+	// RetryDelay is the task's RetryDelay, nil when the TaskSpec sets none.
+	RetryDelay *time.Duration
+}
+
 // Func is a policy written as a function. It gets the error the task failed with.
 type Func func(ctx Context, err error) Decision
 
@@ -242,7 +252,7 @@ func Otherwise(d Decision) Rule {
 }
 
 func newRule(name string, match func(error) bool, d Decision) Rule {
-	if problem := d.Problem(); problem != "" {
+	if problem := d.problem(); problem != "" {
 		panic(fmt.Sprintf("%s: %s", name, problem))
 	}
 	return Rule{match: match, decision: d}

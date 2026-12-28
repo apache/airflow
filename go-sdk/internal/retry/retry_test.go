@@ -134,9 +134,9 @@ func TestProblemRejectsADecisionThatSkipsTheBuilders(t *testing.T) {
 		},
 	}
 	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) { assert.Equal(t, tt.want, tt.decision.Problem()) })
+		t.Run(name, func(t *testing.T) { assert.Equal(t, tt.want, tt.decision.problem()) })
 	}
-	assert.Empty(t, Decision{Action: ActionDefault, Reason: "a default may say why"}.Problem())
+	assert.Empty(t, Decision{Action: ActionDefault, Reason: "a default may say why"}.problem())
 }
 
 type rateLimitError struct{ after time.Duration }
@@ -339,4 +339,21 @@ func TestFailTaskErrorIsFoundThroughWrapping(t *testing.T) {
 	assert.ErrorIs(t, err, cause)
 	assert.Equal(t, "starting: REGION is not set", err.Error())
 	assert.Equal(t, "task failed", (&FailTaskError{}).Error())
+}
+
+func TestAChainAsksTheNextPolicyAfterOneThatPanicsWithATypedNil(t *testing.T) {
+	var nilURLError *url.Error
+	chain := Chain(
+		Func(func(Context, error) Decision { panic(nilURLError) }),
+		Func(func(Context, error) Decision { return Fail("second") }),
+	)
+
+	d := Evaluate(chain, testContext(), errors.New("boom"), discard())
+
+	assert.Equal(t, ActionFail, d.Action)
+	assert.Equal(
+		t,
+		"RetryPolicyFunc: second (after RetryPolicyFunc: raised *net/url.Error)",
+		d.Reason,
+	)
 }

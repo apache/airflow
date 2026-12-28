@@ -103,6 +103,8 @@ type DagSourceLister interface {
 }
 
 type taskFunction struct {
+	RetryCarrier
+
 	fn       reflect.Value
 	fullName string
 	plan     *binding.Plan

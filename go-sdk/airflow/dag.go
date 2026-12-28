@@ -181,9 +181,18 @@ func checkDagSpec(spec DagSpec) (DagSpec, error) {
 
 func (*DagRef) registerable() {}
 
-// retryPolicyLocked returns the retry policy that task ends up with: its own, or else the one of
-// d. It returns nil for a task without one, RetryNone included. The caller holds d.mu.
-func (d *DagRef) retryPolicyLocked(task *TaskRef) RetryPolicy {
+// retrySettingsLocked returns the retry settings of task. The caller holds d.mu.
+func (d *DagRef) retrySettingsLocked(task *TaskRef) *retry.Settings {
+	return &retry.Settings{
+		Policy:     d.resolveRetryPolicyLocked(task),
+		Retries:    task.spec.Retries,
+		RetryDelay: task.spec.RetryDelay,
+	}
+}
+
+// resolveRetryPolicyLocked returns the retry policy that task ends up with: its own, or else the
+// one of d. It returns nil for a task without one, RetryNone included. The caller holds d.mu.
+func (d *DagRef) resolveRetryPolicyLocked(task *TaskRef) RetryPolicy {
 	policy := task.spec.RetryPolicy
 	if policy == nil {
 		policy = d.spec.RetryPolicy
@@ -522,6 +531,10 @@ func (d *DagRef) addTask(
 	}
 	if decider != nil {
 		decider.bind(task)
+	}
+	if wrapped != nil && !bundle.SetRetrySettings(wrapped, d.retrySettingsLocked(task)) {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: internal error: %T cannot carry retry settings",
+			method, taskID, d.dagID, wrapped))
 	}
 	if d.tasksByID == nil {
 		d.tasksByID = make(map[string]*TaskRef)

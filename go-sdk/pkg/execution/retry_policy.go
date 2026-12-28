@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/internal/retry"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/sdk"
@@ -37,32 +36,22 @@ import (
 // runtime uses the same value.
 const defaultTaskRetryDelay = 300 * time.Second
 
-// failure ends a task that failed. It asks the task's retry policy what to do and builds the
+// failureHandler ends a task that failed. It asks the task's retry policy what to do and builds the
 // message from the decision, as Python's _handle_current_task_failed does. The error itself goes
 // to the task log only: only a decision's reason, or the bound a reschedule reached, becomes the
-// retry_reason (core ADR-0021 decision 6).
-type failure struct {
-	details  *genmodels.StartupDetails
-	settings bundle.RetrySettings
+// retry_reason (core ADR-0021 decision 6). It also carries what the runners of a task share.
+type failureHandler struct {
+	details *genmodels.StartupDetails
+	// settings is nil for a task handler, which has no TaskSpec.
+	settings *retry.Settings
 	client   *CoordinatorClient
 	logger   *slog.Logger
 	now      func() time.Time
 }
 
-// lookupRetrySettings returns the retry settings of the task the supervisor asked for, or none for
-// a task handler.
-func lookupRetrySettings(b bundle.Bundle, dagID, taskID string) bundle.RetrySettings {
-	lookup, ok := b.(bundle.RetrySettingsLookup)
-	if !ok {
-		return bundle.RetrySettings{}
-	}
-	settings, _ := lookup.LookupRetrySettings(dagID, taskID)
-	return settings
-}
-
 // fail returns the message that ends a task that failed with err. A *retry.FailTaskError fails it
 // at once, and a task without a policy takes the standard logic: a retry when it has one left.
-func (f *failure) fail(ctx context.Context, err error) any {
+func (f *failureHandler) fail(ctx context.Context, err error) any {
 	var failErr *retry.FailTaskError
 	if errors.As(err, &failErr) {
 		return failedTaskState(f.now(), "")
@@ -70,7 +59,7 @@ func (f *failure) fail(ctx context.Context, err error) any {
 	// A task that Airflow stopped takes the standard logic without asking its policy. A timeout is
 	// not such a stop: it reaches the policy, as AirflowTaskTimeout does.
 	stopped := ctx.Err() != nil && !errors.Is(context.Cause(ctx), sdk.TaskTimeout)
-	if f.settings.Policy == nil || stopped {
+	if f.policy() == nil || stopped {
 		return standardFailure(f.details.TIContext.ShouldRetry, f.now(), nil, "")
 	}
 	// The policy runs after the task's code returned or was stopped, so a SIGTERM that cancelled
@@ -78,7 +67,7 @@ func (f *failure) fail(ctx context.Context, err error) any {
 	ctx = context.WithoutCancel(ctx)
 	ti := taskInstanceOf(f.details)
 	decision := retry.Evaluate(
-		f.settings.Policy, retry.NewContext(ctx, ti, f.details.TIContext.MaxTries), err, f.logger,
+		f.policy(), retry.NewContext(ctx, ti, f.details.TIContext.MaxTries), err, f.logger,
 	)
 	f.logger.InfoContext(ctx, "Retry policy decision",
 		"action", string(decision.Action), "reason", decision.Reason,
@@ -88,7 +77,12 @@ func (f *failure) fail(ctx context.Context, err error) any {
 
 // failPanic returns the message that ends a task that panicked with r. The policy gets r when it
 // is an error, and otherwise an error with its text.
-func (f *failure) failPanic(ctx context.Context, r any) any { return f.fail(ctx, panicError(r)) }
+func (f *failureHandler) failPanic(
+	ctx context.Context,
+	r any,
+) any {
+	return f.fail(ctx, panicError(r))
+}
 
 // panicError is r when a task panicked with an error, and otherwise an error with r's text.
 func panicError(r any) error {
@@ -98,8 +92,11 @@ func panicError(r any) error {
 	return errors.New(fmt.Sprint(r))
 }
 
-func (f *failure) outcome(ctx context.Context, d retry.Decision) any {
+func (f *failureHandler) outcome(ctx context.Context, d retry.Decision) any {
 	shouldRetry := f.details.TIContext.ShouldRetry
+	// TODO: retry_reason is sent unmasked until the supervisor masks and truncates it (core ADR-0021
+	// decision 11).
+
 	// A NUL would fail the database write of the reason.
 	reason := strings.ReplaceAll(strings.ToValidUTF8(d.Reason, "\uFFFD"), "\x00", "\uFFFD")
 	switch d.Action {
@@ -114,7 +111,7 @@ func (f *failure) outcome(ctx context.Context, d retry.Decision) any {
 	}
 }
 
-func (f *failure) reschedule(ctx context.Context, d retry.Decision, reason string) any {
+func (f *failureHandler) reschedule(ctx context.Context, d retry.Decision, reason string) any {
 	shouldRetry := f.details.TIContext.ShouldRetry
 	limit, err := f.rescheduleLimit(ctx, d)
 	if err != nil {
@@ -157,7 +154,7 @@ func (f *failure) reschedule(ctx context.Context, d retry.Decision, reason strin
 // rescheduleLimit names the bound that stops a reschedule, or returns "" when it may go ahead. Both
 // bounds count every reschedule of the try, whatever caused it, and max_reschedules is checked
 // first, as in Python.
-func (f *failure) rescheduleLimit(ctx context.Context, d retry.Decision) (string, error) {
+func (f *failureHandler) rescheduleLimit(ctx context.Context, d retry.Decision) (string, error) {
 	tiContext := f.details.TIContext
 	count := tiContext.TaskRescheduleCount
 	if d.MaxReschedules > 0 && count >= d.MaxReschedules {
@@ -185,12 +182,24 @@ func (f *failure) rescheduleLimit(ctx context.Context, d retry.Decision) (string
 	return "", nil
 }
 
+func (f *failureHandler) policy() retry.Policy {
+	if f.settings == nil {
+		return nil
+	}
+	return f.settings.Policy
+}
+
 // retries is the task's Retries. Airflow reads a Go task without one as 0, whatever [core]
 // default_task_retries says.
-func (f *failure) retries() int { return f.settings.Retries }
+func (f *failureHandler) retries() int {
+	if f.settings == nil {
+		return 0
+	}
+	return f.settings.Retries
+}
 
-func (f *failure) retryDelay() time.Duration {
-	if f.settings.RetryDelay != nil {
+func (f *failureHandler) retryDelay() time.Duration {
+	if f.settings != nil && f.settings.RetryDelay != nil {
 		return *f.settings.RetryDelay
 	}
 	return defaultTaskRetryDelay

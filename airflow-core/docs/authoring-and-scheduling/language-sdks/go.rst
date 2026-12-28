@@ -510,37 +510,14 @@ A task's own policy replaces the Dag's, and ``airflow.RetryNone()`` opts a task 
   reschedule. ``0`` leaves a bound unset, and it needs at least one. Past a bound, the task's retries apply.
 * ``DecideDefault`` leaves the task to its ``Retries``.
 
+The reason of a ``DecideRetry`` or ``DecideFail``, set with ``WithRetryReason``, becomes the task instance's
+retry reason. A policy that panics, or returns a decision Airflow cannot use, counts as ``DecideDefault``.
+
 A task that sets no ``Retries`` has none and one that sets no ``RetryDelay`` waits 300 seconds, as Airflow reads
 such a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
 
-The reason of a ``DecideRetry`` or ``DecideFail`` becomes the task instance's retry reason, and so does a
-reschedule past its bound, with a reason that names the bound, such as ``Reschedule limit reached
-(max_reschedules=12)``. The reason of ``DecideDefault`` and of a reschedule within its bounds only goes to the
-task log. The error itself only goes to the task log too, so a task that fails without a decision has no retry
-reason.
-
-``airflow.RetryRules`` tries its rules in order, the first rule that matches decides, and no match decides
-``DecideDefault``. ``RetryOn[T]`` matches when ``errors.As`` finds a ``T`` on the error's chain, ``RetryOnIs``
-matches a sentinel error with ``errors.Is``, and ``RetryOtherwise`` matches any error. A rule's decision with no
-reason gets ``Matched rule for <type>``, such as ``Matched rule for *net/url.Error``. ``airflow.RetryChain`` asks
-its policies in order and the first decision other than ``DecideDefault`` wins, with a reason that names the
-policy, such as ``RetryRules: bad credentials (after RetryPolicyFunc: no decision)``, as Python's
-``ChainRetryPolicy`` does.
-
-A policy is asked about an error or a panic of the task's function, of reading its arguments, of a task from
-``airflow.TriggerDagRun``, and of the ``Until`` function of a loop's gate, and about a task that ran past its
-``execution_timeout``. It is not asked when Airflow stops the task, or when Airflow cannot start the task, such
-as for a malformed argument binding. Those take the task's ``Retries``. Nor is it asked when the gate of a loop
-fails on its own, which is never retried. A policy that panics, or returns a decision that the builders would
-reject, counts as ``DecideDefault``, and a chain asks its next policy.
-
-The policy runs under a ``RetryContext`` that gives the ``TryNumber``, ``MaxTries`` and ``TaskInstance`` of the try
-that failed, once the task's function has returned. A function that has not returned when Airflow's SIGTERM arrives
-after its ``execution_timeout`` is left running, and its policy runs beside it, so a policy that shares state with
-its task has to synchronize with it. After an ``execution_timeout``, the policy's
-``RetryContext`` is not cancelled, but the policy has only what is left of
-:ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>`. A policy still running then is
-stopped with the task, which takes the state its exit gives it.
+``RetryRules``, ``RetryChain``, the reasons a decision stores, the cases where a policy is not asked and the timing
+of ``RetryContext`` around SIGTERM are described in the Go documentation of the ``airflow`` package.
 
 To fail a task without asking its policy and without using its retries, as ``AirflowFailException`` does in
 Python, return ``airflow.FailTask(err)``, wrapped or not:

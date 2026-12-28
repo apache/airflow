@@ -35,8 +35,9 @@ func (e *authError) Error() string { return "credentials of " + e.user + " were 
 // one's tries show what its policy decided.
 func newRetryPolicyDag() *airflow.DagRef {
 	dag := airflow.Dag("go_native_retry_policy", airflow.DagSpec{
-		Queue: "golang",
-		Tags:  []string{"go", "native"},
+		Queue:       "golang",
+		Description: "Retry policies declared in Go. Some tasks fail on purpose.",
+		Tags:        []string{"go", "native"},
 		RetryPolicy: airflow.RetryRules(
 			airflow.RetryOn[*authError](airflow.DecideFail("bad credentials")),
 		),
