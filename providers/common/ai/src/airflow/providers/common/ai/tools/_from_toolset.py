@@ -432,7 +432,8 @@ def _as_airflow_tool(
         scope.counted = budget.take()
         if isinstance(result, ToolReturn):
             # Its metadata is for the application, never the model. Its content is dropped too: a
-            # pydantic-ai run sends that as a separate user message, which a tool result cannot carry.
+            # pydantic-ai run sends that as a separate user message, and appending it to return_value
+            # would change the shape of a structured result such as a dict or a list.
             if result.content:
                 log.warning(
                     "Tool %s: ToolReturn.content is not sent to this framework's model; "
