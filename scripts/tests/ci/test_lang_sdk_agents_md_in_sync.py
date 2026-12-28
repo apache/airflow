@@ -26,13 +26,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 REFERENCE = "go-sdk/AGENTS.md"
 OTHERS = ["java-sdk/AGENTS.md", "ts-sdk/AGENTS.md"]
-SHARED_SECTION = re.compile(r"^## Shared review conventions\n.*?(?=^## )", re.DOTALL | re.MULTILINE)
+SHARED_SECTION = re.compile(r"^## Shared review conventions\n.*?(?=^## |\Z)", re.DOTALL | re.MULTILINE)
 
 
 def shared_section(path: str) -> str:
     sections = SHARED_SECTION.findall((ROOT / path).read_text())
     assert len(sections) == 1, f"{path} must hold exactly one shared Lang SDK review section"
-    return sections[0]
+    return sections[0].rstrip()
 
 
 @pytest.mark.parametrize("path", OTHERS)
