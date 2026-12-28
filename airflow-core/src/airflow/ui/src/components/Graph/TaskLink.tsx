@@ -20,33 +20,48 @@ import { forwardRef } from "react";
 
 import { useParams, useSearchParams, Link as RouterLink } from "react-router-dom";
 
+import { AltClickExtraLinks } from "src/components/AltClickExtraLinks";
 import { TaskName, type TaskNameProps } from "src/components/TaskName";
 
-import { taskNodeSeparator } from "src/utils/assetGraph";
+import type { ExtraLink } from "src/hooks/useTaskInstanceExtraLinks";
+import { parseTaskNodeId } from "src/utils/assetGraph";
 import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
+
+const NO_EXTRA_LINKS: ReadonlyArray<ExtraLink> = [];
 
 type Props = {
   readonly dagId?: string;
+  readonly extraLinks?: ReadonlyArray<ExtraLink>;
   readonly hasTaskInstance?: boolean;
   readonly id: string;
+  readonly isExtraLinksFetched?: boolean;
   // A task inside a loop has one row per pass, so a link with no coordinate is ambiguous and
   // the API rejects it. The graph draws the task once, so it points at the newest pass.
   readonly latestRegionId?: string | null;
   readonly latestRegionIndex?: number | null;
+  readonly onRequestLinks?: () => void;
 } & TaskNameProps;
 
-const parseCompositeId = (compositeId: string) => {
-  const match = new RegExp(`^task:(?<dagId>.*?)${taskNodeSeparator}(?<taskId>.+)$`, "u").exec(compositeId);
-
-  return match ? { dagId: match[1], taskId: match[2] } : { dagId: undefined, taskId: undefined };
-};
-
 export const TaskLink = forwardRef<HTMLAnchorElement, Props>(
-  ({ hasTaskInstance = true, id, isGroup, isMapped, latestRegionId, latestRegionIndex, ...rest }, ref) => {
+  (
+    {
+      extraLinks = NO_EXTRA_LINKS,
+      hasTaskInstance = true,
+      id,
+      isExtraLinksFetched = false,
+      isGroup,
+      isMapped,
+      latestRegionId,
+      latestRegionIndex,
+      onRequestLinks,
+      ...rest
+    },
+    ref,
+  ) => {
     const { dagId: urlDagId = "", groupId, runId, taskId: urlTaskId } = useParams();
     const [searchParams] = useSearchParams();
 
-    const { dagId: extractedDagId, taskId: extractedTaskId } = parseCompositeId(id);
+    const { dagId: extractedDagId, taskId: extractedTaskId } = parseTaskNodeId(id);
     const dagId = extractedDagId ?? urlDagId;
     const taskId = extractedTaskId ?? id;
 
@@ -59,21 +74,26 @@ export const TaskLink = forwardRef<HTMLAnchorElement, Props>(
       : includeRun && urlTaskId === taskId
         ? ""
         : `/tasks/${taskId}${isMapped && urlTaskId !== taskId && includeRun ? "/mapped" : ""}`;
+    const taskTarget = {
+      pathname: basePath + taskPath,
+      search: setExecutionCoordinates(
+        stripExecutionParams(searchParams),
+        latestRegionId,
+        latestRegionIndex,
+      ).toString(),
+    };
 
     return (
-      <RouterLink
-        ref={ref}
-        to={{
-          pathname: basePath + taskPath,
-          search: setExecutionCoordinates(
-            stripExecutionParams(searchParams),
-            latestRegionId,
-            latestRegionIndex,
-          ).toString(),
-        }}
+      <AltClickExtraLinks
+        isFetched={isExtraLinksFetched}
+        links={extraLinks}
+        navigateTo={taskTarget}
+        onRequestLinks={onRequestLinks}
       >
-        <TaskName isGroup={isGroup} isMapped={isMapped} {...rest} />
-      </RouterLink>
+        <RouterLink ref={ref} to={taskTarget}>
+          <TaskName isGroup={isGroup} isMapped={isMapped} {...rest} />
+        </RouterLink>
+      </AltClickExtraLinks>
     );
   },
 );

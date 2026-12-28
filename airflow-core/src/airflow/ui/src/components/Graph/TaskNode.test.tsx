@@ -18,15 +18,16 @@
  */
 import type { ComponentProps, ReactNode } from "react";
 
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
 
 import { useGroups } from "src/context/groups";
+import { useTaskInstanceExtraLinks } from "src/hooks/useTaskInstanceExtraLinks";
 import { BaseWrapper, Wrapper } from "src/utils/Wrapper";
 
 import { TaskNode } from "./TaskNode";
@@ -42,12 +43,50 @@ vi.mock("src/context/groups", () => ({
     toggleGroupId: vi.fn(),
   })),
 }));
+vi.mock("src/hooks/useTaskInstanceExtraLinks", () => ({
+  useTaskInstanceExtraLinks: vi.fn(() => ({ isFetched: true, links: [] })),
+}));
 
 const TestWrapper = ({ children }: { readonly children: ReactNode }) => (
   <Wrapper>
     <ReactFlowProvider>{children}</ReactFlowProvider>
   </Wrapper>
 );
+
+const renderTaskNode = (data: Partial<CustomNodeProps>, id = "example_task") =>
+  render(
+    <ReactFlowProvider>
+      <TaskNode
+        {...({
+          data: {
+            height: 80,
+            label: id,
+            taskInstance: {
+              dag_version_number: 1,
+              latest_region_id: "region",
+              latest_region_index: 2,
+              state: "success",
+            } as LightGridTaskInstanceSummary,
+            type: "task",
+            width: 200,
+            ...data,
+          },
+          id,
+        } as unknown as ComponentProps<typeof TaskNode>)}
+      />
+    </ReactFlowProvider>,
+    {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <BaseWrapper>
+          <MemoryRouter initialEntries={["/dags/test_dag/runs/test_run?try_number=2"]}>
+            <Routes>
+              <Route element={children} path="/dags/:dagId/runs/:runId" />
+            </Routes>
+          </MemoryRouter>
+        </BaseWrapper>
+      ),
+    },
+  );
 
 // Chakra/Panda hashes color props into atomic class names rather than inline styles, so the resolved
 // colour cannot be read back in jsdom. Instead we render two otherwise-identical nodes that differ
@@ -98,6 +137,15 @@ describe("TaskNode operator colors", () => {
 });
 
 describe("TaskNode links", () => {
+  beforeEach(() => {
+    vi.mocked(useTaskInstanceExtraLinks).mockReturnValue({ isFetched: true, links: [] });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
   it("links to the task overview when the run has no task instance", () => {
     render(
       <ReactFlowProvider>
@@ -132,6 +180,65 @@ describe("TaskNode links", () => {
       "href",
       "/dags/test_dag/tasks/missing_task",
     );
+  });
+
+  it("fetches extra links when the task tooltip opens", async () => {
+    vi.useFakeTimers();
+    vi.mocked(useTaskInstanceExtraLinks).mockReturnValue({
+      isFetched: true,
+      links: [{ name: "Triggered DAG", url: "https://example.com/run" }],
+    });
+    renderTaskNode({});
+
+    const link = screen.getByRole("link", { name: "example_task" });
+
+    expect(vi.mocked(useTaskInstanceExtraLinks).mock.lastCall?.[0]).toMatchObject({ enabled: false });
+    const trigger = link.closest('[data-part="trigger"]') ?? link;
+
+    await act(async () => {
+      fireEvent.focus(trigger);
+      fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(vi.mocked(useTaskInstanceExtraLinks).mock.lastCall?.[0]).toMatchObject({
+      dagId: "test_dag",
+      dagRunId: "test_run",
+      enabled: true,
+      regionId: "region",
+      regionIndex: 2,
+      taskId: "example_task",
+    });
+    expect(vi.mocked(useTaskInstanceExtraLinks).mock.lastCall?.[0]).not.toHaveProperty("tryNumber");
+  });
+
+  it.each([{ isGroup: true }, { isMapped: true }])(
+    "does not request extra links for a group or mapped node (%o)",
+    (options) => {
+      vi.stubGlobal("open", vi.fn());
+      renderTaskNode(options);
+      const link = screen.getByRole("link", { name: /example_task/u });
+
+      fireEvent.click(link, { altKey: true, button: 0 });
+
+      expect(vi.mocked(useTaskInstanceExtraLinks).mock.lastCall?.[0]).toMatchObject({ enabled: false });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(globalThis.open).not.toHaveBeenCalled();
+    },
+  );
+
+  it("requests extra links immediately on Alt+click before the tooltip opens", async () => {
+    vi.stubGlobal("open", vi.fn());
+    vi.mocked(useTaskInstanceExtraLinks).mockReturnValue({ isFetched: false, links: [] });
+    renderTaskNode({});
+    const link = screen.getByRole("link", { name: "example_task" });
+
+    fireEvent.click(link, { altKey: true, button: 0, clientX: 12, clientY: 34 });
+
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(screen.getByRole("menuitem")).toHaveAttribute("aria-disabled", "true");
+    expect(vi.mocked(useTaskInstanceExtraLinks).mock.lastCall?.[0]).toMatchObject({ enabled: true });
+    expect(globalThis.open).not.toHaveBeenCalled();
   });
 });
 

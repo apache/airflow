@@ -20,3 +20,9 @@
 // Separator used in task node IDs to separate dag_id and task_id
 // Must match the separator used in the backend (dependencies.py)
 export const taskNodeSeparator = "__SEPARATOR__";
+
+export const parseTaskNodeId = (compositeId: string) => {
+  const match = new RegExp(`^task:(?<dagId>.*?)${taskNodeSeparator}(?<taskId>.+)$`, "u").exec(compositeId);
+
+  return match ? { dagId: match[1], taskId: match[2] } : { dagId: undefined, taskId: undefined };
+};

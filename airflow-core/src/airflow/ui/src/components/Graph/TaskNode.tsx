@@ -16,6 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useState } from "react";
+
 import { Box, Button, Flex, HStack, LinkOverlay, Text, useToken } from "@chakra-ui/react";
 import type { NodeProps, Node as NodeType } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
@@ -30,6 +32,8 @@ import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
 import { TaskIcon } from "src/assets/TaskIcon";
 import { useGroups } from "src/context/groups";
 import { useMappedExpansion } from "src/hooks/useMappedExpansion";
+import { useTaskInstanceExtraLinks } from "src/hooks/useTaskInstanceExtraLinks";
+import { parseTaskNodeId } from "src/utils/assetGraph";
 
 import { MappedTaskList } from "./MappedTaskList";
 import { NodeWrapper } from "./NodeWrapper";
@@ -74,6 +78,8 @@ export const TaskNode = ({
   const { toggleGroupId } = useGroups();
   const { expandedTaskIds, getPage, setPage, toggle: toggleMappedTask } = useMappedExpansion();
   const { dagId: routeDagId = "", runId } = useParams();
+  const [isRequested, setIsRequested] = useState(false);
+  const [isTooltipOpen, setIsTooltipOpen] = useState(false);
   // Resolve the fill through Chakra so any token (dotted like "blue.500" or bare like "bg") becomes a
   // valid CSS color for the group color-mix; raw hex/CSS names pass through unchanged.
   const [resolvedFill] = useToken("colors", [uiColor ?? "transparent"]);
@@ -113,6 +119,23 @@ export const TaskNode = ({
   const hasTaskInstance = isGroup
     ? true
     : taskInstance?.dag_version_number !== null && taskInstance?.dag_version_number !== undefined;
+  const canHaveLinks = !isGroup && !isMapped && hasTaskInstance && runId !== undefined;
+  const { dagId: extractedDagId, taskId: extractedTaskId } = parseTaskNodeId(id);
+
+  const { isFetched, links: extraLinks } = useTaskInstanceExtraLinks({
+    dagId: extractedDagId ?? routeDagId,
+    dagRunId: runId ?? "",
+    enabled: canHaveLinks && (isTooltipOpen || isRequested),
+    regionId: taskInstance?.latest_region_id,
+    regionIndex: taskInstance?.latest_region_index,
+    taskId: extractedTaskId ?? id,
+  });
+  const hint =
+    !canHaveLinks || extraLinks.length === 0
+      ? undefined
+      : extraLinks.length === 1
+        ? translate("altClickExtraLink", { name: extraLinks[0]?.name ?? "" })
+        : translate("altClickExtraLinks");
 
   // Custom colors can mess up the readability of the text, so we calculate a readable foreground color for the node based on the background color.
   // Pass the resolved color so Chakra tokens are measured by their hex rather than skipped.
@@ -136,6 +159,8 @@ export const TaskNode = ({
     <NodeWrapper>
       <Flex alignItems="center" cursor="default" flexDirection="column" {...opacityStyle(isFiltered)}>
         <TaskInstanceTooltip
+          hint={hint}
+          onOpenChange={({ open }) => setIsTooltipOpen(open)}
           openDelay={500}
           positioning={{
             placement: "top-start",
@@ -163,8 +188,10 @@ export const TaskNode = ({
               {isGroup ? <AiOutlineGroup /> : <TaskIcon />}
               <LinkOverlay asChild>
                 <TaskLink
+                  extraLinks={extraLinks}
                   hasTaskInstance={hasTaskInstance}
                   id={id}
+                  isExtraLinksFetched={isFetched}
                   isGroup={isGroup}
                   isLoop={isLoop}
                   isMapped={isMapped}
@@ -174,6 +201,7 @@ export const TaskNode = ({
                   latestRegionIndex={taskInstance?.latest_region_index}
                   loopIterationsRan={taskInstance?.loop_iterations_count}
                   loopMaxIterations={loopMaxIterations}
+                  onRequestLinks={canHaveLinks ? () => setIsRequested(true) : undefined}
                   setupTeardownType={setupTeardownType}
                 />
               </LinkOverlay>

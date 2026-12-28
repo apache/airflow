@@ -1,4 +1,6 @@
 {
+  "altClickExtraLink": "Alt+click to open {{name}}",
+  "altClickExtraLinks": "Alt+click to choose an extra link",
   "backfill": {
     "affected_one": "1 run will be triggered.",
     "affected_other": "{{count, number}} runs will be triggered.",
@@ -93,6 +95,7 @@
     "runAfter": "Run After",
     "runDuration": "Run Duration"
   },
+  "extraLinksMenu": "Extra links",
   "fileUpload": {
     "files_other": "{{count, number}} files"
   },
@@ -145,6 +148,7 @@
     "file": "File",
     "location": "line {{line}} in {{name}}"
   },
+  "noExtraLinks": "No extra links",
   "passwordToggle": {
     "hide": "Hide value",
     "show": "Show value"
