@@ -118,7 +118,7 @@ class TestS3KeyTrigger:
                 return {"ContentLength": 2048, "LastModified": "2023-10-02T12:00:00Z"}
 
         mock_get_head_object_async.side_effect = fake_get_head_object_async
-        mock_get_async_conn.return_value.__aenter__.return_value = async_mock.AsyncMock()
+        mock_get_async_conn.return_value.__aenter__.return_value = async_mock.sentinel.client
         trigger = S3KeyTrigger(
             bucket_key="test_bucket/file",
             bucket_name="test_bucket",
@@ -161,7 +161,7 @@ class TestS3KeyTrigger:
             }
 
         mock_get_head_object_async.side_effect = fake_get_head_object_async
-        mock_get_async_conn.return_value.__aenter__.return_value = async_mock.AsyncMock()
+        mock_get_async_conn.return_value.__aenter__.return_value = async_mock.sentinel.client
         trigger = S3KeyTrigger(
             bucket_key="test_bucket/file",
             bucket_name="test_bucket",

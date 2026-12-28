@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import os
-from unittest.mock import MagicMock, Mock, PropertyMock, patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 
@@ -37,8 +37,7 @@ from unit.apache.hive import (
 class MockSambaHook(SambaHook):
     def __init__(self, *args, **kwargs):
         self.conn = MockConnectionCursor()
-        self.conn.execute = MagicMock()
-        self.get_conn = MagicMock(return_value=self.conn)
+        self.conn.execute = create_autospec(self.conn.execute)
         super().__init__(*args, **kwargs)
 
     def get_connection(self, *args):
@@ -56,12 +55,11 @@ class TestHive2SambaOperator(TestHiveEnvironment):
         )
         super().setup_method(method)
 
-    @patch("airflow.providers.apache.hive.transfers.hive_to_samba.SambaHook")
-    @patch("airflow.providers.apache.hive.transfers.hive_to_samba.HiveServer2Hook")
-    @patch("airflow.providers.apache.hive.transfers.hive_to_samba.NamedTemporaryFile")
+    @patch("airflow.providers.apache.hive.transfers.hive_to_samba.SambaHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.hive_to_samba.HiveServer2Hook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.hive_to_samba.NamedTemporaryFile", autospec=True)
     def test_execute(self, mock_tmp_file, mock_hive_hook, mock_samba_hook):
-        type(mock_tmp_file).name = PropertyMock(return_value="tmp_file")
-        mock_tmp_file.return_value.__enter__ = Mock(return_value=mock_tmp_file)
+        mock_tmp_file.return_value.__enter__.return_value.name = "tmp_file"
         context = {}
 
         HiveToSambaOperator(**self.kwargs).execute(context)
@@ -69,33 +67,35 @@ class TestHive2SambaOperator(TestHiveEnvironment):
         mock_hive_hook.assert_called_once_with(hiveserver2_conn_id=self.kwargs["hiveserver2_conn_id"])
         mock_hive_hook.return_value.to_csv.assert_called_once_with(
             self.kwargs["hql"],
-            csv_filepath=mock_tmp_file.name,
+            csv_filepath="tmp_file",
             hive_conf=context_to_airflow_vars(context),
         )
         mock_samba_hook.assert_called_once_with(samba_conn_id=self.kwargs["samba_conn_id"])
         mock_samba_hook.return_value.push_from_local.assert_called_once_with(
-            self.kwargs["destination_filepath"], mock_tmp_file.name
+            self.kwargs["destination_filepath"], "tmp_file"
         )
 
     @pytest.mark.skipif(
         "AIRFLOW_RUNALL_TESTS" not in os.environ, reason="Skipped because AIRFLOW_RUNALL_TESTS is not set"
     )
     @patch("tempfile.tempdir", "/tmp/")
-    @patch("tempfile._RandomNameSequence.__next__")
+    @patch("tempfile._RandomNameSequence.__next__", autospec=True)
     @patch(
         "airflow.providers.apache.hive.transfers.hive_to_samba.HiveServer2Hook",
         side_effect=MockHiveServer2Hook,
+        autospec=True,
     )
     def test_hive2samba(self, mock_hive_server_hook, mock_temp_dir):
         mock_temp_dir.return_value = "tst"
 
         samba_hook = MockSambaHook(self.kwargs["samba_conn_id"])
-        samba_hook.upload = MagicMock()
 
         with patch(
-            "airflow.providers.apache.hive.transfers.hive_to_samba.SambaHook", return_value=samba_hook
+            "airflow.providers.apache.hive.transfers.hive_to_samba.SambaHook",
+            return_value=samba_hook,
+            autospec=True,
         ):
-            samba_hook.conn.upload = MagicMock()
+            samba_hook.conn.upload = create_autospec(samba_hook.conn.upload)
             op = HiveToSambaOperator(
                 task_id="hive2samba_check",
                 samba_conn_id="tableau_samba",

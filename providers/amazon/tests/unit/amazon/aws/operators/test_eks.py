@@ -19,13 +19,17 @@ from __future__ import annotations
 
 import runpy
 from contextlib import AbstractContextManager, nullcontext
+from inspect import Parameter, Signature
 from typing import Any, TypedDict
 from unittest import mock
 from unittest.mock import ANY
 
 import pytest
+from boto3.session import Session
+from botocore.credentials import Credentials, ReadOnlyCredentials
 from botocore.exceptions import ClientError
 from botocore.waiter import Waiter
+from kubernetes.client import models as k8s
 
 from airflow.exceptions import AirflowException, AirflowProviderDeprecationWarning
 from airflow.providers.amazon.aws.hooks.eks import ClusterStates, EksHook
@@ -1229,15 +1233,12 @@ class TestEksPodOperator:
         mock_generate_config_file,
         mock_k8s_pod_operator_execute,
     ):
-        ti_context = mock.MagicMock(name="ti_context")
+        ti_context = mock.sentinel.ti_context
 
         # Mock the credential chain
-        mock_session = mock.MagicMock()
-        mock_credentials = mock.MagicMock()
-        mock_frozen_credentials = mock.MagicMock()
-        mock_frozen_credentials.access_key = "test_access_key"
-        mock_frozen_credentials.secret_key = "test_secret_key"
-        mock_frozen_credentials.token = "test_token"
+        mock_session = mock.MagicMock(spec=Session)
+        mock_credentials = mock.MagicMock(spec=Credentials)
+        mock_frozen_credentials = ReadOnlyCredentials("test_access_key", "test_secret_key", "test_token")
 
         mock_get_session.return_value = mock_session
         mock_session.get_credentials.return_value = mock_credentials
@@ -1306,9 +1307,9 @@ class TestEksPodOperator:
         ],
     )
     def test_on_finish_action_handler(self, compatible_kpo, kwargs, expected_attributes):
-        kpo_init_args_mock = mock.MagicMock(**{"parameters": ["on_finish_action"] if compatible_kpo else []})
+        parameters = [Parameter("on_finish_action", Parameter.KEYWORD_ONLY)] if compatible_kpo else []
 
-        with mock.patch("inspect.signature", return_value=kpo_init_args_mock, autospec=True):
+        with mock.patch("inspect.signature", return_value=Signature(parameters), autospec=True):
             op = EksPodOperator(
                 task_id="run_pod",
                 pod_name="run_pod",
@@ -1351,16 +1352,13 @@ class TestEksPodOperator:
         mock_generate_config_file,
         mock_k8s_pod_operator_trigger_reentry,
     ):
-        ti_context = mock.MagicMock(name="ti_context")
+        ti_context = mock.sentinel.ti_context
         event = {"eks_cluster_name": "eks_cluster_name", "namespace": "namespace"}
 
         # Mock the credential chain
-        mock_session = mock.MagicMock()
-        mock_credentials = mock.MagicMock()
-        mock_frozen_credentials = mock.MagicMock()
-        mock_frozen_credentials.access_key = "test_access_key"
-        mock_frozen_credentials.secret_key = "test_secret_key"
-        mock_frozen_credentials.token = "test_token"
+        mock_session = mock.MagicMock(spec=Session)
+        mock_credentials = mock.MagicMock(spec=Credentials)
+        mock_frozen_credentials = ReadOnlyCredentials("test_access_key", "test_secret_key", "test_token")
 
         mock_get_session.return_value = mock_session
         mock_session.get_credentials.return_value = mock_credentials
@@ -1426,12 +1424,9 @@ class TestEksPodOperator:
         )
 
         # Mock the credential chain for refresh
-        mock_session = mock.MagicMock()
-        mock_credentials = mock.MagicMock()
-        mock_frozen_credentials = mock.MagicMock()
-        mock_frozen_credentials.access_key = "new_access_key"
-        mock_frozen_credentials.secret_key = "new_secret_key"
-        mock_frozen_credentials.token = "new_token"
+        mock_session = mock.MagicMock(spec=Session)
+        mock_credentials = mock.MagicMock(spec=Credentials)
+        mock_frozen_credentials = ReadOnlyCredentials("new_access_key", "new_secret_key", "new_token")
 
         mock_get_session.return_value = mock_session
         mock_session.get_credentials.return_value = mock_credentials
@@ -1482,7 +1477,7 @@ class TestEksPodOperator:
         credentials_file.write_text("export AWS_ACCESS_KEY_ID='old_key'\n")
 
         # Mock the credential chain to return None (simulating expired/missing credentials)
-        mock_session = mock.MagicMock()
+        mock_session = mock.MagicMock(spec=Session)
         mock_get_session.return_value = mock_session
         mock_session.get_credentials.return_value = None
 
@@ -1525,12 +1520,8 @@ class TestEksPodOperator:
         )
 
         # Set up pod metadata as it would be after execute creates the pod
-        mock_pod = mock.MagicMock()
-        mock_pod.metadata.name = "test-pod-abc123"
-        mock_pod.metadata.namespace = "default"
-        # Set status to None so define_container_state returns UNDEFINED (not terminal)
-        mock_pod.status = None
-        op.pod = mock_pod
+        # Leave status unset so define_container_state returns UNDEFINED (not terminal)
+        op.pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="test-pod-abc123", namespace="default"))
 
         with pytest.raises(TaskDeferred) as exc:
             op.invoke_defer_method()

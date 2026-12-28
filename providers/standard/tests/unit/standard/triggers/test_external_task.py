@@ -48,7 +48,7 @@ class TestWorkflowTrigger:
     LOGICAL_DATE = timezone.datetime(2022, 1, 1)
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_success(self, mock_get_task_states):
         """check the task states get read correctly."""
@@ -83,7 +83,7 @@ class TestWorkflowTrigger:
             await gen.__anext__()
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_failed(self, mock_get_task_states):
         mock_get_task_states.side_effect = mocked_get_task_states({self.TASK_ID: "fail"})
@@ -118,7 +118,7 @@ class TestWorkflowTrigger:
             await gen.__anext__()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     async def test_task_workflow_trigger_fail_count_eq_0(self, mock_get_task_states):
         # Not in a failed state, so the allowed check runs next and succeeds.
         mock_get_task_states.return_value = {self.RUN_ID: {self.TASK_ID: "success"}}
@@ -154,7 +154,7 @@ class TestWorkflowTrigger:
             await gen.__anext__()
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_skipped(self, mock_get_task_states):
         mock_get_task_states.side_effect = mocked_get_task_states({self.TASK_ID: "success"})
@@ -184,8 +184,8 @@ class TestWorkflowTrigger:
             run_ids=None,
         )
 
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
-    @mock.patch("asyncio.sleep")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    @mock.patch("asyncio.sleep", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_sleep_success(self, mock_sleep, mock_get_task_states):
         mock_get_task_states.side_effect = [
@@ -475,9 +475,9 @@ class TestWorkflowTrigger:
             "no task_ids or task_group_id",
         ],
     )
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count")
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dr_count")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dr_count", autospec=True)
     @pytest.mark.asyncio
     async def test_get_count_af_3(
         self,
@@ -574,7 +574,7 @@ class TestWorkflowTriggerAF2:
     STATES = ["success", "fail"]
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.providers.standard.triggers.external_task._get_count")
+    @mock.patch("airflow.providers.standard.triggers.external_task._get_count", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_success(self, mock_get_count):
         """check the db count get called correctly."""
@@ -609,7 +609,7 @@ class TestWorkflowTriggerAF2:
             await gen.__anext__()
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.providers.standard.triggers.external_task._get_count")
+    @mock.patch("airflow.providers.standard.triggers.external_task._get_count", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_failed(self, mock_get_count):
         mock_get_count.side_effect = mocked_get_count
@@ -642,8 +642,8 @@ class TestWorkflowTriggerAF2:
         with pytest.raises(StopAsyncIteration):
             await gen.__anext__()
 
-    @mock.patch("airflow.providers.standard.triggers.external_task._get_count")
-    @mock.patch("asyncio.sleep")
+    @mock.patch("airflow.providers.standard.triggers.external_task._get_count", autospec=True)
+    @mock.patch("asyncio.sleep", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_fail_count_eq_0(self, mock_sleep, mock_get_count):
         mock_get_count.side_effect = [
@@ -688,7 +688,7 @@ class TestWorkflowTriggerAF2:
             await gen.__anext__()
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.providers.standard.triggers.external_task._get_count")
+    @mock.patch("airflow.providers.standard.triggers.external_task._get_count", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_skipped(self, mock_get_count):
         mock_get_count.side_effect = mocked_get_count
@@ -718,8 +718,8 @@ class TestWorkflowTriggerAF2:
             states=["success", "fail"],
         )
 
-    @mock.patch("airflow.providers.standard.triggers.external_task._get_count")
-    @mock.patch("asyncio.sleep")
+    @mock.patch("airflow.providers.standard.triggers.external_task._get_count", autospec=True)
+    @mock.patch("asyncio.sleep", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_sleep_success(self, mock_sleep, mock_get_count):
         mock_get_count.side_effect = [0, 1]
@@ -823,7 +823,7 @@ class TestDagStateTrigger:
     @pytest.mark.db_test
     @pytest.mark.asyncio
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Airflow 2 had a different implementation")
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dr_count")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dr_count", autospec=True)
     async def test_dag_state_trigger_af_3(self, mock_get_dag_run_count, session):
         """
         Assert that the DagStateTrigger only goes off on or after a DagRun
@@ -872,8 +872,8 @@ class TestDagStateTrigger:
     @pytest.mark.db_test
     @pytest.mark.asyncio
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Airflow 2 had a different implementation")
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dr_count")
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dagrun_state")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dr_count", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dagrun_state", autospec=True)
     async def test_dag_state_trigger_af_3_return_type(
         self, mock_get_dagrun_state, mock_get_dag_run_count, session
     ):
