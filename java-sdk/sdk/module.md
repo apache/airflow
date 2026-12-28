@@ -142,6 +142,9 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `dag-test` | SHOULD † | ✗ | – | – | no local Dag runner yet; the "airflow dags test" command does not take a Java Dag |
 | capability: `asset-definition` | MAY † | ✗ | – | – |  |
 | capability: `asset-scheduling` | MAY † | ✗ | – | – |  |
+| capability: `mapped-task-groups` | MAY † | ✗ | – | – |  |
+| capability: `mapped-operator-tasks` | MAY † | ✗ | – | – |  |
+| capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
 | capability: `mapped-tasks` | MAY † | ✗ | – | – |  |
 | capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |

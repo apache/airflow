@@ -596,6 +596,19 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     A Dag definition can be scheduled on asset events, including the ``AssetWatcher``
     equivalent that turns an external trigger into those events.
 
+``mapped-task-groups`` (MAY †)
+    A task group of a Dag definition can take inputs and be expanded at runtime, the equivalent
+    of Python's ``@task_group`` with ``.expand()``. It is separate from ``mapped-tasks``, which
+    covers a single task.
+
+``mapped-operator-tasks`` (MAY †)
+    An operator task of a Dag definition, such as one that triggers another Dag, can be expanded
+    at runtime.
+
+``mapped-deciders`` (MAY †)
+    A task that decides a branch, with if-else or switch-case, can be expanded at runtime, one
+    decision per instance.
+
 Python Dag with stub TaskHandler
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -620,7 +633,13 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
 
 ``mapped-tasks`` (MAY)
     A task can be expanded at runtime via dynamic task mapping, and each mapped instance
-    receives its own arguments.
+    receives its own arguments. An SDK never picks an element or counts instances itself.
+    The supervisor's Python sidecar resolves each instance's arguments, as described in
+    `ADR-0016 <../airflow-core/adr/lang-sdk/0016-mapped-tasks-across-lang-sdks.md>`__.
+    In a Python Dag with a stub TaskHandler the SDK receives them finished, as ``literal``
+    and ``sequence`` argument bindings. In a Dag definition the SDK sends its serialized Dag
+    with ``ResolveArgBindings`` and applies its own ``map`` functions to the answer. In both
+    modes an instance is labeled with ``SetRenderedMapIndex``, never with a template.
 
 ``asset-inlets-outlets`` (MAY)
     A task's asset inlets and outlets are honored, so a successful task emits events for its

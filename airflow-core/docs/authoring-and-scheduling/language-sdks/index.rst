@@ -582,6 +582,18 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
      - ✗
+   * - ``mapped-task-groups`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``mapped-operator-tasks`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``mapped-deciders`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
    * - ``mapped-tasks`` (MAY †)
      - ✗
      - ✗

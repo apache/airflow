@@ -79,6 +79,7 @@ FEATURES = frozenset(
         "setup_teardown",
         "derived_gate_names",
         "params",
+        "map_index_template",
         "retry_policy",
     }
 )
