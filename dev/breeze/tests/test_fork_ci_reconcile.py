@@ -6994,6 +6994,26 @@ def test_a_run_cancelled_after_a_job_failed_asks_to_fix_it():
     assert "Static checks" in plan.marker_comment
 
 
+def test_a_run_cancelled_after_a_job_timed_out_asks_to_fix_it():
+    timed_out = FailedJob("Tests", "https://job/3", "timed_out")
+
+    plan = _classify_failed(_pr(marker=_marker("running")), CANCELLED, find_failed=lambda: [timed_out])
+
+    assert plan.status == ("failure", RUN_URL, "Author's turn: fix the failed jobs")
+    assert [comment.splitlines()[0] for comment in plan.new_comments] == [FIX_THE_FAILED_JOBS]
+
+
+def test_a_cancelled_run_whose_jobs_cannot_be_read_waits_to_post_its_notice():
+    unread = _classify_failed(_pr(marker=_marker("running")), CANCELLED, find_failed=lambda: None)
+
+    assert unread.marker_comment is None
+    assert unread.new_comments == []
+
+    read = _classify_failed(_pr(marker=_marker("running")), CANCELLED, find_failed=lambda: [FAILED_JOB])
+
+    assert [comment.splitlines()[0] for comment in read.new_comments] == [FIX_THE_FAILED_JOBS]
+
+
 def _classify_failed(pr, fork=COMPLETED_RUN, find_failed=None):
     return classify(
         pr,

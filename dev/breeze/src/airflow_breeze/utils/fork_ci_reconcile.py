@@ -1131,11 +1131,14 @@ def classify(
     target_url = fork.run_url or fork_actions_url(pr.head_repo)
     startup_failure = state == ForkState.FAILED and fork.suite_conclusion == "STARTUP_FAILURE"
     cancelled = state == ForkState.FAILED and fork.suite_conclusion == "CANCELLED"
-    # A run cancelled after some of its jobs failed has a result to fix, not just one to re-run.
+    # A run cancelled after some of its jobs failed or timed out has a result to fix, not just one
+    # to re-run.
     early_failed_jobs: list[FailedJob] | None = None
+    cancelled_jobs_unread = False
     if cancelled and fork.run_id is not None:
         early_failed_jobs = find_failed_jobs()
-        if early_failed_jobs and any(job.conclusion == "failure" for job in early_failed_jobs):
+        cancelled_jobs_unread = early_failed_jobs is None
+        if early_failed_jobs and any(job.conclusion in ("failure", "timed_out") for job in early_failed_jobs):
             cancelled = False
     author_draft = _is_author_draft(pr)
     case = find_turn_case(
@@ -1189,6 +1192,10 @@ def classify(
             failed_jobs=failed_jobs,
         )
 
+    if cancelled_jobs_unread:
+        # Until the jobs are read it is not known whether the run failed. A state comment recording
+        # it as cancelled would keep the failure notice from being posted once they are.
+        return plan
     failed_jobs: list[FailedJob] | None = []
     if lists_failed_jobs:
         # A finished run's jobs do not change, so the list already in the comment still holds.
