@@ -224,9 +224,9 @@ repeats none of the first run's steps, and approving the review deletes the jour
 An ``AirflowDurability`` capability you pass yourself journals each agent run on its own,
 as in a plain ``@task``, deleting the run's steps as soon as it succeeds. The operator then
 adds none of its own, and the task log says so. ``durable=True`` together with the
-capability is refused. So is the capability on a task that can retry when the agent has a
-``SandboxToolset`` or a capability that creates a sandbox for each run, whatever
-``durable`` is (see Limitations below).
+capability is refused. So is the capability when the agent has a ``SandboxToolset`` or a
+capability that creates a sandbox for each run, whatever ``durable`` and ``retries`` are
+(see Limitations below).
 
 A step durable execution cannot record stays live: under the default, a model response
 or tool result the journal cannot hold is named in a warning and runs again on retry, and
@@ -833,15 +833,15 @@ Limitations
   same goes for a capability that creates a sandbox for each run, except one declared in a
   spec file, which is not seen (:ref:`durable-not-journaled`).
 - ``AgentOperator`` and ``@task.agent`` also refuse an ``AirflowDurability`` capability you
-  pass yourself over either of these on a task that can retry, ``durable=False`` included,
-  since the capability journals there too. With ``retries=0`` and no ``retry_policy`` it is
-  accepted under the default or ``durable=False``.
+  pass yourself over either of these, ``durable=False`` included, since the capability
+  journals there too. ``retries=0`` does not change this: clearing a failed task can keep
+  its journal (:ref:`durable-clear`), and the rerun replays it.
 - Only ``AgentOperator`` and ``@task.agent`` make these checks. In a plain ``@task``, or any
   other code that builds the agent itself, do not add ``AirflowDurability`` to an agent that
-  has a ``SandboxToolset`` or a capability that creates a sandbox for each run: a retry
-  replays the recorded commands of the failed attempt without running them, then carries on
-  in whatever the sandbox holds then, which for a sandbox created per run is nothing,
-  without an error.
+  has a ``SandboxToolset`` or a capability that creates a sandbox for each run: a retry, or a
+  cleared task that kept the journal (:ref:`durable-clear`), replays the recorded commands of
+  the failed attempt without running them, then carries on in whatever the sandbox holds
+  then, which for a sandbox created per run is nothing, without an error.
 - A task instance that is retried across an upgrade of this provider from a version
   without ``AirflowDurability`` runs its steps live once: the journal keys changed.
 

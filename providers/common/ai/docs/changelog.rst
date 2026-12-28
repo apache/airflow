@@ -47,9 +47,13 @@ Changelog
 
   ``AgentOperator`` and ``@task.agent`` now also refuse an ``AirflowDurability`` capability
   you pass in ``capabilities`` when the agent has a ``SandboxToolset`` or a capability that
-  creates a sandbox for each run and the task can retry, ``durable=False`` included. Remove
-  the ``AirflowDurability`` capability, move the sandbox work into its own task, or set
-  ``retries=0`` with no ``retry_policy``.
+  creates a sandbox for each run, whatever ``durable``, ``retries`` and ``retry_policy`` are.
+  The capability journals in all of those cases, so a retry, or a clear that keeps the
+  journal, would replay the recorded tool calls without running them. Such a Dag loaded in
+  1.3.0; now it fails to import, or the task fails when it runs if a templated
+  ``agent_params`` or ``message_history`` delays the check. Remove the ``AirflowDurability``
+  capability or move the sandbox work into its own task. For a capability that creates a
+  sandbox, a ``message_history`` whose last response names an existing sandbox also works.
 
 .. warning::
   **More tool output is now masked before other capabilities see it**

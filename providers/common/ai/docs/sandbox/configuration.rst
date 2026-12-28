@@ -669,9 +669,9 @@ task and logs why instead):
     match the transcript. Move the sandbox work into its own task. Or drop durable=True.
 
 An ``AirflowDurability`` capability you pass in ``capabilities`` journals whatever
-``durable`` is, so it is also refused with any ``SandboxToolset`` on a task that can retry
-(``retries`` above 0, or from Airflow 3.4 a ``retry_policy``): a retry would replay the
-recorded commands without running them, while the sandbox it gets can be a new, empty one.
+``durable`` is, so it is also refused with any ``SandboxToolset``, whatever ``retries`` is: a
+retry, or a clear that keeps the journal (:ref:`durable-clear`), would replay the recorded
+commands without running them, while the sandbox it gets can be a new, empty one.
 
 ``enable_hitl_review=True`` is refused unless every ``SandboxToolset`` is attached to a
 sandbox another task created:

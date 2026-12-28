@@ -764,8 +764,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         the model for each request (``SelectModel``), or a context with no task state store; and
         it leaves the journal to an ``AirflowDurability`` capability passed in ``capabilities``.
         That capability journals whatever ``durable`` is, so the operator refuses it together
-        with a ``SandboxToolset`` or a capability that creates a sandbox for each run on a task
-        that can retry.
+        with a ``SandboxToolset`` or a capability that creates a sandbox for each run, whatever
+        ``retries`` is, since a cleared task can replay the journal too.
         If the Dag changed between attempts so that the default now turns it off, and an
         earlier attempt started an agent run, the task fails instead of running the agent live,
         since its journal may hold steps, such as tool calls, that a live run would repeat; pass
@@ -1155,13 +1155,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
     def _reject_own_durability_over_sandbox(self, *, check_workspace: bool = True) -> None:
         """
-        Refuse an ``AirflowDurability`` capability over a sandbox on a task that can retry.
+        Refuse an ``AirflowDurability`` capability over a sandbox.
 
-        The capability journals whatever ``durable`` is, so a retry replays the sandbox tool calls
-        without running them. The sandboxes counted are the ones ``_durable_problem`` refuses:
-        every ``SandboxToolset``, and a capability that creates a sandbox for each run.
+        The capability journals whatever ``durable`` is, so a retry, or a cleared task that kept its
+        journal, replays the sandbox tool calls without running them. ``retries=0`` does not prevent
+        that, since such a task can still be cleared. The sandboxes counted are the ones
+        ``_durable_problem`` refuses: every ``SandboxToolset``, and a capability that creates a
+        sandbox for each run.
         """
-        if not _contains_capability(self._declared_capabilities, AirflowDurability) or not self._can_retry():
+        if not _contains_capability(self._declared_capabilities, AirflowDurability):
             return
         fix = ""
         if self._durable_sandbox_toolsets():
@@ -1177,15 +1179,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             )
             is not None
         ):
-            subject = f"the {type(sandbox).__name__} capability, which creates a new sandbox for each run,"
-            fix = " attach that capability to an existing sandbox,"
+            subject = f"the {type(sandbox).__name__} capability, which creates a new sandbox for each run"
+            fix = " pass a message_history whose last response names an existing sandbox,"
         else:
             return
         raise ValueError(
-            f"an AirflowDurability capability passed in capabilities cannot be used with {subject} on a "
-            "task that can retry: a retry would replay the recorded tool calls without running them, so "
-            "the sandbox would not match the transcript. Remove the AirflowDurability capability,"
-            f"{fix} or set retries=0 with no retry_policy."
+            f"an AirflowDurability capability passed in capabilities cannot be used with {subject}: a retry, "
+            "or a cleared task that kept its journal, would replay the recorded tool calls without running "
+            "them, so the sandbox would not match the transcript. Remove the AirflowDurability capability,"
+            f"{fix} or move the sandbox work into its own task."
         )
 
     def _durable_toolset_id_problem(self) -> str | None:
@@ -1826,7 +1828,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             # when the Dag loaded; it is rendered by now. With message_history set, the sandbox
             # capability check was also left for here, where the history is known.
             if self.durable and (problem := self._durable_problem(history=self._resolve_message_history())):
-                raise ValueError(f"{problem} Or drop durable=True.")
+                raise AirflowFailException(f"{problem} Or drop durable=True.")
             self._is_durable_run = self.durable
             return
         if _contains_capability(self._declared_capabilities, AirflowDurability):

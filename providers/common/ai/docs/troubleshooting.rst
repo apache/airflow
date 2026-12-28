@@ -136,7 +136,7 @@ as a task failure.
     (``Durable execution is off for this task: ...``). With an ``AirflowDurability``
     capability you attach yourself, the default leaves the journal to it and makes none of
     these checks, so give your toolsets ids yourself. The operator still refuses that
-    capability over a sandbox on a task that can retry (see below).
+    capability over a sandbox (see below).
 
 ``durable execution cannot be used with the DockerContainer capability, which creates a new sandbox for each run``
     The capability named here gives every attempt a new sandbox, so a retry would replay the
@@ -159,13 +159,14 @@ as a task failure.
     ``AgentOperator(durable=True)`` adds the capability to the agent, so a second one in
     ``capabilities`` would record every step twice. Drop one of them.
 
-``an AirflowDurability capability passed in capabilities cannot be used with ... on a task that can retry``
+``an AirflowDurability capability passed in capabilities cannot be used with ...``
     The message names the sandbox: a ``SandboxToolset``, or a capability that creates a new
     sandbox for each run. The ``AirflowDurability`` capability journals whatever ``durable``
-    is, so a retry would replay the recorded sandbox commands without running them. Remove
-    the ``AirflowDurability`` capability, or set ``retries=0`` with no ``retry_policy``. For a
-    capability that creates a sandbox, a ``message_history`` whose last response names an
-    existing sandbox also works; a ``SandboxToolset`` is refused even when attached. A
+    and ``retries`` are, so a retry, or a cleared task that kept its journal
+    (:ref:`durable-clear`), would replay the recorded sandbox commands without running them.
+    Remove the ``AirflowDurability`` capability, or move the sandbox work into its own task.
+    For a capability that creates a sandbox, a ``message_history`` whose last response names
+    an existing sandbox also works; a ``SandboxToolset`` is refused even when attached. A
     templated ``agent_params`` or a ``message_history`` is only known when the task runs, so
     the error can also surface there. See :ref:`sandbox-harness`.
 

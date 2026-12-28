@@ -310,9 +310,9 @@ Without ``SandboxToolset``, you give up what it adds for Airflow:
 - **Exports and attaching.** There is no ``exports``, and no ``attach_to``: nothing renders
   the sandbox ID an upstream task returned, or checks which task the sandbox belongs to.
 
-``AgentOperator`` treats the two alike for durable execution: ``durable=True`` is refused with
-a capability that creates a sandbox for each run, and the default leaves durable execution off
-(:ref:`durable-not-journaled`). A capability is not refused when the last response in
+For durable execution, ``durable=True`` is refused with a capability that creates a sandbox
+for each run, and the default leaves durable execution off (:ref:`durable-not-journaled`).
+A capability is not refused when the last response in
 ``message_history`` names an existing sandbox, which the run continues in; a ``SandboxToolset``
 is refused whatever the history holds. With ``message_history`` set, ``durable=True`` refuses
 such a capability when the task runs rather than when the Dag loads. Tool metadata does not
