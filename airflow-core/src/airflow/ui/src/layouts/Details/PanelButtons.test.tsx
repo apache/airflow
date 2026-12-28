@@ -21,7 +21,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SHOW_ALL_DEPENDENCIES_KEY } from "src/constants/localStorage";
+import { SHOW_ALL_DEPENDENCIES_KEY, showAllDependenciesKey } from "src/constants/localStorage";
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import { BaseWrapper } from "src/utils/Wrapper";
 
@@ -72,8 +72,9 @@ describe("PanelButtons", () => {
     expect(setLimit).not.toHaveBeenCalled();
   });
 
-  it("starts the dependencies switch from the default for a Dag without a choice of its own", () => {
+  it("shows the Dag's own dependencies choice over the default", () => {
     localStorage.setItem(SHOW_ALL_DEPENDENCIES_KEY, "true");
+    localStorage.setItem(showAllDependenciesKey("my_dag"), "false");
 
     render(
       <MemoryRouter initialEntries={["/dags/my_dag"]}>
@@ -99,6 +100,6 @@ describe("PanelButtons", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /options/iu }));
 
-    expect(screen.getByTestId("show-all-dependencies")).toHaveAttribute("data-state", "checked");
+    expect(screen.getByTestId("show-all-dependencies")).toHaveAttribute("data-state", "unchecked");
   });
 });
