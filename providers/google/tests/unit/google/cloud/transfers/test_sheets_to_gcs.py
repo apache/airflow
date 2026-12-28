@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
+
 from airflow.providers.google.cloud.transfers.sheets_to_gcs import GoogleSheetsToGCSOperator
 
 RANGE = "test!A:E"
@@ -119,7 +121,7 @@ class TestGoogleSheetsToGCSOperator:
             spreadsheet_id=SPREADSHEET_ID, sheet_filter=FILTER
         )
 
-        calls = [mock.call(spreadsheet_id=SPREADSHEET_ID, range_=r) for r in RANGES]
+        calls = [mock.call(spreadsheet_id=SPREADSHEET_ID, range_=f"'{r}'") for r in RANGES]
         mock_sheet_hook.return_value.get_values.assert_has_calls(calls)
 
         calls = [
@@ -194,3 +196,32 @@ class TestGoogleSheetsToGCSOperator:
         result = op.execute(mock_context)
         mock_ti.xcom_push.assert_called_once_with(key="destination_objects", value=[PATH])
         assert result == [PATH]
+
+    @pytest.mark.parametrize(
+        ("title", "expected_range"),
+        [
+            pytest.param("Q1", "'Q1'", id="looks_like_a_cell"),
+            pytest.param("Jon's", "'Jon''s'", id="has_an_apostrophe"),
+            pytest.param("Summary", "'Summary'", id="plain_title"),
+        ],
+    )
+    @mock.patch("airflow.providers.google.cloud.transfers.sheets_to_gcs.GCSHook")
+    @mock.patch("airflow.providers.google.cloud.transfers.sheets_to_gcs.GSheetsHook")
+    def test_execute_quotes_sheet_title(self, mock_sheet_hook, mock_gcs_hook, title, expected_range):
+        mock_sheet_hook.return_value.get_sheet_titles.return_value = [title]
+        mock_sheet_hook.return_value.get_values.return_value = VALUES
+        mock_sheet_hook.return_value.get_spreadsheet.return_value = {"properties": {"title": SHEET_TITLE}}
+
+        op = GoogleSheetsToGCSOperator(
+            task_id="test_task",
+            spreadsheet_id=SPREADSHEET_ID,
+            destination_bucket=BUCKET,
+            destination_path=PATH,
+            return_gcs_uris=True,
+        )
+        result = op.execute({"ti": mock.MagicMock()})
+
+        mock_sheet_hook.return_value.get_values.assert_called_once_with(
+            spreadsheet_id=SPREADSHEET_ID, range_=expected_range
+        )
+        assert result == [f"gs://{BUCKET}/{PATH}/{SHEET_TITLE}_{title}.csv"]
