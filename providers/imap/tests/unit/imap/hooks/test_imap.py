@@ -587,7 +587,29 @@ class TestImapHook:
         assert result is True
         assert 1 <= mock_conn.fetch.call_count <= 2
 
-    @pytest.mark.parametrize("value", ["false", "False", "0"])
+    @pytest.mark.parametrize("value", ["true", "True", "1", "", "unknown"])
+    @patch(imaplib_string, autospec=True)
+    def test_use_ssl_stays_on_for_other_string_extra(
+        self, mock_imaplib, value, create_connection_without_db
+    ):
+        _create_fake_imap(mock_imaplib)
+        create_connection_without_db(
+            Connection(
+                conn_id="imap_string_extra",
+                conn_type="imap",
+                host="host",
+                port=1993,
+                extra=json.dumps({"use_ssl": value}),
+            )
+        )
+
+        with ImapHook(imap_conn_id="imap_string_extra"):
+            pass
+
+        mock_imaplib.IMAP4_SSL.assert_called_once()
+        mock_imaplib.IMAP4.assert_not_called()
+
+    @pytest.mark.parametrize("value", ["false", "False", "0", "no", "off"])
     @patch(imaplib_string, autospec=True)
     def test_use_ssl_false_string_extra(self, mock_imaplib, value, create_connection_without_db):
         _create_fake_imap(mock_imaplib, use_ssl=False)
