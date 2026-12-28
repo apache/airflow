@@ -99,6 +99,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     nudge_comment,
     parse_marker,
     rebase_needed_description,
+    should_withhold_for_project_ci,
     split_job_counts,
     stale_ci_passed_description,
     state_comment,
@@ -757,10 +758,7 @@ def _revoke_fork_ci_passed(plan: Plan, pr: PullRequestSnapshot, target_url: str)
 
     The failure that asked a maintainer for `use project ci` is replaced too, once the label is there.
     """
-    if (pr.ci_passed_state == "success" and pr.ci_passed_description != CI_PASSED_PROJECT_DESCRIPTION) or (
-        pr.ci_passed_state == "failure"
-        and pr.ci_passed_description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
-    ):
+    if should_withhold_for_project_ci(pr.ci_passed_state, pr.ci_passed_description):
         plan.ci_passed = ("pending", target_url, CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION)
 
 

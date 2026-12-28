@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.providers.apache.beam.hooks.beam import BeamAsyncHook
 from airflow.providers.apache.beam.triggers.beam import BeamJavaPipelineTrigger, BeamPythonPipelineTrigger
 from airflow.providers.google.cloud.hooks.gcs import GCSHook
 from airflow.triggers.base import TriggerEvent
@@ -142,8 +143,10 @@ class TestBeamPythonPipelineTrigger:
         """
         Test that BeamPythonPipelineTrigger downloads GCS provide file correctly with GCSAsyncHook.
         """
-        TEST_GCS_PY_FILE = "gs://bucket/path/file.py"
-        python_trigger.py_file = TEST_GCS_PY_FILE
+        gcs_py_file = "gs://bucket/path/file.py"
+        python_trigger.py_file = gcs_py_file
+        tmp_gcs_file = mock.Mock(name="tmp_gcs_file", spec=["name"])
+        tmp_gcs_file.name = "/tmp/file.py"
 
         with mock.patch(
             "airflow.providers.google.cloud.hooks.gcs.GCSAsyncHook", autospec=True
@@ -152,7 +155,7 @@ class TestBeamPythonPipelineTrigger:
 
             class DummyCM:
                 def __enter__(self):
-                    return "mocked_temp_file"
+                    return tmp_gcs_file
 
                 def __exit__(self, exc_type, exc, tb):
                     return False
@@ -162,19 +165,45 @@ class TestBeamPythonPipelineTrigger:
 
             async_hook_instance.get_sync_hook.return_value = sync_hook
 
-            fake_loop = mock.Mock(spec=asyncio.AbstractEventLoop)
-            fake_loop.run_in_executor = mock.AsyncMock(
-                spec=asyncio.AbstractEventLoop.run_in_executor, return_value="mocked_temp_file"
+            mock_pipeline_hook = mock.AsyncMock(spec=BeamAsyncHook)
+            mock_pipeline_hook.start_python_pipeline_async.return_value = 0
+            mock_get_async_hook = mock.create_autospec(
+                BeamPythonPipelineTrigger._get_async_hook,
+                return_value=mock_pipeline_hook,
             )
+            monkeypatch.setattr(python_trigger, "_get_async_hook", mock_get_async_hook)
+
+            fake_loop = mock.Mock(spec=asyncio.AbstractEventLoop)
+
+            def run_in_executor(executor, function, *args):
+                result = asyncio.Future()
+                result.set_result(function(*args))
+                return result
+
+            fake_loop.run_in_executor.side_effect = run_in_executor
             monkeypatch.setattr(asyncio, "get_running_loop", lambda: fake_loop)
 
             gen = python_trigger.run()
-            await gen.asend(None)
+            event = await gen.asend(None)
 
             MockAsyncHook.assert_called_once_with(gcp_conn_id=python_trigger.gcp_conn_id)
             async_hook_instance.get_sync_hook.assert_awaited_once()
-            sync_hook.provide_file.assert_called_once_with(object_url=TEST_GCS_PY_FILE)
-            fake_loop.run_in_executor.assert_awaited_once()
+            sync_hook.provide_file.assert_called_once_with(object_url=gcs_py_file)
+            fake_loop.run_in_executor.assert_called_once()
+            mock_pipeline_hook.start_python_pipeline_async.assert_awaited_once_with(
+                variables=python_trigger.variables,
+                py_file=tmp_gcs_file.name,
+                py_options=python_trigger.py_options,
+                py_interpreter=python_trigger.py_interpreter,
+                py_requirements=python_trigger.py_requirements,
+                py_system_site_packages=python_trigger.py_system_site_packages,
+            )
+            assert event == TriggerEvent(
+                {
+                    "status": "success",
+                    "message": "Pipeline has finished SUCCESSFULLY",
+                }
+            )
 
 
 class TestBeamJavaPipelineTrigger:
@@ -246,6 +275,8 @@ class TestBeamJavaPipelineTrigger:
         Test that BeamJavaPipelineTrigger downloads GCS provide file correctly with GCSAsyncHook.
         """
         java_trigger.jar = TEST_GCS_JAR_FILE
+        tmp_gcs_file = mock.Mock(name="tmp_gcs_file", spec=["name"])
+        tmp_gcs_file.name = "/tmp/example.jar"
 
         with mock.patch(
             "airflow.providers.google.cloud.hooks.gcs.GCSAsyncHook", autospec=True
@@ -254,7 +285,7 @@ class TestBeamJavaPipelineTrigger:
 
             class DummyCM:
                 def __enter__(self):
-                    return "mocked_temp_file"
+                    return tmp_gcs_file
 
                 def __exit__(self, exc_type, exc, tb):
                     return False
@@ -264,16 +295,39 @@ class TestBeamJavaPipelineTrigger:
 
             async_hook_instance.get_sync_hook.return_value = sync_hook
 
-            fake_loop = mock.Mock(spec=asyncio.AbstractEventLoop)
-            fake_loop.run_in_executor = mock.AsyncMock(
-                spec=asyncio.AbstractEventLoop.run_in_executor, return_value="mocked_temp_file"
+            mock_pipeline_hook = mock.AsyncMock(spec=BeamAsyncHook)
+            mock_pipeline_hook.start_java_pipeline_async.return_value = 0
+            mock_get_async_hook = mock.create_autospec(
+                BeamJavaPipelineTrigger._get_async_hook,
+                return_value=mock_pipeline_hook,
             )
+            monkeypatch.setattr(java_trigger, "_get_async_hook", mock_get_async_hook)
+
+            fake_loop = mock.Mock(spec=asyncio.AbstractEventLoop)
+
+            def run_in_executor(executor, function, *args):
+                result = asyncio.Future()
+                result.set_result(function(*args))
+                return result
+
+            fake_loop.run_in_executor.side_effect = run_in_executor
             monkeypatch.setattr(asyncio, "get_running_loop", lambda: fake_loop)
 
             gen = java_trigger.run()
-            await gen.asend(None)
+            event = await gen.asend(None)
 
             MockAsyncHook.assert_called_once_with(gcp_conn_id=java_trigger.gcp_conn_id)
             async_hook_instance.get_sync_hook.assert_awaited_once()
             sync_hook.provide_file.assert_called_once_with(object_url=TEST_GCS_JAR_FILE)
-            fake_loop.run_in_executor.assert_awaited_once()
+            fake_loop.run_in_executor.assert_called_once()
+            mock_pipeline_hook.start_java_pipeline_async.assert_awaited_once_with(
+                variables=java_trigger.variables,
+                jar=tmp_gcs_file.name,
+                job_class=java_trigger.job_class,
+            )
+            assert event == TriggerEvent(
+                {
+                    "status": "success",
+                    "message": "Pipeline has finished SUCCESSFULLY",
+                }
+            )

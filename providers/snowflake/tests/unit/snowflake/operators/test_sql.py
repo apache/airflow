@@ -18,9 +18,10 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from snowflake.connector import SnowflakeConnection
 
 from airflow.models.connection import Connection
 from airflow.providers.common.compat.openlineage.facet import (
@@ -138,7 +139,9 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
     """
     Test the execute function in case where SQL query was successful.
     """
-    with patch("airflow.providers.common.sql.operators.sql.BaseSQLOperator.get_db_hook") as get_db_hook_mock:
+    with patch(
+        "airflow.providers.common.sql.operators.sql.BaseSQLOperator.get_db_hook", autospec=True
+    ) as get_db_hook_mock:
         op = SQLExecuteQueryOperator(
             task_id=TASK_ID,
             sql=sql,
@@ -147,7 +150,7 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
             split_statements=split_statement,
             conn_id="snowflake_default",
         )
-        dbapi_hook = MagicMock()
+        dbapi_hook = mock.create_autospec(SnowflakeHook, instance=True)
         get_db_hook_mock.return_value = dbapi_hook
         dbapi_hook.run.return_value = hook_results
         dbapi_hook.descriptions = hook_descriptions
@@ -165,7 +168,7 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
         )
 
 
-@mock.patch("airflow.providers.openlineage.utils.utils.should_use_external_connection")
+@mock.patch("airflow.providers.openlineage.utils.utils.should_use_external_connection", autospec=True)
 def test_execute_openlineage_events(should_use_external_connection):
     should_use_external_connection.return_value = False
     DB_NAME = "DATABASE"
@@ -174,9 +177,26 @@ def test_execute_openlineage_events(should_use_external_connection):
     ANOTHER_DB_NAME = "ANOTHER_DB"
     ANOTHER_DB_SCHEMA = "ANOTHER_SCHEMA"
 
+    connection = Connection(
+        conn_id="snowflake_default",
+        conn_type="snowflake",
+        schema="PUBLIC",
+        extra={
+            "account": "test_account",
+            "region": "us-east",
+            "warehouse": "snow-warehouse",
+            "database": DB_NAME,
+        },
+    )
+
     class SnowflakeHookForTests(SnowflakeHook):
-        get_conn = MagicMock(name="conn")
-        get_connection = MagicMock()
+        get_conn = mock.create_autospec(
+            SnowflakeHook.get_conn, return_value=mock.MagicMock(spec=SnowflakeConnection)
+        )
+
+        @classmethod
+        def get_connection(cls, conn_id):
+            return connection
 
     dbapi_hook = SnowflakeHookForTests()
 
@@ -221,17 +241,6 @@ def test_execute_openlineage_events(should_use_external_connection):
             (DB_SCHEMA_NAME, "TEST_TABLE", "ADDITIONAL_CONSTANT", 4, "TEXT", DB_NAME),
         ],
     ]
-    dbapi_hook.get_connection.return_value = Connection(
-        conn_id="snowflake_default",
-        conn_type="snowflake",
-        schema="PUBLIC",
-        extra={
-            "account": "test_account",
-            "region": "us-east",
-            "warehouse": "snow-warehouse",
-            "database": DB_NAME,
-        },
-    )
     dbapi_hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = rows
 
     lineage = op.get_openlineage_facets_on_start()

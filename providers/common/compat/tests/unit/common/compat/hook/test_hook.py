@@ -28,7 +28,9 @@ _MOCK_HOOK = mock.MagicMock(spec=BaseHook)
 
 class MockAgetBaseHook:
     def __init__(self, *args, **kwargs):
-        self.aget_hook = mock.AsyncMock(return_value=_MOCK_HOOK)
+        self.aget_hook = mock.create_autospec(self.aget_hook, return_value=_MOCK_HOOK)
+
+    async def aget_hook(self, conn_id: str, hook_params: dict | None = None): ...
 
 
 class MockBaseHook:
