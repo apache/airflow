@@ -897,6 +897,7 @@ class TestTaskInstanceOperations:
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             assert request.url.path == "/task-instances/count"
             assert request.url.params.get("dag_id") == "test_dag"
+            assert "map_index" not in request.url.params
             return httpx2.Response(200, json=5)
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
@@ -942,6 +943,7 @@ class TestTaskInstanceOperations:
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             assert request.url.path == "/task-instances/states"
             assert request.url.params.get("dag_id") == "test_dag"
+            assert "map_index" not in request.url.params
             assert request.url.params.get("task_group_id") == "group1"
             return httpx2.Response(
                 200, json={"task_states": {"run_id": {"group1.task1": "success", "group1.task2": "failed"}}}
