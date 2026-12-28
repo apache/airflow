@@ -72,6 +72,19 @@ _TABLE_NAME_RE = re.compile(rf"(?:{_IDENTIFIER_PART})(?:\.(?:{_IDENTIFIER_PART})
 _PLAIN_IDENTIFIER_RE = re.compile(r"[^\W\d][\w$]*")
 
 
+def _is_extra_enabled(conn: Connection, key: str) -> bool:
+    """
+    Return whether a boolean connection extra is switched on, ``False`` when it is not set.
+
+    Extras parsed from a connection URI (e.g. ``postgres://host/db?iam=false``) can be strings, and a
+    non-empty string such as ``"false"`` is truthy. Other strings still count as enabled.
+    """
+    value = conn.extra_dejson.get(key, False)
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false", "0", "no", "off")
+    return bool(value)
+
+
 def _quote_table_name(table: str) -> str:
     """
     Return ``table`` as a (possibly schema-qualified) identifier usable in a SQL statement.
@@ -300,7 +313,7 @@ class PostgresHook(DbApiHook):
         query = conn.extra_dejson.get("sqlalchemy_query", {})
         if not isinstance(query, dict):
             raise TypeError("The parameter 'sqlalchemy_query' must be of type dict!")
-        if conn.extra_dejson.get("iam", False):
+        if _is_extra_enabled(conn, "iam"):
             conn.login, conn.password, conn.port = self.get_iam_token(conn)
         return URL.create(
             drivername=self.sqlalchemy_scheme,
@@ -379,7 +392,7 @@ class PostgresHook(DbApiHook):
         """Establish a connection to a postgres database."""
         conn = deepcopy(self.connection)
 
-        if conn.extra_dejson.get("iam", False):
+        if _is_extra_enabled(conn, "iam"):
             login, password, port = self.get_iam_token(conn)
             conn.login = cast("Any", login)
             conn.password = cast("Any", password)
@@ -614,7 +627,7 @@ class PostgresHook(DbApiHook):
 
         aws_conn_id = conn.extra_dejson.get("aws_conn_id", "aws_default")
         login = conn.login
-        if conn.extra_dejson.get("redshift", False):
+        if _is_extra_enabled(conn, "redshift"):
             port = conn.port or 5439
             # Pull the custer-identifier from the beginning of the Redshift URL
             # ex. my-cluster.ccdre4hpd39h.us-east-1.redshift.amazonaws.com returns my-cluster
@@ -635,7 +648,7 @@ class PostgresHook(DbApiHook):
             )
             token = cluster_creds["DbPassword"]
             login = cluster_creds["DbUser"]
-        elif conn.extra_dejson.get("redshift-serverless", False):
+        elif _is_extra_enabled(conn, "redshift-serverless"):
             port = conn.port or 5439
             # Pull the workgroup-name from the query params/extras, if not there then pull it from the
             # beginning of the Redshift URL
@@ -706,7 +719,7 @@ class PostgresHook(DbApiHook):
         """Return Postgres/Redshift specific information for OpenLineage."""
         from airflow.providers.openlineage.sqlparser import DatabaseInfo
 
-        is_redshift = connection.extra_dejson.get("redshift", False)
+        is_redshift = _is_extra_enabled(connection, "redshift")
 
         if is_redshift:
             authority = self._get_openlineage_redshift_authority_part(connection)
@@ -744,7 +757,7 @@ class PostgresHook(DbApiHook):
 
     def get_openlineage_database_dialect(self, connection) -> str:
         """Return postgres/redshift dialect."""
-        return "redshift" if connection.extra_dejson.get("redshift", False) else "postgres"
+        return "redshift" if _is_extra_enabled(connection, "redshift") else "postgres"
 
     def get_openlineage_default_schema(self) -> str | None:
         """Return current schema. This is usually changed with ``SEARCH_PATH`` parameter."""

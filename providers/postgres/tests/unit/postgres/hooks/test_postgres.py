@@ -316,6 +316,46 @@ class TestPostgresHookConn:
             port=(port or 5432),
         )
 
+    @pytest.mark.parametrize("value", ["false", "False", "0"])
+    def test_iam_disabled_in_uri_uses_password(self, mocker, mock_connect, monkeypatch, value):
+        get_iam_token = mocker.patch.object(PostgresHook, "get_iam_token", autospec=True)
+        monkeypatch.setenv("AIRFLOW_CONN_PG_URI", f"postgres://login:password@host:5432/database?iam={value}")
+        hook = PostgresHook(postgres_conn_id="pg_uri")
+
+        hook.get_conn()
+
+        mock_connect.assert_called_once_with(
+            user="login", password="password", host="host", dbname="database", port=5432
+        )
+        assert hook.sqlalchemy_url.password == "password"
+        get_iam_token.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("query", "expected_client_type"),
+        [
+            pytest.param("redshift=false&redshift-serverless=false", "rds", id="rds"),
+            pytest.param("redshift=false&redshift-serverless=true", "redshift-serverless", id="serverless"),
+        ],
+    )
+    def test_redshift_disabled_in_uri_selects_other_aws_client(
+        self, mocker, monkeypatch, query, expected_client_type
+    ):
+        mock_aws_hook_class = mocker.patch(
+            "airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook", autospec=True
+        )
+        mock_aws_hook_class.return_value.conn = mocker.MagicMock(
+            spec=["generate_db_auth_token", "get_cluster_credentials", "get_credentials"]
+        )
+        monkeypatch.setenv("AIRFLOW_CONN_PG_URI", f"postgres://login@host:5432/database?iam=true&{query}")
+        hook = PostgresHook(postgres_conn_id="pg_uri")
+
+        hook.get_iam_token(hook.connection)
+
+        mock_aws_hook_class.assert_called_once_with(
+            aws_conn_id="aws_default", client_type=expected_client_type
+        )
+        assert hook.get_openlineage_database_dialect(hook.connection) == "postgres"
+
     def test_get_conn_extra(self, mock_connect):
         self.connection.extra = '{"connect_timeout": 3}'
         self.db_hook.get_conn()
