@@ -18,7 +18,7 @@
  */
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 // Resolve the route modules during test collection, outside the per-test timeout. The detail
 // layout is the Dag route's own lazy chunk rather than part of the task instance page, so it has
@@ -32,6 +32,7 @@ import { AppWrapper } from "src/utils/AppWrapper";
 import { createAppRouter } from "src/utils/createAppRouter";
 
 import dagLocale from "../../../../public/i18n/locales/en/dag.json";
+import * as logUtils from "./utils";
 
 const ITEM_HEIGHT = 20;
 
@@ -137,6 +138,25 @@ describe("Task log settings", () => {
 
     expect(logList).toHaveTextContent(timestampPattern);
     expect(logList).toHaveTextContent(levelPattern);
+  });
+
+  it("formats the full log only when copying or downloading it", async () => {
+    const getDownloadText = vi.spyOn(logUtils, "getDownloadText");
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:logs");
+
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    await renderLogSourceTask();
+    await selectSetting("log-settings-source");
+    expect(getDownloadText).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /clipboard\.copy/iu }));
+    expect(getDownloadText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("airflow.models.dagbag.DagBag"));
+
+    fireEvent.click(screen.getByTestId("download-logs-button"));
+    expect(getDownloadText).toHaveBeenCalledTimes(2);
+    expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
   });
 
   it("hides timestamps and log levels and shows the source from the settings menu", async () => {
