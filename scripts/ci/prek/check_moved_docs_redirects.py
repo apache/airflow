@@ -31,7 +31,7 @@ def get_docs_root(path: Path) -> Path | None:
         return Path(*parts[:2])
     if parts[0] in {"docker-stack-docs", "providers-summary-docs"}:
         return Path(parts[0])
-    if parts[0] == "providers" and "docs" in parts[2:-1]:
+    if parts[0] in {"providers", "deprecated-providers"} and "docs" in parts[2:-1]:
         return Path(*parts[: parts.index("docs", 2) + 1])
     return None
 
@@ -142,8 +142,16 @@ def main() -> int:
         docs_root = get_docs_root(old_path)
         if docs_root is None:
             continue
-        redirects = docs_root / "redirects.txt"
         old_url = old_path.relative_to(docs_root).as_posix()
+        if docs_root.parts[0] == "providers":
+            # A provider keeps its package, and so its published URLs, when it is deprecated.
+            deprecated_docs_root = Path("deprecated-providers", *docs_root.parts[1:])
+            tree = to_ref if from_ref else None
+            if get_redirects_entry_state(root, tree, deprecated_docs_root / old_url)[0] == "blob":
+                continue
+            if get_redirects_entry_state(root, tree, deprecated_docs_root / "redirects.txt")[0] != "missing":
+                docs_root = deprecated_docs_root
+        redirects = docs_root / "redirects.txt"
         if " " in old_url:
             print(f"{old_name}: filenames with spaces cannot be represented in {redirects}")
             missing = True

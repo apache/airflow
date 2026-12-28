@@ -24,6 +24,8 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 from airflow_breeze.utils.console import console_print
+from airflow_breeze.utils.packages import get_provider_root_path
+from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 
 airflow_redirects_link = (
     "https://raw.githubusercontent.com/{head_repo}/{head_ref}/airflow-core/docs/redirects.txt"
@@ -66,9 +68,10 @@ def get_redirect_content(url: str):
 
 
 def get_github_provider_redirects_url(
-    provider_name: str, head_repo: str = "apache/airflow", head_ref: str = "main"
+    provider_id: str, head_repo: str = "apache/airflow", head_ref: str = "main"
 ) -> str:
-    return f"https://raw.githubusercontent.com/{head_repo}/{head_ref}/providers/{provider_name}/docs/redirects.txt"
+    provider_path = get_provider_root_path(provider_id).relative_to(AIRFLOW_ROOT_PATH).as_posix()
+    return f"https://raw.githubusercontent.com/{head_repo}/{head_ref}/{provider_path}/docs/redirects.txt"
 
 
 def crete_redirect_html_if_not_exist(path: Path, content: str):
@@ -164,10 +167,9 @@ def start_generating_back_references(
 
     if short_provider_ids:
         for p in short_provider_ids:
-            slash_based_short_provider_id = p.replace(".", "/")
             full_provider_name = f"apache-airflow-providers-{p.replace('.', '-')}"
             console_print(f"Processing airflow provider: {full_provider_name}")
             generate_back_references(
-                get_github_provider_redirects_url(slash_based_short_provider_id, head_repo, head_ref),
+                get_github_provider_redirects_url(p, head_repo, head_ref),
                 docs_archive_path / full_provider_name,
             )
