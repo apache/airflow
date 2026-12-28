@@ -1148,8 +1148,49 @@ requests a minute and 500 an hour. Assuming about 35 reported jobs for an averag
   run (see "The `CI run started` check"), so they do not raise the total; at about 11 pull
   request runs an hour they take about 1 write a run.
 
-A scheduled run gets the hourly budget for the time between the previous scheduled run's start and
-its own, not one twelfth of it. Both are read from the monitor's scheduled runs (`GET
+Changes that reach many pull requests at once are bounded the same way. A merged `must rebase`
+pull request turns every green gated pull request into a rebase request in one run, at three
+writes each: `CI passed`, the `Fork CI / Tests (AMD)` status and the state comment (the pull request
+stays `green`, so its labels and draft state do not change). With the 52 gated pull requests of the
+pilot that is about 150 writes; with the 300 to 600 green ones expected once all external
+contributors use fork CI it would be 900 to 1,800, past both of GitHub's limits for every workflow
+of the repository. Two limits keep it under them:
+
+- **Per run, `PLAN_WRITES_PER_HOUR`** (240 an hour) bounds the writes of the reconciler's plans,
+  the draft changes of the draft-state job included. A scheduled run gets it for the time since the
+  previous scheduled run, as for job statuses (see below): 20 writes for 5 minutes, at most 40; a
+  targeted run gets 20. Once a run has spent it,
+  a plan writes only a `CI passed` that is not a success, such as the rebase request, so no pull
+  request can merge on a result that no longer holds. Its other changes follow in later runs: each
+  run plans them again from what the pull request then shows, so the status already written is not
+  written again, and the new comments go with the state comment that records them, so none is
+  posted twice. Starting project CI for a pull request with `use project ci` counts too: it waits
+  together with the release, and the gated run it re-runs is kept until then.
+  Plans that close a pull request or report gate tampering are never held back. A
+  push changes a pull request a few writes at a time, so the limit binds only in such bursts.
+  Each rebase request leaves two writes for later, the `Fork CI / Tests (AMD)` status and the state
+  comment, and a pull request that has rebased and turned green waits behind them for its
+  `CI passed` success: at about 40 writes a run every 9 to 10 minutes, 300 rebase requests take
+  about 15 runs, some two and a half hours, and 600 about five hours.
+- **Per minute, `MAX_MUTATIONS_PER_MINUTE`** (60) in the GitHub client: a write past 60 in the last
+  minute waits until it fits, instead of running into GitHub's 80 a minute and the secondary rate
+  limits, which last longer than the burst. The 600 `CI passed` rebase requests of such a burst
+  then take about ten minutes of the reconcile job's twenty. A run that times out keeps what it
+  wrote, and the next run carries on.
+
+The rebase requests themselves have no hourly limit. With more than about 400 green pull requests
+they alone pass the 500 an hour, and GitHub's rate limits then slow the repository's other
+workflows for up to an hour. Limiting them instead would leave the pull requests not yet asked to
+rebase mergeable on a result that no longer holds until a later run reaches them, which is what the
+up-to-date check of project CI accepts with its 10 a run. Merges are the rarer event, so fork CI
+takes the rate limits; a `must rebase` label is rare too.
+
+The up-to-date check of pull requests whose CI runs in `apache/airflow` writes at most
+`MAX_UP_TO_DATE_PER_RUN` (10) statuses a run, rebase requests included, so a `must rebase` merge
+spreads over its runs already.
+
+A scheduled run gets the hourly budgets of job statuses and plan writes for the time between the
+previous scheduled run's start and its own, not one twelfth of them. Both are read from the monitor's scheduled runs (`GET
 /repos/apache/airflow/actions/workflows/fork-ci-monitor.yml/runs?event=schedule`, runs still
 waiting in its concurrency group left out), so they are the same boundary of each run, setup
 included, and not from the record the monitor carries between runs, which a failed run or a failed
