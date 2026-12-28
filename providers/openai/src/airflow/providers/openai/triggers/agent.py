@@ -113,4 +113,4 @@ class OpenAIAgentSessionTrigger(BaseTrigger):
         try:
             await asyncio.to_thread(hook.cancel_agent_session, self.session_id, **cancel_kwargs)
         except Exception:
-            self.log.exception("Could not cancel agent session %s", self.session_id)
+            self.log.exception("Could not fully clean up agent session %s", self.session_id)
