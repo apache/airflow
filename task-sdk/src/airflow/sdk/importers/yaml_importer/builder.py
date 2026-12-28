@@ -39,6 +39,7 @@ import functools
 import json
 import keyword
 import linecache
+import operator
 import types
 from typing import TYPE_CHECKING, Any
 
@@ -126,13 +127,32 @@ def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBun
     return dag
 
 
+def _import_object(path: str) -> Any:
+    """
+    Import the object named by *path*.
+
+    - ``x.y:``: ``import x.y``, giving the module ``x.y``.
+    - ``x.y:a.b``: ``from x.y import a``, then ``a.b``.
+    - ``module.name`` (no colon): left to Airflow's ``import_string``,
+      which only looks up an attribute, for DagFactory compatibility.
+    """
+    module_path, colon, attr_path = path.partition(":")
+    if not colon:
+        return import_string(path)
+    names = module_path.split(".") + (attr_path.split(".") if attr_path else [])
+    if not all(name.isidentifier() for name in names):
+        raise ValueError(f"{path!r} is not a valid 'module:attr' import path")
+    module = __import__(module_path, fromlist=attr_path.split(".")[:1])
+    return operator.attrgetter(attr_path)(module) if attr_path else module
+
+
 def _build_schedule(schedule: Any) -> Any:
     """Build *schedule* into a schedule construct for :class:`DAG`."""
     if not isinstance(schedule, TimetableSchedule):
         return schedule
     timetable_args = _build_untyped_arguments(
         schedule.with_,
-        timetable_cls := import_string(schedule.uses),
+        timetable_cls := _import_object(schedule.uses),
         where=f"timetable {schedule.uses!r}",
         reject_markers=False,
     )
@@ -311,7 +331,7 @@ class _Builder:
         if isinstance(ref.target, ImportRef):
             obj = self.evaluate_import(ref.target)
         else:
-            obj = import_string(ref.target)
+            obj = _import_object(ref.target)
         if not ref.called:
             return obj
         # Not coerced here: coerce_call() does it once it knows which parameter each argument fills.
@@ -427,7 +447,7 @@ class _TaskBuilder(_DagBoundBuilder):
         if task.uses is None:  # uses: null (or omitted) becomes EmptyOperator.
             from airflow.providers.standard.operators.empty import EmptyOperator as op_cls  # noqa: SDK002
         else:
-            op_cls = import_string(task.uses)
+            op_cls = _import_object(task.uses)
 
         template_fields = set(getattr(op_cls, "template_fields", ()))
         coercer = FieldCoercer.for_class(op_cls)

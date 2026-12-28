@@ -968,19 +968,39 @@ it is returned, and is not converted again for the operator's argument.
 Resolving the import path
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The path is resolved the same way as ``uses:``: it is split at its last dot
-into a module and a name, the module is imported, and the name is looked up on
-it. The module is found on ``sys.path``, as an import in a Python Dag is; see
-:doc:`../administration-and-deployment/modules_management` for what Airflow
-adds to it. Note that the directory containing the YAML file is not
+The path is resolved the same way as ``uses:``. A dotted path is split at its
+last dot into a module and a name, the module is imported, and the name is
+looked up on it. The module is found on ``sys.path``, as an import in a Python
+Dag is; see :doc:`../administration-and-deployment/modules_management` for what
+Airflow adds to it. Note that the directory containing the YAML file is not
 necessarily on ``sys.path``; it is only if Airflow adds it for another reason,
 such as being the Dag bundle's root. An error raised while importing the module,
 such as a missing dependency, is reported as it is.
 
-Only a name defined at the top level of a module can be named. There is no
-spelling for a class's method, a nested class, an attribute of a result, or a
-subscript. Write a function in your bundle that returns what you need, and
-import that instead.
+A dotted path only names something defined at the top level of a module. To name
+something inside that, such as a class's attribute or method, a nested class, or
+an enum member, put a colon after the module. ``x.y:a.b`` means
+``from x.y import a`` in Python, then ``a.b``, so ``a`` may also be a submodule
+that ``x.y`` does not import itself:
+
+.. code-block:: yaml
+
+    with:
+      # An enum member.
+      region: {$import: "my_company.settings:Region.EUROPE"}
+      # A call to a classmethod.
+      client: {$import: "my_company.clients:ApiClient.from_env", args: []}
+
+To name a module itself, end the path with a colon. ``"x.y:"`` means
+``import x.y`` in Python, and gives the module ``x.y``.
+
+``uses:`` accepts dotted and colon paths too. A path with a colon needs
+``$schema`` version 2027-02-28 or later. Quote a path that has a colon, so that
+YAML reads it as one string wherever it is written.
+
+There is no spelling for an attribute of a call's result, or for a subscript.
+Write a function in your bundle that returns what you need, and import that
+instead.
 
 Where ``$import`` can be used
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

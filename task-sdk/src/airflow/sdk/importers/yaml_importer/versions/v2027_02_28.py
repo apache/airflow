@@ -236,6 +236,44 @@ class AddImportMarker(VersionChange):
     )
 
 
+def _uses_colon_path(spec: Any) -> bool:
+    return isinstance(spec, dict) and isinstance(uses := spec.get("uses"), str) and ":" in uses
+
+
+@model_validator(mode="before")
+def _reject_nested_import_path(cls: type[DagDocument], data: Any) -> Any:
+    """
+    Reject ``module:attr`` in ``uses:``, which this version does not have.
+
+    ``$import`` needs no check, since this version does not have it at all.
+    """
+    if not isinstance(data, dict):
+        return data
+    tasks = data.get("tasks")
+    templates = data.get("templates")
+    if (
+        _uses_colon_path(data.get("schedule"))
+        or (isinstance(tasks, list) and any(_uses_colon_path(t) for t in tasks))
+        or (isinstance(templates, dict) and any(_uses_colon_path(t) for t in templates.values()))
+    ):
+        raise ValueError("a 'module:attr' import path needs $schema version 2027-02-28 or later")
+    return data
+
+
+class AddNestedImportPaths(VersionChange):
+    """
+    Name a nested attribute in an import path with ``module:attr.path``.
+
+    A document of an older version that uses one in ``uses:`` is rejected,
+    instead of having it imported as if it were of this version.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(DagDocument).validator(_reject_nested_import_path).existed,
+    )
+
+
 @model_validator(mode="before")
 def _reject_dag_doc_md_marker(cls: type[DagDocument], data: Any) -> Any:
     """Reject a marker as the Dag's ``doc_md`` with the error this version gave for one."""
