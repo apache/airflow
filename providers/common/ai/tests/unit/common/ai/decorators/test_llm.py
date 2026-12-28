@@ -99,6 +99,18 @@ class TestLLMDecoratedOperator:
         with pytest.raises(TypeError, match="must be"):
             op.execute(context={})
 
+    @pytest.mark.parametrize("prompt_template", ["{{ '   ' }}", "{{ params.text }}"])
+    def test_execute_raises_when_jinja_rendered_prompt_is_blank(self, prompt_template):
+        """A template that is non-empty before render but blank after must not reach the model."""
+        op = _LLMDecoratedOperator(
+            task_id="test",
+            python_callable=lambda: prompt_template,
+            llm_conn_id="my_llm",
+        )
+        context = {"params": {"text": "  "}} if "params" in prompt_template else {}
+        with pytest.raises(TypeError, match="must be"):
+            op.execute(context=context)
+
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_accepts_sequence_prompt(self, mock_hook_cls, make_mock_run_result):
         """A non-empty Sequence[UserContent] return value is forwarded to run_sync as-is."""

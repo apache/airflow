@@ -94,6 +94,16 @@ class TestLLMFileAnalysisDecoratedOperator:
         with pytest.raises(TypeError, match="non-empty string"):
             op.execute(context={})
 
+    def test_execute_raises_when_jinja_rendered_prompt_is_blank(self):
+        op = _LLMFileAnalysisDecoratedOperator(
+            task_id="test",
+            python_callable=lambda: "{{ params.text }}",
+            llm_conn_id="my_llm",
+            file_path="/tmp/app.log",
+        )
+        with pytest.raises(TypeError, match="non-empty string"):
+            op.execute(context={"params": {"text": "   "}})
+
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     @patch(
         "airflow.providers.common.ai.operators.llm_file_analysis.build_file_analysis_request", autospec=True

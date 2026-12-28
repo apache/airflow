@@ -90,13 +90,12 @@ class _AgentDecoratedOperator(DecoratedOperator, AgentOperator):
 
         self.prompt = self.python_callable(*self.op_args, **kwargs)
 
-        validate_prompt(self.prompt, decorator_name="@task.agent")
-
         # Render only the prompt the callable returned. The other template fields were already
         # rendered before execute().
         # The arguments of the call, positional ones too, can be referenced by name in the prompt.
         context_merge(context, call_arguments(self.python_callable, self.op_args, self.op_kwargs))
         self.prompt = self.render_template(self.prompt, context)
+        validate_prompt(self.prompt, decorator_name="@task.agent")
         return AgentOperator.execute(self, context)
 
 
