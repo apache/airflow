@@ -776,6 +776,24 @@ class TestSFTPHook:
         assert parent_hook.no_host_key_check is False
         assert built_hooks[0].no_host_key_check is False
 
+    @patch("airflow.providers.ssh.hooks.ssh.SSHHook.get_conn", autospec=True)
+    def test_get_managed_conn_closes_ssh_connection_when_sftp_fails_to_start(self, mock_get_conn):
+        refused_client = MagicMock(spec=SSHClient)
+        refused_client.open_sftp.side_effect = paramiko.SSHException("SFTP refused")
+        working_client = MagicMock(spec=SSHClient)
+        mock_get_conn.side_effect = [refused_client, working_client]
+        self.hook.host_proxy = MagicMock(spec=paramiko.ProxyCommand)
+
+        with pytest.raises(paramiko.SSHException, match="SFTP refused"):
+            with self.hook.get_managed_conn():
+                pass
+
+        refused_client.close.assert_called_once_with()
+        assert "host_proxy" not in vars(self.hook)
+        with self.hook.get_managed_conn() as conn:
+            assert conn is working_client.open_sftp.return_value
+        working_client.close.assert_called_once_with()
+
     @pytest.mark.parametrize(
         ("refused_connection", "opened_connections"),
         [

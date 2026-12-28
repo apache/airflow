@@ -192,8 +192,14 @@ class SFTPHook(SSHHook):
         """Context manager that closes the connection after use."""
         if self._sftp_conn is None:
             ssh_conn: SSHClient = super().get_conn()
+            try:
+                self._sftp_conn = ssh_conn.open_sftp()
+            except BaseException:
+                ssh_conn.close()
+                if hasattr(self, "host_proxy"):
+                    del self.host_proxy
+                raise
             self._ssh_conn = ssh_conn
-            self._sftp_conn = ssh_conn.open_sftp()
         self._conn_count += 1
 
         try:
