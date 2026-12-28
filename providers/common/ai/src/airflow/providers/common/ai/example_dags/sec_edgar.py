@@ -30,6 +30,7 @@ import json
 import logging
 import urllib.request
 import uuid
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
@@ -69,28 +70,57 @@ def _resolve_ticker(ticker: str, user_agent: str) -> tuple[int, str]:
     raise ValueError(f"Ticker {ticker!r} not found in SEC EDGAR. Check the ticker symbol and try again.")
 
 
-def _find_latest_filing(cik: int, source: EdgarSource, user_agent: str) -> dict[str, Any]:
+def _filing_lists(cik: int, user_agent: str) -> Iterator[dict[str, list]]:
     """
-    Find a company's latest filing of one of the forms the source names.
+    Yield EDGAR's lists of a company's filings, newest first, each fetched only when it is asked for.
 
-    Returns its URL, accession number, document name and form, and the metadata the source maps
-    from EDGAR's fields.
+    The first holds the last year's filings, or the last 1,000. A bank files so many that it holds
+    a single 10-K; the older filings are in further files with the same columns.
+    """
+    base = "https://data.sec.gov/submissions"
+    filings = _edgar_get_json(f"{base}/CIK{cik:010d}.json", user_agent)["filings"]
+    yield filings["recent"]
+    for page in sorted(filings.get("files") or [], key=lambda page: page["filingTo"], reverse=True):
+        yield _edgar_get_json(f"{base}/{page['name']}", user_agent)
+
+
+def _find_filings(cik: int, source: EdgarSource, user_agent: str, count: int) -> list[dict[str, Any]]:
+    """
+    Find a company's latest ``count`` filings of the forms the source names, newest first.
+
+    Returns each filing's URL, accession number, document name and form, and the metadata the
+    source maps from EDGAR's fields.
     """
     padded = f"{cik:010d}"
-    submissions = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json", user_agent)
-    recent = submissions["filings"]["recent"]
-    for i, form in enumerate(recent["form"]):
-        if form in source.forms:
-            accession = recent["accessionNumber"][i].replace("-", "")
-            primary_doc = recent["primaryDocument"][i]
-            return {
-                "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
-                "accession": accession,
-                "file_name": primary_doc,
-                "form": form,
-                "metadata": {key: recent[field][i] for key, field in source.metadata.items()},
-            }
-    raise ValueError(f"No {' or '.join(source.forms)} filing found for CIK {padded}")
+    filings = []
+    for listed in _filing_lists(cik, user_agent):
+        for i, form in enumerate(listed["form"]):
+            if form not in source.forms:
+                continue
+            accession = listed["accessionNumber"][i].replace("-", "")
+            primary_doc = listed["primaryDocument"][i]
+            filings.append(
+                {
+                    "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
+                    "accession": accession,
+                    "file_name": primary_doc,
+                    "form": form,
+                    "metadata": {key: listed[field][i] for key, field in source.metadata.items()},
+                }
+            )
+            if len(filings) == count:
+                return filings
+    if not filings:
+        # Without this, the index Dag would quietly skip the company. A retry finds no more.
+        raise AirflowFailException(f"No {' or '.join(source.forms)} filing found for CIK {padded}")
+    log.warning(
+        "Found %d %s filings for CIK %s on EDGAR, fewer than the %d asked for",
+        len(filings),
+        " or ".join(source.forms),
+        padded,
+        count,
+    )
+    return filings
 
 
 def download_filing(ticker: str, folder: str, spec: DocumentSpec, user_agent: str) -> dict[str, Any]:
@@ -102,13 +132,37 @@ def download_filing(ticker: str, folder: str, spec: DocumentSpec, user_agent: st
     must give a name and contact email. Returns the loader's arguments for the filing: the file,
     and the metadata the spec's source maps from EDGAR's fields.
     """
+    return download_recent_filings(ticker, folder, spec, user_agent, count=1)[0]
+
+
+def download_recent_filings(
+    ticker: str, folder: str, spec: DocumentSpec, user_agent: str, count: int
+) -> list[dict[str, Any]]:
+    """
+    Save a company's latest ``count`` filings of the forms ``spec`` names, newest first.
+
+    Like :func:`download_filing`, for each of the filings: each is saved under its own path,
+    once, and the loader's arguments are returned for each. A company with fewer such filings gets
+    the ones it has, and a warning in the log.
+    """
     if spec.source is None or spec.source.sec_edgar is None:
         # A setting to fix, which a retry would read the same way.
         raise AirflowFailException(
             f"The {spec.document_type} spec has no source.sec_edgar section to fetch from"
         )
+    if count < 1:
+        raise AirflowFailException(f"count must be at least 1, got {count}")
     cik, company_name = _resolve_ticker(ticker, user_agent)
-    filing = _find_latest_filing(cik, spec.source.sec_edgar, user_agent)
+    return [
+        _save_filing(cik, ticker, company_name, filing, folder, user_agent)
+        for filing in _find_filings(cik, spec.source.sec_edgar, user_agent, count)
+    ]
+
+
+def _save_filing(
+    cik: int, ticker: str, company_name: str, filing: dict[str, Any], folder: str, user_agent: str
+) -> dict[str, Any]:
+    """Save one filing under ``<cik>/<accession number>/<document>``, unless it is there."""
     path = ObjectStoragePath(folder) / str(cik) / filing["accession"] / filing["file_name"]
     if not path.exists():
         content = _edgar_get_bytes(filing["url"], user_agent)
