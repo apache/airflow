@@ -1240,7 +1240,8 @@ run.
   `success` ("Project CI passed for this commit"). The monitor checks the label actor's
   authorization and starts eligible project CI on its next run (see "Override labels").
   If no eligible original run exists, a new workflow run is needed. The pull request stays
-  blocked until project CI passes and the monitor reports its success.
+  blocked until project CI passes, and then until the next scheduled monitor run posts the
+  `success`. Those runs typically start 10 to 15 minutes apart, and each takes several minutes.
   Removing the label returns the pull request to the normal flow above: removing it updates the
   pull request, so discovery (open pull requests updated within the last 24 hours) labels it
   `fork ci required` again and the next run reports the fork result, replacing the waiting
@@ -1262,8 +1263,9 @@ run.
   it.
 - The protection is eventual, not atomic. Nothing reacts to the label when it is added
   (`pull_request_target` is not used, see "Goals and non-goals"), so a fork `success` posted
-  before the label stays until the next monitor run that completes: normally within one cadence
-  (5 minutes), longer when GitHub delays or drops a scheduled run or a run fails, and one more
+  before the label stays until the next monitor run that completes. Scheduled runs typically start
+  10 to 15 minutes apart and each takes several minutes; it is longer when GitHub delays or drops a
+  scheduled run or a run fails, and one more
   cycle when the label arrives after a run has taken its snapshot of the pull request. The pull
   request can merge on the fork result in that window. A maintainer who adds the label by hand
   must wait for the monitor to revoke the fork result before merging or enabling auto-merge.
@@ -1288,8 +1290,9 @@ run.
 Fork CI reports to the pull request only when the monitor runs, and until then a gated pull request
 shows only skipped checks. A push to a gated pull request starts a targeted run once the push's
 `Tests (AMD)` run is created in `apache/airflow` (see "Targeted runs"); the fork run's end, and its
-start when no targeted run sees it, wait for a scheduled run, about every 5 minutes and later when
-GitHub delays scheduled workflows. The gate cannot say more itself: it runs on the contributor's
+start when no targeted run sees it, wait for a scheduled run. Its cron is every 5 minutes, but GitHub
+starts scheduled workflows late: in mid-December 2026 the monitor's successful scheduled runs started a
+median of 13 minutes apart, 24 at the 90th percentile. The gate cannot say more itself: it runs on the contributor's
 `pull_request` event with a read-only token. Instead both CI rulesets in `.asf.yaml` also require a
 `CI run started` check, which nothing reports when a commit is pushed, so GitHub lists it on every
 pull request as expected and waiting for its status. The reconciler reports it, as a commit status
