@@ -286,6 +286,7 @@ Parameters
   ``vault_ids`` and ``metadata``. The keys ``input``, ``environment``, ``agent_id``
   and ``stream`` are reserved, and ``events`` cannot be combined with ``outcome``.
   ``events`` must not contain a ``set_outcome`` event; use ``outcome`` instead.
+  ``extra_body`` must not contain ``events``.
 * ``outcome``: What the session's work is evaluated against, as a dict with the keys
   ``model``, ``input`` (the evaluation criteria) and ``max_iterations`` (the maximum
   number of evaluations, from 1 to 10). Templated. Omit it to run without an
@@ -303,12 +304,13 @@ Transient polling failures are retried; three consecutive failures fail the task
 
 The operator returns the session ID. When XCom pushing is enabled, it also writes
 ``session_id``, ``turn_id`` and the turn's available token ``usage``. With ``outcome``,
-it also writes ``outcome_id`` when the new session reports one. ``turn_id`` is the turn
-that passed the evaluation. When a turn, the session or the evaluation fails, or the agent
-requests a function tool, it is the latest root turn, if there is one (subagent turns are
-ignored). A timeout or repeated polling errors write no ``turn_id`` or ``usage``.
-``usage`` is that of the whole session. Usage includes the Airflow ``try_number``; it represents the current attempt, not cumulative spend
-across retries. Full message histories and artifacts are not stored in XCom.
+it also writes ``outcome_id`` when the new session reports one. With ``outcome``,
+``turn_id`` is the turn that passed the evaluation. When a turn, the session or the
+evaluation fails, or the agent requests a function tool, it is the latest root turn, if
+there is one (subagent turns are ignored). A timeout or repeated polling errors write no
+``turn_id`` or ``usage``. With ``outcome``, ``usage`` is that of the whole session.
+Usage includes the Airflow ``try_number``; it represents the current attempt, not
+cumulative spend across retries. Full message histories and artifacts are not stored in XCom.
 Retrieve them with ``OpenAIHook().get_conn().beta.agents.sessions.items`` and
 ``.artifacts`` using the returned session ID.
 
