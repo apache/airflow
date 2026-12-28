@@ -181,7 +181,7 @@ class LLMSchemaCompareOperator(LLMOperator):
             raise ValueError("Provide at least one of 'data_sources' or 'db_conn_ids'.")
 
         # With data_sources, db_conn_ids may render empty and then needs no table_names.
-        if data_sources is None and db_conn_ids is not None and table_names is None:
+        if data_sources is None and table_names is None:
             raise ValueError("'table_names' is required when using 'db_conn_ids'.")
 
     def _validate_sources(self) -> None:
@@ -225,7 +225,10 @@ class LLMSchemaCompareOperator(LLMOperator):
         if self.db_conn_ids and not self.table_names:
             raise ValueError("'table_names' is required when using 'db_conn_ids'.")
 
-        total_sources = len(self.db_conn_ids) * len(self.table_names) + len(self.data_sources)
+        total_sources = len(self.data_sources)
+        # table_names is unused, and not type-checked, without db_conn_ids.
+        if self.db_conn_ids:
+            total_sources += len(self.db_conn_ids) * len(self.table_names)
         if total_sources < 2:
             raise ValueError(
                 "Provide at-least two combinations of 'db_conn_ids' and 'table_names' or 'data_sources' "

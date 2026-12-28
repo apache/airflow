@@ -154,6 +154,14 @@ class TestLLMSchemaCompareOperator:
                 None,
                 id="data_sources",
             ),
+            pytest.param(
+                {
+                    "data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")],
+                    "table_names": 1,
+                },
+                None,
+                id="unused_table_names_int",
+            ),
             pytest.param({"db_conn_ids": []}, "Provide at least one of", id="no_sources"),
             pytest.param({"db_conn_ids": ["a", "b"]}, "'table_names' is required", id="no_tables"),
             pytest.param({"db_conn_ids": ["a"], "table_names": ["t"]}, "at-least two", id="one_source"),
@@ -217,7 +225,9 @@ class TestLLMSchemaCompareOperator:
         context = {"params": {"value": ["x", "y"]}}
         op.render_template_fields(context)
 
-        with pytest.raises(ValueError, match=f"'{field}' must be a list"):
+        with pytest.raises(
+            ValueError, match=f"'{field}' must be a list, got str.*render_template_as_native_obj=True"
+        ):
             op.execute(context=context)
         mock_get_db_hook.assert_not_called()
 
