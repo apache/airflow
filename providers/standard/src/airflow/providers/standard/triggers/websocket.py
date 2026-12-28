@@ -16,16 +16,26 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import AsyncIterator
 from copy import copy
 from typing import Any
 from urllib.parse import urlsplit
 
+from packaging.version import Version
+
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 try:
+    import websockets
+
+    if Version(websockets.__version__) < Version("17.4"):
+        raise AirflowOptionalProviderFeatureException(
+            "WebSocketTrigger requires websockets>=17.4. Install apache-airflow-providers-standard[websocket]."
+        )
+
     from websockets.asyncio.client import connect
     from websockets.datastructures import Headers
     from websockets.exceptions import (
@@ -35,7 +45,7 @@ try:
         InvalidURI,
         WebSocketException,
     )
-    from websockets.uri import parse_uri
+    from websockets.uri import WebSocketURI, parse_uri
 except ModuleNotFoundError as exc:
     if exc.name not in {"websockets", "websockets.asyncio"}:
         raise
@@ -46,6 +56,58 @@ except ModuleNotFoundError as exc:
 
 # HTTP field names are tokens (RFC 9110, sections 5.1 and 5.6.2).
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_URL_UNSAFE = re.compile(r"[\s\x00-\x1f\x7f]")
+_RESERVED_HEADERS = {
+    "connection",
+    "content-length",
+    "host",
+    "proxy-authorization",
+    "proxy-connection",
+    "transfer-encoding",
+    "upgrade",
+}
+
+
+class _ClientLogger(logging.LoggerAdapter[logging.Logger]):
+    """Suppress wire logs even when the shared WebSocket logger is set to DEBUG."""
+
+    def isEnabledFor(self, level: int) -> bool:
+        return level >= logging.WARNING and super().isEnabledFor(level)
+
+
+_CLIENT_LOGGER = _ClientLogger(logging.getLogger("websockets.client"), {})
+
+
+def _validate_url(url: str) -> WebSocketURI:
+    try:
+        # URL parsers can strip whitespace and treat port zero as the default port.
+        if _URL_UNSAFE.search(url) or urlsplit(url).port == 0:
+            raise ValueError
+        return parse_uri(url)
+    except (InvalidURI, ValueError):
+        raise ValueError("Invalid WebSocket URL. Provide a ws:// or wss:// endpoint.") from None
+
+
+class _SameOriginConnect(connect):
+    """Check every redirect before websockets opens the next connection."""
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        if isinstance(exc, InvalidStatus):
+            locations = exc.response.headers.get_all("Location")
+            if len(locations) != 1 or _URL_UNSAFE.search(locations[0]):
+                return exc
+        try:
+            target = super().process_redirect(exc)
+            if isinstance(target, Exception):
+                return target
+            new = _validate_url(target)
+        except (InvalidURI, ValueError):
+            # Report only the HTTP status, never the peer-provided Location.
+            return exc
+        old = self.ws_uri
+        if (new.secure, new.host, new.port, new.user_info) != (old.secure, old.host, old.port, old.user_info):
+            return exc
+        return target
 
 
 class WebSocketTrigger(BaseTrigger):
@@ -53,7 +115,8 @@ class WebSocketTrigger(BaseTrigger):
     Open a WebSocket, optionally send a text request, and fire on the first text reply.
 
     The event payload is the unmodified reply. The resuming operator decides what it means.
-    A triggerer restart can repeat the request, so the server must handle replays safely.
+    A triggerer failover can also send the request concurrently, so the server must
+    handle duplicate requests safely. Redirects must preserve the origin and credentials.
 
     :param url: WebSocket endpoint using ``ws://`` or ``wss://``.
     :param message_to_send: Text to send after connecting. Omit to wait without sending.
@@ -71,9 +134,9 @@ class WebSocketTrigger(BaseTrigger):
         self.url = url
         self.message_to_send = message_to_send
         self.headers = copy(headers)
-        self._validate_types()
+        self._validate_arguments()
 
-    def _validate_types(self) -> None:
+    def _validate_arguments(self) -> None:
         if not isinstance(self.url, str):
             raise TypeError("WebSocket URL must be a string")
         if self.message_to_send is not None and not isinstance(self.message_to_send, str):
@@ -83,17 +146,14 @@ class WebSocketTrigger(BaseTrigger):
             or any(not isinstance(k, str) or not isinstance(v, str) for k, v in self.headers.items())
         ):
             raise TypeError("headers must be a dictionary of strings")
+        # These keys are interpreted as metadata by Airflow's serializers before run().
+        if self.headers and self.headers.keys() & {"__classname__", "__id__", "__type", "__var"}:
+            raise ValueError("Header name is reserved for Airflow serialization")
 
     def _validate_request(self) -> None:
         # start_from_trigger can render these attributes in place after construction.
-        self._validate_types()
-        try:
-            # URL parsers can strip whitespace and treat port zero as the default port.
-            if re.search(r"[\s\x00-\x1f\x7f]", self.url) or urlsplit(self.url).port == 0:
-                raise ValueError
-            uri = parse_uri(self.url)
-        except (InvalidURI, ValueError):
-            raise ValueError("Invalid WebSocket URL. Provide a ws:// or wss:// endpoint.") from None
+        self._validate_arguments()
+        uri = _validate_url(self.url)
 
         if self.message_to_send is not None:
             try:
@@ -106,8 +166,8 @@ class WebSocketTrigger(BaseTrigger):
             if not _HEADER_NAME.fullmatch(name):
                 raise ValueError("Invalid HTTP header name")
             key = name.lower()
-            if key in {"host", "connection", "upgrade"} or key.startswith("sec-websocket-"):
-                raise ValueError("This header is reserved for the WebSocket handshake")
+            if key in _RESERVED_HEADERS or key.startswith("sec-websocket-"):
+                raise ValueError("This HTTP header is reserved")
             if key == "authorization" and uri.user_info is not None:
                 raise ValueError("Provide either URL credentials or an Authorization header")
             if name in headers:
@@ -133,14 +193,18 @@ class WebSocketTrigger(BaseTrigger):
         self._validate_request()
         stage = "connect"
         try:
-            async with connect(self.url, additional_headers=self.headers) as socket:
+            async with _SameOriginConnect(
+                self.url, additional_headers=self.headers, close_timeout=1, logger=_CLIENT_LOGGER
+            ) as socket:
                 if self.message_to_send is not None:
                     stage = "send"
                     await socket.send(self.message_to_send)
                 stage = "receive"
                 reply = await socket.recv()
                 stage = "close"
-        except WebSocketException as exc:
+        except TimeoutError:
+            raise TimeoutError(f"WebSocket {stage} timed out") from None
+        except (WebSocketException, OSError) as exc:
             # The peer can include sensitive data in handshake errors and close reasons.
             detail = type(exc).__name__
             if isinstance(exc, InvalidStatus):
@@ -154,4 +218,7 @@ class WebSocketTrigger(BaseTrigger):
 
         if not isinstance(reply, str):
             raise TypeError("WebSocketTrigger requires a text reply")
+        # Airflow stores the event in next_kwargs (JSONB on PostgreSQL).
+        if "\x00" in reply:
+            raise ValueError("WebSocket reply contains a NUL character")
         yield TriggerEvent(reply)
