@@ -2266,6 +2266,30 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
             if "JOIN DAG_VERSION" in q:
                 assert q.count("JOIN DAG_VERSION") == 1, "dag_version must appear exactly once in JOINs"
 
+    def test_deferred_task_instances_do_not_add_queries(self, test_client, session):
+        """The triggers and their triggerer jobs must be loaded together with the task instances."""
+        tis = self.create_task_instances(session, task_instances=[{"state": State.DEFERRED}] * 3)
+        with count_queries() as without_triggers:
+            response = test_client.get("/dags/~/dagRuns/~/taskInstances")
+        assert response.status_code == 200
+
+        for ti in tis:
+            job = Job(job_type=TriggererJobRunner.job_type)
+            session.add(job)
+            session.flush()
+            ti.trigger = Trigger("none", {})
+            ti.trigger.triggerer_id = job.id
+        session.commit()
+        session.expunge_all()
+
+        # One more query for all triggers, because Trigger.task_instance is loaded with "selectin".
+        with assert_queries_count(sum(without_triggers.values()) + 1):
+            response = test_client.get("/dags/~/dagRuns/~/taskInstances")
+        assert response.status_code == 200
+        task_instances = response.json()["task_instances"]
+        assert len(task_instances) == 3
+        assert all(ti["trigger"] and ti["triggerer_job"] for ti in task_instances)
+
     def test_return_TI_only_from_readable_dags(self, test_client, session):
         task_instances = {
             "example_python_operator": 1,

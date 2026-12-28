@@ -24,6 +24,7 @@ from airflow.api_fastapi.common.db.dags import eager_load_teams
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance
+from airflow.models.trigger import Trigger
 
 
 def eager_load_task_instance_for_validation(query: Select) -> Select:
@@ -49,5 +50,6 @@ def eager_load_task_instance_for_validation(query: Select) -> Select:
             contains_eager(TaskInstance.dag_version).options(joinedload(DagVersion.bundle)),
             joinedload(TaskInstance.task_instance_note),
             joinedload(TaskInstance.rendered_task_instance_fields),
+            joinedload(TaskInstance.trigger).joinedload(Trigger.triggerer_job),
         )
     )
