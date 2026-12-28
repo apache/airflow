@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -60,9 +60,9 @@ class OpenAIAgentSessionOperator(BaseOperator):
     :param environment: SDK environment configuration or template reference. (templated)
     :param agent_id: Saved agent ID. Alternatively supply agent.model in session_kwargs. (templated)
     :param session_kwargs: Additional SDK session creation arguments, such as agent,
-        vault_ids and metadata. Must not contain input, environment, agent_id or stream,
-        nor events when ``outcome`` is set. Its events must not contain a ``set_outcome``
-        event; use ``outcome`` instead. Its extra_body must not contain events. (templated)
+        vault_ids and metadata. Must not contain input, environment, agent_id, stream or
+        events; use ``input`` for the message and ``outcome`` for an evaluation instead of
+        events. Its extra_body must not contain events either. (templated)
     :param outcome: Outcome that the session's work is evaluated against, with the keys
         ``model``, ``input`` (the evaluation criteria) and ``max_iterations`` (1 to 10).
         When set, the task succeeds only if the evaluation passes. Omit it to run without
@@ -120,9 +120,15 @@ class OpenAIAgentSessionOperator(BaseOperator):
         return OpenAIHook(conn_id=self.conn_id)
 
     def execute(self, context: Context) -> str:
-        reserved = {"input", "environment", "agent_id", "stream"} & self.session_kwargs.keys()
+        reserved = {"input", "environment", "agent_id", "stream", "events"} & self.session_kwargs.keys()
         if reserved:
-            raise ValueError(f"Reserved session_kwargs: {sorted(reserved)}")
+            message = f"Reserved session_kwargs: {sorted(reserved)}"
+            if "events" in reserved:
+                message += (
+                    ". Instead of events, use the input argument for the message and the outcome "
+                    "argument for an evaluation."
+                )
+            raise ValueError(message)
         agent = self.session_kwargs.get("agent")
         if agent is not None and not isinstance(agent, dict):
             raise ValueError("session_kwargs['agent'] must be a dict of SDK agent fields")
@@ -131,26 +137,18 @@ class OpenAIAgentSessionOperator(BaseOperator):
         if not self.input:
             raise ValueError("input must not be empty")
         extra_body = self.session_kwargs.get("extra_body")
-        # The SDK merges extra_body into the request last, so its events skip the checks on events
-        # and replace the ones that carry the outcome.
+        # The SDK merges extra_body into the request last, so its events would get around the reserved
+        # key and replace the ones that carry the outcome.
         if isinstance(extra_body, Mapping) and "events" in extra_body:
             raise ValueError(
-                "session_kwargs['extra_body'] must not contain events. Replace a set_outcome event with "
-                "the outcome argument. Pass other events in session_kwargs['events'], which cannot be "
-                "combined with outcome."
+                "session_kwargs['extra_body'] must not contain events. Use the input argument for the "
+                "message and the outcome argument for an evaluation."
             )
         create_kwargs = dict(self.session_kwargs)
-        events = create_kwargs.get("events")
-        # The SDK takes any iterable. Copy it so that a one-shot iterator can be both checked and sent.
-        if isinstance(events, Iterable) and not isinstance(events, (str, bytes, Mapping)):
-            events = create_kwargs["events"] = list(events)
-        if isinstance(self.outcome, _OutcomeNotSet):
-            self._reject_set_outcome_event(events)
-        else:
-            self._validate_outcome(self.outcome)
         if self.agent_id:
             create_kwargs["agent_id"] = self.agent_id
         if not isinstance(self.outcome, _OutcomeNotSet):
+            self._validate_outcome(self.outcome)
             create_kwargs["events"] = [{"type": _SET_OUTCOME_EVENT_TYPE, "outcome": self.outcome}]
         session = self.hook.create_agent_session(
             input=self.input, environment=self.environment, **create_kwargs
@@ -206,15 +204,6 @@ class OpenAIAgentSessionOperator(BaseOperator):
             raise
         return self.execute_complete(context, result, session_id=session.id)
 
-    def _reject_set_outcome_event(self, events: Any) -> None:
-        if isinstance(events, list) and any(
-            isinstance(event, Mapping) and event.get("type") == _SET_OUTCOME_EVENT_TYPE for event in events
-        ):
-            raise ValueError(
-                "session_kwargs['events'] must not contain a set_outcome event, because the task would "
-                "not wait for the verdict. Use the outcome argument instead."
-            )
-
     def _validate_outcome(self, outcome: Any) -> None:
         if outcome is None:
             raise ValueError(
@@ -239,8 +228,6 @@ class OpenAIAgentSessionOperator(BaseOperator):
                 "outcome['max_iterations'] must be an int from 1 to 10. To render it from a template, "
                 "set render_template_as_native_obj=True on the Dag."
             )
-        if "events" in self.session_kwargs:
-            raise ValueError("session_kwargs['events'] cannot be combined with outcome")
 
     def execute_complete(self, context: Context, event: Any = None, session_id: str | None = None) -> str:
         """Validate completion, record usage, and return the owned session ID."""

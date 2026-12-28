@@ -283,10 +283,9 @@ Parameters
 * ``agent_id``: An existing saved agent. Alternatively, supply an inline agent
   with a model in ``session_kwargs["agent"]``.
 * ``session_kwargs``: SDK session creation options, including agent overrides,
-  ``vault_ids`` and ``metadata``. The keys ``input``, ``environment``, ``agent_id``
-  and ``stream`` are reserved, and ``events`` cannot be combined with ``outcome``.
-  ``events`` must not contain a ``set_outcome`` event; use ``outcome`` instead.
-  ``extra_body`` must not contain ``events``.
+  ``vault_ids`` and ``metadata``. The keys ``input``, ``environment``, ``agent_id``,
+  ``stream`` and ``events`` are reserved. Instead of ``events``, use ``input`` for the
+  message and ``outcome`` for an evaluation. ``extra_body`` must not contain ``events``.
 * ``outcome``: What the session's work is evaluated against, as a dict with the keys
   ``model``, ``input`` (the evaluation criteria) and ``max_iterations`` (the maximum
   number of evaluations, from 1 to 10). Templated. Omit it to run without an
@@ -362,9 +361,7 @@ The task fails when:
 * no verdict is reached within ``timeout``.
 
 To render ``max_iterations`` from a template, set ``render_template_as_native_obj=True``
-on the Dag. Use the ``outcome`` argument rather than a ``set_outcome`` event in
-``session_kwargs["events"]``: the operator rejects the event with a ``ValueError``,
-because the task would not wait for the verdict.
+on the Dag.
 
 The operator does not check for ``budget_reached``. A turn stopped by the budget fails
 with the error code ``session_budget_exceeded``, and the task fails as soon as polling

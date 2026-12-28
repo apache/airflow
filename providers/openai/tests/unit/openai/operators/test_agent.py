@@ -19,7 +19,7 @@ from __future__ import annotations
 import copy
 import json
 from datetime import timedelta
-from types import MappingProxyType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import httpx2
@@ -552,7 +552,6 @@ def test_outcome_is_sent_as_set_outcome_event(operator):
         pytest.param({**OUTCOME, "input": ""}, {}, "input.*must not be empty", id="empty-input"),
         pytest.param({**OUTCOME, "input": None}, {}, "input.*must not be empty", id="none-input"),
         pytest.param({**OUTCOME, "model": ""}, {}, "model.*must not be empty", id="empty-model"),
-        pytest.param(OUTCOME, {"events": []}, "events", id="with-events"),
     ],
 )
 def test_invalid_outcome_rejected_before_creation(operator, outcome, session_kwargs, match):
@@ -606,49 +605,41 @@ SET_OUTCOME_EVENT = {"type": "agent.session.input.set_outcome", "outcome": OUTCO
 
 
 @pytest.mark.parametrize(
+    "outcome",
+    [pytest.param(None, id="no-outcome"), pytest.param(OUTCOME, id="outcome")],
+)
+@pytest.mark.parametrize(
     "events",
     [
-        pytest.param([SET_OUTCOME_EVENT], id="only"),
-        pytest.param([MESSAGE_EVENT, SET_OUTCOME_EVENT], id="after-message"),
-        pytest.param([MappingProxyType(SET_OUTCOME_EVENT)], id="non-dict-mapping"),
+        pytest.param([SET_OUTCOME_EVENT], id="set-outcome"),
+        pytest.param([MESSAGE_EVENT], id="message"),
+        pytest.param([], id="empty"),
     ],
 )
-def test_set_outcome_event_without_outcome_rejected(operator, events):
+def test_events_in_session_kwargs_rejected(operator, outcome, events):
+    if outcome is not None:
+        operator.outcome = outcome
     operator.session_kwargs = {"events": events}
-    with pytest.raises(ValueError, match="Use the outcome argument"):
+    with pytest.raises(ValueError, match="Instead of events, use the input argument"):
         operator.execute({})
     operator.hook.create_agent_session.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "build_events",
-    [
-        pytest.param(lambda: iter([SET_OUTCOME_EVENT]), id="iterator"),
-        pytest.param(lambda: (event for event in [MESSAGE_EVENT, SET_OUTCOME_EVENT]), id="generator"),
-    ],
-)
-def test_set_outcome_event_from_one_shot_iterable_rejected(operator, build_events):
-    operator.session_kwargs = {"events": build_events()}
-    with pytest.raises(ValueError, match="Use the outcome argument"):
+def test_events_in_rendered_session_kwargs_rejected():
+    with DAG("test_dag", schedule=None, render_template_as_native_obj=True):
+        operator = OpenAIAgentSessionOperator(
+            task_id="agent",
+            input="Hello",
+            environment={"type": "none"},
+            agent_id="agent",
+            session_kwargs="{{ params.session_kwargs }}",
+            do_xcom_push=False,
+        )
+    operator.render_template_fields({"params": {"session_kwargs": {"events": [MESSAGE_EVENT]}}})
+    operator.hook = MagicMock(spec=OpenAIHook)
+    with pytest.raises(ValueError, match="Instead of events, use the input argument"):
         operator.execute({})
     operator.hook.create_agent_session.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("build_events", "expected"),
-    [
-        pytest.param(lambda: [MESSAGE_EVENT], [MESSAGE_EVENT], id="message"),
-        pytest.param(list, [], id="empty"),
-        pytest.param(lambda: None, None, id="none"),
-        pytest.param(lambda: iter([MESSAGE_EVENT]), [MESSAGE_EVENT], id="iterator"),
-        pytest.param(lambda: (event for event in [MESSAGE_EVENT]), [MESSAGE_EVENT], id="generator"),
-    ],
-)
-def test_events_without_set_outcome_passed_through(operator, build_events, expected):
-    operator.session_kwargs = {"events": build_events()}
-    operator.hook.poll_agent_session.return_value = {"status": "success", "session_id": "session"}
-    assert operator.execute({}) == "session"
-    assert operator.hook.create_agent_session.call_args.kwargs["events"] == expected
 
 
 @pytest.mark.parametrize(
