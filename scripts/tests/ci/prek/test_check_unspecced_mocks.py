@@ -71,6 +71,7 @@ class TestUnspeccedMockAllowlistManager:
             pytest.param(
                 "mock.patch('airflow.models.Variable.get', return_value=1)", id="patch-return-value"
             ),
+            pytest.param("mock.patch('airflow.models.Variable.get', **kwargs)", id="patch-kwargs-unpacked"),
             pytest.param(
                 "@mock.patch('airflow.models.Variable.get')\ndef test_get(mock_get): pass",
                 id="patch-decorator",
@@ -84,6 +85,10 @@ class TestUnspeccedMockAllowlistManager:
             pytest.param("MagicMock(spec=None)", id="MagicMock-spec-None"),
             pytest.param("MagicMock(spec_set=None)", id="MagicMock-spec_set-None"),
             pytest.param("MagicMock(None)", id="MagicMock-positional-spec-None"),
+            pytest.param("MagicMock(**kwargs)", id="MagicMock-kwargs-unpacked"),
+            pytest.param("MagicMock(**{'spec': Variable})", id="MagicMock-dict-literal-spec"),
+            pytest.param("MagicMock(**{key: Variable})", id="MagicMock-dict-non-constant-key"),
+            pytest.param("MagicMock(spec=None, **kwargs)", id="MagicMock-empty-spec-with-unpacked-kwargs"),
             pytest.param("mock.patch('airflow.models.Variable.get', spec=None)", id="patch-spec-None"),
             pytest.param(
                 "mock.patch('airflow.models.Variable.get', autospec=False)", id="patch-autospec-False"
@@ -134,8 +139,11 @@ class TestUnspeccedMockAllowlistManager:
         [
             pytest.param("MagicMock(spec=Variable)", id="MagicMock-spec"),
             pytest.param("MagicMock(spec_set=Variable)", id="MagicMock-spec_set"),
+            pytest.param("MagicMock(spec=Variable, **kwargs)", id="MagicMock-spec-with-unpacked-kwargs"),
+            pytest.param(
+                "MagicMock(spec_set=Variable, **kwargs)", id="MagicMock-spec_set-with-unpacked-kwargs"
+            ),
             pytest.param("MagicMock(Variable)", id="MagicMock-positional-spec"),
-            pytest.param("MagicMock(**kwargs)", id="MagicMock-kwargs-unpacked"),
             pytest.param("mock.patch('airflow.models.Variable.get', spec=True)", id="patch-spec"),
             pytest.param("mock.patch('airflow.models.Variable.get', spec_set=True)", id="patch-spec_set"),
             pytest.param("mock.patch('airflow.models.Variable.get', autospec=True)", id="patch-autospec"),
@@ -149,11 +157,33 @@ class TestUnspeccedMockAllowlistManager:
                 id="patch-new_callable-factory",
             ),
             pytest.param(
+                "mock.patch('airflow.models.Variable.get', new_callable=lambda: mock.MagicMock(spec=Variable))",
+                id="patch-new-callable-lambda-specced-mock",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.get', new_callable=lambda: mock.create_autospec(Variable))",
+                id="patch-new-callable-lambda-autospec",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.name', new_callable=lambda: mock.PropertyMock(return_value=False))",
+                id="patch-new-callable-lambda-property-mock",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, return_value=False)",
+                id="patch-property-mock-scalar-return-value",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, return_value=mock.MagicMock(spec=Variable))",
+                id="patch-property-mock-specced-return-value",
+            ),
+            pytest.param(
+                "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, side_effect=ValueError)",
+                id="patch-property-mock-side-effect",
+            ),
+            pytest.param(
                 "mock.patch('airflow.models.Variable.get', new_callable=MagicMock, autospec=True)",
                 id="patch-new_callable-mock-class-autospec",
             ),
-            pytest.param("MagicMock(**{'spec': Variable})", id="MagicMock-dict-literal-spec"),
-            pytest.param("MagicMock(**{key: Variable})", id="MagicMock-dict-non-constant-key"),
             pytest.param(
                 "mock.patch('airflow.models.Variable.get', DEFAULT, Variable)",
                 id="patch-positional-spec",
@@ -161,7 +191,6 @@ class TestUnspeccedMockAllowlistManager:
             pytest.param(
                 "mock.patch('airflow.models.Variable.get', Priority.DEFAULT)", id="patch-new-enum-DEFAULT"
             ),
-            pytest.param("mock.patch('airflow.models.Variable.get', **kwargs)", id="patch-kwargs-unpacked"),
             pytest.param("mock.patch.object(Variable, 'get', autospec=True)", id="patch.object-autospec"),
             pytest.param("mock.patch.object(Variable, 'get', get)", id="patch.object-positional-new"),
             pytest.param("mock.patch.dict(os.environ, {'AIRFLOW_HOME': '/tmp'})", id="patch.dict"),
@@ -173,6 +202,78 @@ class TestUnspeccedMockAllowlistManager:
         ],
     )
     def test_mock_with_spec_or_other_call_is_not_counted(self, count_violations, code):
+        assert count_violations(code) == 0
+
+    def test_property_mock_with_unspecced_return_value_is_counted(self, count_violations):
+        code = (
+            "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, "
+            "return_value=mock.MagicMock())"
+        )
+        assert count_violations(code) == 2
+
+    def test_property_mock_with_only_descriptor_spec_is_counted(self, count_violations):
+        code = "mock.patch('airflow.models.Variable.name', new_callable=mock.PropertyMock, spec=Variable)"
+        assert count_violations(code) == 1
+
+    def test_new_callable_lambda_with_unspecced_mock_is_counted(self, count_violations):
+        code = "mock.patch('airflow.models.Variable.name', new_callable=lambda: mock.MagicMock())"
+        assert count_violations(code) == 2
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(spec=TaskInstance)",
+                id="class-spec-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(spec_set=TaskInstance)",
+                id="class-spec-set-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(spec=None, spec_set=TaskInstance)",
+                id="class-spec-set-after-empty-spec-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(TaskInstance)",
+                id="class-positional-spec-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push = mock.MagicMock(**{'spec': TaskInstance})",
+                id="class-unpacked-spec-assigned-to-method",
+            ),
+            pytest.param(
+                "ti.xcom_push: Callable = mock.MagicMock(spec=TaskInstance)",
+                id="class-spec-annotated-assignment",
+            ),
+            pytest.param(
+                "mock_hook.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)",
+                id="unbound-method-spec",
+            ),
+            pytest.param(
+                "mock_hook.close = other.close = mock.AsyncMock(spec=AsyncKubernetesHook.close)",
+                id="chained-unbound-method-spec",
+            ),
+            pytest.param(
+                "method_mock = mock.Mock(spec=PodManager.container_is_running)",
+                id="standalone-unbound-method-spec",
+            ),
+        ],
+    )
+    def test_method_class_mismatch_is_counted(self, count_violations, code):
+        assert count_violations(code) == 1
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            pytest.param("client = mock.MagicMock(spec=Client)", id="class-spec-assigned-to-object"),
+            pytest.param(
+                "obj.method = mock.MagicMock(spec=obj.method)",
+                id="bound-method-spec",
+            ),
+        ],
+    )
+    def test_valid_mock_assignment_is_not_counted(self, count_violations, code):
         assert count_violations(code) == 0
 
     def test_invalid_utf8_is_still_counted(self, tmp_path):

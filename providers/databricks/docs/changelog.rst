@@ -26,6 +26,33 @@
 Changelog
 ---------
 
+.. note::
+
+    ``DatabricksSqlHook.run`` now cancels a statement that exceeds ``execution_timeout`` and raises
+    ``DatabricksSqlExecutionTimeout``. Previously the statement ran to completion. The timeout now
+    also counts the time spent opening the connection, so a short ``execution_timeout`` can start
+    failing when the connection is slow to open. The ``create_timeout_thread`` helper, which never
+    cancelled the statement, was removed.
+
+7.27.0
+......
+
+Features
+~~~~~~~~
+
+* ``Add a Databricks data quality refresh operator (#77477)``
+* ``Enable repair of failed Databricks Workflow tasks from Airflow 3 UI (#69998)``
+
+Misc
+~~~~
+
+* ``Use Python 3.11 standard library features internally (#77721)``
+* ``Add explicit Databricks asset examples and validation warnings (#74330)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Drop the llamaindex/openai extras conflict and require openai 3 (#78550)``
+
 7.26.0
 ......
 

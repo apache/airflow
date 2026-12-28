@@ -101,6 +101,7 @@ ALL_VERSIONS_LABEL = "all versions"
 CANARY_LABEL = "canary"
 DEBUG_CI_RESOURCES_LABEL = "debug ci resources"
 DEFAULT_VERSIONS_ONLY_LABEL = "default versions only"
+DIAGNOSE_TEST_STALLS_LABEL = "diagnose test stalls"
 DISABLE_IMAGE_CACHE_LABEL = "disable image cache"
 FORCE_PIP_LABEL = "force pip"
 FULL_TESTS_NEEDED_LABEL = "full tests needed"
@@ -110,6 +111,8 @@ LATEST_VERSIONS_ONLY_LABEL = "latest versions only"
 NON_COMMITTER_BUILD_LABEL = "non committer build"
 UPGRADE_TO_NEWER_DEPENDENCIES_LABEL = "upgrade to newer dependencies"
 USE_PUBLIC_RUNNERS_LABEL = "use public runners"
+# Events only people with write access can start in apache/airflow.
+RUNS_ON_TRIGGERING_EVENTS = (GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH)
 USE_SELF_HOSTED_RUNNERS_LABEL = "use self-hosted runners"
 ALLOW_PROVIDER_DEPENDENCY_BUMP_LABEL = "allow provider dependency bump"
 SKIP_COMMON_COMPAT_CHECK_LABEL = "skip common compat check"
@@ -200,6 +203,7 @@ class FileGroupForCi(Enum):
     UNIT_TEST_FILES = auto()
     DEVEL_TOML_FILES = auto()
     SCRIPTS_FILES = auto()
+    DEPRECATED_PROVIDERS_FILES = auto()
     UV_LOCK_FILE = auto()
     CORE_PACKAGING_FILES = auto()
     PREK_FILES = auto()
@@ -385,13 +389,12 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             *LANG_SDK_NATIVE_DAG_PARSING_FILES,
         ],
         FileGroupForCi.LANG_SDK_XCOM_E2E_FILES: [
-            # The coordinator-side backend, the Python sidecar that runs it and the supervisor code that
-            # calls the sidecar, the base XCom class it calls, the object storage backend, and the mode's
-            # own compose override and tests. The language SDKs themselves are the business of their own
-            # e2e modes.
-            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar(_comms)?\.py$",
+            # The Python sidecar package, which holds the XCom backend job and the process that runs it,
+            # the supervisor code that calls the sidecar, the base XCom class it calls, the object storage
+            # backend, and the mode's own compose override and tests. The language SDKs themselves are the
+            # business of their own e2e modes.
+            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar/.*\.py$",
             r"^task-sdk/src/airflow/sdk/coordinators/_subprocess\.py$",
-            r"^task-sdk/src/airflow/sdk/coordinators/_xcom_backend\.py$",
             r"^task-sdk/src/airflow/sdk/bases/xcom\.py$",
             r"^providers/common/io/src/airflow/providers/common/io/xcom/.*",
             r"^airflow-e2e-tests/docker/lang-sdk-xcom-object-storage\.yml$",
@@ -682,6 +685,12 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^scripts/cov/.*\.py$",
             r"^scripts/tools/.*\.py$",
             r"^scripts/tests/.*\.py$",
+        ],
+        # Deprecated providers and the providers that their old import paths redirect to.
+        FileGroupForCi.DEPRECATED_PROVIDERS_FILES: [
+            r"^deprecated-providers/.*\.(py|toml)$",
+            r"^providers/oracle/oracledb/src/.*\.py$",
+            r"^providers/oracle/oracledb/pyproject\.toml$",
         ],
         FileGroupForCi.PREK_FILES: [
             r"^scripts/ci/prek",
@@ -1778,6 +1787,14 @@ class SelectiveChecks:
 
     @cached_property
     @_scoped_to_component_branch
+    def run_deprecated_providers_tests(self) -> bool:
+        # Providers are released from main only, as for skip_providers_tests.
+        if self._default_branch != "main":
+            return False
+        return self._should_be_run(FileGroupForCi.DEPRECATED_PROVIDERS_FILES)
+
+    @cached_property
+    @_scoped_to_component_branch
     def run_kubernetes_tests(self) -> bool:
         if AREA_KUBERNETES_TESTS_LABEL in self._pr_labels:
             console_print(
@@ -2633,6 +2650,10 @@ class SelectiveChecks:
         return DEBUG_CI_RESOURCES_LABEL in self._pr_labels
 
     @cached_property
+    def diagnose_test_stalls(self) -> bool:
+        return DIAGNOSE_TEST_STALLS_LABEL in self._pr_labels
+
+    @cached_property
     def disable_airflow_repo_cache(self) -> bool:
         return self.docker_cache == "disabled"
 
@@ -2757,7 +2778,8 @@ class SelectiveChecks:
         workflows (backports, ``ci-upgrade-*``) and Dependabot, whose bumps wait out a cooldown, can
         write those branches. A fork PR goes there while it carries the ``use self-hosted runners``
         label, a committer has approved its head commit and no committer's request for changes is
-        outstanding.
+        outstanding. A ``workflow_run`` goes there when the run that triggered it is a push, schedule
+        or dispatch in apache/airflow.
         The repository variable ``USE_PUBLIC_RUNNERS=true`` moves every run back to public runners.
         """
         if self._github_repository != APACHE_AIRFLOW_GITHUB_REPOSITORY:
@@ -2766,8 +2788,16 @@ class SelectiveChecks:
             return False
         if USE_PUBLIC_RUNNERS_LABEL in self._pr_labels:
             return False
-        if self._github_event in [GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH]:
+        if self._github_event in RUNS_ON_TRIGGERING_EVENTS:
             return True
+        if self._github_event == GithubEvents.WORKFLOW_RUN:
+            # Runs main's workflow code, but on the triggering run's artifacts: route it as that run.
+            triggering_run = self._github_context_dict.get("event", {}).get("workflow_run") or {}
+            return (
+                triggering_run.get("event") in {event.value for event in RUNS_ON_TRIGGERING_EVENTS}
+                and (triggering_run.get("head_repository") or {}).get("full_name")
+                == APACHE_AIRFLOW_GITHUB_REPOSITORY
+            )
         if self._github_event != GithubEvents.PULL_REQUEST:
             return False
         if USE_SELF_HOSTED_RUNNERS_LABEL in self._pr_labels and self._is_self_hosted_label_approved():

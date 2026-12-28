@@ -23,16 +23,22 @@ import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DeciderDef
+import org.apache.airflow.sdk.FixedCountGate
+import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.SKIPMIXIN_SKIPPED
 import org.apache.airflow.sdk.SKIPMIXIN_XCOM_KEY
 import org.apache.airflow.sdk.StoppableTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
+import org.apache.airflow.sdk.UntilTask
 import org.apache.airflow.sdk.execution.comm.AssetProfile
+import org.apache.airflow.sdk.execution.comm.LoopDecisionPayload
 import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
+import org.apache.airflow.sdk.readLoop
+import org.apache.airflow.sdk.readLoopContext
 import java.lang.reflect.InvocationTargetException
 import java.time.OffsetDateTime
 
@@ -91,6 +97,78 @@ private fun decide(
   client.setXCom(value = decision.value)
 }
 
+/**
+ * Runs the gate of a task loop and returns the message that ends it, which carries
+ * the gate's decision (ADR-0017 decision 5). It pushes no XCom: core creates the
+ * next iteration in the transaction that accepts the decision.
+ *
+ * An exception from [UntilTask.check] reaches the caller, and fails the gate like
+ * any other task. A gate that Airflow runs with no loop context, a `null`
+ * decision, a reason that the supervisor cannot decode, and a decision to
+ * continue at the last iteration fail it without a retry, as Python's `LoopMaxIterationsExceeded` does. The
+ * supervisor masks the reason, in the task log and in the decision alike.
+ */
+private fun runLoopGate(
+  request: StartupDetails,
+  gate: UntilTask,
+  context: Context,
+  client: Client,
+): Any {
+  val loop = readLoopContext(request)
+  if (loop == null) {
+    TaskRunner.logger.error(
+      "Task is the gate of a task loop, but Airflow ran it with no loop context; the Dag version it ran " +
+        "against does not declare the loop",
+      mapOf("ti" to request.ti),
+    )
+    return TaskResult.of(TaskState.State.FAILED)
+  }
+  // A gate written in Java can return null although check() declares a LoopDecision.
+  val decision: LoopDecision? =
+    if (gate is FixedCountGate) LoopDecision(loop.index >= loop.maxIterations) else gate.check(context, client)
+  if (decision == null) {
+    TaskRunner.logger.error("The gate of a task loop returned no LoopDecision", mapOf("ti" to request.ti))
+    return TaskResult.of(TaskState.State.FAILED)
+  }
+  // An empty reason is no reason, as Python's `result.reason or None` makes it.
+  val reason = decision.reason?.takeIf { it.isNotEmpty() }
+  reason?.let { reason ->
+    // A NUL is refused by core, and a lone surrogate has no UTF-8 encoding for the supervisor to decode.
+    if ('\u0000' in reason || reason.hasLoneSurrogate()) {
+      TaskRunner.logger.error(
+        "The reason of a loop decision cannot hold a NUL character or a lone surrogate",
+        mapOf("ti" to request.ti),
+      )
+      return TaskResult.of(TaskState.State.FAILED)
+    }
+  }
+  val payload =
+    LoopDecisionPayload().also {
+      it.stop = decision.stop
+      it.reason = reason
+    }
+  val suffix = reason?.let { ": $it" } ?: ""
+  if (!decision.stop && loop.index >= loop.maxIterations) {
+    TaskRunner.logger.error(
+      "Loop condition remained false at max_iterations=${loop.maxIterations}$suffix",
+      mapOf("ti" to request.ti),
+    )
+    return TaskResult.of(TaskState.State.FAILED).also { it.loopDecision = payload }
+  }
+  TaskRunner.logger.info(
+    "Loop iteration ${loop.index}: ${if (decision.stop) "stop" else "continue"}$suffix",
+    mapOf("index" to loop.index, "max_iterations" to loop.maxIterations),
+  )
+  return TaskResult.success().also { it.loopDecision = payload }
+}
+
+private fun String.hasLoneSurrogate(): Boolean =
+  indices.any { i ->
+    val c = this[i]
+    (c.isHighSurrogate() && (i + 1 >= length || !this[i + 1].isLowSurrogate())) ||
+      (c.isLowSurrogate() && (i == 0 || !this[i - 1].isHighSurrogate()))
+  }
+
 internal object TaskRunner {
   val logger = Logger(TaskRunner::class)
 
@@ -142,7 +220,9 @@ internal object TaskRunner {
       }
     return try {
       val context = Context.from(request, taskDef, cancellation)
+      context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
       if (instance is StoppableTask) cancellation?.hold(instance, context)
+      if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client)
       val decider = taskDef.decider
       if (decider == null) instance.execute(context, client) else decide(decider, taskDef, instance, context, client)
       TaskResult.success()

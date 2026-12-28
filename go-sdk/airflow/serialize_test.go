@@ -109,6 +109,7 @@ var goTaskFields = []string{
 	"language",
 	"template_fields",
 	"is_stub",
+	"_needs_expansion",
 }
 
 func TestSerializeWritesTheWholeDag(t *testing.T) {
@@ -130,7 +131,8 @@ func TestSerializeWritesTheWholeDag(t *testing.T) {
 				"_task_module": "airflow.sdk.coordinators.executable",
 				"language": "go",
 				"template_fields": [],
-				"is_stub": true
+				"is_stub": true,
+				"_needs_expansion": false
 			}}],
 			"dag_dependencies": [],
 			"task_group": {
@@ -231,7 +233,7 @@ func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 		DoXComPush:                       ptr(false),
 		DocMD:                            "pings",
 		EndDate:                          time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
-		ExecutionTimeout:                 2 * time.Minute,
+		ExecutionTimeout:                 ptr(2 * time.Minute),
 		Executor:                         "LocalExecutor",
 		IgnoreFirstDependsOnPast:         true,
 		MapIndexTemplate:                 "{{ task.task_id }}",
@@ -243,7 +245,7 @@ func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 		PoolSlots:                        ptr(2),
 		PriorityWeight:                   ptr(5),
 		Queue:                            "golang",
-		Retries:                          2,
+		Retries:                          ptr(2),
 		RetryDelay:                       ptr(10 * time.Minute),
 		RetryExponentialBackoff:          2.5,
 		StartDate:                        time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
@@ -285,25 +287,43 @@ func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 	}`, withoutKeys(got, goTaskFields...))
 }
 
-func TestSerializeLeavesOutAFieldAtItsSchemaDefault(t *testing.T) {
+func TestSerializePreservesExplicitTaskFieldsAtTheirSchemaDefaults(t *testing.T) {
 	dag := Dag("etl", DagSpec{Queue: "default"})
 	dag.Task(ping, TaskSpec{
-		DoXComPush:     ptr(true),
-		Owner:          "airflow",
-		Pool:           "default_pool",
-		PoolSlots:      ptr(1),
-		PriorityWeight: ptr(1),
-		Queue:          "default",
-		RetryDelay:     ptr(300 * time.Second),
-		TriggerRule:    TriggerRuleAllSuccess,
-		WeightRule:     WeightRuleDownstream,
+		DoXComPush:       ptr(true),
+		ExecutionTimeout: ptr(time.Duration(0)),
+		Owner:            "airflow",
+		Pool:             "default_pool",
+		PoolSlots:        ptr(1),
+		PriorityWeight:   ptr(1),
+		Queue:            "default",
+		Retries:          ptr(0),
+		RetryDelay:       ptr(300 * time.Second),
+		TriggerRule:      TriggerRuleAllSuccess,
+		WeightRule:       WeightRuleDownstream,
 	})
 	dag.Task(extract)
 
 	got := serializedDag(t, dag)
 
-	assert.Empty(t, withoutKeys(serializedTask(t, got, "ping"), goTaskFields...))
-	assert.Empty(t, withoutKeys(serializedTask(t, got, "extract"), goTaskFields...))
+	assertJSON(t, `{
+		"do_xcom_push": true,
+		"execution_timeout": 0,
+		"owner": "airflow",
+		"pool": "default_pool",
+		"pool_slots": 1,
+		"priority_weight": 1,
+		"queue": "default",
+		"retries": 0,
+		"retry_delay": 300,
+		"trigger_rule": "all_success",
+		"weight_rule": "downstream"
+	}`, withoutKeys(serializedTask(t, got, "ping"), goTaskFields...))
+	assertJSON(
+		t,
+		`{"queue": "default"}`,
+		withoutKeys(serializedTask(t, got, "extract"), goTaskFields...),
+	)
 }
 
 func TestSerializeLeavesOutTheEmailFieldsOfTaskSpec(t *testing.T) {
@@ -373,7 +393,7 @@ func TestSerializeWritesTimesAndDurationsToTheMicrosecond(t *testing.T) {
 	dag := Dag("etl")
 	dag.Task(ping, TaskSpec{
 		StartDate:        time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC),
-		ExecutionTimeout: 2*time.Second + 1500*time.Nanosecond,
+		ExecutionTimeout: ptr(2*time.Second + 1500*time.Nanosecond),
 		// time.Time{}.In(...) is the zero Time, although it is not the zero value of time.Time.
 		EndDate: time.Time{}.In(time.FixedZone("UTC+8", 8*3600)),
 	})
@@ -948,7 +968,7 @@ func TestSerializeWritesATriggerDagRunAsATriggerDagRunOperator(t *testing.T) {
 		FailWhenDagIsPaused:   true,
 		Note:                  "from etl",
 		Deferrable:            ptr(false),
-	}), TaskSpec{TaskID: "trigger", Retries: 1})
+	}), TaskSpec{TaskID: "trigger", Retries: ptr(1)})
 
 	got := serializedTask(t, serializedDag(t, dag), "trigger")
 
@@ -956,6 +976,7 @@ func TestSerializeWritesATriggerDagRunAsATriggerDagRunOperator(t *testing.T) {
 		"task_id": "trigger",
 		"task_type": "TriggerDagRunOperator",
 		"is_stub": true,
+		"_needs_expansion": false,
 		"_task_module": "airflow.providers.standard.operators.trigger_dagrun",
 		"ui_color": "#ffefeb",
 		"template_fields": [
@@ -1043,7 +1064,7 @@ func TestSerializeWritesOnlyTheTriggerDagRunOptionsThatAreSet(t *testing.T) {
 		"skip_when_already_exists": false
 	}`, withoutKeys(serializedTask(t, got, "trigger"),
 		"task_id", "task_type", "_task_module", "ui_color", "template_fields",
-		"template_fields_renderers", "_operator_extra_links", "is_stub",
+		"template_fields_renderers", "_operator_extra_links", "is_stub", "_needs_expansion",
 	))
 	// An empty FailedStates means that no Dag run state fails the task.
 	assertJSON(t, `[]`, serializedTask(t, got, "trigger_never_fails")["failed_states"])

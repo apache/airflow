@@ -43,25 +43,25 @@ class TestPigOperator:
         assert operator.pig == "sh echo {{ DATE }};"
 
     @pytest.mark.db_test
-    @mock.patch.object(PigCliHook, "run_cli")
+    @mock.patch.object(PigCliHook, "run_cli", autospec=True)
     def test_execute(self, mock_run_cli):
         pig_opts = "-x mapreduce"
         operator = PigOperator(pig=PIG, pig_opts=pig_opts, task_id=TEST_TASK_ID)
         operator.execute(context=TEST_CONTEXT_ID)
 
-        mock_run_cli.assert_called_once_with(pig=PIG, pig_opts=pig_opts)
+        mock_run_cli.assert_called_once_with(mock.ANY, pig=PIG, pig_opts=pig_opts)
 
     @pytest.mark.db_test
-    @mock.patch.object(PigCliHook, "run_cli")
+    @mock.patch.object(PigCliHook, "run_cli", autospec=True)
     def test_execute_default_pig_opts_to_none(self, mock_run_cli):
         operator = PigOperator(pig=PIG, task_id=TEST_TASK_ID)
         operator.execute(context=TEST_CONTEXT_ID)
 
-        mock_run_cli.assert_called_once_with(pig=PIG, pig_opts=None)
+        mock_run_cli.assert_called_once_with(mock.ANY, pig=PIG, pig_opts=None)
 
     @pytest.mark.db_test
-    @mock.patch.object(PigCliHook, "run_cli")
-    @mock.patch.object(PigCliHook, "kill")
+    @mock.patch.object(PigCliHook, "run_cli", autospec=True)
+    @mock.patch.object(PigCliHook, "kill", autospec=True)
     def test_on_kill(self, mock_kill, mock_rul_cli):
         operator = PigOperator(pig=PIG, task_id=TEST_TASK_ID)
         operator.execute(context=TEST_CONTEXT_ID)

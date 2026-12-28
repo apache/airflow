@@ -21,6 +21,8 @@ import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
+from paramiko import SSHClient
+from paramiko.channel import ChannelFile, ChannelStderrFile, ChannelStdinFile
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.teradata.hooks.bteq import BteqHook
@@ -51,19 +53,16 @@ def hook_without_ssh():
     return BteqHook(ssh_conn_id=None, teradata_conn_id="teradata_conn")
 
 
-@patch("airflow.providers.teradata.hooks.bteq.SSHHook")
+@patch("airflow.providers.teradata.hooks.bteq.SSHHook", autospec=True)
 def test_init_sets_ssh_hook(mock_ssh_hook_class):
-    mock_ssh_instance = MagicMock()
-    mock_ssh_hook_class.return_value = mock_ssh_instance
-
     hook = BteqHook(ssh_conn_id="ssh_conn_id", teradata_conn_id="teradata_conn")
 
     # Validate the call and assignment
     mock_ssh_hook_class.assert_called_once_with(ssh_conn_id="ssh_conn_id")
-    assert hook.ssh_hook == mock_ssh_instance
+    assert hook.ssh_hook == mock_ssh_hook_class.return_value
 
 
-@patch("subprocess.Popen")
+@patch("subprocess.Popen", autospec=True)
 @patch.object(
     BteqHook,
     "get_conn",
@@ -73,9 +72,10 @@ def test_init_sets_ssh_hook(mock_ssh_hook_class):
         "password": "pass",
         "sp": None,
     },
+    autospec=True,
 )
-@patch("airflow.providers.teradata.utils.bteq_util.verify_bteq_installed")
-@patch("airflow.providers.teradata.utils.bteq_util.prepare_bteq_command_for_local_execution")
+@patch("airflow.providers.teradata.utils.bteq_util.verify_bteq_installed", autospec=True)
+@patch("airflow.providers.teradata.utils.bteq_util.prepare_bteq_command_for_local_execution", autospec=True)
 def test_execute_bteq_script_at_local_timeout(
     mock_prepare_cmd,
     mock_verify_bteq,
@@ -85,11 +85,10 @@ def test_execute_bteq_script_at_local_timeout(
     hook = BteqHook(ssh_conn_id=None, teradata_conn_id="teradata_conn")
 
     # Create mock process with timeout simulation
-    mock_process = MagicMock()
+    mock_process = mock_popen.return_value
     mock_process.communicate.return_value = (b"some output", None)
     mock_process.wait.side_effect = subprocess.TimeoutExpired(cmd="bteq_command", timeout=5)
     mock_process.returncode = None
-    mock_popen.return_value = mock_process
     mock_prepare_cmd.return_value = "bteq_command"
 
     with pytest.raises(AirflowException):
@@ -104,7 +103,7 @@ def test_execute_bteq_script_at_local_timeout(
         )
 
 
-@patch("subprocess.Popen")
+@patch("subprocess.Popen", autospec=True)
 @patch.object(
     BteqHook,
     "get_conn",
@@ -114,9 +113,10 @@ def test_execute_bteq_script_at_local_timeout(
         "password": "pass",
         "sp": None,
     },
+    autospec=True,
 )
-@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed")
-@patch("airflow.providers.teradata.hooks.bteq.prepare_bteq_command_for_local_execution")
+@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed", autospec=True)
+@patch("airflow.providers.teradata.hooks.bteq.prepare_bteq_command_for_local_execution", autospec=True)
 def test_execute_bteq_script_at_local_success(
     mock_prepare_cmd,
     mock_verify_bteq,
@@ -125,11 +125,10 @@ def test_execute_bteq_script_at_local_success(
 ):
     hook = BteqHook(teradata_conn_id="teradata_conn")
 
-    mock_process = MagicMock()
+    mock_process = mock_popen.return_value
     mock_process.communicate.return_value = (b"Output line 1\nOutput line 2\n", None)
     mock_process.wait.return_value = 0
     mock_process.returncode = 0
-    mock_popen.return_value = mock_process
     mock_prepare_cmd.return_value = "bteq_command"
 
     ret_code = hook.execute_bteq_script_at_local(
@@ -155,7 +154,7 @@ def test_execute_bteq_script_at_local_success(
     assert ret_code == 0
 
 
-@patch("subprocess.Popen")
+@patch("subprocess.Popen", autospec=True)
 @patch.object(
     BteqHook,
     "get_conn",
@@ -165,9 +164,10 @@ def test_execute_bteq_script_at_local_success(
         "password": "pass",
         "sp": None,
     },
+    autospec=True,
 )
-@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed")
-@patch("airflow.providers.teradata.hooks.bteq.prepare_bteq_command_for_local_execution")
+@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed", autospec=True)
+@patch("airflow.providers.teradata.hooks.bteq.prepare_bteq_command_for_local_execution", autospec=True)
 def test_execute_bteq_script_at_local_failure_raises(
     mock_prepare_cmd,
     mock_verify_bteq,
@@ -178,12 +178,11 @@ def test_execute_bteq_script_at_local_failure_raises(
 
     failure_message = "Failure: some error occurred"
 
-    mock_process = MagicMock()
+    mock_process = mock_popen.return_value
     # The output contains "Failure"
     mock_process.communicate.return_value = (failure_message.encode("utf-8"), None)
     mock_process.wait.return_value = 1
     mock_process.returncode = 1
-    mock_popen.return_value = mock_process
     mock_prepare_cmd.return_value = "bteq_command"
 
     with pytest.raises(
@@ -204,9 +203,7 @@ def test_execute_bteq_script_at_local_failure_raises(
 @pytest.fixture(autouse=False)
 def patch_ssh_hook_class():
     # Patch SSHHook where bteq.py imports it
-    with patch("airflow.providers.teradata.hooks.bteq.SSHHook") as mock_ssh_hook_class:
-        mock_ssh_instance = MagicMock()
-        mock_ssh_hook_class.return_value = mock_ssh_instance
+    with patch("airflow.providers.teradata.hooks.bteq.SSHHook", autospec=True) as mock_ssh_hook_class:
         yield mock_ssh_hook_class
 
 
@@ -216,17 +213,24 @@ def hook_with_ssh(patch_ssh_hook_class):
     return BteqHook(ssh_conn_id="ssh_conn_id", teradata_conn_id="teradata_conn")
 
 
-@patch("airflow.providers.teradata.hooks.bteq.SSHHook")
-@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed_remote")
-@patch("airflow.providers.teradata.hooks.bteq.generate_random_password", return_value="test_password")
-@patch("airflow.providers.teradata.hooks.bteq.generate_encrypted_file_with_openssl")
-@patch("airflow.providers.teradata.hooks.bteq.transfer_file_sftp")
+@patch("airflow.providers.teradata.hooks.bteq.SSHHook", autospec=True)
+@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed_remote", autospec=True)
+@patch(
+    "airflow.providers.teradata.hooks.bteq.generate_random_password",
+    return_value="test_password",
+    autospec=True,
+)
+@patch("airflow.providers.teradata.hooks.bteq.generate_encrypted_file_with_openssl", autospec=True)
+@patch("airflow.providers.teradata.hooks.bteq.transfer_file_sftp", autospec=True)
 @patch(
     "airflow.providers.teradata.hooks.bteq.prepare_bteq_command_for_remote_execution",
     return_value="bteq_command",
+    autospec=True,
 )
 @patch(
-    "airflow.providers.teradata.hooks.bteq.decrypt_remote_file_to_string", return_value=(0, ["output"], [])
+    "airflow.providers.teradata.hooks.bteq.decrypt_remote_file_to_string",
+    return_value=(0, ["output"], []),
+    autospec=True,
 )
 def test_execute_bteq_script_at_remote_success(
     mock_decrypt,
@@ -238,15 +242,14 @@ def test_execute_bteq_script_at_remote_success(
     mock_ssh_hook_class,
 ):
     # Mock SSHHook instance and its get_conn() context manager
-    mock_ssh_hook = MagicMock()
-    mock_ssh_client = MagicMock()
+    mock_ssh_hook = mock_ssh_hook_class.return_value
+    mock_ssh_client = MagicMock(spec=SSHClient)
     mock_ssh_hook.get_conn.return_value.__enter__.return_value = mock_ssh_client
-    mock_ssh_hook_class.return_value = mock_ssh_hook
 
     # Mock exec_command to simulate 'uname || ver'
-    mock_stdin = MagicMock()
-    mock_stdout = MagicMock()
-    mock_stderr = MagicMock()
+    mock_stdin = MagicMock(spec=ChannelStdinFile)
+    mock_stdout = MagicMock(spec=ChannelFile)
+    mock_stderr = MagicMock(spec=ChannelStderrFile)
     mock_stdout.read.return_value = b"Linux\n"
     mock_ssh_client.exec_command.return_value = (mock_stdin, mock_stdout, mock_stderr)
 
@@ -279,9 +282,9 @@ def test_execute_bteq_script_at_remote_success(
 
 
 def test_on_kill_terminates_process(hook_without_ssh):
-    process_mock = MagicMock()
+    process_mock = MagicMock(spec=subprocess.Popen)
     # Patch the hook's get_conn method to return a dict with the mocked process
-    with patch.object(hook_without_ssh, "get_conn", return_value={"sp": process_mock}):
+    with patch.object(hook_without_ssh, "get_conn", return_value={"sp": process_mock}, autospec=True):
         hook_without_ssh.on_kill()
 
         process_mock.terminate.assert_called_once()
@@ -290,29 +293,36 @@ def test_on_kill_terminates_process(hook_without_ssh):
 
 def test_on_kill_no_process(hook_without_ssh):
     # Mock get_connection to avoid AirflowNotFoundException
-    with patch.object(hook_without_ssh, "get_connection", return_value={"host": "dummy_host"}):
+    with patch.object(hook_without_ssh, "get_connection", return_value={"host": "dummy_host"}, autospec=True):
         # Provide a dummy conn dict to avoid errors
-        with patch.object(hook_without_ssh, "get_conn", return_value={"sp": None}):
+        with patch.object(hook_without_ssh, "get_conn", return_value={"sp": None}, autospec=True):
             # This should not raise any exceptions even if sp (process) is None
             hook_without_ssh.on_kill()
 
 
-@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed_remote")
+@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed_remote", autospec=True)
 def test_transfer_to_and_execute_bteq_on_remote_ssh_failure(mock_verify, hook_with_ssh):
     # Patch get_conn to simulate SSH failure by returning None
-    hook_with_ssh.ssh_hook.get_conn = MagicMock(return_value=None)
+    hook_with_ssh.ssh_hook.get_conn.return_value = None
 
     # Patch helper functions used in the tested function to avoid side effects
     with (
-        patch("airflow.providers.teradata.hooks.bteq.generate_random_password", return_value="password"),
-        patch("airflow.providers.teradata.hooks.bteq.generate_encrypted_file_with_openssl"),
-        patch("airflow.providers.teradata.hooks.bteq.transfer_file_sftp"),
+        patch(
+            "airflow.providers.teradata.hooks.bteq.generate_random_password",
+            return_value="password",
+            autospec=True,
+        ),
+        patch("airflow.providers.teradata.hooks.bteq.generate_encrypted_file_with_openssl", autospec=True),
+        patch("airflow.providers.teradata.hooks.bteq.transfer_file_sftp", autospec=True),
         patch(
             "airflow.providers.teradata.hooks.bteq.prepare_bteq_command_for_remote_execution",
             return_value="cmd",
+            autospec=True,
         ),
         patch(
-            "airflow.providers.teradata.hooks.bteq.decrypt_remote_file_to_string", return_value=(0, [], [])
+            "airflow.providers.teradata.hooks.bteq.decrypt_remote_file_to_string",
+            return_value=(0, [], []),
+            autospec=True,
         ),
     ):
         with pytest.raises(AirflowException) as excinfo:
@@ -332,17 +342,21 @@ def test_transfer_to_and_execute_bteq_on_remote_ssh_failure(mock_verify, hook_wi
         )
 
 
-@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed_remote")
-@patch("airflow.providers.teradata.hooks.bteq.generate_random_password", return_value="testpass")
-@patch("airflow.providers.teradata.hooks.bteq.generate_encrypted_file_with_openssl")
-@patch("airflow.providers.teradata.hooks.bteq.transfer_file_sftp")
+@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed_remote", autospec=True)
+@patch(
+    "airflow.providers.teradata.hooks.bteq.generate_random_password", return_value="testpass", autospec=True
+)
+@patch("airflow.providers.teradata.hooks.bteq.generate_encrypted_file_with_openssl", autospec=True)
+@patch("airflow.providers.teradata.hooks.bteq.transfer_file_sftp", autospec=True)
 @patch(
     "airflow.providers.teradata.hooks.bteq.prepare_bteq_command_for_remote_execution",
     return_value="bteq_remote_command",
+    autospec=True,
 )
 @patch(
     "airflow.providers.teradata.hooks.bteq.decrypt_remote_file_to_string",
     side_effect=Exception("mocked exception"),
+    autospec=True,
 )
 def test_remote_execution_cleanup_on_exception(
     mock_decrypt,
@@ -366,11 +380,12 @@ def test_remote_execution_cleanup_on_exception(
     mock_decrypt.side_effect = Exception("mocked exception")
 
     # Patch exec_command for remote cleanup (identify_os, rm)
-    ssh_client = hook_with_ssh.ssh_hook.get_conn.return_value.__enter__.return_value
+    ssh_client = MagicMock(spec=SSHClient)
+    hook_with_ssh.ssh_hook.get_conn.return_value.__enter__.return_value = ssh_client
 
-    mock_stdin = MagicMock()
-    mock_stdout = MagicMock()
-    mock_stderr = MagicMock()
+    mock_stdin = MagicMock(spec=ChannelStdinFile)
+    mock_stdout = MagicMock(spec=ChannelFile)
+    mock_stderr = MagicMock(spec=ChannelStderrFile)
 
     # For identify_os ("uname || ver")
     mock_stdout.read.return_value = b"Linux\n"

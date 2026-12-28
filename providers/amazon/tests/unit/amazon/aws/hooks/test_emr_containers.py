@@ -23,6 +23,8 @@ import pytest
 
 from airflow.providers.amazon.aws.hooks.emr import EmrContainerHook
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 SUBMIT_JOB_SUCCESS_RETURN = {
     "ResponseMetadata": {"HTTPStatusCode": 200},
     "id": "job123456",
@@ -50,7 +52,7 @@ JOB2_RUN_DESCRIPTION = {
 
 @pytest.fixture
 def mocked_hook_client():
-    with mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsGenericHook.conn") as m:
+    with mock.patch.object(EmrContainerHook, "conn", spec=get_client_class("emr-containers")) as m:
         yield m
 
 

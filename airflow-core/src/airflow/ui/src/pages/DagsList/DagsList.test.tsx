@@ -19,7 +19,7 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DagSchedulingState } from "openapi/requests/types.gen";
 
@@ -29,7 +29,7 @@ import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/dags"]));
+await preloadAppRoutes(["/dags"]);
 
 afterEach(() => {
   localStorage.clear();
@@ -52,6 +52,35 @@ describe("Dag Filters", () => {
     await waitFor(() => expect(requestedSchedulingState).toBe("draining"));
     // Draining is a choice within the Paused state pill, not a pill of its own.
     expect(await screen.findByTestId("paused-pill")).toHaveTextContent("draining.label");
+  });
+
+  it.each([
+    {
+      expected: { bundle: "dags-folder", folder: "team_a/etl" },
+      url: "/dags?dag_bundle=dags-folder&dag_folder=team_a/etl",
+    },
+    { expected: { bundle: "dags-folder", folder: null }, url: "/dags?dag_bundle=dags-folder" },
+    { expected: { bundle: null, folder: null }, url: "/dags" },
+  ])("scopes the import errors badge to the selected folder for $url", async ({ expected, url }) => {
+    const requestedScopes: Array<{ bundle: string | null; folder: string | null }> = [];
+
+    server.use(
+      http.get("/api/v2/importErrors", ({ request }) => {
+        const { searchParams } = new URL(request.url);
+
+        requestedScopes.push({
+          bundle: searchParams.get("bundle_name"),
+          folder: searchParams.get("filename_folder"),
+        });
+
+        return HttpResponse.json({ import_errors: [], total_entries: 0 });
+      }),
+    );
+
+    render(<AppWrapper initialEntries={[url]} />);
+
+    await waitFor(() => expect(requestedScopes).toContainEqual(expected));
+    expect(requestedScopes.every((scope) => scope.folder === expected.folder)).toBe(true);
   });
 
   it("Filter by selected run state, matching the latest run by default", async () => {
@@ -449,10 +478,8 @@ const serveRefreshingDagsList = () => {
   return async () => {
     const next = String(countsResponses + 1);
 
-    await waitFor(
-      () =>
-        expect(screen.getByTestId(`run-state-count-running-${runningDag.dag_id}`)).toHaveTextContent(next),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(screen.getByTestId(`run-state-count-running-${runningDag.dag_id}`)).toHaveTextContent(next),
     );
   };
 };

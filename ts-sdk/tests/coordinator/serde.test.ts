@@ -33,6 +33,7 @@ import {
   type TaskRef,
   type TaskSpec,
 } from "../../src/sdk/dag.js";
+import { untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
 type WiredArgs = Record<string, TaskRef>;
@@ -50,12 +51,12 @@ function place(
   upstream: readonly TaskRef[] = [],
   spec?: TaskSpec,
 ) {
-  const factory = scope.task(taskId, async (_args: WiredArgs) => undefined, spec);
+  const factory = async (_args: WiredArgs) => undefined;
   const inputs: Record<string, TaskRef> = {};
   upstream.forEach((ref, index) => {
     inputs[`in_${index}`] = ref;
   });
-  return factory(inputs);
+  return scope.task(taskId, factory, inputs, spec);
 }
 
 /** A one-task Dag, serialized. */
@@ -195,12 +196,14 @@ describe("serializeDag", () => {
       expect(taskVar(serializeWith({}))).not.toHaveProperty("queue");
     });
 
-    it("omits a queue that is already the schema default", () => {
-      // The scheduler re-derives it, as it does any other defaulted field.
+    it("preserves a Dag queue that equals the schema default", () => {
       const dag = new Dag("d", { queue: "default" });
       place(dag, "one");
 
-      expect(taskMap(serializeDag(dag, "", ".") as Json).get("one")).not.toHaveProperty("queue");
+      expect(taskMap(serializeDag(dag, "", ".") as Json).get("one")).toHaveProperty(
+        "queue",
+        "default",
+      );
     });
 
     it("is not written onto the Dag itself, which has no queue field", () => {
@@ -212,8 +215,8 @@ describe("serializeDag", () => {
     it("binds an upstream reference as the xcom the API server resolves", () => {
       const dag = new Dag("d");
       const extracted = place(dag, "extract");
-      const transform = dag.task("transform", async (_: { extracted: unknown }) => undefined);
-      transform({ extracted });
+      const transform = async (_: { extracted: unknown }) => undefined;
+      dag.task("transform", transform, { extracted });
 
       expect(taskMap(serializeDag(dag, "", ".") as Json).get("transform")).toMatchObject({
         is_stub: true,
@@ -223,17 +226,14 @@ describe("serializeDag", () => {
 
     it("binds a literal as plain JSON, as Python writes it", () => {
       const dag = new Dag("d");
-      const transform = dag.task(
-        "transform",
-        async (_: {
-          regionCode: string;
-          limits: number[];
-          options: { retry: { count: number } };
-          rows: { n: number }[];
-          cursor: string | null;
-        }) => undefined,
-      );
-      transform({
+      const transform = async (_: {
+        regionCode: string;
+        limits: number[];
+        options: { retry: { count: number } };
+        rows: { n: number }[];
+        cursor: string | null;
+      }) => undefined;
+      dag.task("transform", transform, {
         regionCode: "us",
         limits: [1, 2],
         options: { retry: { count: 2 } },
@@ -261,8 +261,9 @@ describe("serializeDag", () => {
       ["Infinity", Number.POSITIVE_INFINITY],
     ])("rejects a literal holding %s, which JSON cannot carry", (description, value) => {
       const dag = new Dag("d");
-      const transform = dag.task("transform", async (_: { options: unknown }) => undefined);
-      transform({ options: { items: [value] } } as never);
+      const transform = async (_: { options: unknown }) => undefined;
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", transform, { options: { items: [value] } });
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
         `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
@@ -273,11 +274,8 @@ describe("serializeDag", () => {
       const dag = new Dag("d");
       const north = place(dag, "north");
       const south = place(dag, "south");
-      const summarize = dag.task(
-        "summarize",
-        async (_: { south: unknown; north: unknown; label: string }) => undefined,
-      );
-      summarize({ south, north, label: "both" });
+      const summarize = async (_: { south: unknown; north: unknown; label: string }) => undefined;
+      dag.task("summarize", summarize, { south, north, label: "both" });
 
       const bindings = taskMap(serializeDag(dag, "", ".") as Json).get("summarize")![
         "_arg_bindings"
@@ -410,9 +408,15 @@ describe("serializeDag", () => {
     });
   });
 
-  describe("omit-if-default", () => {
-    it("omits a Dag field left at its schema default", () => {
+  describe("schema defaults", () => {
+    it("writes Dag fields explicitly set to their schema defaults", () => {
       const serialized = serializeWith({ failFast: false, renderTemplateAsNativeObj: false });
+      expect(serialized).toHaveProperty("fail_fast", false);
+      expect(serialized).toHaveProperty("render_template_as_native_obj", false);
+    });
+
+    it("leaves unset Dag fields out", () => {
+      const serialized = serializeWith({});
       expect(serialized).not.toHaveProperty("fail_fast");
       expect(serialized).not.toHaveProperty("render_template_as_native_obj");
     });
@@ -421,13 +425,24 @@ describe("serializeDag", () => {
       expect(serializeWith({ failFast: true })).toMatchObject({ fail_fast: true });
     });
 
-    it("omits task fields left at their schema defaults", () => {
+    it("writes task fields explicitly set to their schema defaults", () => {
       const task = taskVar(
         serializeWith(
           {},
           { retries: 0, queue: "default", pool: "default_pool", retryDelay: 300, owner: "airflow" },
         ),
       );
+      expect(task).toMatchObject({
+        retries: 0,
+        queue: "default",
+        pool: "default_pool",
+        retry_delay: 300,
+        owner: "airflow",
+      });
+    });
+
+    it("leaves task fields out when the author does not set them", () => {
+      const task = taskVar(serializeWith({}));
       for (const key of ["retries", "queue", "pool", "retry_delay", "owner"]) {
         expect(task).not.toHaveProperty(key);
       }
@@ -453,6 +468,15 @@ describe("serializeDag", () => {
         execution_timeout: 5,
         _task_display_name: "Load rows",
       });
+    });
+
+    it("writes returns_dag_result only for a task marked as the Dag result", () => {
+      expect(taskVar(serializeWith({}, { returnsDagResult: true }))).toMatchObject({
+        returns_dag_result: true,
+      });
+      for (const spec of [{}, { returnsDagResult: false }]) {
+        expect(taskVar(serializeWith({}, spec))).not.toHaveProperty("returns_dag_result");
+      }
     });
 
     it("never writes the email flags, which have no recipient to reach", () => {
@@ -489,8 +513,8 @@ describe("serializeDag", () => {
     it("ignores a literal argument that looks like a reference", () => {
       const dag = new Dag("d");
       place(dag, "up");
-      const factory = dag.task("down", async (_args: WiredArgs) => undefined);
-      factory({ config: { dagId: "d", taskId: "up" } as unknown as TaskRef });
+      const factory = async (_args: WiredArgs) => undefined;
+      dag.task("down", factory, { config: untyped<TaskRef>({ dagId: "d", taskId: "up" }) });
 
       expect(taskVar(serializeDag(dag, "", ".") as Json, 0)).not.toHaveProperty(
         "downstream_task_ids",
@@ -1089,7 +1113,8 @@ describe("serializeDag", () => {
     });
 
     it("names the task a bad task field belongs to", () => {
-      expect(() => serializeWith({}, { retries: "two" } as unknown as TaskSpec)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => serializeWith({}, { retries: "two" })).toThrowError(
         /retries for task "t" of Dag "d" must be a finite number/,
       );
     });

@@ -313,7 +313,7 @@ class TestPodGenerator:
         result = PodGenerator.reconcile_pods(base_pod, mutator_pod)
         assert base_pod == result
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str")
+    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str", autospec=True)
     def test_reconcile_pods(self, mock_rand_str, data_file):
         mock_rand_str.return_value = self.rand_str
         template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
@@ -499,7 +499,7 @@ class TestPodGenerator:
         worker_config_result = self.k8s_client.sanitize_for_serialization(worker_config)
         assert sanitized_result == worker_config_result
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str")
+    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str", autospec=True)
     def test_construct_pod_attribute_error(self, mock_rand_str, data_file):
         """
         After upgrading k8s library we might get attribute error.
@@ -525,7 +525,7 @@ class TestPodGenerator:
                 scheduler_job_id="uuid",
             )
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str")
+    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str", autospec=True)
     def test_ensure_max_identifier_length(self, mock_rand_str, data_file):
         mock_rand_str.return_value = self.rand_str
         pod_template = data_file("pods/generator_base_with_secrets.yaml")
@@ -866,6 +866,34 @@ class TestPodGenerator:
         assert container.image == "worker-image"
         assert container.args == ["python", "-m", "run"]
         assert {e.name: e.value for e in container.env} == {"AIRFLOW_IS_K8S_EXECUTOR_POD": "True"}
+
+    def test_construct_connection_test_pod(self):
+        connection_test_id = "87654321-4321-8765-4321-876543218765"
+
+        pod = PodGenerator.construct_connection_test_pod(
+            connection_test_id=connection_test_id,
+            kube_image="worker-image",
+            args=["python", "-m", "run"],
+            base_worker_pod=k8s.V1Pod(
+                metadata=k8s.V1ObjectMeta(name="base", labels={"from": "template"}),
+                spec=k8s.V1PodSpec(containers=[k8s.V1Container(name="base", image="template-image")]),
+            ),
+            namespace="ns",
+            scheduler_job_id="5",
+        )
+
+        assert pod.metadata.name.startswith("connection-test-87654321-")
+        assert pod.metadata.annotations == {"connection_test_id": connection_test_id}
+        assert pod.metadata.labels == {
+            "from": "template",
+            "kubernetes_executor": "True",
+            "airflow_version": __version__.replace("+", "-"),
+            "airflow-worker": "5",
+            "airflow-workload-type": "connection-test",
+            "connection_test_id": connection_test_id,
+        }
+        assert pod.spec.containers[0].image == "worker-image"
+        assert pod.spec.containers[0].args == ["python", "-m", "run"]
 
     @mock.patch("airflow.settings.pod_mutation_hook", autospec=True)
     def test_construct_callback_pod_applies_mutation_hook(self, mock_hook):

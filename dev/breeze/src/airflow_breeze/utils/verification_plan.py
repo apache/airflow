@@ -43,6 +43,14 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("unit", f"breeze testing airflow-ctl-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}", "breeze"),
     ),
     "run_scripts_tests": (("unit", "uv run --project scripts pytest scripts/tests/", "host"),),
+    "run_deprecated_providers_tests": (
+        (
+            "unit",
+            "for pyproject in $(git ls-files 'deprecated-providers/*pyproject.toml'); do "
+            'dir=$(dirname "$pyproject"); uv run --project "$dir" pytest "$dir/tests" || exit 1; done',
+            "host",
+        ),
+    ),
     "run_ui_tests": (
         ("ui", "cd airflow-core/src/airflow/ui && pnpm install --frozen-lockfile && pnpm test", "host"),
         (

@@ -35,16 +35,14 @@ import (
 // RunTask executes a task based on StartupDetails received from the supervisor.
 //
 // It looks up the task in the bundle, creates a CoordinatorClient for SDK
-// calls, deletes the XComs that ti_context.xcom_keys_to_clear lists, executes the
-// task under its execution_timeout, and returns the terminal body to ship as the
-// final response frame:
+// calls, executes the task under its execution_timeout, and returns the terminal
+// body to ship as the final response frame:
 // one of genmodels.SucceedTask, TaskState, RetryTask, or DeferTask. A task from airflow.TriggerDagRun
 // is the only one that defers, and RunTask runs it without a Go function. When RunTask cannot
-// delete an XCom, cannot resolve the execution_timeout, finds it has already elapsed, or
-// arg_bindings is invalid, the task fails without running. It also fails without running when
-// the supervisor does not accept the execution_timeout, which the runtime sends after it reads
-// the task's arguments. A task that runs past its execution_timeout fails; see
-// enabledExecutionTimeout.Run.
+// resolve the execution_timeout, finds it has already elapsed, or arg_bindings is invalid, the
+// task fails without running. It also fails without running when the supervisor does not accept
+// the execution_timeout, which the runtime sends after it reads the task's arguments. A task that
+// runs past its execution_timeout fails; see enabledExecutionTimeout.Run.
 //
 // The supervisor owns the Execution-API state transitions, so the runtime only
 // invokes the user's task function and returns its terminal response.
@@ -102,22 +100,17 @@ func RunTask(
 	ctx = context.WithValue(ctx, sdkcontext.SdkClientContextKey, sdk.Client(client))
 	ctx = context.WithValue(ctx, sdkcontext.RuntimeContextKey, runtimeContext)
 	ctx = bundle.WithSkipDownstreamTasks(ctx, client.skipDownstreamTasks)
-
-	// Airflow keeps the XComs that a task instance already has when it starts a new try. It lists
-	// their keys in xcom_keys_to_clear, and the runtime deletes them before the task runs, as the
-	// Python task runner does before it renders templates. The list is empty when the task resumes
-	// from a deferral.
-	for _, key := range details.TIContext.XcomKeysToClear {
-		logger.Debug("Clearing XCom with key", "key", key)
-		if err := client.deleteXCom(ctx, ti, key); err != nil {
-			logger.Error("Unable to clear XCom",
-				"dag_id", details.TI.DagID,
-				"task_id", details.TI.TaskID,
-				"key", key,
-				"error", err,
-			)
-			return failTask(details.TIContext.ShouldRetry, err)
-		}
+	ctx = context.WithValue(ctx, sdkcontext.XComSequenceKey, sdkcontext.XComSequenceFunc(
+		func(ctx context.Context, taskID, key string) sdk.XComSequence {
+			return newXComSequence(ctx, client, xcomSequenceRef{
+				dagID: ti.DagID, runID: ti.RunID, taskID: taskID, key: key,
+			})
+		},
+	))
+	if loop := details.TIContext.Loop; loop != nil {
+		ctx = context.WithValue(
+			ctx, sdkcontext.LoopRunKey, newLoopRun(client, ti.DagID, ti.RunID, loop),
+		)
 	}
 
 	taskCtx, cancel := context.WithCancelCause(ctx)
@@ -172,6 +165,9 @@ func runTask(
 		return failTask(details.TIContext.ShouldRetry, err)
 	}
 
+	if gate, ok := task.(*bundle.LoopGate); ok {
+		return runLoopGate(ctx, gate, args, details, timeout, logger)
+	}
 	return executeTask(ctx, task, args, timeout, details.TIContext.ShouldRetry, logger)
 }
 
@@ -318,25 +314,7 @@ func executeTask(
 ) (result any) {
 	defer func() {
 		if r := recover(); r != nil {
-			stack := debug.Stack()
-			if p, ok := r.(*taskPanic); ok {
-				r, stack = p.value, p.stack
-			}
-			logger.Error("Recovered panic in task",
-				"error", r,
-				"stack", string(stack),
-			)
-			if shouldRetry {
-				result = genmodels.RetryTask{
-					EndDate:     genmodels.Time(time.Now().UTC()),
-					RetryReason: fmt.Sprintf("panic: %v", r),
-				}
-			} else {
-				result = genmodels.TaskState{
-					State:   genmodels.TaskStateStateFailed,
-					EndDate: genmodels.TimePtr(time.Now().UTC()),
-				}
-			}
+			result = failPanickedTask(r, shouldRetry, logger)
 		}
 	}()
 
@@ -345,6 +323,30 @@ func executeTask(
 	}
 
 	return succeedTask()
+}
+
+// failPanickedTask logs the value r that a task panicked with and returns the terminal body of the
+// task: RetryTask when ti_context.should_retry is set, otherwise a FAILED TaskState. It is called
+// from a deferred recover, so the stack it logs is that of the panic.
+func failPanickedTask(r any, shouldRetry bool, logger *slog.Logger) any {
+	stack := debug.Stack()
+	if p, ok := r.(*taskPanic); ok {
+		r, stack = p.value, p.stack
+	}
+	logger.Error("Recovered panic in task",
+		"error", r,
+		"stack", string(stack),
+	)
+	if shouldRetry {
+		return genmodels.RetryTask{
+			EndDate:     genmodels.Time(time.Now().UTC()),
+			RetryReason: fmt.Sprintf("panic: %v", r),
+		}
+	}
+	return genmodels.TaskState{
+		State:   genmodels.TaskStateStateFailed,
+		EndDate: genmodels.TimePtr(time.Now().UTC()),
+	}
 }
 
 // succeedTask returns the terminal body of a task that succeeded. task_outlets / outlet_events must

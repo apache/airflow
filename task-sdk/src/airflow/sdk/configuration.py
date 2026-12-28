@@ -180,7 +180,9 @@ class AirflowSDKConfigParser(_SharedAirflowConfigParser):
             try:
                 with self.suppress_future_warnings():
                     value = self.get(section, key, suppress_warnings=True)
-            except AirflowConfigException:
+            except (AirflowConfigException, OSError) as e:
+                if isinstance(e, OSError) and (section, key) != ("dag_processor", "dag_bundle_config_list"):
+                    raise
                 log.debug(
                     "Could not retrieve value from section %s, for key %s. Skipping redaction of this conf.",
                     section,

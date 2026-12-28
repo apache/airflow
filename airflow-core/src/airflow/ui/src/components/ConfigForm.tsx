@@ -95,9 +95,7 @@ const ConfigForm = <T extends FieldValues = FieldValues>({
         <Accordion.Root collapsible overflow="visible" size="lg" variant="enclosed">
           <Accordion.Item value="configJson">
             <Accordion.ItemTrigger cursor="button">
-              <Text color={Boolean(errors.conf) ? "fg.error" : undefined}>
-                {translate("configForm.configJson")}
-              </Text>
+              <Text color={errors.conf ? "fg.error" : undefined}>{translate("configForm.configJson")}</Text>
             </Accordion.ItemTrigger>
             <Accordion.ItemContent>
               <Controller
@@ -112,7 +110,7 @@ const ConfigForm = <T extends FieldValues = FieldValues>({
                       onChange={field.onChange}
                       value={field.value}
                     />
-                    {Boolean(errors.conf) ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
+                    {errors.conf ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
                   </Field.Root>
                 )}
               />

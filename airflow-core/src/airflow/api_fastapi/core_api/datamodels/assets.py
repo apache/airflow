@@ -88,6 +88,13 @@ class AssetWatcherResponse(BaseModel):
     trigger_id: int = Field(description="The watcher's trigger; `GET /triggers/{trigger_id}` has its state.")
     created_date: datetime
     status: TriggerStatus = Field(description="Status of the watcher's trigger, as in `GET /triggers`.")
+    is_paused: bool
+
+
+class AssetWatcherPatchBody(BaseModel):
+    """Payload for pausing or resuming an asset watcher."""
+
+    is_paused: bool
 
 
 class AssetResponse(BaseModel):
@@ -98,6 +105,7 @@ class AssetResponse(BaseModel):
     uri: str
     group: str
     extra: dict[str, JsonValue] | None = None
+    description: str | None = None
     created_at: datetime
     updated_at: datetime
     scheduled_dags: list[DagScheduleAssetReference]
@@ -110,7 +118,8 @@ class AssetResponse(BaseModel):
     @field_validator("extra", mode="after")
     @classmethod
     def redact_extra(cls, v: dict):
-        return redact(v)
+        # Masked by key name only, like the asset event extra.
+        return _redact_sensitive_keys(v)
 
     @classmethod
     def from_asset_row(
@@ -140,6 +149,7 @@ class AssetResponse(BaseModel):
                 "trigger_id": watcher.trigger_id,
                 "created_date": watcher.trigger.created_date,
                 "status": watcher.trigger.status(),
+                "is_paused": watcher.is_paused,
             }
             for watcher in asset.watchers
         ]

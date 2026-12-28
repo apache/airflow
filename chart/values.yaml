@@ -626,6 +626,16 @@ workers:
     # Max number of old Airflow Celery workers ReplicaSets to retain
     revisionHistoryLimit: ~
 
+    # Image for the Airflow Celery worker container. Unset fields fall back to `images.airflow` and then
+    # to the `defaultAirflow*` values, except the digest. The other containers in the worker pod keep
+    # their usual images.
+    image:
+      repository: ~
+      tag: ~
+      # Specifying digest takes precedence over tag.
+      digest: ~
+      pullPolicy: ~
+
     # Command to use when running Airflow Celery workers (templated)
     command: ~
 
@@ -1417,17 +1427,18 @@ scheduler:
 
 # Airflow create user job settings
 createUserJob:
-  # Whether the create user job should be created
-  enabled: true
+  # Whether the create user job should be created.
+  enabled: false
 
-  # Create initial user.
+  # Initial user to create. Only used when `createUserJob.enabled` is true, and both
+  # `username` and `password` are set
   defaultUser:
     role: Admin
-    username: admin
+    username: ""
     email: admin@example.com
     firstName: admin
     lastName: user
-    password: admin
+    password: ""
 
   # Limit the lifetime of the job object after it finished execution.
   ttlSecondsAfterFinished: 300
@@ -1711,7 +1722,9 @@ apiServer:
   # Example: To configure FORWARDED_ALLOW_IPS when running behind a reverse proxy:
   # env:
   #   - name: FORWARDED_ALLOW_IPS
-  #     value: "*"  # Use "*" for trusted environments, or specify proxy IP ranges for production
+  #     # The range of your ingress controller pods, as narrow as you can.
+  #     # Do not use "*": clients could then choose their own address.
+  #     value: "10.244.0.0/16"
 
   # Allow Horizontal Pod Autoscaler (HPA) configuration for api-server. (optional)
   # HPA automatically scales the number of api-server pods based on observed metrics.
@@ -2185,6 +2198,9 @@ dagProcessor:
   #       subdir: "dags"
   #       tracking_ref: "main"
   #       refresh_interval: 60
+  #       sparse_dirs:
+  #         - "dags"
+  #         - "includes"
   #   - name: bundle2
   #     classpath: "airflow.providers.git.bundles.git.GitDagBundle"
   #     kwargs:
@@ -2192,6 +2208,8 @@ dagProcessor:
   #       subdir: "dags"
   #       tracking_ref: "develop"
   #       refresh_interval: 120
+  #       sparse_dirs:
+  #         - "dags"
   #   - name: dags-folder
   #     classpath: "airflow.dag_processing.bundles.local.LocalDagBundle"
   #     kwargs: {}
