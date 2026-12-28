@@ -35,7 +35,8 @@ def get_python_source(x: Any) -> str | None:
     source_code = None
 
     if isinstance(x, functools.partial):
-        source_code = inspect.getsource(x.func)
+        with contextlib.suppress(TypeError):
+            source_code = inspect.getsource(x.func)
 
     if source_code is None:
         with contextlib.suppress(TypeError):
