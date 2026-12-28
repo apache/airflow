@@ -317,7 +317,7 @@ class TestElasticsearchTaskHandler:
         start_time = pendulum.now()
         response = _make_es_response(self.es_task_handler.io, self.base_log_source)
 
-        with patch.object(self.es_task_handler.io, "_es_read", return_value=response):
+        with patch.object(self.es_task_handler.io, "_es_read", return_value=response, autospec=True):
             if metadata_mode == "provided":
                 logs, metadatas = self.es_task_handler.read(
                     ti,
@@ -344,7 +344,7 @@ class TestElasticsearchTaskHandler:
     def test_read_defaults_offset_when_missing_from_metadata(self, ti):
         ti.state = TaskInstanceState.SUCCESS
         start_time = pendulum.now()
-        with patch.object(self.es_task_handler.io, "_es_read", return_value=None):
+        with patch.object(self.es_task_handler.io, "_es_read", return_value=None, autospec=True):
             logs, metadatas = self.es_task_handler.read(ti, 1, {"end_of_log": False})
 
         metadata = _assert_no_logs(logs, metadatas)
@@ -357,7 +357,7 @@ class TestElasticsearchTaskHandler:
     def test_read_missing_logs(self, ti, seconds):
         ti.state = TaskInstanceState.SUCCESS
         start_time = pendulum.now().add(seconds=-seconds)
-        with patch.object(self.es_task_handler.io, "_es_read", return_value=None):
+        with patch.object(self.es_task_handler.io, "_es_read", return_value=None, autospec=True):
             logs, metadatas = self.es_task_handler.read(
                 ti,
                 1,
@@ -378,7 +378,7 @@ class TestElasticsearchTaskHandler:
     def test_read_timeout(self, ti):
         ti.state = TaskInstanceState.SUCCESS
         start_time = pendulum.now().subtract(minutes=5)
-        with patch.object(self.es_task_handler.io, "_es_read", return_value=None):
+        with patch.object(self.es_task_handler.io, "_es_read", return_value=None, autospec=True):
             logs, metadatas = self.es_task_handler.read(
                 task_instance=ti,
                 try_number=1,
@@ -412,7 +412,7 @@ class TestElasticsearchTaskHandler:
             },
         )
 
-        with patch.object(self.es_task_handler.io, "_es_read", return_value=response):
+        with patch.object(self.es_task_handler.io, "_es_read", return_value=response, autospec=True):
             logs, metadatas = self.es_task_handler.read(
                 ti,
                 1,
@@ -441,8 +441,10 @@ class TestElasticsearchTaskHandler:
         }
         response = _make_es_response(self.es_task_handler.io, self.base_log_source, malformed_source)
 
-        with patch.object(self.es_task_handler.io, "_es_read", return_value=response):
-            with patch("airflow.providers.elasticsearch.log.es_task_handler.logger") as mock_logger:
+        with patch.object(self.es_task_handler.io, "_es_read", return_value=response, autospec=True):
+            with patch(
+                "airflow.providers.elasticsearch.log.es_task_handler.logger", autospec=True
+            ) as mock_logger:
                 logs, metadatas = self.es_task_handler.read(ti, 1)
 
         metadata = _assert_log_events(
@@ -461,8 +463,8 @@ class TestElasticsearchTaskHandler:
         ti.state = state
         base_result = (["live log line"], {"end_of_log": False})
         with (
-            patch.object(FileTaskHandler, "_read", return_value=base_result) as base_read,
-            patch.object(self.es_task_handler.io, "_es_read") as es_read,
+            patch.object(FileTaskHandler, "_read", return_value=base_result, autospec=True) as base_read,
+            patch.object(self.es_task_handler.io, "_es_read", autospec=True) as es_read,
         ):
             result = self.es_task_handler._read(ti, 1, {})
 
@@ -477,8 +479,10 @@ class TestElasticsearchTaskHandler:
         ti.try_number = 2
         response = _make_es_response(self.es_task_handler.io, self.base_log_source)
         with (
-            patch.object(FileTaskHandler, "_read") as base_read,
-            patch.object(self.es_task_handler.io, "_es_read", return_value=response) as es_read,
+            patch.object(FileTaskHandler, "_read", autospec=True) as base_read,
+            patch.object(
+                self.es_task_handler.io, "_es_read", return_value=response, autospec=True
+            ) as es_read,
         ):
             self.es_task_handler.read(ti, 1, {"offset": 0})
 
@@ -646,8 +650,10 @@ class TestElasticsearchTaskHandler:
         assert third_log["asctime"] == t3.format("YYYY-MM-DDTHH:mm:ss.SSSZZ")
 
     def test_get_index_patterns_with_callable(self):
-        with patch("airflow.providers.elasticsearch.log.es_task_handler.import_string") as mock_import_string:
-            mock_callable = Mock(return_value="callable_index_pattern")
+        with patch(
+            "airflow.providers.elasticsearch.log.es_task_handler.import_string", autospec=True
+        ) as mock_import_string:
+            mock_callable = Mock(spec=["__call__"], return_value="callable_index_pattern")
             mock_import_string.return_value = mock_callable
 
             self.es_task_handler.io.index_patterns_callable = "path.to.index_pattern_callable"
@@ -819,8 +825,8 @@ class TestElasticsearchRemoteLogIO:
 
     def test_invalid_task_log_file_path(self, ti):
         with (
-            patch.object(self.elasticsearch_io, "_parse_raw_log") as mock_parse,
-            patch.object(self.elasticsearch_io, "_write_to_es") as mock_write,
+            patch.object(self.elasticsearch_io, "_parse_raw_log", autospec=True) as mock_parse,
+            patch.object(self.elasticsearch_io, "_write_to_es", autospec=True) as mock_write,
         ):
             self.elasticsearch_io.upload(Path("/invalid/path"), ti)
 
@@ -905,7 +911,7 @@ class TestElasticsearchRemoteLogIO:
         assert fields.count("timestamp") == 1
 
     def test_es_read_builds_expected_query(self, ti):
-        self.elasticsearch_io.client = Mock()
+        self.elasticsearch_io.client = Mock(spec=elasticsearch.Elasticsearch)
         self.elasticsearch_io.client.search.return_value = _build_es_search_response(
             {
                 "event": "hello",
@@ -942,7 +948,7 @@ class TestElasticsearchRemoteLogIO:
         assert response.hits[0].event == "hello"
 
     def test_es_read_returns_none_when_search_returns_empty(self, ti):
-        self.elasticsearch_io.client = Mock()
+        self.elasticsearch_io.client = Mock(spec=elasticsearch.Elasticsearch)
         self.elasticsearch_io.client.search.return_value = _build_es_search_response()
 
         log_id = _render_log_id(self.elasticsearch_io.log_id_template, ti, ti.try_number)
@@ -951,7 +957,7 @@ class TestElasticsearchRemoteLogIO:
         assert response is None
 
     def test_es_read_propagates_missing_index(self, ti):
-        self.elasticsearch_io.client = Mock()
+        self.elasticsearch_io.client = Mock(spec=elasticsearch.Elasticsearch)
         self.elasticsearch_io.client.search.side_effect = elasticsearch.exceptions.NotFoundError(
             404,
             "IndexMissingException[[missing] missing]",
@@ -963,18 +969,18 @@ class TestElasticsearchRemoteLogIO:
             self.elasticsearch_io._es_read(log_id, 0, ti)
 
     def test_es_read_logs_and_returns_none_on_search_error(self, ti):
-        self.elasticsearch_io.client = Mock()
+        self.elasticsearch_io.client = Mock(spec=elasticsearch.Elasticsearch)
         self.elasticsearch_io.client.search.side_effect = RuntimeError("boom")
 
         log_id = _render_log_id(self.elasticsearch_io.log_id_template, ti, ti.try_number)
-        with patch.object(self.elasticsearch_io.log, "exception") as mock_exception:
+        with patch.object(self.elasticsearch_io.log, "exception", autospec=True) as mock_exception:
             response = self.elasticsearch_io._es_read(log_id, 0, ti)
 
         assert response is None
         mock_exception.assert_called_once()
 
     def test_read_returns_missing_log_message_when_es_read_returns_none(self, ti):
-        with patch.object(self.elasticsearch_io, "_es_read", return_value=None):
+        with patch.object(self.elasticsearch_io, "_es_read", return_value=None, autospec=True):
             log_source_info, log_messages = self.elasticsearch_io.read("", ti)
 
         log_id = _render_log_id(self.elasticsearch_io.log_id_template, ti, ti.try_number)
@@ -1116,14 +1122,18 @@ class TestBuildStructuredLogFields:
 class TestSafeBuildStructuredLogMessage:
     def test_string_event_returns_unchanged_and_does_not_log(self):
         hit = {"event": "hello", "level": "info"}
-        with patch("airflow.providers.elasticsearch.log.es_task_handler.logger") as mock_logger:
+        with patch(
+            "airflow.providers.elasticsearch.log.es_task_handler.logger", autospec=True
+        ) as mock_logger:
             result = _safe_build_structured_log_message(hit)
         assert result.event == "hello"
         mock_logger.debug.assert_not_called()
 
     def test_non_string_event_falls_back_to_stringified_event(self):
         hit = {"event": ["a", "b"], "timestamp": "2024-01-01T00:00:00Z"}
-        with patch("airflow.providers.elasticsearch.log.es_task_handler.logger") as mock_logger:
+        with patch(
+            "airflow.providers.elasticsearch.log.es_task_handler.logger", autospec=True
+        ) as mock_logger:
             result = _safe_build_structured_log_message(hit)
         assert result.event == str(["a", "b"])
         assert result.timestamp is not None

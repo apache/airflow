@@ -18,9 +18,11 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import Mock
 
 import pytest
+from elasticsearch import Elasticsearch
+from elasticsearch._sync.client import SqlClient
 
 from airflow.providers.elasticsearch.utils.sql import read_sql_to_polars, read_sql_to_polars_by_chunks
 
@@ -32,9 +34,8 @@ COLUMNS = [
 
 def _mock_es(responses):
     """Helper to create a mocked Elasticsearch client."""
-    es = MagicMock()
+    es = Mock(spec=Elasticsearch, sql=Mock(spec=SqlClient))
     es.sql.query.side_effect = responses
-    es.sql.clear_cursor = MagicMock()
     return es
 
 
@@ -329,16 +330,16 @@ def test_read_sql_to_polars_by_chunks_no_cursor_cleanup():
 
 
 def test_read_sql_to_polars_clears_cursor_on_pagination_error():
-    es = MagicMock()
-
-    es.sql.query.side_effect = [
-        {
-            "columns": COLUMNS,
-            "rows": [[1, "a"]],
-            "cursor": "cursor_1",
-        },
-        RuntimeError("boom"),
-    ]
+    es = _mock_es(
+        [
+            {
+                "columns": COLUMNS,
+                "rows": [[1, "a"]],
+                "cursor": "cursor_1",
+            },
+            RuntimeError("boom"),
+        ]
+    )
 
     with pytest.raises(RuntimeError, match="boom"):
         list(
