@@ -1427,20 +1427,19 @@ class AssetModelOperation(NamedTuple):
 
     @staticmethod
     def _add_dag_asset_references(
+        dag_ids: Collection[str],
         references: set[tuple[str, str]],
         model: type[DagScheduleAssetNameReference] | type[DagScheduleAssetUriReference],
         attr: str,
         *,
         session: Session,
     ) -> None:
-        if not references:
+        if not dag_ids:
             return
         orm_refs = {
             (str(row[0]), str(row[1]))
             for row in session.execute(
-                select(model.dag_id, getattr(model, attr)).where(
-                    model.dag_id.in_(dag_id for dag_id, _ in references)
-                )
+                select(model.dag_id, getattr(model, attr)).where(model.dag_id.in_(dag_ids))
             )
         }
         new_refs = references - orm_refs
@@ -1451,13 +1450,17 @@ class AssetModelOperation(NamedTuple):
             session.execute(insert(model), [{"dag_id": d, attr: r} for d, r in new_refs])
 
     def add_dag_asset_name_uri_references(self, *, session: Session) -> None:
+        # Has a key for every parsed Dag, with or without assets.
+        dag_ids = self.schedule_asset_references.keys()
         self._add_dag_asset_references(
+            dag_ids,
             self.schedule_asset_name_references,
             DagScheduleAssetNameReference,
             "name",
             session=session,
         )
         self._add_dag_asset_references(
+            dag_ids,
             self.schedule_asset_uri_references,
             DagScheduleAssetUriReference,
             "uri",

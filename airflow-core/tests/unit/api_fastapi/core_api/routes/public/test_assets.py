@@ -3504,6 +3504,47 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
 
     @pytest.mark.parametrize(
+        "ref",
+        [Asset.ref(name="simple1"), Asset.ref(uri="s3://bucket/key/1")],
+        ids=["name_ref", "uri_ref"],
+    )
+    @pytest.mark.parametrize(
+        ("new_schedule", "partition_key"),
+        [
+            pytest.param(None, None, id="no_schedule"),
+            pytest.param([Asset(name="other")], None, id="other_asset"),
+            pytest.param(
+                PartitionedAssetTimetable(
+                    assets=Asset(name="other"), default_partition_mapper=IdentityMapper()
+                ),
+                "k",
+                id="partitioned_on_other_asset",
+            ),
+        ],
+    )
+    def test_consumer_scope_rejects_dag_that_dropped_its_last_ref(
+        self, test_client, session, dag_maker, ref, new_schedule, partition_key
+    ):
+        (asset,) = self.create_assets(num=1, session=session)
+        for schedule in ([ref], new_schedule):
+            with dag_maker(
+                dag_id=self.TARGET, schedule=schedule, is_paused_upon_creation=False, session=session
+            ):
+                EmptyOperator(task_id="consume")
+
+        response = test_client.post(
+            "/assets/events",
+            json={"asset_id": asset.id, "consumer_dag_id": self.TARGET, "partition_key": partition_key},
+        )
+
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == (
+            "Dag `scoped-event-consumer` is not an eligible consumer of this asset event"
+        )
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+
+    @pytest.mark.parametrize(
         ("partitioned", "partition_key", "detail"),
         [
             (True, None, "Partitioned Dag `scoped-event-consumer` requires a partition key"),
@@ -3599,11 +3640,13 @@ class TestPostAssetEventsForConsumer(TestAssets):
         autospec=True,
         return_value=False,
     )
+    @pytest.mark.parametrize("dag_exists", [True, False], ids=["existing_dag", "missing_dag"])
     def test_consumer_scope_requires_run_permission_for_target_team(
-        self, mock_authorized_dag, mock_get_team_name, test_client, session
+        self, mock_authorized_dag, mock_get_team_name, test_client, session, dag_exists
     ):
         (asset,) = self.create_assets(num=1, session=session)
-        _ensure_dags(session, self.TARGET)
+        if dag_exists:
+            _ensure_dags(session, self.TARGET)
 
         response = test_client.post(
             "/assets/events", json={"asset_id": asset.id, "consumer_dag_id": self.TARGET}

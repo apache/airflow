@@ -391,6 +391,11 @@ date from the key. With an identity mapper, a date can only come from other inpu
 pending partition, including ones that arrive later, so a partition whose inputs are all
 resent through the API has no ``partition_date``.
 
+With a rollup mapper, only the keys that the window expects count towards a partition. For
+example, ``StartOfWeekMapper`` with ``WeekWindow`` expects midnight keys such as
+``2024-06-05T00:00:00``. A request with ``2024-06-05T13:00:00`` returns ``200``, but that key
+does not count, and the partition keeps waiting for the midnight one.
+
 For example, suppose a ``PartitionedAssetTimetable`` consumer changes from ``A`` to
 ``A & B``, using identity mappers. B has already published partition ``k`` before the
 consumer starts depending on it. After the new Dag definition is parsed and serialized,
