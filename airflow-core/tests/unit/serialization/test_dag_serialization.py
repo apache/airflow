@@ -5683,6 +5683,28 @@ class TestValidateSerializedDag:
         with pytest.raises(DeserializationError, match=f"^{re.escape(error)}"):
             DagSerialization.validate_serialized_dag(data)
 
+    @pytest.mark.parametrize(
+        "field",
+        ["retries", "pool_slots", "priority_weight", "max_active_tis_per_dag", "max_active_tis_per_dagrun"],
+    )
+    def test_rejects_a_fractional_task_field(self, field):
+        data = self._serialize()
+        data["dag"]["tasks"][1][Encoding.VAR][field] = 1.5
+
+        error = (
+            f"Dag 'checked_dag' does not match the schema at $.dag.tasks[1].__var.{field}: "
+            "1.5 is not of type 'integer'"
+        )
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_accepts_a_whole_number_written_as_a_float(self):
+        data = self._serialize()
+        data["dag"]["max_active_tasks"] = 4.0
+        data["dag"]["tasks"][1][Encoding.VAR].update(retries=2.0, pool_slots=2.0, priority_weight=3.0)
+
+        DagSerialization.validate_serialized_dag(data)
+
     def test_rejects_a_dag_without_a_timetable(self):
         data = self._serialize()
         del data["dag"]["timetable"]
