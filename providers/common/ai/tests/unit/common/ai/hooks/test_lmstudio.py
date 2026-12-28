@@ -175,7 +175,10 @@ class TestLMStudioBackendLoad:
 
         assert methods == ["GET"]
 
-    def test_http_error_names_model_and_server_error_field(self):
+    @mock.patch(_TIME, autospec=True)
+    def test_http_error_names_model_and_server_error_field(self, mock_time):
+        mock_time.monotonic.return_value = 100.0
+
         def handler(request: httpx2.Request) -> httpx2.Response:
             if request.method == "GET":
                 return _build_models_response(loaded=False)
@@ -252,7 +255,11 @@ class TestLMStudioBackendLoad:
             pytest.param({"key": "qwen3", "loaded_instances": True}, id="boolean"),
         ],
     )
-    def test_loaded_instances_that_is_missing_or_not_a_list_counts_as_not_loaded(self, model_entry):
+    @mock.patch(_TIME, autospec=True)
+    def test_loaded_instances_that_is_missing_or_not_a_list_counts_as_not_loaded(
+        self, mock_time, model_entry
+    ):
+        mock_time.monotonic.return_value = 100.0
         methods: list[str] = []
 
         def handler(request: httpx2.Request) -> httpx2.Response:
@@ -302,7 +309,9 @@ class TestLMStudioBackendLoad:
         assert isinstance(exc_info.value.__cause__, httpx2.ConnectTimeout)
 
     @pytest.mark.parametrize("base_url", ["http://lmstudio:1234/v1", "http://lmstudio:1234/api/v1"])
-    def test_requests_go_to_the_native_root_for_either_base_url_form(self, base_url):
+    @mock.patch(_TIME, autospec=True)
+    def test_requests_go_to_the_native_root_for_either_base_url_form(self, mock_time, base_url):
+        mock_time.monotonic.return_value = 100.0
         paths: list[str] = []
 
         def handler(request: httpx2.Request) -> httpx2.Response:
