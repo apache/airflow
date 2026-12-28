@@ -73,6 +73,13 @@ class TestSparkJDBCHook:
         )
         create_connection_without_db(
             Connection(
+                conn_id="spark_other",
+                conn_type="spark",
+                host="spark://other-master:7077",
+            )
+        )
+        create_connection_without_db(
+            Connection(
                 conn_id="jdbc-default",
                 conn_type="postgres",
                 host="localhost",
@@ -119,6 +126,34 @@ class TestSparkJDBCHook:
                 extra='{"conn_prefix":"jdbc:mysql://some_host:8085/test?some_query_param=true#"}',
             )
         )
+
+    @pytest.mark.db_test
+    def test_jdbc_hook_uses_spark_conn_id(self):
+        hook = SparkJDBCHook(spark_conn_id="spark_other", jdbc_conn_id="jdbc-default")
+
+        assert hook._connection["master"] == "spark://other-master:7077"
+        assert hook._build_spark_common_args()[:2] == ["--master", "spark://other-master:7077"]
+
+    @pytest.mark.db_test
+    def test_jdbc_hook_passes_keytab_and_principal(self):
+        hook = SparkJDBCHook(
+            spark_conn_id="spark-default",
+            jdbc_conn_id="jdbc-default",
+            keytab="/etc/user.keytab",
+            principal="user@EXAMPLE.COM",
+        )
+
+        args = hook._build_spark_common_args()
+        assert args[args.index("--keytab") + 1] == "/etc/user.keytab"
+        assert args[args.index("--principal") + 1] == "user@EXAMPLE.COM"
+
+    @pytest.mark.db_test
+    def test_krb5ccache_does_not_resolve_principal_from_config(self, monkeypatch):
+        monkeypatch.setenv("KRB5CCNAME", "/tmp/krb5cc_test")
+        hook = SparkJDBCHook(jdbc_conn_id="jdbc-default", use_krb5ccache=True)
+
+        assert hook._principal is None
+        assert "--principal" not in hook._build_spark_common_args()
 
     @pytest.mark.db_test
     def test_resolve_jdbc_connection(self):

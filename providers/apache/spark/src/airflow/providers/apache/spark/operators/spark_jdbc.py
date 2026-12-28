@@ -90,7 +90,7 @@ class SparkJDBCOperator(SparkSubmitOperator):
         self,
         *,
         spark_app_name: str = "airflow-spark-jdbc",
-        spark_conn_id: str = "spark-default",
+        spark_conn_id: str = "spark_default",
         spark_conf: dict[str, Any] | None = None,
         spark_py_files: str | None = None,
         spark_files: str | None = None,

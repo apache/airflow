@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import pytest
 
+from airflow.models.connection import Connection
 from airflow.models.dag import DAG
 from airflow.providers.apache.spark.operators.spark_jdbc import SparkJDBCOperator
 from airflow.providers.common.compat.sdk import timezone
@@ -61,9 +62,18 @@ class TestSparkJDBCOperator:
         args = {"owner": "airflow", "start_date": DEFAULT_DATE}
         self.dag = DAG("test_dag_id", schedule=None, default_args=args)
 
+    @pytest.mark.db_test
+    def test_default_spark_conn_id_resolves_spark_default(self, create_connection_without_db):
+        create_connection_without_db(
+            Connection(conn_id="spark_default", conn_type="spark", host="spark://default:7077")
+        )
+        operator = SparkJDBCOperator(task_id="spark_jdbc_job", dag=self.dag, jdbc_conn_id="jdbc-default")
+
+        assert operator._get_hook()._connection["master"] == "spark://default:7077"
+
     def test_execute(self):
         # Given / When
-        spark_conn_id = "spark-default"
+        spark_conn_id = "spark_default"
         jdbc_conn_id = "jdbc-default"
 
         operator = SparkJDBCOperator(task_id="spark_jdbc_job", dag=self.dag, **self._config)

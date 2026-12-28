@@ -122,13 +122,11 @@ class SparkJDBCHook(SparkSubmitHook):
         lower_bound: str | None = None,
         upper_bound: str | None = None,
         create_table_column_types: str | None = None,
-        *args: Any,
         use_krb5ccache: bool = False,
         **kwargs: Any,
     ):
-        super().__init__(*args, **kwargs)
+        super().__init__(conn_id=spark_conn_id, keytab=keytab, principal=principal, **kwargs)
         self._name = spark_app_name
-        self._conn_id = spark_conn_id
         self._conf = spark_conf or {}
         self._py_files = spark_py_files
         self._files = spark_files
@@ -138,8 +136,6 @@ class SparkJDBCHook(SparkSubmitHook):
         self._executor_memory = executor_memory
         self._driver_memory = driver_memory
         self._verbose = verbose
-        self._keytab = keytab
-        self._principal = principal
         self._cmd_type = cmd_type
         self._jdbc_table = jdbc_table
         self._jdbc_conn_id = jdbc_conn_id
