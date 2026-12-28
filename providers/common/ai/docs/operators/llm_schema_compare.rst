@@ -53,8 +53,8 @@ task runs, after rendering. A Jinja template renders a list only with
 string value fails the task. So does ``data_sources`` or ``db_conn_ids`` rendering to
 ``None``: an upstream task with no sources to add must return ``[]``. A mapped task is
 different: a ``None`` passed through ``.expand()`` counts as omitting the argument, so the
-task does not fail for it and compares only the remaining sources. ``table_names`` is ignored
-when there are no ``db_conn_ids``.
+task compares only the remaining sources, and fails if there are fewer than two.
+``table_names`` is ignored when there are no ``db_conn_ids``.
 
 Basic context strategy
 ----------------------

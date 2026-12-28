@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -186,6 +186,12 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     def _validate_sources(self) -> None:
         """Validate the data source arguments, which are only final once templates are rendered."""
+        # Native rendering returns a generator for filters such as map and select.
+        for name in ("data_sources", "db_conn_ids", "table_names"):
+            value = getattr(self, name)
+            if isinstance(value, Iterator):
+                setattr(self, name, list(value))
+
         # __init__ turns None into [], including a None that .expand() passes to a mapped task, so
         # None here was rendered from a template or XCom. Treating it as empty would compare without
         # that source and could report the schemas as compatible.

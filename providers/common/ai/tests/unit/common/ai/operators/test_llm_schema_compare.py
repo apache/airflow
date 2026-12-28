@@ -216,6 +216,33 @@ class TestLLMSchemaCompareOperator:
             assert op._build_schema_context()
             assert mock_introspect_db.call_count + mock_introspect_ds.call_count == 2
 
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_datasource_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_db_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_templates_rendered_to_generators(self, mock_get_db_hook, mock_introspect_db, mock_introspect_ds):
+        mock_get_db_hook.side_effect = lambda conn_id: MagicMock(spec=DbApiHook, conn_id=conn_id)
+        mock_introspect_db.return_value = mock_introspect_ds.return_value = "schema"
+        sources = [_make_ds_config(conn_id="c"), _make_ds_config(conn_id="d")]
+        with DAG(dag_id="generator_sources", render_template_as_native_obj=True):
+            op = LLMSchemaCompareOperator(
+                **_BASE_KWARGS,
+                db_conn_ids="{{ ['A', 'B'] | map('lower') }}",
+                table_names="{{ ['T1', 'T2'] | map('lower') }}",
+                data_sources="{{ params.sources | select }}",
+            )
+        op.render_template_fields({"params": {"sources": sources}})
+        assert not isinstance(op.db_conn_ids, list)
+
+        assert op._build_schema_context()
+
+        assert [(call.args[1].conn_id, call.args[2]) for call in mock_introspect_db.call_args_list] == [
+            ("a", "t1"),
+            ("a", "t2"),
+            ("b", "t1"),
+            ("b", "t2"),
+        ]
+        assert [call.args[1] for call in mock_introspect_ds.call_args_list] == sources
+
     @pytest.mark.parametrize("field", ["data_sources", "db_conn_ids", "table_names"])
     @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
     def test_template_rendered_to_string_is_rejected(self, mock_get_db_hook, field):
