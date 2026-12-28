@@ -82,7 +82,7 @@ class TestKubernetesInstallKueueOperator:
             == "https://github.com/kubernetes-sigs/kueue/releases/download/v0.9.1/manifests.yaml"
         )
 
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"))
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"), autospec=True)
     def test_hook(self, mock_hook):
         mock_hook_instance = mock_hook.return_value
 
@@ -91,13 +91,13 @@ class TestKubernetesInstallKueueOperator:
         mock_hook.assert_called_once_with(conn_id=TEST_K8S_CONN_ID)
         assert actual_hook == mock_hook_instance
 
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesInstallKueueOperator.log"))
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"))
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesInstallKueueOperator.log"), autospec=True)
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"), autospec=True)
     def test_execute(self, mock_hook, mock_log):
         mock_get_yaml_content_from_file = mock_hook.return_value.get_yaml_content_from_file
         mock_yaml_objects = mock_get_yaml_content_from_file.return_value
 
-        self.operator.execute(context=mock.MagicMock())
+        self.operator.execute(context={})
 
         mock_get_yaml_content_from_file.assert_called_once_with(kueue_yaml_url=KUEUE_YAML_URL)
         mock_hook.return_value.apply_from_yaml_file.assert_called_once_with(yaml_objects=mock_yaml_objects)
@@ -107,46 +107,52 @@ class TestKubernetesInstallKueueOperator:
         )
         mock_log.info.assert_called_once_with("Kueue installed successfully!")
 
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesInstallKueueOperator.log"))
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"))
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesInstallKueueOperator.log"), autospec=True)
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"), autospec=True)
     def test_execute_already_exist(self, mock_hook, mock_log):
         mock_get_yaml_content_from_file = mock_hook.return_value.get_yaml_content_from_file
         mock_yaml_objects = mock_get_yaml_content_from_file.return_value
         mock_apply_from_yaml_file = mock_hook.return_value.apply_from_yaml_file
-        api_exceptions = [mock.MagicMock(body=json.dumps({"reason": "AlreadyExists"})) for _ in range(4)]
+        api_exceptions = [
+            mock.MagicMock(body=json.dumps({"reason": "AlreadyExists"}), spec=ApiException) for _ in range(4)
+        ]
         mock_apply_from_yaml_file.side_effect = FailToCreateError(api_exceptions)
 
-        self.operator.execute(context=mock.MagicMock())
+        self.operator.execute(context={})
 
         mock_get_yaml_content_from_file.assert_called_once_with(kueue_yaml_url=KUEUE_YAML_URL)
         mock_apply_from_yaml_file.assert_called_once_with(yaml_objects=mock_yaml_objects)
         mock_hook.return_value.check_kueue_deployment_running.assert_not_called()
         mock_log.info.assert_called_once_with("Kueue is already enabled for the cluster")
 
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesInstallKueueOperator.log"))
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"))
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesInstallKueueOperator.log"), autospec=True)
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"), autospec=True)
     def test_execute_error(self, mock_hook, mock_log):
         mock_get_yaml_content_from_file = mock_hook.return_value.get_yaml_content_from_file
         mock_yaml_objects = mock_get_yaml_content_from_file.return_value
         mock_apply_from_yaml_file = mock_hook.return_value.apply_from_yaml_file
         api_exceptions = [
-            mock.MagicMock(body=json.dumps({"reason": "AlreadyExists"})),
-            mock.MagicMock(body=json.dumps({"reason": TEST_ERROR_CLASS, "body": TEST_ERROR_BODY})),
-            mock.MagicMock(body=json.dumps({"reason": TEST_ERROR_CLASS, "body": TEST_ERROR_BODY})),
+            mock.MagicMock(body=json.dumps({"reason": "AlreadyExists"}), spec=ApiException),
+            mock.MagicMock(
+                body=json.dumps({"reason": TEST_ERROR_CLASS, "body": TEST_ERROR_BODY}), spec=ApiException
+            ),
+            mock.MagicMock(
+                body=json.dumps({"reason": TEST_ERROR_CLASS, "body": TEST_ERROR_BODY}), spec=ApiException
+            ),
         ]
         mock_apply_from_yaml_file.side_effect = FailToCreateError(api_exceptions)
         expected_error_message = f"{TEST_ERROR_BODY}\n{TEST_ERROR_BODY}"
 
         with pytest.raises(AirflowException, match=expected_error_message):
-            self.operator.execute(context=mock.MagicMock())
+            self.operator.execute(context={})
 
         mock_get_yaml_content_from_file.assert_called_once_with(kueue_yaml_url=KUEUE_YAML_URL)
         mock_apply_from_yaml_file.assert_called_once_with(yaml_objects=mock_yaml_objects)
         mock_hook.return_value.check_kueue_deployment_running.assert_not_called()
         mock_log.info.assert_called_once_with("Kueue is already enabled for the cluster")
 
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesInstallKueueOperator.log"))
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"))
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesInstallKueueOperator.log"), autospec=True)
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesHook"), autospec=True)
     def test_execute_non_json_response(self, mock_hook, mock_log):
         """Test handling of non-JSON API response bodies (e.g., 429 errors)."""
         mock_get_yaml_content_from_file = mock_hook.return_value.get_yaml_content_from_file
@@ -155,14 +161,16 @@ class TestKubernetesInstallKueueOperator:
 
         # Create mock exceptions with non-JSON bodies (simulating 429 errors)
         api_exceptions = [
-            mock.MagicMock(body="Too many requests, please try again later.", reason="TooManyRequests"),
-            mock.MagicMock(body="", reason="RateLimited"),  # Empty body case
+            mock.MagicMock(
+                body="Too many requests, please try again later.", reason="TooManyRequests", spec=ApiException
+            ),
+            mock.MagicMock(body="", reason="RateLimited", spec=ApiException),  # Empty body case
         ]
         mock_apply_from_yaml_file.side_effect = FailToCreateError(api_exceptions)
         expected_error_message = "Too many requests, please try again later.\nRateLimited"
 
         with pytest.raises(AirflowException, match=expected_error_message):
-            self.operator.execute(context=mock.MagicMock())
+            self.operator.execute(context={})
 
         mock_get_yaml_content_from_file.assert_called_once_with(kueue_yaml_url=KUEUE_YAML_URL)
         mock_apply_from_yaml_file.assert_called_once_with(yaml_objects=mock_yaml_objects)
@@ -192,7 +200,7 @@ class TestKubernetesStartKueueJobOperator:
         with pytest.raises(AirflowException, match=expected_error_message):
             KubernetesStartKueueJobOperator(task_id=TEST_TASK_ID, queue_name=TEST_QUEUE_NAME, suspend=False)
 
-    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesStartKueueJobOperator.log"))
+    @mock.patch(KUEUE_OPERATORS_PATH.format("KubernetesStartKueueJobOperator.log"), autospec=True)
     def test_init_suspend_is_none(self, mock_log):
         expected_info_message = (
             "You have not set parameter `suspend` in class %s. "

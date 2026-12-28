@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from types import SimpleNamespace
@@ -191,7 +192,7 @@ class TestFallbackChainExhausted:
 class TestOnKill:
     def test_noop_when_no_run_active(self):
         mixin = CancellableAgentRunMixin()
-        mixin.log = MagicMock()
+        mixin.log = MagicMock(spec=logging.Logger)
         # No run in flight: on_kill must not raise and must not cancel anything.
         mixin.on_kill()
 
@@ -201,7 +202,7 @@ class TestOnKill:
         it must hand the cancel to a separate thread. An inline cancel would run on the
         calling thread and fail this test."""
         mixin = CancellableAgentRunMixin()
-        mixin.log = MagicMock()
+        mixin.log = MagicMock(spec=logging.Logger)
         cancel_thread: dict[str, int] = {}
         token = MagicMock(spec=CancellationToken)
         token.cancel.side_effect = lambda: cancel_thread.setdefault("id", threading.get_ident())

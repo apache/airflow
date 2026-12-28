@@ -109,7 +109,7 @@ const OlComponent = ({ children }: PropsWithChildren) => (
 
 const markdownContentStyles = {
   "& .katex-display": {
-    marginBlock: "0.75rem",
+    marginBlock: 3,
     overflowX: "auto",
     overflowY: "hidden",
   },

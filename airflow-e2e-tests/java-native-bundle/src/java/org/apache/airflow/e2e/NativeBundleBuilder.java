@@ -23,7 +23,15 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.util.List;
 import org.apache.airflow.e2e.nativedag.AnnotationDag;
+import org.apache.airflow.e2e.nativedag.CappedLoopDag;
 import org.apache.airflow.e2e.nativedag.DynamicDags;
+import org.apache.airflow.e2e.nativedag.LoopDag;
+import org.apache.airflow.e2e.nativedag.ParamsAnnotationDag;
+import org.apache.airflow.e2e.nativedag.ParamsInterfaceDag;
+import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationDag;
+import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationLenientDag;
+import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationStrictDag;
+import org.apache.airflow.e2e.nativedag.SetupTeardownDag;
 import org.apache.airflow.e2e.nativedag.TargetDag;
 import org.apache.airflow.sdk.*;
 
@@ -141,7 +149,20 @@ public class NativeBundleBuilder {
 
   public static Bundle build() throws IOException, URISyntaxException {
     var bundle =
-        new Bundle().register(buildDag()).register(AnnotationDag.class).register(TargetDag.build());
+        new Bundle()
+            .register(buildDag())
+            .register(AnnotationDag.class)
+            .register(SetupTeardownDag.build())
+            .register(SetupTeardownAnnotationDag.class)
+            .register(SetupTeardownDag.buildTeardownFailure(SetupTeardownDag.STRICT_DAG_ID, true))
+            .register(SetupTeardownDag.buildTeardownFailure(SetupTeardownDag.LENIENT_DAG_ID, false))
+            .register(SetupTeardownAnnotationStrictDag.class)
+            .register(SetupTeardownAnnotationLenientDag.class)
+            .register(TargetDag.build())
+            .register(LoopDag.class)
+            .register(CappedLoopDag.build())
+            .register(ParamsAnnotationDag.class)
+            .register(ParamsInterfaceDag.build());
     DynamicDags.load().forEach(bundle::register);
     return bundle;
   }

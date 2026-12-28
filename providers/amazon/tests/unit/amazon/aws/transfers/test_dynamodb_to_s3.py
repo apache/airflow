@@ -34,6 +34,7 @@ from tests_common.test_utils.compat import timezone
 from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.taskinstance import create_task_instance, render_template_fields
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class, get_resource_class
 
 
 class TestJSONEncoder:
@@ -57,8 +58,8 @@ class TestDynamodbToS3:
             for line in lines:
                 self.output_queue.append(json.loads(line))
 
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook")
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook")
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook", spec=True)
     def test_dynamodb_to_s3_success(self, mock_aws_dynamodb_hook, mock_s3_hook):
         responses = [
             {
@@ -69,13 +70,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
             task_id="dynamodb_to_s3",
@@ -88,8 +89,8 @@ class TestDynamodbToS3:
 
         assert self.output_queue == [{"a": 1}, {"b": 2}, {"c": 3}]
 
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook")
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook")
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook", spec=True)
     def test_dynamodb_to_s3_success_with_decimal(self, mock_aws_dynamodb_hook, mock_s3_hook):
         a = Decimal(10.028)
         b = Decimal("10.048")
@@ -98,13 +99,13 @@ class TestDynamodbToS3:
                 "Items": [{"a": a}, {"b": b}],
             }
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
             task_id="dynamodb_to_s3",
@@ -117,8 +118,8 @@ class TestDynamodbToS3:
 
         assert self.output_queue == [{"a": float(a)}, {"b": float(b)}]
 
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook")
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook")
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook", autospec=True)
     def test_dynamodb_to_s3_default_connection(self, mock_aws_dynamodb_hook, mock_s3_hook):
         responses = [
             {
@@ -129,13 +130,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.get_conn.return_value.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
             task_id="dynamodb_to_s3",
@@ -150,8 +151,8 @@ class TestDynamodbToS3:
         mock_s3_hook.assert_called_with(aws_conn_id=aws_conn_id)
         mock_aws_dynamodb_hook.assert_called_with(aws_conn_id=aws_conn_id)
 
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook")
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook")
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook", spec=True)
     def test_dynamodb_to_s3_with_different_aws_conn_id(self, mock_aws_dynamodb_hook, mock_s3_hook):
         responses = [
             {
@@ -162,13 +163,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         aws_conn_id = "test-conn-id"
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
@@ -186,8 +187,8 @@ class TestDynamodbToS3:
         mock_s3_hook.assert_called_with(aws_conn_id=aws_conn_id)
         mock_aws_dynamodb_hook.assert_called_with(aws_conn_id=aws_conn_id)
 
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook")
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook")
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook", spec=True)
     def test_dynamodb_to_s3_with_two_different_connections(self, mock_aws_dynamodb_hook, mock_s3_hook):
         responses = [
             {
@@ -198,13 +199,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         s3_aws_conn_id = "test-conn-id"
         dynamodb_conn_id = "test-dynamodb-conn-id"
@@ -224,8 +225,8 @@ class TestDynamodbToS3:
         mock_s3_hook.assert_called_with(aws_conn_id=s3_aws_conn_id)
         mock_aws_dynamodb_hook.assert_called_with(aws_conn_id=dynamodb_conn_id)
 
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook")
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook")
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.S3Hook", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBHook", spec=True)
     def test_dynamodb_to_s3_with_just_dest_aws_conn_id(self, mock_aws_dynamodb_hook, mock_s3_hook):
         responses = [
             {
@@ -236,13 +237,13 @@ class TestDynamodbToS3:
                 "Items": [{"c": 3}],
             },
         ]
-        table = MagicMock()
-        table.return_value.scan.side_effect = responses
-        mock_aws_dynamodb_hook.return_value.conn.Table = table
+        dynamodb_resource = MagicMock(spec=get_resource_class("dynamodb"))
+        dynamodb_resource.Table.return_value.scan.side_effect = responses
+        mock_aws_dynamodb_hook.return_value.conn = dynamodb_resource
 
-        s3_client = MagicMock()
-        s3_client.return_value.upload_file = self.mock_upload_file
-        mock_s3_hook.return_value.get_conn = s3_client
+        s3_client = MagicMock(spec=get_client_class("s3"))
+        s3_client.upload_file.side_effect = self.mock_upload_file
+        mock_s3_hook.return_value.get_conn.return_value = s3_client
 
         s3_aws_conn_id = "test-conn-id"
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
@@ -305,7 +306,10 @@ class TestDynamodbToS3:
         assert getattr(operator, "dynamodb_table_name") == "2020-01-01"
         assert getattr(operator, "s3_key_prefix") == "2020-01-01"
 
-    @patch("airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBToS3Operator._export_entire_data")
+    @patch(
+        "airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBToS3Operator._export_entire_data",
+        autospec=True,
+    )
     def test_dynamodb_execute_calling_export_entire_data(self, _export_entire_data):
         """Test that DynamoDBToS3Operator when called without export_time will call _export_entire_data"""
         dynamodb_to_s3_operator = DynamoDBToS3Operator(
@@ -319,7 +323,8 @@ class TestDynamodbToS3:
 
     @patch(
         "airflow.providers.amazon.aws.transfers.dynamodb_to_s3.DynamoDBToS3Operator."
-        "_export_table_to_point_in_time"
+        "_export_table_to_point_in_time",
+        autospec=True,
     )
     def test_dynamodb_execute_calling_export_table_to_point_in_time(self, _export_table_to_point_in_time):
         """Test that DynamoDBToS3Operator when called without export_time will call

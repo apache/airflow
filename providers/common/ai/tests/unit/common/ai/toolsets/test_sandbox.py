@@ -18,12 +18,16 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
+import logging
 import re
 import threading
 import time
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
 
+import jinja2
 import pytest
 import time_machine
 from pydantic_ai import Agent
@@ -50,10 +54,18 @@ from airflow.providers.common.ai.sandbox.base import (
 )
 from airflow.providers.common.ai.tools import ToolCallError
 from airflow.providers.common.ai.toolsets import sandbox as sandbox_module
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import (
+    SandboxToolset,
+    _SpecFactory,
+    has_jinja_markers,
+    refuse_none_output,
+)
 from airflow.providers.common.compat.sdk import DAG, ObjectStoragePath, TaskGroup
 
 from unit.common.ai.sandbox.fake_tags import InMemoryTagStore
+
+if TYPE_CHECKING:
+    from airflow.sdk import Context
 
 TOOL_NAMES = ["list_directory", "read_file", "run_command", "write_file"]
 
@@ -242,6 +254,24 @@ class TestGetTools:
 
         with pytest.raises(ValidationError):
             tools["run_command"].args_validator.validate_python(bad_args)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [({}, 2), ({"max_retries": 5}, 5), ({"max_retries": None}, 9)],
+    )
+    async def test_max_retries(self, kwargs, expected):
+        ctx = _ctx()
+        ctx.max_retries = 9
+        toolset = SandboxToolset(_RecordingBackend(), **kwargs)
+
+        for ts in (toolset, await toolset.for_run(ctx)):
+            tools = await ts.get_tools(ctx)
+            assert {t.max_retries for t in tools.values()} == {expected}
+
+    def test_rejects_negative_max_retries(self):
+        with pytest.raises(ValueError, match="max_retries"):
+            SandboxToolset(_RecordingBackend(), max_retries=-1)
 
 
 class TestNetworkNote:
@@ -1099,6 +1129,334 @@ class TestExports:
 
         assert backend.exported == []
         assert backend.destroyed == ["box-1"]
+
+
+_SECRET = "hunter2-not-a-real-secret"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param("{{ params.k }}", True, id="expression"),
+        pytest.param("{% if x %}a{% endif %}", True, id="statement"),
+        pytest.param("{# note #}", True, id="comment"),
+        pytest.param("8080", False, id="number-text"),
+        pytest.param("", False, id="empty"),
+        pytest.param("${HOME}/bin", False, id="shell-expansion"),
+        pytest.param(8080, False, id="not-a-string"),
+    ],
+)
+def test_has_jinja_markers(value, expected):
+    assert has_jinja_markers(value) is expected
+
+
+class TestSpecEnv:
+    """``SandboxSpec.env`` values are rendered by AgentOperator through ``_spec_env``."""
+
+    @pytest.mark.asyncio
+    async def test_create_receives_the_rendered_env_and_the_other_fields_unchanged(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(
+            backend,
+            spec=SandboxSpec(
+                env={"API_TOKEN": "{{ conn.my_api.password }}"},
+                block_network=True,
+                allow_egress_to=["pypi.org"],
+            ),
+        )
+        # What the templater writes after construction.
+        ts._spec_env = {"API_TOKEN": "s3cret"}
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        (spec,) = backend.created
+        assert spec.env == {"API_TOKEN": "s3cret"}
+        assert spec.block_network is True
+        assert spec.allow_egress_to == ["pypi.org"]
+
+    @pytest.mark.asyncio
+    async def test_for_run_instance_carries_the_rendered_env(self):
+        backend = _RecordingBackend()
+        base = SandboxToolset(backend, spec=SandboxSpec(env={"K": "{{ params.k }}"}))
+        base._spec_env = {"K": "rendered"}
+
+        forked = await base.for_run(_ctx())
+        async with forked:
+            await _call(forked, "run_command", {"command": "x"})
+
+        assert forked._spec_env == {"K": "rendered"}
+        assert backend.created[0].env == {"K": "rendered"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rendered", "bad_value"),
+        [
+            pytest.param({"PORT": 8080, "TOKEN": _SECRET}, "8080", id="int-value"),
+            pytest.param({"PORT": None, "TOKEN": _SECRET}, None, id="none-value"),
+        ],
+    )
+    async def test_a_rendered_env_that_is_not_strings_provisions_nothing(self, rendered, bad_value):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=SandboxSpec(env={"PORT": "{{ params.port }}", "TOKEN": "x"}))
+        # A non-string value set on the toolset directly: render_env yields text, so this is the
+        # check that still stands between such a value and create.
+        ts._spec_env = cast("dict[str, str]", rendered)
+
+        with pytest.raises(SandboxTerminalError, match="must map strings to strings") as exc_info:
+            async with ts:
+                await _call(ts, "run_command", {"command": "x"})
+
+        assert "do not: ['PORT']" in str(exc_info.value)
+        assert _SECRET not in str(exc_info.value)
+        # None is named in the advice text, so only a value with its own text can be checked.
+        assert bad_value is None or bad_value not in str(exc_info.value)
+        assert backend.created == []
+
+    @pytest.mark.asyncio
+    async def test_an_empty_string_value_is_passed_through(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=SandboxSpec(env={"FLAG": "{{ '' }}"}))
+        jinja_env = jinja2.Environment(finalize=refuse_none_output)
+
+        ts.render_env(lambda value: jinja_env.from_string(value).render())
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        assert backend.created[0].env == {"FLAG": ""}
+
+    @pytest.mark.asyncio
+    async def test_env_stays_none_when_the_spec_has_none(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=SandboxSpec(block_network=False))
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        assert backend.created[0].env is None
+
+    @pytest.mark.asyncio
+    async def test_an_empty_env_stays_empty(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=SandboxSpec(env={}))
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        assert backend.created[0].env == {}
+
+
+def _build_spec_with(context, *, token):
+    return SandboxSpec(env={"T": token}, block_network=True)
+
+
+def _build_non_spec_with(context, *, token):
+    return {"T": token}
+
+
+class _SecretCarrier:
+    """A callable object whose ``repr`` carries a secret, like a partial's bound arguments."""
+
+    def __init__(self, token, *, returns_spec=True):
+        self._token = token
+        self._returns_spec = returns_spec
+
+    def __call__(self, context):
+        if not self._returns_spec:
+            return {"T": self._token}
+        return SandboxSpec(env={"T": self._token}, block_network=True)
+
+    def __repr__(self):
+        return f"_SecretCarrier(token={self._token!r})"
+
+
+_NAMELESS_SPEC_CALLABLES = [
+    pytest.param(lambda: functools.partial(_build_spec_with, token=_SECRET), id="partial"),
+    pytest.param(lambda: _SecretCarrier(_SECRET), id="callable-object"),
+]
+_NAMELESS_NON_SPEC_CALLABLES = [
+    pytest.param(lambda: functools.partial(_build_non_spec_with, token=_SECRET), id="partial"),
+    pytest.param(lambda: _SecretCarrier(_SECRET, returns_spec=False), id="callable-object"),
+]
+
+
+def _resolve(ts: SandboxToolset, **context) -> None:
+    """Do what AgentOperator's templater does to a callable template field."""
+    factory = ts._spec_factory
+    assert isinstance(factory, _SpecFactory)
+    ts._spec_factory = factory(context=cast("Context", context), jinja_env=None)
+
+
+class TestCallableSpec:
+    """``spec`` as a callable, resolved with the task context when AgentOperator renders the task."""
+
+    def test_construction_rejects_a_callable_with_attach_to(self):
+        with pytest.raises(ValueError, match="spec cannot be combined with attach_to"):
+            SandboxToolset(_AttachableRecordingBackend(), spec=lambda ctx: SandboxSpec(), attach_to="sb-1")
+
+    @pytest.mark.parametrize("bad", [SandboxSpec, 42, "spec"], ids=["the-class", "int", "str"])
+    def test_construction_rejects_what_is_neither_a_spec_nor_a_callable(self, bad):
+        with pytest.raises(TypeError, match="spec must be a SandboxSpec instance or a callable"):
+            SandboxToolset(_RecordingBackend(), spec=bad)
+
+    def test_init_never_calls_the_callable(self):
+        calls = []
+        ts = SandboxToolset(_RecordingBackend(), spec=lambda ctx: calls.append(ctx))
+
+        assert calls == []
+        assert ts._spec_env == {}
+
+    @pytest.mark.asyncio
+    async def test_unresolved_callable_fails_before_anything_is_provisioned(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=lambda ctx: SandboxSpec())
+
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            async with ts:
+                pass
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            await ts.get_tools(_ctx())
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            await ts.for_run(_ctx())
+        assert backend.created == []
+
+    @pytest.mark.asyncio
+    async def test_create_receives_what_the_callable_returned_and_env_is_not_rendered_again(self):
+        backend = _RecordingBackend()
+        seen = []
+
+        def build(context):
+            seen.append(context)
+            return SandboxSpec(env={"K": "{{ x }}"}, block_network=False, allow_egress_to=["pypi.org"])
+
+        ts = SandboxToolset(backend, spec=build)
+        _resolve(ts, marker="ctx")
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        assert seen == [{"marker": "ctx"}]
+        (spec,) = backend.created
+        assert spec.env == {"K": "{{ x }}"}
+        assert spec.block_network is False
+        assert spec.allow_egress_to == ["pypi.org"]
+
+    @pytest.mark.asyncio
+    async def test_for_run_copy_carries_the_resolved_spec(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=lambda ctx: SandboxSpec(env={"A": "1"}, block_network=False))
+        _resolve(ts)
+
+        forked = await ts.for_run(_ctx())
+        async with forked:
+            await _call(forked, "run_command", {"command": "x"})
+
+        assert backend.created[0].env == {"A": "1"}
+        assert backend.created[0].block_network is False
+
+    def test_a_result_that_is_not_a_spec_names_the_callable_and_the_type(self):
+        def build_spec(context):
+            return {"block_network": False}
+
+        ts = SandboxToolset(_RecordingBackend(), spec=build_spec)
+
+        with pytest.raises(TypeError, match=r"build_spec.*dict"):
+            _resolve(ts)
+
+    def test_a_result_with_an_owner_is_refused(self):
+        ts = SandboxToolset(_RecordingBackend(), spec=lambda ctx: SandboxSpec(owner="me"))
+
+        with pytest.raises(ValueError, match="SandboxSpec.owner"):
+            _resolve(ts)
+
+    @pytest.mark.asyncio
+    async def test_run_command_description_reflects_the_resolved_network_policy(self):
+        ts = SandboxToolset(_RecordingBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
+        _resolve(ts)
+
+        tools = await ts.get_tools(_ctx())
+
+        assert "outbound network access" in tools["run_command"].tool_def.description
+        assert "no network" not in tools["run_command"].tool_def.description.lower()
+
+    def test_the_resolution_log_names_the_network_policy_and_never_env(self, caplog):
+        ts = SandboxToolset(
+            _RecordingBackend(),
+            spec=lambda ctx: SandboxSpec(
+                env={"S": "sekrit"}, block_network=True, allow_egress_to_cidrs=["203.0.113.7/32"]
+            ),
+        )
+
+        with caplog.at_level(logging.INFO, logger=sandbox_module.log.name):
+            _resolve(ts)
+
+        assert caplog.records
+        messages = caplog.messages
+        assert any("203.0.113.7/32" in m and "block_network=True" in m for m in messages)
+        assert not any("sekrit" in m for m in messages)
+
+    @pytest.mark.parametrize("make_spec", _NAMELESS_SPEC_CALLABLES)
+    def test_a_callable_without_a_name_is_never_identified_by_its_repr(self, caplog, make_spec):
+        ts = SandboxToolset(_RecordingBackend(), spec=make_spec())
+        factory = ts._spec_factory
+
+        with caplog.at_level(logging.INFO, logger=sandbox_module.log.name):
+            _resolve(ts)
+
+        assert caplog.records
+        assert not any(_SECRET in message for message in caplog.messages)
+        assert _SECRET not in repr(factory)
+
+    @pytest.mark.parametrize("make_spec", _NAMELESS_NON_SPEC_CALLABLES)
+    def test_the_wrong_type_error_never_carries_what_the_callable_holds(self, make_spec):
+        ts = SandboxToolset(_RecordingBackend(), spec=make_spec())
+
+        with pytest.raises(TypeError, match="must return a SandboxSpec") as exc_info:
+            _resolve(ts)
+
+        assert _SECRET not in str(exc_info.value)
+
+    @pytest.mark.parametrize("make_spec", _NAMELESS_SPEC_CALLABLES)
+    def test_the_unresolved_callable_error_never_carries_what_the_callable_holds(self, make_spec):
+        ts = SandboxToolset(_RecordingBackend(), spec=make_spec())
+
+        with pytest.raises(SandboxTerminalError, match="AgentOperator") as exc_info:
+            ts._effective_spec
+
+        assert _SECRET not in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "bad", [{"TOKEN": _SECRET}, _SECRET], ids=["a-dict-given-for-a-spec", "a-string"]
+    )
+    def test_the_construction_error_never_prints_the_value_it_refused(self, bad):
+        with pytest.raises(TypeError, match="spec must be a SandboxSpec instance or a callable") as exc_info:
+            SandboxToolset(_RecordingBackend(), spec=bad)
+
+        assert _SECRET not in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("env", "named", "bad_value"),
+        [
+            pytest.param({"PORT": 8080, "TOKEN": _SECRET}, "['PORT']", "8080", id="int-value"),
+            pytest.param({"PORT": None, "TOKEN": _SECRET}, "['PORT']", None, id="none-value"),
+            pytest.param({1: "x", "TOKEN": _SECRET}, "[1]", None, id="int-key"),
+        ],
+    )
+    async def test_a_callable_returning_a_non_string_env_provisions_nothing(self, env, named, bad_value):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=lambda ctx: SandboxSpec(env=cast("dict[str, str]", env)))
+        _resolve(ts)
+
+        with pytest.raises(SandboxTerminalError, match="must map strings to strings") as exc_info:
+            async with ts:
+                await _call(ts, "run_command", {"command": "x"})
+
+        assert f"do not: {named}" in str(exc_info.value)
+        assert _SECRET not in str(exc_info.value)
+        assert bad_value is None or bad_value not in str(exc_info.value)
+        assert backend.created == []
 
 
 class TestAttachMode:

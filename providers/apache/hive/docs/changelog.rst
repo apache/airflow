@@ -27,6 +27,30 @@
 Changelog
 ---------
 
+10.0.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Validate ssl and zoo_keeper_namespace extras in HiveCliHook JDBC URL (#78244)``
+* ``Fix Hive Metastore Kerberos connections with protected SASL (#78911)``
+
+Misc
+~~~~
+
+* ``Remove unused provider dependencies (#77289)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Add missing unit tests for the apache.hive macros plugin (#72447)``
+
 10.0.0
 ......
 

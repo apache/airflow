@@ -195,8 +195,9 @@ class FakeFilesystem:
 class FakeSandbox:
     """One sandbox. Tests drive its behaviour by setting the attributes below."""
 
-    def __init__(self, object_id: str, **create_kwargs: Any) -> None:
+    def __init__(self, object_id: str, *command: str, **create_kwargs: Any) -> None:
         self.object_id = object_id
+        self.command = command
         self.create_kwargs = create_kwargs
         self.calls: list[tuple] = []
         # What ``Sandbox.create(tags=...)`` stamped, then whatever ``set_tags`` replaced it
@@ -264,10 +265,10 @@ class FakeSandboxFactory:
         self.next_process: FakeProcess | None = None
         self.from_id_clients: list[FakeClient | None] = []
 
-    def create(self, **kwargs: Any) -> FakeSandbox:
+    def create(self, *command: str, **kwargs: Any) -> FakeSandbox:
         if self.create_error is not None:
             raise self.create_error
-        sandbox = FakeSandbox(f"sb-{len(self.created)}", **kwargs)
+        sandbox = FakeSandbox(f"sb-{len(self.created)}", *command, **kwargs)
         if self.next_process is not None:
             sandbox.process = self.next_process
         self.created.append(sandbox)

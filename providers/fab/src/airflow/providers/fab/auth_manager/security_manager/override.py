@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 import msgspec
 import requests
-from flask import current_app, g, has_app_context, request, session
+from flask import current_app, g, has_app_context, has_request_context, request, session
 from flask_appbuilder import Model, const
 from flask_appbuilder.const import (
     AUTH_DB,
@@ -677,6 +677,20 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             except SQLAlchemyError:
                 session.rollback()
                 log.warning("Could not delete the database sessions of user %s", user.id, exc_info=True)
+            self._reset_current_session(user)
+
+    def _reset_current_session(self, user: User) -> None:
+        """
+        Move this request to a new, empty session if its session belongs to ``user``.
+
+        The session's row was just deleted and is never written again, so whatever the request stores
+        afterwards, such as the "Password Changed" message, is saved under the new id. Nothing from the
+        old session is carried over, so the user has to sign in again.
+        """
+        # The REST API and the CLI also reset sessions, without a Flask request.
+        if has_request_context() and str(session.get("_user_id")) == str(user.id):
+            session.clear()
+            self._rotate_session_id()
 
     @staticmethod
     def _find_user_session_ids(session, interface, user_session_model, user: User) -> list[int]:
@@ -1833,25 +1847,22 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
     def update_user(self, user: User) -> bool:
         try:
-            existing_user = self.session.get(self.user_model, user.id)
-            if existing_user:
-                existing_role_ids = {r.id for r in existing_user.roles}
-                existing_group_ids = {grp.id for grp in existing_user.groups}
-                new_role_ids = {r.id for r in user.roles}
-                new_group_ids = {grp.id for grp in user.groups}
-                if existing_role_ids != new_role_ids or existing_group_ids != new_group_ids:
-                    user.changed_on = datetime.datetime.now(tz=datetime.UTC)
-            merged_user = self.session.merge(user)
+            with self.session.no_autoflush:
+                merged_user = self.session.merge(user)
+                state = inspect(merged_user)
+                if state.attrs.roles.history.has_changes() or state.attrs.groups.history.has_changes():
+                    merged_user.changed_on = datetime.datetime.now(tz=datetime.UTC)
+            user_id = merged_user.id
             self.session.commit()
             self._reset_user_permissions_cache(merged_user)
-            log.info(const.LOGMSG_INF_SEC_UPD_USER, user)
+            log.info(const.LOGMSG_INF_SEC_UPD_USER, merged_user)
         except Exception as e:
             log.error(const.LOGMSG_ERR_SEC_UPD_USER, e)
             self.session.rollback()
             return False
         from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 
-        FabAuthManager.evict_cached_user(user.id)
+        FabAuthManager.evict_cached_user(user_id)
         return True
 
     @staticmethod

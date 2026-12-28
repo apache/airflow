@@ -51,8 +51,8 @@
 <!-- done -->
 <g id="node2" class="node">
 <title>done</title>
-<ellipse fill="#33404d" stroke="#33404d" cx="687.67" cy="-10.48" rx="6.48" ry="6.48"/>
-<ellipse fill="none" stroke="#33404d" cx="687.67" cy="-10.48" rx="10.48" ry="10.48"/>
+<ellipse fill="#33404d" stroke="#33404d" cx="663.67" cy="-10.48" rx="6.48" ry="6.48"/>
+<ellipse fill="none" stroke="#33404d" cx="663.67" cy="-10.48" rx="10.48" ry="10.48"/>
 </g>
 <!-- running -->
 <g id="node4" class="node">
@@ -110,16 +110,16 @@
 <!-- ready -->
 <g id="node6" class="node">
 <title>ready</title>
-<path fill="#e6f4ea" stroke="#3d8b57" d="M525.73,-419.5C525.73,-419.5 397.62,-419.5 397.62,-419.5 391.62,-419.5 385.62,-413.5 385.62,-407.5 385.62,-407.5 385.62,-383.98 385.62,-383.98 385.62,-377.98 391.62,-371.98 397.62,-371.98 397.62,-371.98 525.73,-371.98 525.73,-371.98 531.73,-371.98 537.73,-377.98 537.73,-383.98 537.73,-383.98 537.73,-407.5 537.73,-407.5 537.73,-413.5 531.73,-419.5 525.73,-419.5"/>
-<text xml:space="preserve" text-anchor="middle" x="461.68" y="-403.29" font-family="Helvetica,sans-Serif" font-size="11.00">Green</text>
-<text xml:space="preserve" text-anchor="middle" x="461.68" y="-391.29" font-family="Helvetica,sans-Serif" font-size="11.00">ready for maintainer review</text>
-<text xml:space="preserve" text-anchor="middle" x="461.68" y="-379.29" font-family="Helvetica,sans-Serif" font-size="11.00">CI passed</text>
+<path fill="#e6f4ea" stroke="#3d8b57" d="M493.73,-419.5C493.73,-419.5 365.62,-419.5 365.62,-419.5 359.62,-419.5 353.62,-413.5 353.62,-407.5 353.62,-407.5 353.62,-383.98 353.62,-383.98 353.62,-377.98 359.62,-371.98 365.62,-371.98 365.62,-371.98 493.73,-371.98 493.73,-371.98 499.73,-371.98 505.73,-377.98 505.73,-383.98 505.73,-383.98 505.73,-407.5 505.73,-407.5 505.73,-413.5 499.73,-419.5 493.73,-419.5"/>
+<text xml:space="preserve" text-anchor="middle" x="429.68" y="-403.29" font-family="Helvetica,sans-Serif" font-size="11.00">Green</text>
+<text xml:space="preserve" text-anchor="middle" x="429.68" y="-391.29" font-family="Helvetica,sans-Serif" font-size="11.00">ready for maintainer review</text>
+<text xml:space="preserve" text-anchor="middle" x="429.68" y="-379.29" font-family="Helvetica,sans-Serif" font-size="11.00">CI passed</text>
 </g>
 <!-- running&#45;&gt;ready -->
 <g id="edge5" class="edge">
 <title>running&#45;&gt;ready</title>
-<path fill="none" stroke="#5b6b80" d="M505.58,-595.54C482.75,-580.57 453.09,-556.6 439.68,-526.52 425.93,-495.7 435.36,-457.26 445.81,-430.24"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="448.97,-431.75 449.54,-421.17 442.5,-429.08 448.97,-431.75"/>
+<path fill="none" stroke="#5b6b80" d="M506.66,-595.55C484.13,-580.44 454.33,-556.26 439.68,-526.52 424.97,-496.68 423.87,-458.24 425.59,-430.96"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="429.07,-431.41 426.38,-421.16 422.09,-430.84 429.07,-431.41"/>
 <text xml:space="preserve" text-anchor="middle" x="465.18" y="-503.96" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">passes on a</text>
 <text xml:space="preserve" text-anchor="middle" x="465.18" y="-494.21" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">current base</text>
 </g>
@@ -152,7 +152,7 @@
 <title>running&#45;&gt;rebase</title>
 <path fill="none" stroke="#5b6b80" d="M584.41,-607.56C611.5,-602.74 644.67,-593.5 669.67,-575.77 683.76,-565.78 695.19,-550.5 703.54,-536.59"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="706.46,-538.53 708.33,-528.1 700.36,-535.09 706.46,-538.53"/>
-<text xml:space="preserve" text-anchor="middle" x="752.49" y="-567.22" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">passes, base 200+ commits</text>
+<text xml:space="preserve" text-anchor="middle" x="752.49" y="-567.22" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">passes, base 300+ commits</text>
 <text xml:space="preserve" text-anchor="middle" x="752.49" y="-557.47" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">behind or changed</text>
 <text xml:space="preserve" text-anchor="middle" x="752.49" y="-547.72" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">the same files</text>
 </g>
@@ -166,47 +166,47 @@
 <!-- ready&#45;&gt;running -->
 <g id="edge12" class="edge">
 <title>ready&#45;&gt;running</title>
-<path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M471.98,-419.9C479.08,-436.25 488.49,-458.76 495.68,-479 508.39,-514.82 520.54,-556.94 528.04,-584.21"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="524.65,-585.08 530.66,-593.81 531.4,-583.24 524.65,-585.08"/>
-<text xml:space="preserve" text-anchor="middle" x="540.25" y="-499.08" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">author pushes</text>
+<path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M452.27,-419.83C466.46,-435.43 484.19,-457.11 495.68,-479 513.62,-513.18 524.71,-556.6 530.54,-584.54"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="527.04,-584.88 532.42,-594.01 533.91,-583.52 527.04,-584.88"/>
+<text xml:space="preserve" text-anchor="middle" x="544.35" y="-499.08" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">author pushes</text>
 </g>
 <!-- project -->
 <g id="node10" class="node">
 <title>project</title>
-<path fill="#f2f4f7" stroke="#5b6b80" d="M797.6,-312.48C797.6,-312.48 695.75,-312.48 695.75,-312.48 689.75,-312.48 683.75,-306.48 683.75,-300.48 683.75,-300.48 683.75,-264.96 683.75,-264.96 683.75,-258.96 689.75,-252.96 695.75,-252.96 695.75,-252.96 797.6,-252.96 797.6,-252.96 803.6,-252.96 809.6,-258.96 809.6,-264.96 809.6,-264.96 809.6,-300.48 809.6,-300.48 809.6,-306.48 803.6,-312.48 797.6,-312.48"/>
-<text xml:space="preserve" text-anchor="middle" x="746.67" y="-296.27" font-family="Helvetica,sans-Serif" font-size="11.00">Project CI</text>
-<text xml:space="preserve" text-anchor="middle" x="746.67" y="-284.27" font-family="Helvetica,sans-Serif" font-size="11.00">(use project ci)</text>
-<text xml:space="preserve" text-anchor="middle" x="746.67" y="-272.27" font-family="Helvetica,sans-Serif" font-size="11.00">runs on the next push</text>
-<text xml:space="preserve" text-anchor="middle" x="746.67" y="-260.27" font-family="Helvetica,sans-Serif" font-size="11.00">or a close and reopen</text>
+<path fill="#f2f4f7" stroke="#5b6b80" d="M797.35,-312.48C797.35,-312.48 664,-312.48 664,-312.48 658,-312.48 652,-306.48 652,-300.48 652,-300.48 652,-264.96 652,-264.96 652,-258.96 658,-252.96 664,-252.96 664,-252.96 797.35,-252.96 797.35,-252.96 803.35,-252.96 809.35,-258.96 809.35,-264.96 809.35,-264.96 809.35,-300.48 809.35,-300.48 809.35,-306.48 803.35,-312.48 797.35,-312.48"/>
+<text xml:space="preserve" text-anchor="middle" x="730.67" y="-296.27" font-family="Helvetica,sans-Serif" font-size="11.00">Project CI</text>
+<text xml:space="preserve" text-anchor="middle" x="730.67" y="-284.27" font-family="Helvetica,sans-Serif" font-size="11.00">(use project ci)</text>
+<text xml:space="preserve" text-anchor="middle" x="730.67" y="-272.27" font-family="Helvetica,sans-Serif" font-size="11.00">authorized rerun or approval</text>
+<text xml:space="preserve" text-anchor="middle" x="730.67" y="-260.27" font-family="Helvetica,sans-Serif" font-size="11.00">or a new workflow run</text>
 </g>
 <!-- ready&#45;&gt;project -->
 <g id="edge17" class="edge">
 <title>ready&#45;&gt;project</title>
-<path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M476.9,-371.52C486.91,-358.09 501.19,-342.01 517.67,-332.48 564.82,-305.23 625.33,-293.15 672.3,-287.82"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="672.55,-291.32 682.13,-286.8 671.82,-284.35 672.55,-291.32"/>
-<text xml:space="preserve" text-anchor="middle" x="550.67" y="-343.43" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer adds</text>
-<text xml:space="preserve" text-anchor="middle" x="550.67" y="-333.68" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">use project ci</text>
+<path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M444.62,-371.75C454.63,-358.23 469,-341.97 485.68,-332.48 532.61,-305.77 591.85,-293.51 640.32,-287.96"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="640.68,-291.44 650.25,-286.91 639.94,-284.48 640.68,-291.44"/>
+<text xml:space="preserve" text-anchor="middle" x="518.67" y="-343.43" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer adds</text>
+<text xml:space="preserve" text-anchor="middle" x="518.67" y="-333.68" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">use project ci</text>
 </g>
 <!-- approved -->
 <g id="node11" class="node">
 <title>approved</title>
-<path fill="#f2f4f7" stroke="#5b6b80" d="M709.72,-193.46C709.72,-193.46 665.62,-193.46 665.62,-193.46 659.62,-193.46 653.62,-187.46 653.62,-181.46 653.62,-181.46 653.62,-169.46 653.62,-169.46 653.62,-163.46 659.62,-157.46 665.62,-157.46 665.62,-157.46 709.72,-157.46 709.72,-157.46 715.72,-157.46 721.72,-163.46 721.72,-169.46 721.72,-169.46 721.72,-181.46 721.72,-181.46 721.72,-187.46 715.72,-193.46 709.72,-193.46"/>
-<text xml:space="preserve" text-anchor="middle" x="687.67" y="-171.01" font-family="Helvetica,sans-Serif" font-size="11.00">Approved</text>
+<path fill="#f2f4f7" stroke="#5b6b80" d="M685.72,-193.46C685.72,-193.46 641.62,-193.46 641.62,-193.46 635.62,-193.46 629.62,-187.46 629.62,-181.46 629.62,-181.46 629.62,-169.46 629.62,-169.46 629.62,-163.46 635.62,-157.46 641.62,-157.46 641.62,-157.46 685.72,-157.46 685.72,-157.46 691.72,-157.46 697.72,-163.46 697.72,-169.46 697.72,-169.46 697.72,-181.46 697.72,-181.46 697.72,-187.46 691.72,-193.46 685.72,-193.46"/>
+<text xml:space="preserve" text-anchor="middle" x="663.67" y="-171.01" font-family="Helvetica,sans-Serif" font-size="11.00">Approved</text>
 </g>
 <!-- ready&#45;&gt;approved -->
 <g id="edge15" class="edge">
 <title>ready&#45;&gt;approved</title>
-<path fill="none" stroke="#5b6b80" d="M465.19,-371.54C470.93,-340.89 485.04,-286.82 516.67,-252.96 550.32,-216.95 604.06,-196.76 642.3,-186.29"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="642.88,-189.75 651.68,-183.85 641.12,-182.98 642.88,-189.75"/>
-<text xml:space="preserve" text-anchor="middle" x="558.67" y="-279.05" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer approves</text>
+<path fill="none" stroke="#5b6b80" d="M433.19,-371.54C438.93,-340.89 453.04,-286.82 484.68,-252.96 520.24,-214.9 577.88,-194.93 618.11,-185.08"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="618.79,-188.51 627.74,-182.84 617.21,-181.69 618.79,-188.51"/>
+<text xml:space="preserve" text-anchor="middle" x="526.67" y="-279.05" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer approves</text>
 </g>
 <!-- authordraft&#45;&gt;ready -->
 <g id="edge7" class="edge">
 <title>authordraft&#45;&gt;ready</title>
-<path fill="none" stroke="#5b6b80" d="M163.66,-479.1C225.85,-461.92 311.15,-438.34 374.56,-420.82"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="375.17,-424.28 383.87,-418.24 373.3,-417.53 375.17,-424.28"/>
-<text xml:space="preserve" text-anchor="middle" x="338.34" y="-450.45" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">author marks it</text>
-<text xml:space="preserve" text-anchor="middle" x="338.34" y="-440.7" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">ready for review</text>
+<path fill="none" stroke="#5b6b80" d="M158.48,-478.58C212.91,-462.15 286.04,-440.09 342.64,-423.01"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="343.36,-426.44 351.92,-420.2 341.34,-419.74 343.36,-426.44"/>
+<text xml:space="preserve" text-anchor="middle" x="319.47" y="-450.45" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">author marks it</text>
+<text xml:space="preserve" text-anchor="middle" x="319.47" y="-440.7" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">ready for review</text>
 </g>
 <!-- rebase&#45;&gt;running -->
 <g id="edge11" class="edge">
@@ -219,10 +219,10 @@
 <!-- rebase&#45;&gt;approved -->
 <g id="edge16" class="edge">
 <title>rebase&#45;&gt;approved</title>
-<path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M709.02,-478.64C690.13,-434.93 653.83,-336.99 665.67,-252.96 667.99,-236.55 672.96,-218.72 677.6,-204.41"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="680.82,-205.81 680.7,-195.21 674.19,-203.57 680.82,-205.81"/>
-<text xml:space="preserve" text-anchor="middle" x="723.41" y="-343.43" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer approves;</text>
-<text xml:space="preserve" text-anchor="middle" x="723.41" y="-333.68" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">merge waits for the rebase</text>
+<path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M705.24,-478.7C684.56,-444.14 647.46,-376.15 633.67,-312.48 628.08,-286.63 628.76,-278.95 633.67,-252.96 636.86,-236.09 643.68,-218.18 650.02,-203.93"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="653.03,-205.75 654.06,-195.2 646.68,-202.81 653.03,-205.75"/>
+<text xml:space="preserve" text-anchor="middle" x="698.19" y="-343.43" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer approves;</text>
+<text xml:space="preserve" text-anchor="middle" x="698.19" y="-333.68" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">merge waits for the rebase</text>
 </g>
 <!-- needs&#45;&gt;running -->
 <g id="edge13" class="edge">
@@ -235,23 +235,23 @@
 <!-- needs&#45;&gt;project -->
 <g id="edge18" class="edge">
 <title>needs&#45;&gt;project</title>
-<path fill="none" stroke="#5b6b80" d="M831.56,-715.31C898.46,-706.39 978.67,-681.73 978.67,-614.77 978.67,-614.77 978.67,-614.77 978.67,-394.74 978.67,-323.68 889.02,-298.07 821.18,-288.86"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="821.93,-285.42 811.57,-287.65 821.06,-292.37 821.93,-285.42"/>
+<path fill="none" stroke="#5b6b80" d="M831.56,-715.31C898.46,-706.39 978.67,-681.73 978.67,-614.77 978.67,-614.77 978.67,-614.77 978.67,-394.74 978.67,-323.32 891.93,-297.55 821.05,-288.41"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="821.67,-284.96 811.33,-287.26 820.85,-291.91 821.67,-284.96"/>
 <text xml:space="preserve" text-anchor="middle" x="1040.17" y="-503.96" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer reviews the</text>
 <text xml:space="preserve" text-anchor="middle" x="1040.17" y="-494.21" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">CI change, adds use project ci</text>
 </g>
 <!-- project&#45;&gt;approved -->
 <g id="edge19" class="edge">
 <title>project&#45;&gt;approved</title>
-<path fill="none" stroke="#5b6b80" d="M730.4,-252.68C721.81,-237.35 711.33,-218.66 702.9,-203.62"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="706.12,-202.21 698.18,-195.2 700.02,-205.64 706.12,-202.21"/>
-<text xml:space="preserve" text-anchor="middle" x="760.94" y="-224.41" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">project CI passes,</text>
-<text xml:space="preserve" text-anchor="middle" x="760.94" y="-214.66" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer approves</text>
+<path fill="none" stroke="#5b6b80" d="M712.19,-252.68C702.34,-237.2 690.31,-218.3 680.69,-203.19"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="683.9,-201.71 675.58,-195.16 677.99,-205.47 683.9,-201.71"/>
+<text xml:space="preserve" text-anchor="middle" x="741.18" y="-224.41" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">project CI passes,</text>
+<text xml:space="preserve" text-anchor="middle" x="741.18" y="-214.66" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">maintainer approves</text>
 </g>
 <!-- approved&#45;&gt;running -->
 <g id="edge14" class="edge">
 <title>approved&#45;&gt;running</title>
-<path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M722.22,-181.22C773.73,-190.48 864.67,-216.11 864.67,-281.72 864.67,-503.76 864.67,-503.76 864.67,-503.76 864.67,-541.98 850.03,-555.42 817.67,-575.77 781.77,-598.36 667.04,-607.29 595.46,-610.73"/>
+<path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M697.77,-179.02C755.12,-185.38 864.67,-207.27 864.67,-281.72 864.67,-503.76 864.67,-503.76 864.67,-503.76 864.67,-541.98 850.03,-555.42 817.67,-575.77 781.77,-598.36 667.04,-607.29 595.46,-610.73"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="595.71,-607.21 585.88,-611.16 596.03,-614.2 595.71,-607.21"/>
 <text xml:space="preserve" text-anchor="middle" x="893.92" y="-396.94" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">author pushes</text>
 <text xml:space="preserve" text-anchor="middle" x="893.92" y="-387.19" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">or rebases</text>
@@ -259,22 +259,22 @@
 <!-- merged -->
 <g id="node12" class="node">
 <title>merged</title>
-<path fill="#e6f4ea" stroke="#3d8b57" d="M704.85,-97.96C704.85,-97.96 670.5,-97.96 670.5,-97.96 664.5,-97.96 658.5,-91.96 658.5,-85.96 658.5,-85.96 658.5,-73.96 658.5,-73.96 658.5,-67.96 664.5,-61.96 670.5,-61.96 670.5,-61.96 704.85,-61.96 704.85,-61.96 710.85,-61.96 716.85,-67.96 716.85,-73.96 716.85,-73.96 716.85,-85.96 716.85,-85.96 716.85,-91.96 710.85,-97.96 704.85,-97.96"/>
-<text xml:space="preserve" text-anchor="middle" x="687.67" y="-75.51" font-family="Helvetica,sans-Serif" font-size="11.00">Merged</text>
+<path fill="#e6f4ea" stroke="#3d8b57" d="M680.85,-97.96C680.85,-97.96 646.5,-97.96 646.5,-97.96 640.5,-97.96 634.5,-91.96 634.5,-85.96 634.5,-85.96 634.5,-73.96 634.5,-73.96 634.5,-67.96 640.5,-61.96 646.5,-61.96 646.5,-61.96 680.85,-61.96 680.85,-61.96 686.85,-61.96 692.85,-67.96 692.85,-73.96 692.85,-73.96 692.85,-85.96 692.85,-85.96 692.85,-91.96 686.85,-97.96 680.85,-97.96"/>
+<text xml:space="preserve" text-anchor="middle" x="663.67" y="-75.51" font-family="Helvetica,sans-Serif" font-size="11.00">Merged</text>
 </g>
 <!-- approved&#45;&gt;merged -->
 <g id="edge20" class="edge">
 <title>approved&#45;&gt;merged</title>
-<path fill="none" stroke="#5b6b80" d="M687.67,-157.31C687.67,-143.95 687.67,-125.11 687.67,-109.49"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="691.18,-109.83 687.68,-99.83 684.18,-109.83 691.18,-109.83"/>
-<text xml:space="preserve" text-anchor="middle" x="737.17" y="-128.91" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">merged, or auto&#45;merged</text>
-<text xml:space="preserve" text-anchor="middle" x="737.17" y="-119.16" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">once CI passed is green</text>
+<path fill="none" stroke="#5b6b80" d="M663.67,-157.31C663.67,-143.95 663.67,-125.11 663.67,-109.49"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="667.18,-109.83 663.68,-99.83 660.18,-109.83 667.18,-109.83"/>
+<text xml:space="preserve" text-anchor="middle" x="713.17" y="-128.91" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">merged, or auto&#45;merged</text>
+<text xml:space="preserve" text-anchor="middle" x="713.17" y="-119.16" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#33404d">once CI passed is green</text>
 </g>
 <!-- merged&#45;&gt;done -->
 <g id="edge23" class="edge">
 <title>merged&#45;&gt;done</title>
-<path fill="none" stroke="#5b6b80" d="M687.67,-61.58C687.67,-52.78 687.67,-42.01 687.67,-32.71"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="691.18,-32.79 687.68,-22.79 684.18,-32.79 691.18,-32.79"/>
+<path fill="none" stroke="#5b6b80" d="M663.67,-61.58C663.67,-52.78 663.67,-42.01 663.67,-32.71"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="667.18,-32.79 663.68,-22.79 660.18,-32.79 667.18,-32.79"/>
 </g>
 <!-- closed&#45;&gt;waiting -->
 <g id="edge22" class="edge">

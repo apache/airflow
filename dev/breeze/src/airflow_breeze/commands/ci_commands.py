@@ -1741,6 +1741,12 @@ def set_milestone(
     "this run's items. Without it every item is reported on every run.",
 )
 @click.option(
+    "--retained-runs-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    envvar="RETAINED_RUNS_FILE",
+    help="Persistent record of retained gate-only workflow runs.",
+)
+@click.option(
     "--draft-changes-file",
     type=click.Path(dir_okay=False, path_type=Path),
     envvar="DRAFT_CHANGES_FILE",
@@ -1770,6 +1776,7 @@ def fork_ci_reconcile(
     config_path: Path | None,
     output_file: Path,
     reported_file: Path | None,
+    retained_runs_file: Path | None,
     draft_changes_file: Path | None,
     run_url: str,
     pull_requests: tuple[int, ...],
@@ -1791,6 +1798,7 @@ def fork_ci_reconcile(
         output_file=output_file,
         workflows_dir=AIRFLOW_ROOT_PATH / ".github" / "workflows",
         reported_file=reported_file,
+        retained_runs_file=retained_runs_file,
         draft_changes_file=draft_changes_file,
         pull_requests=pull_requests,
     )
@@ -1798,6 +1806,60 @@ def fork_ci_reconcile(
     if github_output:
         with open(github_output, "a") as f:
             f.write(get_ga_output("has-alerts", has_alerts) + "\n")
+
+
+def _move_pull_request(move, pr_number: int, github_repository: str) -> None:
+    from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
+    from airflow_breeze.utils.shared_options import get_dry_run
+
+    dry_run = get_dry_run()
+    try:
+        done = move(GitHubClient(github_repository, dry_run=dry_run), pr_number)
+    except (GitHubError, ValueError) as e:
+        console_print(f"[error]#{pr_number}: {e}[/]")
+        sys.exit(1)
+    if not done:
+        console_print(f"[info]#{pr_number}: nothing to change[/]")
+    for action in done:
+        console_print(f"[info]#{pr_number}: {'would have ' if dry_run else ''}{action}[/]")
+
+
+@ci_group.command(
+    name="use-project-ci",
+    help="Move a pull request to project CI (AIP-120): withhold its fork CI `CI passed`, label it "
+    "`use project ci` and close and reopen it to start project CI.",
+)
+@click.argument("pr_number", type=int)
+@click.option(
+    "--restart/--no-restart",
+    default=True,
+    show_default=True,
+    help="Close and reopen the pull request to start project CI at once. Without it, the fork CI "
+    "monitor starts it on its next run if it can, otherwise the author's next push does.",
+)
+@option_github_repository
+@option_verbose
+@option_dry_run
+def use_project_ci(pr_number: int, restart: bool, github_repository: str):
+    import functools
+
+    from airflow_breeze.utils.fork_ci_pr_move import move_to_project_ci
+
+    _move_pull_request(functools.partial(move_to_project_ci, restart=restart), pr_number, github_repository)
+
+
+@ci_group.command(
+    name="use-fork-ci",
+    help="Move a pull request to fork CI (AIP-120): label it `use fork ci` instead of `use project ci`.",
+)
+@click.argument("pr_number", type=int)
+@option_github_repository
+@option_verbose
+@option_dry_run
+def use_fork_ci(pr_number: int, github_repository: str):
+    from airflow_breeze.utils.fork_ci_pr_move import move_to_fork_ci
+
+    _move_pull_request(move_to_fork_ci, pr_number, github_repository)
 
 
 @ci_group.command(

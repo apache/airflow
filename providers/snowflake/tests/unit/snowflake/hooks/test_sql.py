@@ -18,10 +18,10 @@
 #
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
-from snowflake.connector import DictCursor
+from snowflake.connector import DictCursor, SnowflakeConnection
 
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.snowflake.hooks.snowflake import SnowflakeHook
@@ -34,7 +34,7 @@ PASSWORD = "password"
 
 class SnowflakeHookForTests(SnowflakeHook):
     conn_name_attr = "snowflake_conn_id"
-    get_conn = MagicMock(name="conn")
+    get_conn = create_autospec(SnowflakeHook.get_conn, return_value=MagicMock(spec=SnowflakeConnection))
 
 
 def get_cursor_descriptions(fields: list[str]) -> list[tuple[str]]:

@@ -66,7 +66,7 @@ export const MappedGridTI = ({ dagId, instance, mapIndex, rowId, runId, taskId }
         <TaskInstanceTooltip openDelay={500} positioning={{ placement: "bottom" }} taskInstance={instance}>
           <Box
             as="span"
-            borderRadius={4}
+            borderRadius="sm"
             display="flex"
             outlineColor={isSelectedInstance ? outlineColor : undefined}
             outlineOffset="1px"
@@ -87,7 +87,7 @@ export const MappedGridTI = ({ dagId, instance, mapIndex, rowId, runId, taskId }
             >
               <Badge
                 alignItems="center"
-                borderRadius={4}
+                borderRadius="sm"
                 colorPalette={instance.state ?? "none"}
                 display="flex"
                 height={`${TASK_BAR_HEIGHT_PX}px`}

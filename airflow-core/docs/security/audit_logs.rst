@@ -197,6 +197,7 @@ Task Instance Events
 - ``state mismatch``: Task instance state changed externally (outside of Airflow)
 - ``stuck in queued reschedule``: Task instance was stuck in queued state and rescheduled
 - ``stuck in queued tries exceeded``: Task instance exceeded maximum requeue attempts
+- ``alias asset event skipped``: Task instance added an asset through an asset alias, and Airflow skipped the asset because it :ref:`conflicts with an asset that a Dag references <asset_alias_conflicts>`
 
 **User-initiated task events**:
 
