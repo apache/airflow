@@ -269,8 +269,6 @@ def is_iso_datetime_type(val: str | datetime.datetime) -> datetime.datetime:
     if isinstance(val, datetime.datetime):
         return val
     try:
-        if val.endswith("Z"):
-            val = val[:-1] + "+00:00"
         return datetime.datetime.fromisoformat(val)
     except ValueError as e:
         raise argparse.ArgumentTypeError(f"invalid datetime value: {val!r}") from e

@@ -89,7 +89,16 @@ function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
   };
 }
 
-function fromWireConnection(body: WireConnectionResult): ConnectionResult {
+function isWireConnection(
+  body: Record<string, unknown> | null,
+): body is Record<string, unknown> & WireConnectionResult {
+  return body !== null && typeof body.conn_id === "string" && typeof body.conn_type === "string";
+}
+
+function fromWireConnection(body: Record<string, unknown> | null): ConnectionResult {
+  if (!isWireConnection(body)) {
+    throw new Error("GetConnection: the supervisor answered without a conn_id and conn_type");
+  }
   return {
     id: body.conn_id,
     type: body.conn_type,
@@ -290,7 +299,8 @@ export function createCoordinatorClient(
         return null;
       }
       logs?.warning(`${op} failed`, { error: err.code });
-      throw new Error(`${op} failed: ${err.code}`);
+      const detail = err.detail == null ? "" : ` ${JSON.stringify(err.detail)}`;
+      throw new Error(`${op} failed: ${err.code}${detail}`);
     }
     const body = frame.body as Record<string, unknown> | null;
     if (expectedType !== null && body?.type !== expectedType) {
@@ -489,7 +499,7 @@ export function createCoordinatorClient(
 
     async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
       const { value } = await client.getXComEntry(opts);
-      return (value as unknown as T) ?? null;
+      return (value as T) ?? null;
     },
 
     async setXCom<T>(opts: SetXComOpts<T>): Promise<void> {
@@ -582,7 +592,7 @@ export function createCoordinatorClient(
         "GetConnection",
         "ConnectionResult",
         msg,
-        (body) => fromWireConnection(body as unknown as WireConnectionResult),
+        (body) => fromWireConnection(body),
         CONNECTION_ABSENT_POLICY,
       );
     },
@@ -605,9 +615,10 @@ export function createCoordinatorClient(
 interface FrameError {
   code: string;
   statusCode?: number;
+  detail?: unknown;
 }
 
-/** Extract the error code and optional HTTP status from a response frame.
+/** Extract the error code, optional HTTP status, and detail from a response frame.
  *  Returns `null` for non-error frames. */
 export function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError | null {
   // Case 1: error field on the frame itself
@@ -617,7 +628,7 @@ export function parseFrameError(frame: { body: unknown; error?: unknown }): Fram
       const e = frame.error as Record<string, unknown>;
       if (typeof e.error === "string") {
         const detail = e.detail as { status_code?: number } | undefined;
-        return { code: e.error, statusCode: detail?.status_code };
+        return { code: e.error, statusCode: detail?.status_code, detail };
       }
     }
   }
@@ -625,7 +636,7 @@ export function parseFrameError(frame: { body: unknown; error?: unknown }): Fram
   const body = frame.body as Record<string, unknown> | null;
   if (body?.type === "ErrorResponse" && typeof body.error === "string") {
     const detail = body.detail as { status_code?: number } | undefined;
-    return { code: body.error, statusCode: detail?.status_code };
+    return { code: body.error, statusCode: detail?.status_code, detail };
   }
   return null;
 }

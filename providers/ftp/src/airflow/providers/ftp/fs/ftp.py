@@ -19,7 +19,7 @@ from __future__ import annotations
 import ftplib
 from typing import TYPE_CHECKING, Any
 
-from fsspec.implementations.ftp import FTPFileSystem
+from fsspec.implementations.ftp import FTPFile, FTPFileSystem
 
 from airflow.providers.common.compat.sdk import BaseHook
 from airflow.providers.ftp.hooks.ftp import _get_passive_mode
@@ -30,6 +30,21 @@ if TYPE_CHECKING:
 schemes = ["ftp"]
 
 _LISTINGS_EXPIRY_SECONDS = 10
+
+
+class _FTPAppendFile(FTPFile):
+    """``FTPFile`` for append mode, where fsspec sends ``STOR`` and so replaces the existing content."""
+
+    def _upload_chunk(self, final=False):
+        self.buffer.seek(0)
+        # APPE adds to the end of the file, and creates the file when it does not exist.
+        try:
+            self.fs.ftp.storbinary(f"APPE {self.path}", self.buffer, blocksize=self.blocksize)
+        except Exception:
+            # close() would send the block again, after the part of it that the server may have added.
+            self.closed = True
+            raise
+        return True
 
 
 class _LongLivedFTPFileSystem(FTPFileSystem):
@@ -89,11 +104,29 @@ class _LongLivedFTPFileSystem(FTPFileSystem):
             self.invalidate_cache()
             self.makedirs(parent, exist_ok=True)
 
-    def _open(self, path, mode="rb", **kwargs):
+    def _open(self, path, mode="rb", block_size=None, cache_options=None, autocommit=True, **kwargs):
+        if mode == "ab" and not autocommit:
+            # A transaction writes to a temporary file and moves it over the target when it ends.
+            raise NotImplementedError("Appending to a file inside a transaction is not supported.")
         self._ensure_connected()
         if mode != "rb":
             self._create_parent_folders(path)
-        return super()._open(path, mode=mode, **kwargs)
+        if mode == "ab":
+            return _FTPAppendFile(
+                self,
+                self._strip_protocol(path),
+                mode=mode,
+                block_size=block_size or self.blocksize,
+                cache_options=cache_options,
+            )
+        return super()._open(
+            path,
+            mode=mode,
+            block_size=block_size,
+            cache_options=cache_options,
+            autocommit=autocommit,
+            **kwargs,
+        )
 
     def get_file(self, rpath, lpath, **kwargs):
         self._ensure_connected()

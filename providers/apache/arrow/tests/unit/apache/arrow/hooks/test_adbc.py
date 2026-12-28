@@ -41,7 +41,7 @@ class TestAdbcHook:
         self.conn.adbc_get_table_schema.return_value = schema([field("col", string())])
         self.conn.extra_dejson = {}
         # get_messages is not on the dbapi.Connection spec but is called by AdbcHookMock.get_db_log_messages
-        self.conn.get_messages = mock.MagicMock(return_value=[])
+        self.conn.get_messages = lambda: []
         conn = self.conn
 
         logging.root.disabled = True
@@ -122,18 +122,22 @@ class TestAdbcHook:
         assert sql.startswith("INSERT INTO table")
         assert batch.num_rows == 2
 
-    @mock.patch.object(AdbcHook, "_generate_insert_sql", return_value="REPLACE INTO table (col) VALUES ($1)")
+    @mock.patch.object(
+        AdbcHook, "_generate_insert_sql", return_value="REPLACE INTO table (col) VALUES ($1)", autospec=True
+    )
     def test_insert_rows_replace_binds_even_with_fast_executemany(self, generate_insert_sql):
         """replace=True cannot go through bulk ingest, so it must bind to the generated statement."""
         rows = [("a",), ("b",)]
         self.hook.insert_rows("table", rows, replace=True, fast_executemany=True)
 
-        assert generate_insert_sql.call_args[0][3] is True
+        assert generate_insert_sql.call_args[0][4] is True
         self.cur.adbc_ingest.assert_not_called()
         self.cur.executemany.assert_called_once()
         assert self.cur.executemany.call_args[0][0] == "REPLACE INTO table (col) VALUES ($1)"
 
-    @mock.patch.object(AdbcHook, "_generate_insert_sql", return_value="REPLACE INTO table (col) VALUES ($1)")
+    @mock.patch.object(
+        AdbcHook, "_generate_insert_sql", return_value="REPLACE INTO table (col) VALUES ($1)", autospec=True
+    )
     def test_insert_rows_replace_with_fast_executemany_logs_debug_not_info(self, _generate_insert_sql):
         """The caller did not ask for ingest explicitly, so binding for replace=True is only a debug note."""
         self.hook._log = mock.MagicMock(spec=logging.Logger)
@@ -216,7 +220,7 @@ class TestAdbcHook:
 
     def test_set_autocommit_applies_adbc_option(self):
         """set_autocommit must call set_autocommit() on the underlying AdbcConnection."""
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=dbapi.Connection)
         self.hook.set_autocommit(conn, True)
         conn.adbc_connection.set_autocommit.assert_called_once_with(True)
         assert conn.autocommit is True
@@ -239,7 +243,7 @@ class TestAdbcHook:
     def test_insert_rows_does_not_set_fast_executemany_on_cursor(self):
         """ADBC cursors have no fast_executemany attribute; the flag selects the path instead."""
         cur = mock.MagicMock(spec=Cursor)
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=dbapi.Connection)
         conn.cursor.return_value = cur
         conn.adbc_get_table_schema.return_value = schema([field("col", string())])
         conn.extra_dejson = {}
@@ -256,7 +260,7 @@ class TestAdbcHook:
         from pyarrow import int64
 
         cur = mock.MagicMock(spec=Cursor)
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=dbapi.Connection)
         conn.cursor.return_value = cur
         # Table declares (first TEXT, last TEXT, age INT64) — note: first before last.
         conn.adbc_get_table_schema.return_value = schema(
@@ -441,7 +445,7 @@ class TestAdbcHook:
     def test_uri(self, connection, expected):
         assert self._make_real_conn_hook(connection).uri == expected
 
-    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect")
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
     def test_get_conn_forwards_db_kwargs(self, mock_connect):
         conn = Connection(
             conn_id="adbc_default",
@@ -466,7 +470,7 @@ class TestAdbcHook:
         assert kw["db_kwargs"]["password"] == "secret"
         assert kw["db_kwargs"]["uri"] == "file::memory:"
 
-    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect")
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
     def test_get_conn_forwards_conn_kwargs(self, mock_connect):
         conn = Connection(
             conn_id="adbc_default",
@@ -495,7 +499,7 @@ class TestAdbcHook:
             "adbc.connection.read_only": "true",
         }
 
-    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect")
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
     def test_get_conn_forwards_entrypoint(self, mock_connect):
         conn = Connection(
             conn_id="adbc_default",
@@ -537,7 +541,7 @@ class TestAdbcHook:
         hook = self.make_hook_for_conn(conn)
         assert hook.dialect_name == "default"
 
-    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect")
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
     def test_get_conn_empty_extras_defaults(self, mock_connect):
         conn = Connection(
             conn_id="adbc_default",

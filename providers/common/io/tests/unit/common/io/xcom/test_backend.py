@@ -18,7 +18,8 @@
 from __future__ import annotations
 
 import uuid
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -557,18 +558,38 @@ class TestXComObjectStorageBackend:
         original_get_full_path = XComObjectStorageBackend._get_full_path
 
         with patch.object(
-            XComObjectStorageBackend,
-            "_get_full_path",
-            side_effect=conditional_side_effect,
+            XComObjectStorageBackend, "_get_full_path", side_effect=conditional_side_effect, autospec=True
         ):
             XCom = resolve_xcom_backend()
             airflow.models.xcom.XCom = XCom
 
             serialized_data = XCom.serialize_value(value)
-            mock_xcom_ser = MagicMock(value=serialized_data)
+            mock_xcom_ser = SimpleNamespace(value=serialized_data)
             deserialized_data = XCom.deserialize_value(mock_xcom_ser)
 
             assert deserialized_data == expected_value
+
+    def test_get_full_path_rejects_a_path_resolving_outside_the_base_path(self):
+        with pytest.raises(ValueError, match="Invalid key"):
+            XComObjectStorageBackend._get_full_path(f"{self.path}/../outside.json")
+
+    def test_serialize_value_refuses_a_path_with_a_dot_dot_segment(self, tmp_path):
+        value = {"key": "bigvaluebigvaluebigvalue" * 100}
+
+        with pytest.raises(ValueError, match="the path has a '..' segment"):
+            XComObjectStorageBackend.serialize_value(value, dag_id="dag", run_id="..", task_id="task")
+
+        assert not list((tmp_path / "xcom").iterdir())
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="store_value is called from Airflow 3.4")
+    def test_store_value_refuses_a_path_with_a_dot_dot_segment(self, tmp_path):
+        value = {"key": "bigvaluebigvaluebigvalue" * 100}
+        coordinate = XComCoordinate("dag", "..", "task", uuid.uuid4())
+
+        with pytest.raises(ValueError, match="the path has a '..' segment"):
+            XComObjectStorageBackend.store_value(coordinate, "key", value)
+
+        assert not list((tmp_path / "xcom").iterdir())
 
     @pytest.mark.parametrize("path", ["", "relative/xcom", "/abs/xcom"])
     def test_serialize_value_rejects_a_path_without_a_scheme(self, path):

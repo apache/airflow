@@ -27,10 +27,11 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Collection, Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from subprocess import check_output
 from typing import TYPE_CHECKING, Any, TypeVar, cast
+from urllib.parse import urlsplit
 
 import google.auth
 import google_auth_httplib2
@@ -438,10 +439,32 @@ class GoogleBaseHook(BaseHook):
 
     @staticmethod
     def is_default_universe() -> bool:
-        global_universe_domain = os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", None)
-        if global_universe_domain in ("googleapis.com", "", None):
-            return True
-        return False
+        return GoogleBaseHook.get_universe_domain() == "googleapis.com"
+
+    @staticmethod
+    def get_universe_domain() -> str:
+        """Return the configured universe domain, ``googleapis.com`` in the Google default universe."""
+        return os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN") or "googleapis.com"
+
+    @staticmethod
+    def get_regional_api_endpoint(
+        service: str, region: str | None, *, multi_regions: Collection[str] = ()
+    ) -> str | None:
+        """
+        Return the regional ``host:port`` of ``service`` on the configured universe domain.
+
+        :param service: The service name in the host, for example ``aiplatform``.
+        :param region: The region of the resource. ``None`` and ``global`` return ``None`` so the client
+            keeps its default (global) host.
+        :param multi_regions: Locations served only from regional endpoint (REP) hosts, such as Vertex AI's
+            ``us`` and ``eu``.
+        """
+        if not region or region == "global":
+            return None
+        universe_domain = GoogleBaseHook.get_universe_domain()
+        if region in multi_regions:
+            return f"{service}.{region}.rep.{universe_domain}:443"
+        return f"{region}-{service}.{universe_domain}:443"
 
     @staticmethod
     def get_high_value_cookie_domain() -> str:
@@ -453,22 +476,27 @@ class GoogleBaseHook(BaseHook):
         api_endpoint_override: str | None = None,
     ) -> ClientOptions:
         """Return the ClientOptions object for Google API."""
-        global_universe_domain = os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", None)
-
+        if self.is_default_universe():
+            if api_endpoint_override:
+                return ClientOptions(api_endpoint=api_endpoint_override)
+            # Keep an explicitly configured ``googleapis.com`` on the client options.
+            return ClientOptions(universe_domain=os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN") or None)
+        universe_domain = self.get_universe_domain()
         if api_endpoint_override:
-            if self.is_default_universe():
-                return ClientOptions(
-                    api_endpoint=api_endpoint_override,
-                )
+            # ``api_endpoint`` is ``host[:port]``, but tolerate a URL with a scheme.
+            parts = urlsplit(
+                api_endpoint_override if "//" in api_endpoint_override else f"//{api_endpoint_override}"
+            )
+            # Regional endpoints built on the configured universe domain (for example by the Vertex AI
+            # hooks) stay valid there; endpoints on another domain would leave the universe.
+            if (parts.hostname or "").endswith(f".{universe_domain}"):
+                return ClientOptions(api_endpoint=api_endpoint_override, universe_domain=universe_domain)
             self.log.info(
-                "Ignoring api_endpoint_override because the universe domain is not Google default universe."
+                "Ignoring api_endpoint_override %s because it is not on the configured universe domain %s.",
+                api_endpoint_override,
+                universe_domain,
             )
-        if global_universe_domain:
-            return ClientOptions(
-                universe_domain=global_universe_domain,
-            )
-
-        return ClientOptions()
+        return ClientOptions(universe_domain=universe_domain)
 
     def get_credentials(self) -> Credentials:
         """

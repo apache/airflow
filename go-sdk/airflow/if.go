@@ -93,7 +93,7 @@ func (d *DagRef) addIf(method string, group *TaskGroupRef, fn any, opts []TaskOp
 		))
 	}
 	ifRef := &IfRef{}
-	d.addTask(method, group, fn, opts, ifRef)
+	d.addTask(method, group, fn, opts, ifRef, false, false)
 	return ifRef
 }
 
@@ -183,6 +183,8 @@ func (g *IfRef) setTask(side string, task *TaskRef) {
 			method, condition, d.dagID, task.taskID, otherSide,
 		))
 	}
+	_, exists := d.edgeLabels[edgeKey{upstream: condition, downstream: task.taskID}]
+	d.checkLoopEdgeLocked(method, nodeEndpoint{task: g.task}, nodeEndpoint{task: task}, exists)
 	*slot = task
 	// The task runs after the condition, so it is a downstream task of it. Recording the edge is
 	// what puts the condition in the serialized Dag as the task's upstream, and what lets

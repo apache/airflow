@@ -20,15 +20,15 @@ from __future__ import annotations
 from unittest import mock
 
 from airflow.providers.common.compat.openlineage.facet import Dataset
-from airflow.providers.common.io.operators.file_transfer import FileTransferOperator
+from airflow.providers.common.io.operators.file_transfer import FileTransferOperator, ObjectStoragePath
 
 
 def test_file_transfer_copy():
     with mock.patch(
-        "airflow.providers.common.io.operators.file_transfer.ObjectStoragePath"
+        "airflow.providers.common.io.operators.file_transfer.ObjectStoragePath", autospec=True
     ) as mock_object_storage_path:
-        source_path = mock.MagicMock()
-        target_path = mock.MagicMock()
+        source_path = mock.MagicMock(spec=ObjectStoragePath)
+        target_path = mock.MagicMock(spec=ObjectStoragePath)
         mock_object_storage_path.side_effect = [source_path, target_path]
         source_path.exists.return_value = True
         target_path.exists.return_value = False
@@ -70,8 +70,10 @@ def test_get_openlineage_facets_on_start():
 
 
 def test_get_openlineage_facets_on_start_without_namespace():
-    mock_src = mock.MagicMock(key="/src_key", protocol="s3", bucket="src_bucket", sep="/")
-    mock_dst = mock.MagicMock(key="dst_key", protocol="gcs", bucket="", sep="/")
+    mock_src = mock.MagicMock(
+        spec=ObjectStoragePath, key="/src_key", protocol="s3", bucket="src_bucket", sep="/"
+    )
+    mock_dst = mock.MagicMock(spec=ObjectStoragePath, key="dst_key", protocol="gcs", bucket="", sep="/")
 
     # Ensure the `namespace` attribute does not exist
     if hasattr(mock_src, "namespace"):
@@ -86,8 +88,6 @@ def test_get_openlineage_facets_on_start_without_namespace():
         source_conn_id="source_conn_id",
         dest_conn_id="dest_conn_id",
     )
-    # Make sure the _get_path method returns the mock objects
-    operator._get_path = mock.Mock(side_effect=[mock_src, mock_dst])
 
     lineage = operator.get_openlineage_facets_on_start()
     assert len(lineage.inputs) == 1

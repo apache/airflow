@@ -57,6 +57,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.settings import ToolOrOutput
 from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
 from pydantic_core import to_jsonable_python
+from structlog.typing import FilteringBoundLogger
 
 from airflow.providers.common.ai.durable import fingerprint as fingerprint_module
 from airflow.providers.common.ai.durable.fingerprint import (
@@ -401,6 +402,19 @@ class TestModelRequestFingerprint:
         )
 
         assert no_timeout == float_timeout == httpx_timeout
+
+    @pytest.mark.parametrize("setting", [{"max_retries": 0}, {"request_timeout": 30.0}])
+    def test_request_retry_settings_excluded_from_fingerprint(self, setting):
+        """Changing how a failed request is retried must not re-run cached steps."""
+        without = fingerprint_model_request(
+            "m", make_messages(), {"temperature": 0.2}, ModelRequestParameters()
+        )
+        with_setting = fingerprint_model_request(
+            "m", make_messages(), {"temperature": 0.2, **setting}, ModelRequestParameters()
+        )
+
+        assert without is not None
+        assert without == with_setting
 
     def test_prompt_cache_settings_excluded_from_fingerprint(self):
         """Turning ``cache_prompt`` on or off between attempts must not re-run cached steps."""
@@ -845,7 +859,9 @@ class TestUnwalkablePayloadsDegradeRatherThanRaise:
     def test_warning_names_the_type_of_the_error(self):
         # Patched rather than captured: on Airflow 2 the task logger wraps the stdlib logger,
         # which structlog's test capture does not see.
-        with patch("airflow.providers.common.ai.durable.fingerprint.log") as fingerprint_log:
+        with patch(
+            "airflow.providers.common.ai.durable.fingerprint.log", spec=FilteringBoundLogger
+        ) as fingerprint_log:
             fingerprint_tool_call("t", {"v": _RowsWithFirst(rows=[])}, "id1")
 
         fingerprint_log.warning.assert_called_once()

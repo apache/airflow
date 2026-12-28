@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -30,7 +30,7 @@ class TestWinRMHook:
         with pytest.raises(AirflowException):
             WinRMHook().get_conn()
 
-    @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol")
+    @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol", autospec=True)
     def test_get_conn_error(self, mock_protocol):
         mock_protocol.side_effect = Exception("Error")
 
@@ -39,7 +39,8 @@ class TestWinRMHook:
 
     @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol", autospec=True)
     @patch(
-        "airflow.providers.microsoft.winrm.hooks.winrm.WinRMHook.get_connection",
+        "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+        autospec=True,
         return_value=Connection(
             conn_id="",
             conn_type="",
@@ -93,8 +94,8 @@ class TestWinRMHook:
             send_cbt=str(connection.extra_dejson["send_cbt"]).lower() == "true",
         )
 
-    @patch("airflow.providers.microsoft.winrm.hooks.winrm.getuser", return_value="user")
-    @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol")
+    @patch("airflow.providers.microsoft.winrm.hooks.winrm.getuser", autospec=True, return_value="user")
+    @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol", autospec=True)
     def test_get_conn_no_username(self, mock_protocol, mock_getuser):
         winrm_hook = WinRMHook(remote_host="host", password="password")
 
@@ -102,7 +103,7 @@ class TestWinRMHook:
 
         assert mock_getuser.return_value == winrm_hook.username
 
-    @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol")
+    @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol", autospec=True)
     def test_get_conn_no_endpoint(self, mock_protocol):
         winrm_hook = WinRMHook(remote_host="host", password="password")
 
@@ -112,7 +113,8 @@ class TestWinRMHook:
 
     @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol", autospec=True)
     @patch(
-        "airflow.providers.microsoft.winrm.hooks.winrm.WinRMHook.get_connection",
+        "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+        autospec=True,
         return_value=Connection(
             conn_id="",
             conn_type="",
@@ -142,10 +144,8 @@ class TestWinRMHook:
     def test_run_with_stdout(self, mock_get_connection, mock_protocol):
         winrm_hook = WinRMHook(ssh_conn_id="conn_id")
 
-        mock_protocol.return_value.run_command = MagicMock(return_value="command_id")
-        mock_protocol.return_value.get_command_output_raw = MagicMock(
-            return_value=(b"stdout", b"stderr", 0, True)
-        )
+        mock_protocol.return_value.run_command.return_value = "command_id"
+        mock_protocol.return_value.get_command_output_raw.return_value = (b"stdout", b"stderr", 0, True)
 
         return_code, stdout_buffer, stderr_buffer = winrm_hook.run("dir")
 
@@ -155,7 +155,8 @@ class TestWinRMHook:
 
     @patch("airflow.providers.microsoft.winrm.hooks.winrm.Protocol", autospec=True)
     @patch(
-        "airflow.providers.microsoft.winrm.hooks.winrm.WinRMHook.get_connection",
+        "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+        autospec=True,
         return_value=Connection(
             conn_id="",
             conn_type="",
@@ -185,11 +186,8 @@ class TestWinRMHook:
     def test_run_without_stdout_and_working_dir(self, mock_get_connection, mock_protocol):
         winrm_hook = WinRMHook(ssh_conn_id="conn_id")
         working_dir = "c:\\test"
-        mock_protocol.return_value.run_command = MagicMock(return_value="command_id")
-        mock_protocol.return_value.get_command_output_raw = MagicMock(
-            return_value=(b"stdout", b"stderr", 0, True)
-        )
-        mock_protocol.return_value.open_shell = MagicMock()
+        mock_protocol.return_value.run_command.return_value = "command_id"
+        mock_protocol.return_value.get_command_output_raw.return_value = (b"stdout", b"stderr", 0, True)
 
         return_code, stdout_buffer, stderr_buffer = winrm_hook.run(
             "dir", return_output=False, working_directory=working_dir

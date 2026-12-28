@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import dataclasses
 import logging
 import math
 import sys
@@ -30,6 +31,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 from fsspec.implementations.local import LocalFileSystem
+from jinja2 import TemplateSyntaxError
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import AbstractToolset, ToolsetTool
@@ -56,15 +58,16 @@ from airflow.providers.common.ai.utils.tool_definition import (
     return_schema_kwargs,
 )
 from airflow.providers.common.ai.utils.tool_prefix import ToolPrefixMixin
-from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
+from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
 from airflow.providers.common.compat.sdk import ObjectStoragePath, get_current_context
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from pydantic_ai._run_context import RunContext
 
     from airflow.providers.common.ai.sandbox.base import SandboxBackend
+    from airflow.sdk import Context
 
 log = logging.getLogger(__name__)
 
@@ -168,6 +171,91 @@ _DESCRIPTIONS = {
 }
 
 
+def _refuse_owner(spec: SandboxSpec) -> None:
+    """Refuse a spec carrying an owner: a sandbox this toolset provisions is destroyed at run end."""
+    if spec.owner is not None:
+        raise ValueError(
+            "SandboxSpec.owner is for a sandbox another task attaches to. The toolset destroys the "
+            "sandbox it provisions itself when the run ends, so an owner on it would mean nothing; "
+            "provision the sandbox in a task and pass its handle as attach_to instead."
+        )
+
+
+_JINJA_MARKERS = ("{{", "{%", "{#")
+
+
+def has_jinja_markers(value: object) -> bool:
+    """Whether ``value`` is a string Jinja would treat as a template; any other string is a literal."""
+    return isinstance(value, str) and any(marker in value for marker in _JINJA_MARKERS)
+
+
+class _RenderedNone(Exception):
+    """An env template produced ``None``; ``render_env`` turns it into an error that names the key."""
+
+
+def refuse_none_output(value: Any) -> Any:
+    """
+    Jinja ``finalize`` for env templates: refuse a ``None`` an expression produces.
+
+    Default rendering would turn it into the text ``"None"``, which looks like any other string.
+    """
+    if value is None:
+        raise _RenderedNone
+    return value
+
+
+def _check_env_values(env: Mapping[Any, Any] | None) -> None:
+    """Refuse an ``env`` that does not map strings to strings, naming the keys and never the values."""
+    bad = [
+        key for key, value in (env or {}).items() if not isinstance(key, str) or not isinstance(value, str)
+    ]
+    if bad:
+        raise SandboxTerminalError(
+            f"SandboxSpec.env must map strings to strings; these entries do not: {bad!r}. Convert the "
+            "value with str(), or fix the function that produced it (a connection without a password "
+            "gives None)."
+        )
+
+
+def _get_callable_name(fn: Callable[..., Any]) -> str:
+    """Name a callable without its ``repr``, which can carry values bound into a partial or an object."""
+    return getattr(fn, "__qualname__", None) or type(fn).__qualname__
+
+
+class _SpecFactory:
+    """
+    A ``spec`` callable, wrapped so Airflow's templater resolves it with the task context.
+
+    The templater calls a callable template field as ``value(context=..., jinja_env=...)`` and
+    stores the result, which is how ``AgentOperator`` turns this into a :class:`SandboxSpec` on
+    its copy of the toolset. The wrapped callable takes the context as its only argument.
+    """
+
+    def __init__(self, fn: Callable[[Context], SandboxSpec]) -> None:
+        self._fn = fn
+
+    def __call__(self, *, context: Context, jinja_env: Any = None) -> SandboxSpec:
+        resolved = self._fn(context)
+        name = _get_callable_name(self._fn)
+        if not isinstance(resolved, SandboxSpec):
+            raise TypeError(
+                f"The spec callable {name} returned {type(resolved).__name__}; it must return a SandboxSpec."
+            )
+        _refuse_owner(resolved)
+        # The network policy only: env can hold secrets read on the worker.
+        log.info(
+            "Resolved sandbox spec from %s: block_network=%s, allow_egress_to=%s, allow_egress_to_cidrs=%s",
+            name,
+            resolved.block_network,
+            list(resolved.allow_egress_to or ()),
+            list(resolved.allow_egress_to_cidrs or ()),
+        )
+        return resolved
+
+    def __repr__(self) -> str:
+        return f"<SandboxSpec factory {_get_callable_name(self._fn)}>"
+
+
 class SandboxToolset(ToolPrefixMixin, AirflowToolset):
     """
     Give an agent shell and file access inside a disposable sandbox, off the Airflow worker.
@@ -223,6 +311,23 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
     :param backend: Backend that provisions and drives the sandbox.
     :param spec: What to provision the sandbox with -- environment variables and
         network policy. Defaults to no environment and no egress.
+        When run by an ``AgentOperator``, a value of ``spec.env`` that contains
+        ``{{``, ``{%`` or ``{#`` is a Jinja template rendered at run time on the
+        toolset's copy, the same way as ``attach_to`` and ``exports``, so a secret
+        can be read from a connection on the worker (``{{ conn.my_api.password }}``)
+        instead of at parse time. A value is always rendered to text, also when
+        the Dag renders natively. Any other value is passed as written. An expression
+        that evaluates to ``None`` fails the task.
+        Keys and the other fields are not rendered.
+        Pass a callable instead to decide any field, not only environment values, from
+        per-run data such as ``params``: ``AgentOperator`` calls it once per render with
+        the task context as its only argument and uses the :class:`SandboxSpec` it
+        returns. The ``env`` the callable returns is used as is, not rendered as a
+        template. Without an ``AgentOperator`` nothing calls it and the run fails with
+        a message saying so. Only a toolset in ``toolsets`` or in a top-level ``Toolset``
+        capability is rendered; ``AgentOperator`` refuses one in any other capability when its
+        spec is a function or its ``env`` has Jinja markers.
+        Cannot be combined with ``attach_to``.
     :param default_command_timeout: Seconds allowed for a ``run_command`` call
         when the model does not ask for one. Default ``60``.
     :param max_command_timeout: Hard ceiling in seconds for any single command,
@@ -258,17 +363,27 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         stamps with ``SandboxSpec(owner=dag_run_owner(context))``. Set it only when
         the sandbox was provisioned under another name, or when the toolset runs
         outside an Airflow task. Only meaningful with ``attach_to``.
+    :param max_retries: How many times the model may correct a failed call to one of these
+        tools before the run fails. Default 2. ``None`` uses the agent's tool retry
+        budget, its ``retries``, as pydantic-ai's own toolsets do.
     """
 
     # Rendered, on a copy, by AgentOperator. Deliberately not ``template_fields``, which
     # Airflow's templater would render in place wherever the toolset is nested.
-    agent_template_fields: Sequence[str] = ("attach_to", "_exports", "_export_conn_id")
+    agent_template_fields: Sequence[str] = (
+        "attach_to",
+        "_exports",
+        "_export_conn_id",
+        "_spec_factory",
+    )
+    # ``_spec_env`` is not listed: AgentOperator renders it through ``render_env``, which
+    # leaves the values that are not templates alone.
 
     def __init__(
         self,
         backend: SandboxBackend,
         *,
-        spec: SandboxSpec | None = None,
+        spec: SandboxSpec | Callable[[Context], SandboxSpec] | None = None,
         default_command_timeout: float = 60.0,
         max_command_timeout: float = 300.0,
         max_output_lines: int = 2000,
@@ -280,7 +395,9 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         exports: Mapping[str, str] | None = None,
         export_conn_id: str | None = None,
         max_export_bytes: int = 1024 * 1024 * 1024,
+        max_retries: int | None = 2,
     ) -> None:
+        self._max_retries = validate_max_retries(max_retries)
         _validate_positive_finite(default_command_timeout, "default_command_timeout")
         _validate_positive_finite(max_command_timeout, "max_command_timeout")
         _validate_positive_finite(max_output_lines, "max_output_lines")
@@ -315,13 +432,12 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                 )
         elif owner is not None:
             raise ValueError("owner only applies together with attach_to.")
-        elif spec is not None and spec.owner is not None:
-            # An owner exists so that a later task can attach; a sandbox this toolset
-            # provisions is destroyed when the run ends, so nothing ever could.
-            raise ValueError(
-                "SandboxSpec.owner is for a sandbox another task attaches to. The toolset destroys the "
-                "sandbox it provisions itself when the run ends, so an owner on it would mean nothing; "
-                "provision the sandbox in a task and pass its handle as attach_to instead."
+        elif isinstance(spec, SandboxSpec):
+            _refuse_owner(spec)
+        elif spec is not None and (isinstance(spec, type) or not callable(spec)):
+            raise TypeError(
+                f"spec must be a SandboxSpec instance or a callable returning one, not {type(spec).__name__}. "
+                "Pass SandboxSpec(...) with the fields set, not the class itself."
             )
         for path, destination in (exports or {}).items():
             if not path or not destination:
@@ -340,11 +456,21 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         # The same object as ``_backend``, narrowed once for the attach and release paths.
         self._attachable = backend if isinstance(backend, AttachableSandboxBackend) else None
         self._owner = owner
+        # Fixed here for the same reason as ``_attach_mode``: after rendering,
+        # ``_spec_factory`` holds the resolved spec, not the callable.
+        self._spec_mode_callable = spec is not None and not isinstance(spec, SandboxSpec)
+        # AgentOperator's templater calls this with the task context and replaces it with
+        # the SandboxSpec the callable returns. None unless ``spec`` is a callable.
+        self._spec_factory: _SpecFactory | SandboxSpec | None = _SpecFactory(spec) if callable(spec) else None
         # Never None: the documented default is "no environment, no egress", and a
         # backend reads None as "no requirements stated". Passing None through would
         # silently skip the contract check and hand back an unrestricted sandbox,
         # which is the opposite of what the default promises.
-        self._spec = spec if spec is not None else SandboxSpec()
+        self._spec = spec if isinstance(spec, SandboxSpec) else SandboxSpec()
+        # The environment values lifted out of the spec so AgentOperator can render them
+        # on its copy: ``render_env`` rewrites this dict, the generic templater never sees it.
+        # Keys are not rendered. A callable spec supplies its environment after rendering.
+        self._spec_env: dict[str, str] = dict(self._spec.env or {})
         self._default_command_timeout = default_command_timeout
         self._max_command_timeout = max_command_timeout
         self._max_output_lines = int(max_output_lines)
@@ -393,7 +519,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             self._backend,
             # Attach mode refuses a spec, and the default one filled in above is
             # not the author's, so it is not handed back.
-            spec=None if self._attach_mode else self._spec,
+            spec=None if self._attach_mode else self._effective_spec,
             default_command_timeout=self._default_command_timeout,
             max_command_timeout=self._max_command_timeout,
             max_output_lines=self._max_output_lines,
@@ -405,7 +531,73 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             exports=self._exports or None,
             export_conn_id=self._export_conn_id,
             max_export_bytes=self._max_export_bytes,
+            max_retries=self._max_retries,
         )
+
+    def get_templated_env_keys(self) -> list[str]:
+        """Return the ``env`` keys whose value has Jinja markers; never the values."""
+        return [key for key, value in self._spec_env.items() if has_jinja_markers(value)]
+
+    @property
+    def has_templated_spec(self) -> bool:
+        """Whether the spec needs AgentOperator to render it: a callable, or an env value with Jinja markers."""
+        return self._spec_mode_callable or bool(self.get_templated_env_keys())
+
+    def render_env(self, render_value: Callable[[str], str]) -> None:
+        """
+        Replace each ``env`` value that carries Jinja markers with ``render_value(value)``.
+
+        AgentOperator calls this on its copy, with a function that renders to text, so a
+        result is always a string. A value without markers is passed through as written, since
+        rendering it would fail on text such as ``{{`` that is not a template. An expression that evaluates
+        to ``None`` is refused, and so is a template Jinja cannot parse. Both errors name the
+        key and never a value, since an env value is often a credential.
+        """
+        rendered: dict[str, str] = {}
+        for key, value in self._spec_env.items():
+            if not has_jinja_markers(value):
+                rendered[key] = value
+                continue
+            try:
+                rendered[key] = render_value(value)
+            except _RenderedNone:
+                raise SandboxTerminalError(
+                    f"SandboxSpec.env[{key!r}] is a template that produced None (for example a connection "
+                    "without a password). Check the template or the value it reads."
+                ) from None
+            except TemplateSyntaxError as err:
+                # Jinja's message quotes pieces of the template, which can be a credential.
+                raise SandboxTerminalError(
+                    f"SandboxSpec.env[{key!r}] is not a valid Jinja template (line {err.lineno}). A value "
+                    "that contains {{, {% or {# is rendered; write a literal one inside "
+                    "{% raw %}...{% endraw %}."
+                ) from None
+        self._spec_env = rendered
+
+    @property
+    def _effective_spec(self) -> SandboxSpec:
+        """
+        The spec to provision with.
+
+        For a spec given directly, ``env`` is taken from ``_spec_env``, which AgentOperator
+        renders. For a callable spec, it is the spec the callable returned, which AgentOperator
+        put in ``_spec_factory``, used as is.
+        """
+        if self._spec_mode_callable:
+            if not isinstance(self._spec_factory, SandboxSpec):
+                raise SandboxTerminalError(
+                    f"spec was given as a callable ({self._spec_factory!r}), but nothing called it: only "
+                    "AgentOperator calls it, with the task context, when it renders the task. Pass the "
+                    "toolset through AgentOperator(toolsets=...) (not inside a wrapper capability, or "
+                    "one built when the run starts), or, in a @task, call the function yourself: "
+                    "SandboxToolset(backend, spec=build_spec(context))."
+                )
+            _check_env_values(self._spec_factory.env)
+            return self._spec_factory
+        _check_env_values(self._spec_env)
+        if self._spec_env == dict(self._spec.env or {}):
+            return self._spec
+        return dataclasses.replace(self._spec, env=self._spec_env)
 
     @property
     def _attached_handle(self) -> str:
@@ -433,7 +625,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         # claimed now, so a wrong handle or a held sandbox fails the run before the
         # model has spent anything, and the tool descriptions can state the lifetime.
         # Read here, not in the thread: the exception being handled belongs to this frame.
-        self._handling_at_enter = sys.exc_info()[1]
+        self._handling_at_enter = sys.exception()
         await asyncio.to_thread(self._open_run)
         return self
 
@@ -441,6 +633,8 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         if self._attach_mode:
             self._attach(self._attached_handle)
         else:
+            # Read once so an unresolved callable spec fails the run before anything is provisioned.
+            _ = self._effective_spec
             self._check_export_destinations()
         self._open = True
 
@@ -561,7 +755,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         entered is not it: that run was started from inside an ``except`` block, and it
         may well have succeeded.
         """
-        handling = sys.exc_info()[1]
+        handling = sys.exception()
         return handling is not None and handling is not self._handling_at_enter
 
     def __enter__(self) -> Self:
@@ -747,7 +941,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                 return self._sandbox
             if self._create_future is None:
                 self._create_future = _provisioning.submit(
-                    contextvars.copy_context().run, self._backend.create, spec=self._spec
+                    contextvars.copy_context().run, self._backend.create, spec=self._effective_spec
                 )
             create_future = self._create_future
         creating = asyncio.wrap_future(create_future)
@@ -797,7 +991,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         """
         if self._attach_mode:
             return self._attach_note or "This sandbox was set up by an earlier task."
-        return self._describe_network(self._spec)
+        return self._describe_network(self._effective_spec)
 
     @property
     def _export_note(self) -> str:
@@ -840,6 +1034,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
 
     async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
         tools: dict[str, ToolsetTool[Any]] = {}
+        max_retries = self._get_tool_max_retries(ctx)
         for base, schema in _SCHEMAS.items():
             # sequential=True: every tool shares one sandbox and later calls
             # depend on files earlier ones wrote, so they must not interleave.
@@ -863,7 +1058,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             tools[name] = ToolsetTool(
                 toolset=self,
                 tool_def=tool_def,
-                max_retries=2,
+                max_retries=max_retries,
                 args_validator=build_args_validator(schema),
             )
         return tools
