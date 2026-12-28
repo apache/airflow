@@ -22,11 +22,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import time_machine
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, select
+from sqlalchemy.exc import OperationalError
 
+from airflow import settings
 from airflow.models.revoked_token import RevokedToken
 
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.db import clear_db_revoked_tokens
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -75,6 +78,7 @@ class TestRevokedTokenCleanup:
         """Cleanup should run when enough time has passed since last cleanup."""
         mock_session = MagicMock()
         mock_session.scalar.return_value = False
+        mock_session.scalars.return_value.all.return_value = ["expired-jti"]
 
         original_last_cleanup = RevokedToken._last_cleanup_time
         try:
@@ -105,7 +109,7 @@ class TestRevokedTokenCleanup:
             ):
                 RevokedToken.is_revoked("test-jti", session=mock_session)
 
-            # session.execute should NOT be called
+            mock_session.scalars.assert_not_called()
             mock_session.execute.assert_not_called()
         finally:
             RevokedToken._last_cleanup_time = original_last_cleanup
@@ -126,3 +130,49 @@ class TestRevokedTokenCleanup:
             assert session.scalars(select(RevokedToken.jti)).all() == ["within-leeway"]
         finally:
             session.execute(delete(RevokedToken))
+
+    @pytest.mark.db_test
+    @time_machine.travel(NOW, tick=False)
+    @patch("airflow.models.revoked_token._CLEANUP_BATCH_SIZE", 2)
+    def test_cleanup_deletes_a_backlog_in_batches(self, session, monkeypatch):
+        """Each check deletes at most one batch of expired tokens until the backlog is gone."""
+        session.execute(delete(RevokedToken))
+        for jti in ("expired-1", "expired-2", "expired-3"):
+            RevokedToken.revoke(jti, NOW - timedelta(days=1), session=session)
+        RevokedToken.revoke("unexpired", NOW + timedelta(days=1), session=session)
+        session.flush()
+        monkeypatch.setattr(RevokedToken, "_last_cleanup_time", float("-inf"))
+
+        def check_and_get_remaining():
+            assert RevokedToken.is_revoked("unexpired", session=session)
+            return set(session.scalars(select(RevokedToken.jti)))
+
+        assert len(check_and_get_remaining()) == 2
+        assert check_and_get_remaining() == {"unexpired"}
+
+        # The backlog is gone, so the next cleanup waits for the interval again.
+        RevokedToken.revoke("expired-4", NOW - timedelta(days=1), session=session)
+        session.flush()
+        assert check_and_get_remaining() == {"unexpired", "expired-4"}
+
+    @pytest.mark.db_test
+    @time_machine.travel(NOW, tick=False)
+    def test_failed_cleanup_does_not_fail_the_check(self, session, monkeypatch):
+        """is_revoked still finds a revoked token when the cleanup loses its database connection."""
+        clear_db_revoked_tokens()
+        RevokedToken.revoke("expired", NOW - timedelta(days=1))
+        RevokedToken.revoke("unexpired", NOW + timedelta(days=1))
+        monkeypatch.setattr(RevokedToken, "_last_cleanup_time", float("-inf"))
+
+        def lose_connection_on_delete(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith("DELETE"):
+                conn.invalidate()
+                raise OperationalError(statement, parameters, ConnectionResetError())
+
+        event.listen(settings.engine, "before_cursor_execute", lose_connection_on_delete)
+        try:
+            assert RevokedToken.is_revoked("unexpired")
+            assert set(session.scalars(select(RevokedToken.jti))) == {"expired", "unexpired"}
+        finally:
+            event.remove(settings.engine, "before_cursor_execute", lose_connection_on_delete)
+            clear_db_revoked_tokens()

@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
+# Expired tokens are deleted during API requests, so limit how many are deleted at a time.
+_CLEANUP_BATCH_SIZE = 100
+
 
 class RevokedToken(Base):
     """Stores revoked JWT token JTIs to support token invalidation on logout."""
@@ -77,6 +80,15 @@ class RevokedToken(Base):
                 # A token is still accepted up to ``jwt_leeway`` past its expiry, so its revocation
                 # must outlive that window too.
                 leeway = timedelta(seconds=conf.getint("api_auth", "jwt_leeway"))
-                session.execute(delete(cls).where(cls.exp < datetime.now(tz=UTC) - leeway))
+                expired = cls.exp < datetime.now(tz=UTC) - leeway
+                jtis = session.scalars(select(cls.jti).where(expired).limit(_CLEANUP_BATCH_SIZE)).all()
+                if jtis:
+                    session.execute(delete(cls).where(cls.jti.in_(jtis), expired))
+                if len(jtis) == _CLEANUP_BATCH_SIZE:
+                    # More expired tokens may be left, so the next revocation lookup cleans up again.
+                    cls._last_cleanup_time = now - cleanup_interval
             except Exception:
                 log.exception("Failed to clean up expired revoked tokens")
+                # The revocation lookup uses this session next. Without a rollback the lookup can fail
+                # too, because PostgreSQL rejects every later statement in a failed transaction.
+                session.rollback()
