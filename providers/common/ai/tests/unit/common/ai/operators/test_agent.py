@@ -31,7 +31,7 @@ from decimal import Decimal
 from enum import Enum
 from types import ModuleType, SimpleNamespace
 from typing import Any, NamedTuple, NewType
-from unittest.mock import ANY, MagicMock, PropertyMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 from uuid import UUID
 
 import jinja2.nativetypes
@@ -132,6 +132,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowOptionalProviderFeatureException,
     BaseHook,
+    TaskInstanceKey,
     task,
 )
 
@@ -260,7 +261,19 @@ def _make_ti(
     *, id="ti-1", dag_id="dag", task_id="task", run_id="run", map_index=-1, try_number=1, max_tries=0
 ):
     """Return a task-instance double carrying the identity fields execute() reads."""
-    ti = MagicMock()
+    ti = MagicMock(
+        spec=[
+            "id",
+            "dag_id",
+            "task_id",
+            "run_id",
+            "map_index",
+            "try_number",
+            "max_tries",
+            "xcom_push",
+            "xcom_pull",
+        ]
+    )
     ti.configure_mock(
         id=id,
         dag_id=dag_id,
@@ -1056,7 +1069,7 @@ class TestAgentOperatorExecute:
 
         op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", usage_limits=bad)
         with pytest.raises(TypeError, match="usage_limits must be a UsageLimits, a dict, or None"):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
         mock_agent.run_sync.assert_not_called()
 
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
@@ -1193,7 +1206,7 @@ class TestAgentOperatorExecute:
             task_id="test", prompt="run", llm_conn_id="my_llm", usage_limits={"cost_limit": ""}
         )
         with pytest.raises(ValueError, match=r"usage_limits\['cost_limit'\]"):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
         mock_agent.run_sync.assert_not_called()
 
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
@@ -1308,7 +1321,7 @@ class TestAgentOperatorExecute:
             llm_conn_id="my_llm",
             toolsets=[mock_toolset],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         create_call = mock_hook_cls.get_hook.return_value.create_agent.call_args
         assert create_call[1]["toolsets"] == [MaskingToolset(wrapped=mock_toolset)]
@@ -1330,7 +1343,7 @@ class TestAgentOperatorExecute:
             toolsets=[mock_toolset],
             enable_tool_logging=False,
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         create_call = mock_hook_cls.get_hook.return_value.create_agent.call_args
         assert create_call[1]["toolsets"] == [MaskingToolset(wrapped=mock_toolset)]
@@ -1468,7 +1481,7 @@ class TestAgentOperatorExecute:
             llm_conn_id="my_llm",
             agent_params={"retries": 3, "model_settings": {"temperature": 0}},
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         create_call = mock_hook_cls.get_hook.return_value.create_agent.call_args
         assert create_call[1]["retries"] == 3
@@ -1563,7 +1576,7 @@ class TestAgentOperatorExecute:
             llm_conn_id="my_llm",
             output_type=Summary,
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert isinstance(result, Summary)
         assert result.text == "Great"
@@ -1590,7 +1603,7 @@ class TestAgentOperatorExecute:
             task_id="test", prompt="Analyze this", llm_conn_id="my_llm", output_type=output_type
         )
 
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == {"text": "ok", "score": 0.0}
 
@@ -1692,7 +1705,7 @@ class TestAgentOperatorExecute:
             serialize_output=serialize_output,
         )
 
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == expected
         assert deserialize(serialize(result)) == expected
@@ -1717,7 +1730,7 @@ class TestAgentOperatorExecute:
             task_id="test", prompt="Analyze this", llm_conn_id="my_llm", output_type=output_type
         )
 
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == output
         assert type(result[key]) is Summary
@@ -1741,7 +1754,7 @@ class TestAgentOperatorExecute:
             task_id="test", prompt="Analyze this", llm_conn_id="my_llm", output_type=output_type
         )
 
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == [{"text": "ok", "score": 0.0}]
         assert type(result[0]) is dict
@@ -1784,8 +1797,8 @@ class TestAgentOperatorExecute:
             "serialize_output": serialize_output,
         }
 
-        agent_result = AgentOperator(task_id="agent", **kwargs).execute(context=MagicMock())
-        llm_result = LLMOperator(task_id="llm", **kwargs).execute(context=MagicMock())
+        agent_result = AgentOperator(task_id="agent", **kwargs).execute(context=_make_context())
+        llm_result = LLMOperator(task_id="llm", **kwargs).execute(context=_make_context())
 
         assert agent_result == llm_result
         assert type(agent_result) is type(llm_result)
@@ -1812,7 +1825,7 @@ class TestAgentOperatorExecute:
             do_xcom_push=False,
         )
 
-        assert op.execute(context=MagicMock()) is output
+        assert op.execute(context=_make_context()) is output
 
     def test_declares_output_type_for_deserialization(self):
         """Declares ``output_type`` so the worker-side DAG walk registers it for deserialization."""
@@ -1831,7 +1844,7 @@ class TestAgentOperatorExecute:
             llm_conn_id="my_llm",
             model_id="openai:gpt-5",
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": "openai:gpt-5", "fallback_conn_ids": None}
@@ -1850,7 +1863,7 @@ class TestAgentOperatorExecute:
             llm_conn_id="my_llm",
             fallback_conn_ids=["conn_a", "conn_b"],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": None, "fallback_conn_ids": ["conn_a", "conn_b"]}
@@ -1869,7 +1882,7 @@ class TestAgentOperatorExecute:
             llm_conn_id="my_llm",
             fallback_conn_ids=[],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": None, "fallback_conn_ids": []}
@@ -1884,7 +1897,7 @@ class TestAgentOperatorExecute:
         self, mock_hook_cls, mock_run_hitl, make_mock_run_result
     ):
         """execute returns the agent's output instead of run_hitl_review's text."""
-        msg_history = [MagicMock()]
+        msg_history = _sample_history()
         mock_result = make_mock_run_result("Initial output")
         mock_result.all_messages.return_value = msg_history
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
@@ -1899,7 +1912,7 @@ class TestAgentOperatorExecute:
             enable_hitl_review=True,
             hitl_timeout=timedelta(minutes=5),
         )
-        context = MagicMock()
+        context = _make_context()
         result = op.execute(context=context)
 
         assert result == "Initial output"
@@ -1929,7 +1942,7 @@ class TestAgentOperatorExecute:
             enable_hitl_review=True,
             hitl_timeout=timedelta(minutes=5),
         )
-        context = MagicMock()
+        context = _make_context()
         result = op.execute(context=context)
 
         assert isinstance(result, Summary)
@@ -1959,7 +1972,7 @@ class TestAgentOperatorExecute:
             enable_hitl_review=True,
             hitl_timeout=timedelta(minutes=5),
         )
-        context = MagicMock()
+        context = _make_context()
         result = op.execute(context=context)
 
         assert result == "Initial output"
@@ -2018,7 +2031,7 @@ class TestAgentOperatorExecute:
             hitl_timeout=timedelta(minutes=5),
         )
 
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == expected
         assert type(result) is type(expected)
@@ -2045,7 +2058,7 @@ class TestAgentOperatorExecute:
             hitl_timeout=timedelta(minutes=5),
         )
 
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == {"text": "ok", "score": 0.0}
 
@@ -2075,7 +2088,7 @@ class TestAgentOperatorExecute:
             hitl_timeout=timedelta(minutes=5),
         )
 
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == "7"
         assert type(result) is str
@@ -2105,7 +2118,7 @@ class TestAgentOperatorExecute:
             max_hitl_iterations=5,
             hitl_timeout=timedelta(minutes=5),
         )
-        context = MagicMock()
+        context = _make_context()
 
         with pytest.raises(HITLMaxIterationsError, match="Task exceeded max iterations"):
             op.execute(context=context)
@@ -2442,11 +2455,7 @@ class TestHITLReviewLink:
             llm_conn_id="my_llm",
             enable_hitl_review=False,
         )
-        ti_key = MagicMock()
-        ti_key.dag_id = "my_dag"
-        ti_key.run_id = "run_1"
-        ti_key.task_id = "task"
-        ti_key.map_index = -1
+        ti_key = TaskInstanceKey(dag_id="my_dag", task_id="task", run_id="run_1", try_number=1, map_index=-1)
 
         link = HITLReviewLink()
         result = link.get_link(op, ti_key=ti_key)
@@ -2461,11 +2470,9 @@ class TestHITLReviewLink:
             llm_conn_id="my_llm",
             enable_hitl_review=True,
         )
-        ti_key = MagicMock()
-        ti_key.dag_id = "my_dag"
-        ti_key.run_id = "run_1"
-        ti_key.task_id = "my_task"
-        ti_key.map_index = 2
+        ti_key = TaskInstanceKey(
+            dag_id="my_dag", task_id="my_task", run_id="run_1", try_number=1, map_index=2
+        )
 
         link = HITLReviewLink()
         result = link.get_link(op, ti_key=ti_key)
@@ -2482,9 +2489,11 @@ class TestAgentOperatorRegenerateWithFeedback:
         self, mock_hook_cls, make_mock_run_result
     ):
         """regenerate_with_feedback builds agent and calls run_sync with feedback and message_history."""
-        msg_history = [MagicMock()]
+        msg_history = _sample_history()
         mock_result = make_mock_run_result("Revised output")
-        mock_result.all_messages.return_value = msg_history + [MagicMock()]
+        mock_result.all_messages.return_value = msg_history + [
+            ModelResponse(parts=[TextPart(content="Revised output")])
+        ]
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = mock_result
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
@@ -3265,7 +3274,7 @@ class TestAgentOperatorMultimodalPromptReview:
         op = AgentOperator(task_id="t", prompt="placeholder", llm_conn_id="c", enable_hitl_review=True)
         op.prompt = prompt
 
-        assert op.execute(context=MagicMock()) == "Initial output"
+        assert op.execute(context=_make_context()) == "Initial output"
         assert mock_agent.run_sync.call_args.args[0] == prompt
 
 
@@ -3303,7 +3312,7 @@ class TestAgentOperatorMessageHistory:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = AgentOperator(task_id="t", prompt="run", llm_conn_id="c", message_history=raw)
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         passed = mock_agent.run_sync.call_args.kwargs["message_history"]
         assert len(passed) == expected_len
@@ -4754,14 +4763,12 @@ class TestAgentOperatorUsageBudget:
         context["task_instance"].xcom_push.assert_not_called()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
-    @patch.object(
-        AgentOperator, "log", new_callable=PropertyMock, return_value=MagicMock(spec=logging.Logger)
-    )
+    @patch.object(AgentOperator, "log", spec=logging.Logger)
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_success_with_a_seeded_budget_logs_the_cumulative_total(
         self,
         mock_hook_cls,
-        mock_log_property,
+        mock_logger,
         make_mock_run_result,
         task_state_store_accessor,
     ):
@@ -4778,7 +4785,6 @@ class TestAgentOperatorUsageBudget:
         )
         mock_agent = _make_mock_agent("ok", make_mock_run_result, cost=Decimal("0.1"))
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
-        mock_logger = mock_log_property.return_value
 
         op = AgentOperator(
             task_id="t", prompt="run", llm_conn_id="c", usage_limits=UsageLimits(request_limit=5)
@@ -4901,7 +4907,7 @@ class TestAgentOperatorUsageBudget:
             usage_limits=UsageLimits(request_limit=5),
             message_history="[]",
         )
-        with patch.object(op, "_emit_message_history", side_effect=RuntimeError("xcom down")):
+        with patch.object(op, "_emit_message_history", side_effect=RuntimeError("xcom down"), autospec=True):
             with pytest.raises(RuntimeError, match="xcom down"):
                 op.execute(context=_make_context(task_state_store=task_state_store_accessor))
 
@@ -5266,7 +5272,9 @@ class TestAgentOperatorUsageBudget:
         )
         op = AgentOperator(task_id="t", prompt="run", llm_conn_id="c")
 
-        with patch.object(op, "_run_agent_tracked", side_effect=RuntimeError("boom before the agent run")):
+        with patch.object(
+            op, "_run_agent_tracked", side_effect=RuntimeError("boom before the agent run"), autospec=True
+        ):
             with pytest.raises(RuntimeError, match="boom before the agent run"):
                 op.execute(context=_make_context())
 
@@ -5297,7 +5305,9 @@ class TestAgentOperatorUsageBudget:
         )
         context = _make_context(task_state_store=task_state_store_accessor)
 
-        with patch.object(op, "_run_agent_tracked", side_effect=RuntimeError("boom before the agent run")):
+        with patch.object(
+            op, "_run_agent_tracked", side_effect=RuntimeError("boom before the agent run"), autospec=True
+        ):
             with pytest.raises(RuntimeError, match="boom before the agent run"):
                 op.execute(context=context)
 

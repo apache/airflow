@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import call, create_autospec, patch
 
 import pytest
 
@@ -90,14 +90,13 @@ class TestRedshiftSQLOpenLineage:
         }
 
         class RedshiftSQLHook(OriginalRedshiftSQLHook):
-            get_conn = MagicMock(spec=OriginalRedshiftSQLHook.get_conn)
-            get_connection = MagicMock(spec=OriginalRedshiftSQLHook.get_connection)
-
             def get_first(self, *_):
                 self.log.error("CALLING FIRST")
                 return [f"{DB_NAME}.{DB_SCHEMA_NAME}"]
 
         dbapi_hook = RedshiftSQLHook()
+        dbapi_hook.get_conn = create_autospec(dbapi_hook.get_conn)
+        dbapi_hook.get_connection = create_autospec(dbapi_hook.get_connection)
 
         class RedshiftOperatorForTest(SQLExecuteQueryOperator):
             def get_db_hook(self):

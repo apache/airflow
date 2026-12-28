@@ -111,7 +111,7 @@ class TestMySql:
 
             dag_maker.run_ti(op.task_id)
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows", autospec=True)
     def test_mysql_to_mysql_replace(self, mock_insert, dag_maker):
         sql = "SELECT * FROM connection LIMIT 10;"
         with dag_maker("TEST_DAG_ID", start_date=DEFAULT_DATE):
@@ -160,7 +160,7 @@ class TestPostgres:
         dr = dag_maker.create_dagrun()
         dag_maker.run_ti("test_p2p", dr)
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows", autospec=True)
     def test_postgres_to_postgres_replace(self, mock_insert, dag_maker):
         sql = "SELECT id, conn_id, conn_type FROM connection LIMIT 10;"
         with dag_maker(default_args={"owner": "airflow", "start_date": DEFAULT_DATE}, serialized=True):
@@ -271,8 +271,10 @@ class TestGenericTransfer:
         assert operator.paginated_sql_statement_clause == "{} OFFSET {} ROWS FETCH NEXT {} ROWS ONLY;"
 
     def test_non_paginated_read(self):
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection):
-            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook):
+        with mock.patch(
+            f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection, autospec=True
+        ):
+            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook, autospec=True):
                 operator = GenericTransfer(
                     task_id="transfer_table",
                     source_conn_id="my_source_conn_id",
@@ -294,8 +296,10 @@ class TestGenericTransfer:
         }
 
     def test_non_paginated_read_with_rows_processor(self):
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection):
-            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook):
+        with mock.patch(
+            f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection, autospec=True
+        ):
+            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook, autospec=True):
                 operator = GenericTransfer(
                     task_id="transfer_table",
                     source_conn_id="my_source_conn_id",
@@ -318,8 +322,10 @@ class TestGenericTransfer:
         }
 
     def test_non_paginated_read_for_multiple_sql_statements(self):
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection):
-            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook):
+        with mock.patch(
+            f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection, autospec=True
+        ):
+            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook, autospec=True):
                 operator = GenericTransfer(
                     task_id="transfer_table",
                     source_conn_id="my_source_conn_id",
@@ -350,8 +356,10 @@ class TestGenericTransfer:
             }
 
     def test_non_paginated_read_for_multiple_sql_statements_with_rows_processor(self):
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection):
-            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook):
+        with mock.patch(
+            f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection, autospec=True
+        ):
+            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook, autospec=True):
                 operator = GenericTransfer(
                     task_id="transfer_table",
                     source_conn_id="my_source_conn_id",
@@ -387,8 +395,10 @@ class TestGenericTransfer:
         Test that GenericTransfer paginates eagerly (non-deferred) when page_size is set and deferrable is False.
         It stops early when fewer rows than page_size are returned (no need for an extra empty-page fetch).
         """
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection):
-            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook):
+        with mock.patch(
+            f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection, autospec=True
+        ):
+            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook, autospec=True):
                 operator = GenericTransfer(
                     task_id="transfer_table",
                     source_conn_id="my_source_conn_id",
@@ -431,8 +441,10 @@ class TestGenericTransfer:
         https://medium.com/apache-airflow/transfering-data-from-sap-hana-to-mssql-using-the-airflow-generictransfer-d29f147a9f1f
         """
 
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection):
-            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook):
+        with mock.patch(
+            f"{BASEHOOK_PATCH_PATH}.get_connection", side_effect=self.get_connection, autospec=True
+        ):
+            with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_hook", side_effect=self.get_hook, autospec=True):
                 operator = GenericTransfer(
                     task_id="transfer_table",
                     source_conn_id="my_source_conn_id",
