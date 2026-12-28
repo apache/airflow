@@ -27,7 +27,6 @@ from pypsrp.serializer import TaggedValue
 from airflow.providers.common.compat.sdk import AirflowException, BaseOperator
 from airflow.providers.microsoft.psrp.hooks.psrp import PsrpHook
 from airflow.settings import json
-from airflow.utils.helpers import exactly_one
 
 if TYPE_CHECKING:
     from pypsrp.powershell import Command
@@ -104,7 +103,7 @@ class PsrpOperator(BaseOperator):
         psrp_session_init: Command | None = None,
         **kwargs,
     ) -> None:
-        if not exactly_one(command is not None, powershell is not None, cmdlet is not None):
+        if sum((command is not None, powershell is not None, cmdlet is not None)) != 1:
             raise ValueError("Must provide exactly one of 'command', 'powershell', or 'cmdlet'")
         if arguments is not None and powershell is None and cmdlet is None:
             raise ValueError("Arguments only allowed with 'powershell' or 'cmdlet'")
