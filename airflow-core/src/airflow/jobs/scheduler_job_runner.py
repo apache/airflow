@@ -29,7 +29,7 @@ import threading
 import time
 from bisect import bisect_right, insort
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
@@ -37,6 +37,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID
 
+from cachetools import TTLCache
 from sqlalchemy import (
     Interval,
     Text,
@@ -231,6 +232,11 @@ MAX_PARTITION_CAP_BACKLOG_DAG_IDS_LOGGED = 20
 # scheduled_dttm (API server, also for workers, triggerer, other schedulers), and the time between setting them and
 # committing: a miss would be permanent, as each skipped examination moves last_scheduling_decision forward.
 EXAMINATION_SKIP_CLOCK_SLACK = timedelta(seconds=5)
+
+# A Dag run with a task instance waiting for others is examined in full at least this often. It bounds the delay of
+# that task instance when a change leaves no trace that _find_runs_that_cannot_progress looks for, for example when an
+# upstream map index is deleted, or its update is committed later than the slack above.
+MAX_EXAMINATION_SKIP_WITH_WAITING_TASKS = timedelta(seconds=60)
 
 MAX_TI_REFILL_QUERIES_PER_LOOP = 3
 """
@@ -965,6 +971,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self._log = log
 
         self.scheduler_dag_bag = _create_scheduler_dag_bag()
+
+        # Ids of the Dag runs this scheduler examined in full lately, see MAX_EXAMINATION_SKIP_WITH_WAITING_TASKS.
+        # Runs of Dags with depends_on_past tasks are left out: these tasks also wait for other runs.
+        self._recently_examined_runs: TTLCache[int, None] = TTLCache(
+            maxsize=100_000, ttl=MAX_EXAMINATION_SKIP_WITH_WAITING_TASKS.total_seconds()
+        )
 
         # Set of (dag_id, asset_name, asset_uri) tuples for trigger policies that
         # are permanently unreachable for the rollup window's cardinality — the
@@ -3014,6 +3026,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 if dag is not None:
                     dag_run.dag = dag
                     _, callback_to_run = dag_run.update_state(execute_callbacks=False, session=session)
+                    # The task instances found ready are not scheduled, so the examination is not complete.
+                    dag_run.scheduled_by_job_id = None
                     if callback_to_run:
                         self._send_dag_callbacks_to_processor(dag, callback_to_run)
         except Exception as e:  # should not fail the scheduler
@@ -4652,8 +4666,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 for run in dag_runs
                 if (run.bundle_version and run.created_dag_version_id) or run.id in runs_on_latest
             ],
+            recently_examined=self._recently_examined_runs,
             session=session,
         )
+        examined_run_ids: set[int] = set()
         for run in dag_runs:
             try:
                 callback = self._schedule_dag_run(
@@ -4663,6 +4679,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     latest_versions=latest_versions,
                     runs_on_latest=runs_on_latest,
                     skipped_examination_at=examined_at if run.id in runs_that_cannot_progress else None,
+                    examined_run_ids=examined_run_ids,
                 )
                 if callback is not None:
                     callback_tuples.append((run, callback))
@@ -4675,6 +4692,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 # _find_runs_that_cannot_progress.
                 run.scheduled_by_job_id = None
         guard.commit()
+        # Only now: an examination that is rolled back does not count.
+        for run in dag_runs:
+            if run.id in examined_run_ids:
+                self._recently_examined_runs[run.id] = None
+            elif run.id not in runs_that_cannot_progress:
+                self._recently_examined_runs.pop(run.id, None)
         return callback_tuples
 
     @staticmethod
@@ -4731,15 +4754,20 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         )
 
     @staticmethod
-    def _find_runs_that_cannot_progress(run_ids: Collection[int], *, session: Session) -> set[int]:
+    def _find_runs_that_cannot_progress(
+        run_ids: Collection[int], *, recently_examined: Container[int] = (), session: Session
+    ) -> set[int]:
         """
         Return the Dag runs of ``run_ids`` that examining again cannot change.
 
-        Every unfinished task instance of such a run is scheduled, queued, running, deferred, etc.: none can
-        become ready, and the run cannot finish until one of them changes state. No finished task instance
-        of the run changed since its last examination either (task instances in flight update ``updated_at``
-        on every heartbeat): an upstream task marked failed by hand, for example, makes the examination set
-        its downstream task instances in flight to ``upstream_failed``.
+        At least one task instance of such a run is scheduled, queued, running, deferred, etc., so the run
+        cannot finish until that one changes state. A task instance with no state was already waiting at the last
+        examination, which found it not ready, and only a change of another task instance of the run can make it
+        ready. This is only relied on for the runs in ``recently_examined``.
+
+        No finished task instance of the run changed since its last examination either (task instances in flight
+        update ``updated_at`` on every heartbeat): an upstream task marked failed by hand, for example, makes the
+        examination set its downstream task instances in flight to ``upstream_failed``.
 
         No task instance of the run was scheduled since its last examination either. With nothing to schedule,
         an examination also runs ``DagRun._are_premature_tis``, which can set task instances in flight to
@@ -4792,7 +4820,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     has_ti(TI.state.in_(State.unfinished - SCHEDULEABLE_STATES)),
                     ~has_ti(
                         or_(
-                            TI.state.is_(None),
+                            and_(
+                                TI.state.is_(None),
+                                or_(
+                                    DagRun.id.not_in([id_ for id_ in run_ids if id_ in recently_examined]),
+                                    TI.updated_at.is_(None),
+                                    TI.updated_at >= since,
+                                ),
+                            ),
                             TI.state.in_((SCHEDULEABLE_STATES - {None}) | {TaskInstanceState.RESTARTING}),
                         )
                     ),
@@ -4815,6 +4850,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         latest_versions: Mapping[str, UUID] | None = None,
         runs_on_latest: set[int] | None = None,
         skipped_examination_at: datetime | None = None,
+        examined_run_ids: set[int] | None = None,
     ) -> DagCallbackRequest | None:
         """
         Make scheduling decisions about an individual dag run.
@@ -4827,6 +4863,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         :param skipped_examination_at: Set for a run that ``_find_runs_that_cannot_progress`` found, to
             the time before that query. The run is then only checked for its timeout and logical date, and
             recorded as examined at that time.
+        :param examined_run_ids: Gets the id of the run once it is examined in full, unless its Dag has
+            depends_on_past tasks.
         :return: Callback that needs to be executed
         """
         callback: DagCallbackRequest | None = None
@@ -4955,6 +4993,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 ],
             )
         dag_run.schedule_tis(schedulable_tis, session=session, max_tis_per_query=self.job.max_tis_per_query)
+        if examined_run_ids is not None and not any(task.depends_on_past for task in dag.tasks):
+            examined_run_ids.add(dag_run.id)
 
         return callback_to_run
 
