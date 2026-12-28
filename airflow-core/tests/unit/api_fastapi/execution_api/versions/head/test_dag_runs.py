@@ -485,13 +485,17 @@ class TestDagRunDetail:
             EmptyOperator(task_id="test_task")
 
         with time_machine.travel(timezone.datetime(2025, 12, 13), tick=False):
-            dag_maker.create_dagrun(
+            dr = dag_maker.create_dagrun(
                 run_id=run_id,
                 logical_date=None,
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.datetime(2023, 1, 2),
                 state=DagRunState.SUCCESS,
             )
+        dr.clear_number = 3
+        dr.triggering_user_name = "test-user"
+        dr.partition_key = "2025-12-12"
+        dr.partition_date = timezone.datetime(2025, 12, 12)
         session.commit()
 
         with conf_vars({("core", "multi_team"): multi_team}):
@@ -499,7 +503,7 @@ class TestDagRunDetail:
         assert response.url == f"{client.base_url}/execution/dag-runs/test_dag_id/previous"
         assert response.status_code == 200
         assert response.json() == {
-            "clear_number": 0,
+            "clear_number": 3,
             "conf": {},
             "consumed_asset_events": [],
             "dag_id": "test_dag_id",
@@ -507,17 +511,29 @@ class TestDagRunDetail:
             "data_interval_start": None,
             "end_date": "2025-12-13T00:00:00Z",
             "logical_date": None,
-            "partition_key": None,
-            "partition_date": None,
+            "partition_key": "2025-12-12",
+            "partition_date": "2025-12-12T00:00:00Z",
             "run_after": "2025-12-13T00:00:00Z",
             "run_id": "previous",
             "run_type": "manual",
             "start_date": "2023-01-02T00:00:00Z",
             "state": "success",
-            "triggering_user_name": None,
+            "triggering_user_name": "test-user",
             "note": None,
             "team_name": None,
         }
+
+    @pytest.mark.asyncio
+    async def test_get_dag_run_populates_all_response_fields(self, dag_maker, session):
+        with dag_maker(dag_id="projection_dag", schedule=None, session=session):
+            EmptyOperator(task_id="test_task")
+        dag_maker.create_dagrun(run_id="projection_run")
+        session.commit()
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            result = await dag_runs.get_dag_run("projection_dag", "projection_run")
+
+        assert result.model_fields_set == set(dag_runs.DagRun.model_fields)
 
     def test_get_dag_run_has_the_note(self, client, session, dag_maker):
         with dag_maker(dag_id="note_dag", schedule=None, session=session, serialized=True):
