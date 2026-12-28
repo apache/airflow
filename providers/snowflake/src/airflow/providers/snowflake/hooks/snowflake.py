@@ -966,10 +966,10 @@ class SnowflakeHook(DbApiHook):
 
     @staticmethod
     def _session_params_has_autocommit(session_params: Any) -> bool:
-        """Check if AUTOCOMMIT is present in a session_parameters dict (case-insensitive)."""
+        """Check if a session_parameters dict turns AUTOCOMMIT on (key is case-insensitive)."""
         if not isinstance(session_params, dict):
             return False
-        return any(k.upper() == "AUTOCOMMIT" for k in session_params)
+        return any(k.upper() == "AUTOCOMMIT" and _try_to_boolean(v) for k, v in session_params.items())
 
     def _has_autocommit_session_parameter(self) -> bool:
         """Check if AUTOCOMMIT is configured in session_parameters."""
@@ -1118,8 +1118,8 @@ class SnowflakeHook(DbApiHook):
             if autocommit or not self._has_autocommit_session_parameter():
                 self.set_autocommit(conn, autocommit)
             else:
-                # AUTOCOMMIT is set in session_parameters and was applied
-                # during connect(). Record the mode so get_autocommit()
+                # AUTOCOMMIT is turned on by session_parameters and was
+                # applied during connect(). Record the mode so get_autocommit()
                 # returns True and we skip the redundant conn.commit().
                 setattr(conn, "autocommit_mode", True)
 

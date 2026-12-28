@@ -1349,6 +1349,40 @@ class TestPytestSnowflakeHook:
             conn.autocommit.assert_not_called()
             conn.commit.assert_not_called()
 
+    @pytest.mark.parametrize("autocommit_value", [False, "false"])
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
+    def test_run_commits_when_session_parameter_disables_autocommit(self, mock_conn, autocommit_value):
+        """AUTOCOMMIT turned off in session_parameters still gets the final COMMIT."""
+        hook = SnowflakeHook(session_parameters={"AUTOCOMMIT": autocommit_value})
+        conn = mock_conn.return_value
+        cur = _create_cursor(["qid"])
+        conn.cursor.return_value = cur
+
+        hook.run("INSERT INTO t VALUES (1)", autocommit=False)
+
+        # connect() did not apply the disabled AUTOCOMMIT, so the hook sets it explicitly
+        conn.autocommit.assert_called_once_with(False)
+        conn.commit.assert_called_once_with()
+
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
+    def test_run_commits_when_connection_session_parameter_disables_autocommit(self, mock_conn):
+        """AUTOCOMMIT turned off in the connection's session_parameters still gets the final COMMIT."""
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"]["session_parameters"] = {"AUTOCOMMIT": False}
+        with mock.patch.dict(
+            "os.environ",
+            AIRFLOW_CONN_SNOWFLAKE_DEFAULT=Connection(**connection_kwargs).get_uri(),
+        ):
+            hook = SnowflakeHook()
+            conn = mock_conn.return_value
+            cur = _create_cursor(["qid"])
+            conn.cursor.return_value = cur
+
+            hook.run("INSERT INTO t VALUES (1)", autocommit=False)
+
+            conn.autocommit.assert_called_once_with(False)
+            conn.commit.assert_called_once_with()
+
     @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_respects_autocommit_from_hook_session_parameters(self, mock_conn):
         """AUTOCOMMIT from hook constructor session_parameters is respected."""
