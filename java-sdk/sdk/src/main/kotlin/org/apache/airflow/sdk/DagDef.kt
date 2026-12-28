@@ -839,7 +839,8 @@ class TaskDef(
 
   /**
    * Makes this task's return value part of the Dag run's result, as Python's `@result` does.
-   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait` then returns it under the task's ID.
+   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1` then returns it under the task's
+   * ID.
    *
    * This is the spelling of a Dag built with [DagDef]. An `@Airflow.Deps` wiring class marks the
    * task method with [Airflow.Result] instead, so calling this while one runs throws. A condition,

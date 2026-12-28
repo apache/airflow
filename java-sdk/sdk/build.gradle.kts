@@ -653,8 +653,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  /**
             |   * Marks a task method whose return value is part of the Dag run's result, as Python's
             |   * `@result` does. It goes on a method that [Task], [Setup] or [Teardown] declares, and
-            |   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait` then returns the value under the
-            |   * task's ID:
+            |   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1` then returns the value
+            |   * under the task's ID:
             |   *
             |   * ```java
             |   * @Airflow.Result

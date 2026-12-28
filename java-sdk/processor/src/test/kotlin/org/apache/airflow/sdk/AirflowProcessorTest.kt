@@ -3887,8 +3887,8 @@ class AirflowProcessorTest {
             void depends() {
               var rows = extract();
               var cluster = create();
-              total(rows).after(cluster);
-              delete(cluster).after(total(rows));
+              var sum = total(rows).after(cluster);
+              delete(cluster).after(sum);
             }
           }
         }

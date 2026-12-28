@@ -46,7 +46,7 @@ public class DagResultDag {
     @Override
     public void execute(Context context, Client client) {
       var rows = (List<?>) client.getXCom("extract");
-      client.setXCom("debug_sum", rows.get(0));
+      client.setXCom("row_count", rows.size());
       client.setXCom(rows.stream().mapToLong(row -> ((Number) row).longValue()).sum());
     }
   }
