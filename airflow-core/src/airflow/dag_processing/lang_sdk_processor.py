@@ -37,6 +37,7 @@ from uuid6 import uuid7
 from airflow import settings
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext  # noqa: TC001
+from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
 from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
 from airflow.dag_processing.importer_routing import get_claiming_importer
 from airflow.dag_processing.loop_checks import normalize_loops
@@ -49,6 +50,7 @@ from airflow.dag_processing.processor import (
 )
 from airflow.exceptions import DeserializationError
 from airflow.models.pool import Pool
+from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
 from airflow.sdk.coordinators._subprocess import _is_connection_from_pid, _start_server
 from airflow.sdk.execution_time import supervisor
 from airflow.sdk.execution_time.comms import CommsDecoder, ErrorResponse, _RequestFrame
@@ -453,6 +455,7 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
                 self._apply_team_rules(dag.data, deserialized)
                 normalize_loops(dag.data, deserialized)
                 check_mapped_tasks(dag.data, deserialized)
+                check_dag_result_tasks(deserialized)
             except DeserializationError as e:
                 message = f"Cannot load the serialized Dag: {e}"
             except Exception as e:
@@ -466,7 +469,8 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
         self.parsing_result = msg.model_copy(
             update={
                 "serialized_dags": serialized_dags,
-                "import_errors": import_errors or None,
+                # The runtime reads connections and variables through this process, which registers them.
+                "import_errors": {path: str(redact(error)) for path, error in import_errors.items()} or None,
                 "dag_source_codes": self._read_dag_source_codes(serialized_dags),
             }
         )

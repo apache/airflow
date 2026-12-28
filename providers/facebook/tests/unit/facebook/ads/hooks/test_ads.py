@@ -54,7 +54,7 @@ PARAMS = {"level": "ad", "date_preset": "yesterday"}
 
 @pytest.fixture
 def mock_hook():
-    with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection") as conn:
+    with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True) as conn:
         hook = FacebookAdsReportingHook(api_version=API_VERSION)
         conn.return_value.extra_dejson = EXTRAS
         yield hook
@@ -62,14 +62,14 @@ def mock_hook():
 
 @pytest.fixture
 def mock_hook_multiple():
-    with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection") as conn:
+    with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True) as conn:
         hook = FacebookAdsReportingHook(api_version=API_VERSION)
         conn.return_value.extra_dejson = EXTRAS_MULTIPLE
         yield hook
 
 
 class TestFacebookAdsReportingHook:
-    @mock.patch("airflow.providers.facebook.ads.hooks.ads.FacebookAdsApi")
+    @mock.patch("airflow.providers.facebook.ads.hooks.ads.FacebookAdsApi", autospec=True)
     def test_get_service(self, mock_api, mock_hook):
         mock_hook._get_service()
         api = mock_api.init
@@ -80,8 +80,8 @@ class TestFacebookAdsReportingHook:
             api_version=API_VERSION,
         )
 
-    @mock.patch("airflow.providers.facebook.ads.hooks.ads.AdAccount")
-    @mock.patch("airflow.providers.facebook.ads.hooks.ads.FacebookAdsApi")
+    @mock.patch("airflow.providers.facebook.ads.hooks.ads.AdAccount", autospec=True)
+    @mock.patch("airflow.providers.facebook.ads.hooks.ads.FacebookAdsApi", autospec=True)
     def test_bulk_facebook_report(self, mock_client, mock_ad_account, mock_hook):
         mock_client = mock_client.init()
         ad_account = mock_ad_account().get_insights
@@ -95,8 +95,8 @@ class TestFacebookAdsReportingHook:
         ad_account.assert_called_once_with(params=PARAMS, fields=FIELDS, is_async=True)
         ad_account.return_value.api_get.assert_has_calls([mock.call(), mock.call()])
 
-    @mock.patch("airflow.providers.facebook.ads.hooks.ads.AdAccount")
-    @mock.patch("airflow.providers.facebook.ads.hooks.ads.FacebookAdsApi")
+    @mock.patch("airflow.providers.facebook.ads.hooks.ads.AdAccount", autospec=True)
+    @mock.patch("airflow.providers.facebook.ads.hooks.ads.FacebookAdsApi", autospec=True)
     def test_bulk_facebook_report_multiple_account_id(self, mock_client, mock_ad_account, mock_hook_multiple):
         mock_client = mock_client.init()
         ad_account = mock_ad_account().get_insights

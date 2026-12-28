@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -183,7 +183,7 @@ TEST_APPLICATION_DICT = {
 }
 
 
-@patch("airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_conn")
+@patch("airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_conn", autospec=True)
 class TestFlinkKubernetesOperator:
     @pytest.fixture(autouse=True)
     def setup_connections(self, create_connection_without_db):
@@ -200,7 +200,10 @@ class TestFlinkKubernetesOperator:
         args = {"owner": "airflow", "start_date": timezone.datetime(2020, 2, 1)}
         self.dag = DAG("test_dag_id", schedule=None, default_args=args)
 
-    @patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object")
+    @patch(
+        "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
+        autospec=True,
+    )
     def test_create_application_from_yaml(self, mock_create_namespaced_crd, mock_kubernetes_hook):
         op = FlinkKubernetesOperator(
             application_file=TEST_VALID_APPLICATION_YAML,
@@ -209,9 +212,10 @@ class TestFlinkKubernetesOperator:
             task_id="test_task_id",
         )
         op.execute(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
 
         mock_create_namespaced_crd.assert_called_with(
+            ANY,
             body=TEST_APPLICATION_DICT,
             group="flink.apache.org",
             namespace="default",
@@ -219,7 +223,10 @@ class TestFlinkKubernetesOperator:
             version="v1beta1",
         )
 
-    @patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object")
+    @patch(
+        "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
+        autospec=True,
+    )
     def test_create_application_from_json(self, mock_create_namespaced_crd, mock_kubernetes_hook):
         op = FlinkKubernetesOperator(
             application_file=TEST_VALID_APPLICATION_JSON,
@@ -228,9 +235,10 @@ class TestFlinkKubernetesOperator:
             task_id="test_task_id",
         )
         op.execute(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
 
         mock_create_namespaced_crd.assert_called_with(
+            ANY,
             body=TEST_APPLICATION_DICT,
             group="flink.apache.org",
             namespace="default",
@@ -238,7 +246,10 @@ class TestFlinkKubernetesOperator:
             version="v1beta1",
         )
 
-    @patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object")
+    @patch(
+        "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
+        autospec=True,
+    )
     def test_create_application_from_json_with_api_group_and_version(
         self, mock_create_namespaced_crd, mock_kubernetes_hook
     ):
@@ -253,9 +264,10 @@ class TestFlinkKubernetesOperator:
             api_version=api_version,
         )
         op.execute(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
 
         mock_create_namespaced_crd.assert_called_with(
+            ANY,
             body=TEST_APPLICATION_DICT,
             group=api_group,
             namespace="default",
@@ -263,7 +275,10 @@ class TestFlinkKubernetesOperator:
             version=api_version,
         )
 
-    @patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object")
+    @patch(
+        "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
+        autospec=True,
+    )
     def test_namespace_from_operator(self, mock_create_namespaced_crd, mock_kubernetes_hook):
         op = FlinkKubernetesOperator(
             application_file=TEST_VALID_APPLICATION_JSON,
@@ -273,9 +288,10 @@ class TestFlinkKubernetesOperator:
             task_id="test_task_id",
         )
         op.execute(None)
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
 
         mock_create_namespaced_crd.assert_called_with(
+            ANY,
             body=TEST_APPLICATION_DICT,
             group="flink.apache.org",
             namespace="operator_namespace",
@@ -283,7 +299,10 @@ class TestFlinkKubernetesOperator:
             version="v1beta1",
         )
 
-    @patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object")
+    @patch(
+        "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
+        autospec=True,
+    )
     def test_namespace_from_connection(self, mock_create_namespaced_crd, mock_kubernetes_hook):
         op = FlinkKubernetesOperator(
             application_file=TEST_VALID_APPLICATION_JSON,
@@ -293,9 +312,10 @@ class TestFlinkKubernetesOperator:
         )
         op.execute(None)
 
-        mock_kubernetes_hook.assert_called_once_with()
+        mock_kubernetes_hook.assert_called_once_with(ANY)
 
         mock_create_namespaced_crd.assert_called_with(
+            ANY,
             body=TEST_APPLICATION_DICT,
             group="flink.apache.org",
             namespace="mock_namespace",

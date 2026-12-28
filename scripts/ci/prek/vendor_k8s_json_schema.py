@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 
 import requests
@@ -35,10 +36,10 @@ K8S_DEFINITIONS = (
     "/master/v1.31.0-standalone-strict/_definitions.json"
 )
 VALUES_SCHEMA_FILE = AIRFLOW_ROOT_PATH / "chart/values.schema.json"
-
-
-with open(VALUES_SCHEMA_FILE) as f:
-    schema = json.load(f)
+REQUEST_TIMEOUT_SECONDS = 30
+MAX_RETRIES = 3
+RETRY_BACKOFF_SECONDS = 1
+RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def find_refs(props: dict) -> Iterator[str]:
@@ -55,38 +56,55 @@ def find_refs(props: dict) -> Iterator[str]:
 
 
 def get_remote_schema(url: str) -> dict:
-    req = requests.get(url)
-    req.raise_for_status()
-    return req.json()
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            response = requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == MAX_RETRIES:
+                raise
+        else:
+            if response.status_code not in RETRYABLE_STATUS_CODES:
+                response.raise_for_status()
+                return response.json()
+            if attempt == MAX_RETRIES:
+                response.raise_for_status()
+
+        time.sleep(RETRY_BACKOFF_SECONDS * 2**attempt)
+
+    raise RuntimeError("Unreachable retry state")
 
 
-# Create 'definitions' if it doesn't exist or reset the io.k8s defs
-schema["definitions"] = {k: v for k, v in schema.get("definitions", {}).items() if not k.startswith("io.k8s")}
+def main() -> None:
+    with open(VALUES_SCHEMA_FILE) as f:
+        schema = json.load(f)
 
-# Get the k8s defs
-defs = get_remote_schema(K8S_DEFINITIONS)
+    schema["definitions"] = {
+        k: v for k, v in schema.get("definitions", {}).items() if not k.startswith("io.k8s")
+    }
 
-# first find refs in our schema
-refs = set(find_refs(schema["properties"]))
+    defs = get_remote_schema(K8S_DEFINITIONS)
 
-# now we look for refs in refs
-for _ in range(15):
-    starting_refs = refs
-    for ref in refs:
-        ref_id = ref.split("/")[-1]
-        remote_def = defs["definitions"].get(ref_id)
-        if remote_def:
-            schema["definitions"][ref_id] = remote_def
-    refs = set(find_refs(schema["definitions"]))
-    if refs == starting_refs:
-        break
-else:
-    raise SystemExit("Wasn't able to find all nested references in 15 cycles")
+    refs = set(find_refs(schema["properties"]))
 
-# and finally, sort them all!
-schema["definitions"] = dict(sorted(schema["definitions"].items()))
+    for _ in range(15):
+        starting_refs = refs
+        for ref in refs:
+            ref_id = ref.split("/")[-1]
+            remote_def = defs["definitions"].get(ref_id)
+            if remote_def:
+                schema["definitions"][ref_id] = remote_def
+        refs = set(find_refs(schema["definitions"]))
+        if refs == starting_refs:
+            break
+    else:
+        raise SystemExit("Wasn't able to find all nested references in 15 cycles")
 
-# Then write out our schema
-with open(VALUES_SCHEMA_FILE, "w") as f:
-    json.dump(schema, f, indent=4)
-    f.write("\n")  # with a newline!
+    schema["definitions"] = dict(sorted(schema["definitions"].items()))
+
+    with open(VALUES_SCHEMA_FILE, "w") as f:
+        json.dump(schema, f, indent=4)
+        f.write("\n")
+
+
+if __name__ == "__main__":
+    main()
