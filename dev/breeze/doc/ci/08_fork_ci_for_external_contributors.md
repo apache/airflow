@@ -1582,9 +1582,8 @@ shared by gate protection and the CI-defining files check, and writes only what 
   whose head repository is a fork that still exists. See "Targeted runs" below. It gets `actions:
   write` (reading the `Tests (AMD)` run's creation time, listing the monitor's runs that have not
   started, and dispatching this workflow), `contents: read` (the gate files of each base branch) and
-  `pull-requests: read`, and runs on `ubuntu-latest`: for scheduled jobs in `apache/airflow`,
-  `ubuntu-slim` waited longer for a runner than `ubuntu-latest` in 80 of 121 hours, with an hourly
-  median difference of 1 second (p90 150 seconds).
+  `pull-requests: read`, and runs on the smallest RunsOn runner, like the other two jobs (see
+  "Write budget").
 - The `reconcile` job: `actions: write, contents: read, pull-requests: write, statuses: write`.
   Comments and labels on pull requests are covered by `pull-requests: write`; the commit status
   needs `statuses: write`; the gate tampering check lists runs and their jobs, and the
@@ -1605,10 +1604,14 @@ shared by gate protection and the CI-defining files check, and writes only what 
   and leaves the record to the scheduled runs. It is
   skipped on a dry run. The draft state is advisory: the commit statuses
   keep a pull request from merging, so a failed draft change does not weaken the gate.
-- `runs-on: ubuntu-latest` (the breeze setup action frees disk space with `sudo` and `docker`,
-  which `ubuntu-slim` does not provide), `timeout-minutes: 20`, `concurrency: fork-ci-monitor`
-  with `cancel-in-progress: false` so runs never overlap (see "Targeted runs" for the run that
-  waits). The dispatch job's run has a concurrency group of its own, as it writes nothing.
+- In `apache/airflow` every job runs on the smallest RunsOn runner, and on `ubuntu-latest` with
+  `USE_PUBLIC_RUNNERS=true` or in a fork (not `ubuntu-slim`: the breeze setup action frees disk
+  space with `sudo` and `docker`). `draft-state` runs on demand rather than Spot: RunsOn re-runs a
+  job a Spot interruption failed once the run ends, and that re-run would apply draft changes a
+  newer run may have superseded. The reconcile job has `timeout-minutes: 20`, and the workflow
+  `concurrency: fork-ci-monitor` with `cancel-in-progress: false` so runs never overlap (see
+  "Targeted runs" for the run that waits). The dispatch job's run has a concurrency group of its
+  own, as it writes nothing.
 - Steps: restoring the reported items from the Actions cache into `$RUNNER_TEMP`, checkout
   `main` with `persist-credentials: false`, `./.github/actions/breeze`, `breeze ci fork-ci-reconcile` with `GH_TOKEN`,
   then the Slack post step guarded by `has-alerts` and skipped on a dry run, whose alerts
@@ -1695,10 +1698,11 @@ What a targeted run cannot judge it leaves to the scheduled runs:
   (`FORK_RUN_WAIT`), and then leaves the pull request alone. `setup_required` needs no wait. The
   fork run comes first: of 227 pushes to gated pull requests from 2026-10-31 to 2026-12-02, the fork
   created its run before the push's `Tests (AMD)` run in 226, 4 seconds before at the median, and 3
-  seconds after it in the other. A targeted run reads the fork at least 16 seconds after the
-  `Tests (AMD)` run is created: two runner waits, at least 1 second each for the monitor's
-  `ubuntu-latest` jobs, the monitor's setup before its Reconcile step, at least 14 seconds (n=450
-  each), and the dispatch job's own steps. The wait therefore covers only a
+  seconds after it in the other. Between the creation of the `Tests (AMD)` run and a targeted
+  run's read of the fork come two runner waits, the monitor's setup before its Reconcile step,
+  and the dispatch job's own steps. Measured when these jobs ran on `ubuntu-latest`, that was at
+  least 16 seconds: at least 1 second for each runner wait and 14 seconds for the setup (n=450
+  each). The waits for a RunsOn runner are not measured. The wait therefore covers only a
   fork that lists its run late, which these numbers do not measure, and a fork that never runs the
   push, for which it holds the concurrency group for nothing.
 - **A green fork run.** Whether it may count for `CI passed` depends on whether a pull request
@@ -1902,7 +1906,7 @@ as a failed check rather than a crash.
   "Targeted runs"), and changes that come from labels or the passing of time wait for the next
   scheduled run: one cadence (5 minutes) plus GitHub's delay of scheduled workflows, which on
   2026-11-23 created the monitor's scheduled runs 11.4 minutes apart on average and up to 33.5
-  (124 runs). Every pull request push from a fork costs a short `ubuntu-latest` job to check
+  (124 runs). Every pull request push from a fork costs a short job on the smallest runner to check
   whether the gate leaves it to fork CI, and each gated one a targeted run.
 - The workflows API lists workflows from the fork's default branch. A fork whose `main`
   predates `ci-amd.yml` reports it missing; the setup comment covers this with

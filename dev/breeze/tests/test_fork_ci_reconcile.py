@@ -2925,13 +2925,17 @@ def test_discover_labels_pull_requests_the_search_does_not_list_yet(mock_fetch, 
 
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.report_orphaned_ci_passed", autospec=True)
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.fetch_open_pull_requests", autospec=True)
-def test_discover_reads_ci_passed_of_an_unindexed_pull_request_from_rest(
+def test_discover_reads_ci_passed_of_an_unindexed_pull_request_from_its_commit(
     mock_fetch, mock_report, mock_find_unindexed, client
 ):
+    ci_passed = {"state": "PENDING", "description": "x"}
+    fork_status = {"state": "SUCCESS", "description": "y", "targetUrl": "url", "createdAt": "time"}
     left_fork_ci = {
         **_pr_node(7),
         "labels": {"nodes": []},
-        "commits": _ci_passed_commit("PENDING", "x", "sha7"),
+        "commits": {
+            "nodes": [{"commit": {"oid": "sha7", "status": {"context": fork_status, "ciPassed": ci_passed}}}]
+        },
     }
     client.graphql.side_effect = [_search_result(), _search_result()]
     mock_find_unindexed.return_value = [7]
@@ -2942,7 +2946,57 @@ def test_discover_reads_ci_passed_of_an_unindexed_pull_request_from_rest(
 
     discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
 
-    assert mock_report.call_args.args[2] == {**left_fork_ci, "commits": None}
+    assert mock_report.call_args.args[2]["commits"] == {
+        "nodes": [{"commit": {"oid": "sha7", "status": {"context": ci_passed, "forkStatus": fork_status}}}]
+    }
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.fetch_open_pull_requests", autospec=True)
+def test_discover_does_not_gate_again_an_unindexed_pull_request_released_to_project_ci(
+    mock_fetch, mock_authorize, mock_find_unindexed, client
+):
+    from airflow_breeze.utils.fork_ci_messages import TurnCase, status_description
+
+    released = _pr_node(
+        1,
+        labels={"nodes": [{"name": "use project ci"}]},
+        timelineItems={"nodes": [], "pageInfo": {"hasPreviousPage": False}},
+        commits={
+            "nodes": [
+                {
+                    "commit": {
+                        "oid": "sha1",
+                        "status": {
+                            "context": {
+                                "state": "SUCCESS",
+                                "createdAt": "2026-11-15T12:00:00Z",
+                                "description": status_description(TurnCase("released")),
+                                "targetUrl": f"https://github.com/{REPO}/pull/1/checks",
+                            },
+                            "ciPassed": None,
+                            "ciRunStarted": None,
+                        },
+                    }
+                }
+            ]
+        },
+    )
+    client.graphql.side_effect = [_search_result(), _search_result()]
+    mock_find_unindexed.return_value = [1]
+    mock_fetch.return_value = [released]
+    mock_authorize.return_value = True
+    configs = BaseGateConfigs(
+        client,
+        repo=REPO,
+        default_branch="main",
+        default_config=GateConfig(enabled=True, enabled_since=datetime(2026, 10, 1, tzinfo=UTC)),
+    )
+
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert discovery.labelled == []
+    client.add_labels.assert_not_called()
 
 
 def test_discover_leaves_pull_requests_it_cannot_list_to_the_next_run(mock_find_unindexed, client):

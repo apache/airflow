@@ -2389,6 +2389,28 @@ def find_unindexed_pull_requests(
     ]
 
 
+def convert_to_discovery_node(node: dict[str, Any]) -> dict[str, Any]:
+    """
+    Give a pull request read with ``PassTwoFields`` the commit status names ``DISCOVERY_QUERY`` uses.
+
+    There ``context`` is `CI passed` and ``forkStatus`` the fork CI status, which ``discover`` reads
+    to recognise a release to project CI.
+    """
+    commits = []
+    for commit_node in (node.get("commits") or {}).get("nodes") or []:
+        commit = commit_node.get("commit") or {}
+        status = commit.get("status") or {}
+        commits.append(
+            {
+                "commit": {
+                    **commit,
+                    "status": {"context": status.get("ciPassed"), "forkStatus": status.get("context")},
+                }
+            }
+        )
+    return {**node, "commits": {"nodes": commits}}
+
+
 class Discovery(NamedTuple):
     labelled: list[int]
     ungated: list[dict[str, Any]]
@@ -2543,10 +2565,8 @@ def discover_by_search(
         unindexed = find_unindexed_pull_requests(
             client, repo, since=now - DISCOVERY_WINDOW, listed={node["number"] for node in candidates}
         )
-        # Read by number, their commit status holds other contexts than the discovery query's, so it
-        # is dropped and `CI passed` is read from REST when needed.
         candidates.extend(
-            {**node, "commits": None}
+            convert_to_discovery_node(node)
             for node in fetch_open_pull_requests(client, unindexed, repo=repo)
             if LABEL_FORK_CI_REQUIRED not in _labels(node)
         )

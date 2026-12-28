@@ -337,11 +337,13 @@ jobs:
       # The draft state, and removing `fork ci required` from a released pull request once it
       # is undrafted.
       pull-requests: write
-    # The smallest RunsOn runner in apache/airflow, as for the reconcile job.
+    # The smallest RunsOn runner in apache/airflow, as for the reconcile job, but on demand: RunsOn
+    # re-runs a job a Spot interruption failed once the run ends, and that re-run would apply the
+    # reconcile job's draft changes after a newer run may have reconciled the same pull requests.
     runs-on: >-
       ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
       'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-latest' }}
+      'image=ubuntu24-full-x64/volume=150gb/spot=false/cpu=2+4/ram=8+16') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       # The pull requests whose change failed last time, so a persisting failure is posted to
