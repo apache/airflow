@@ -53,11 +53,11 @@ class TestYQExecuteQueryOperator:
         )
 
     @responses.activate()
-    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_execute_query(self, mock_get_connection):
         mock_get_connection.return_value = Connection(extra={"oauth": OAUTH_TOKEN})
         operator = YQExecuteQueryOperator(task_id="simple_sql", sql="select 987", folder_id="my_folder_id")
-        mock_ti = MagicMock()
+        mock_ti = MagicMock(spec=["xcom_push"])
         context = {"ti": mock_ti}
         if not AIRFLOW_V_3_0_PLUS:
             context["task_instance"] = operator

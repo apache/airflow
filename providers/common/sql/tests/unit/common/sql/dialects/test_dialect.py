@@ -27,7 +27,7 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 class TestDialect:
     def setup_method(self):
-        inspector = MagicMock(spc=Inspector)
+        inspector = MagicMock(spec=Inspector)
         inspector.get_columns.side_effect = lambda table_name, schema: [
             {"name": "index", "identity": True},
             {"name": "name"},

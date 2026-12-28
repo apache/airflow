@@ -88,6 +88,13 @@ type DagRef struct {
 //   - Catchup is true and StartDate is the zero Time, for a Dag that has a Schedule
 //   - a tag in Tags is longer than 100 characters
 //   - the year of StartDate or EndDate in UTC is not from 1 to 9999
+//   - a Param in Params has no Name, has the Name of an earlier Param, sets both Required and a
+//     Value, or has a Value or a Schema that JSON cannot hold
+//   - a Param in Params is Required, and the Dag has a Schedule
+//
+// Dag does not check a Param's Value against its Schema. Python does for a Dag with a Schedule, so
+// a Value that its Schema rejects is accepted here. Airflow then creates no scheduled run of the
+// Dag and logs the error, and refuses a manual trigger that supplies no valid value.
 func Dag(dagID string, spec ...DagSpec) *DagRef {
 	if len(spec) > 1 {
 		panic(fmt.Sprintf(
@@ -99,10 +106,11 @@ func Dag(dagID string, spec ...DagSpec) *DagRef {
 	d := &DagRef{dagID: dagID}
 	_, d.file, _, _ = runtime.Caller(1)
 	if len(spec) == 1 {
-		if err := checkDagSpec(spec[0]); err != nil {
+		checked, err := checkDagSpec(spec[0])
+		if err != nil {
 			panic(fmt.Sprintf("airflow.Dag: Dag %q: %v", dagID, err))
 		}
-		d.spec = copySpec(spec[0])
+		d.spec = copySpec(checked)
 	}
 	return d
 }
@@ -115,36 +123,48 @@ const tagMaxLength = 100
 //
 // checkDagSpec rejects a DagSpec with a value that Python rejects when it builds or validates a
 // Dag. Depending on the value, Airflow would otherwise fail to load the serialized Dag, fail to
-// store the Dag, or never schedule the Dag.
-func checkDagSpec(spec DagSpec) error {
+// store the Dag, or never schedule the Dag. It returns spec with its Params replaced by the copy
+// that checkParams made.
+func checkDagSpec(spec DagSpec) (DagSpec, error) {
 	if err := checkSchedule(spec.Schedule); err != nil {
-		return err
+		return DagSpec{}, err
 	}
 	// An unset MaxActiveRuns takes [core] max_active_runs_per_dag, which is 16 by default.
 	if spec.Schedule == "@continuous" && spec.MaxActiveRuns != 1 {
-		return errors.New(
+		return DagSpec{}, errors.New(
 			`airflow.DagSpec.Schedule is "@continuous", which allows one active Dag run at a ` +
 				"time; set MaxActiveRuns to 1",
 		)
 	}
 	if spec.Catchup != nil && *spec.Catchup && spec.Schedule != "" && spec.StartDate.IsZero() {
-		return errors.New(
+		return DagSpec{}, errors.New(
 			"airflow.DagSpec.Catchup is true, which needs a StartDate to catch up from; " +
 				"set StartDate",
 		)
 	}
 	for _, tag := range spec.Tags {
 		if n := utf8.RuneCountInString(tag); n > tagMaxLength {
-			return fmt.Errorf(
+			return DagSpec{}, fmt.Errorf(
 				"airflow.DagSpec.Tags has %q, which has %d characters; a tag has at most %d",
 				tag, n, tagMaxLength,
 			)
 		}
 	}
 	if err := checkTime("airflow.DagSpec.StartDate", spec.StartDate); err != nil {
-		return err
+		return DagSpec{}, err
 	}
-	return checkTime("airflow.DagSpec.EndDate", spec.EndDate)
+	if err := checkTime("airflow.DagSpec.EndDate", spec.EndDate); err != nil {
+		return DagSpec{}, err
+	}
+	params, err := checkParams("airflow.DagSpec.Params", spec.Params)
+	if err != nil {
+		return DagSpec{}, err
+	}
+	if err := checkDagParams(spec.Schedule, params); err != nil {
+		return DagSpec{}, err
+	}
+	spec.Params = params
+	return spec, nil
 }
 
 func (*DagRef) registerable() {}
@@ -221,6 +241,8 @@ type TaskRef struct {
 //     set, as Python's on_failure_fail_dagrun setter requires
 //   - the year of the StartDate or the EndDate of the TaskSpec in UTC is not from 1 to 9999
 //   - the TaskSpec sets PriorityWeight outside the 32-bit range, from -2147483648 to 2147483647
+//   - a Param in the Params of the TaskSpec has no Name, has the Name of an earlier Param, sets
+//     both Required and a Value, or has a Value or a Schema that JSON cannot hold
 //   - the inputs passed to Inputs do not match the parameters of fn after the Context
 //   - the task_id, with the group_ids that prefix it, is longer than 250 characters, or holds a
 //     character other than a letter, a digit, an underscore, a dash or a dot, as Python's
@@ -278,6 +300,37 @@ type decider interface {
 	bind(task *TaskRef)
 }
 
+// precheckTaskParams returns a copy of opts in which each TaskSpec has the Params that checkParams
+// returns, so that no author MarshalJSON is left to call under the lock, and the error of
+// checkParams for the first TaskSpec that has one. A TaskSpec with such an error has no Params in
+// the copy. It does not change the TaskSpec of the caller.
+func precheckTaskParams(opts []TaskOption) ([]TaskOption, error) {
+	var firstErr error
+	out := make([]TaskOption, len(opts))
+	for i, opt := range opts {
+		out[i] = opt
+		var spec TaskSpec
+		switch opt := opt.(type) {
+		case TaskSpec:
+			spec = opt
+		case *TaskSpec:
+			if opt == nil {
+				continue
+			}
+			spec = *opt
+		default:
+			continue
+		}
+		params, err := checkParams("airflow.TaskSpec.Params", spec.Params)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		spec.Params = params
+		out[i] = spec
+	}
+	return out, firstErr
+}
+
 // addTask adds a task for Task, Setup, Teardown, If and Switch, of the Dag or of a task group.
 // method names the caller in panic messages. group is the task group that the task is added
 // through, and nil for a task of the Dag itself. decider is the IfRef or the SwitchRef of the
@@ -297,6 +350,9 @@ func (d *DagRef) addTask(
 		copied, err := copyTriggerDagRunSpec(trigger.spec)
 		triggerSpec, triggerErr = &copied, err
 	}
+	// The same goes for the Params of a TaskSpec: checking them marshals each Value. paramsErr is
+	// reported where the other checks of the TaskSpec report, so that their order does not change.
+	opts, paramsErr := precheckTaskParams(opts)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -386,6 +442,9 @@ func (d *DagRef) addTask(
 	}
 	if err := checkTaskSpec(cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
+	if paramsErr != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, paramsErr))
 	}
 	if err := checkTeardownSpec(isTeardown, cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))

@@ -1,0 +1,10 @@
+Filtering or sorting the Dag list by Dag runs requires Dag run read access
+
+``GET /api/v2/dags`` now also requires read access to Dag runs when the request uses
+``dag_run_state``, ``last_dag_run_state``, ``dag_run_start_date_*``, ``dag_run_end_date_*`` or
+``order_by=last_run_state`` / ``last_run_start_date``. Without it the request is answered with a 403.
+Listing Dags without those parameters still only requires read access to Dags.
+
+The built-in roles grant read access to Dag runs together with read access to Dags and are not
+affected. If you use a custom role that may read Dags but not Dag runs and call the Dag list with
+these parameters, grant that role read access to Dag runs or drop the parameters.

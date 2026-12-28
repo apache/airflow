@@ -129,7 +129,12 @@ capabilities:
     since: "3.4.0"
     sdk_version: "1.0.0"
   dag-params:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: >-
+      Param.of / Param.required, declared with DagDef.param, TaskRef.param or @Airflow.Params;
+      a task cannot read its params
   dag-callbacks:
     supported: false
   explicit-dependencies:
@@ -156,7 +161,10 @@ capabilities:
     sdk_version: "1.1.0"
     note: "@Airflow.Loop / DagDef.loop"
   setup-teardown:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "DagDef.setup / DagDef.teardown or @Airflow.Setup / @Airflow.Teardown"
   if-else-branching:
     supported: true
     since: "3.4.0"
@@ -219,3 +227,10 @@ capabilities:
     stub-task-handler:
       supported: false
       note: "a Python-declared task callback does not run for a stub task"
+  dag-result:
+    dag-definition:
+      supported: false
+      note: "no @Airflow.Result annotation or result() method yet"
+    stub-task-handler:
+      supported: false
+      note: "runtime does not set dag_result on XCom pushes yet"

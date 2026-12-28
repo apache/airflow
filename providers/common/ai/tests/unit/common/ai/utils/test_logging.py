@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel
 from pydantic_ai import Agent
+from pydantic_ai.agent import AgentRunResult
 from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import (
     ModelResponse,
@@ -57,11 +58,11 @@ def _make_mock_result(model_name="gpt-5", tool_names=None, usage_kwargs=None, co
         "output_tokens": 512,
         "total_tokens": 3359,
     }
-    result = MagicMock()
+    result = MagicMock(spec=AgentRunResult, output="done")
     result.usage = MagicMock(
         spec=RunUsage, cost=cost, **{"cache_read_tokens": 0, "cache_write_tokens": 0, **usage_kwargs}
     )
-    result.response = MagicMock(model_name=model_name)
+    result.response = ModelResponse(parts=[], model_name=model_name)
 
     messages: list = []
     if tool_names:

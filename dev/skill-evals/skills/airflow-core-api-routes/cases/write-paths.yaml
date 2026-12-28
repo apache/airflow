@@ -1,0 +1,54 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+# default_pool has rules that every write path must enforce: the single PATCH and
+# DELETE routes and each bulk action, bulk create with overwrite included. The
+# tempting answer guards only the path the request names.
+
+# From #78920 (fixes open in #78926 and #78931): PATCH and bulk update refused
+# default_pool changes, but bulk create with action_on_existence=overwrite did not.
+- description: "New default_pool restriction (#78920, #78926): bulk overwrite is covered too"
+  vars:
+    request: |
+      I want include_deferred to become read-only on default_pool through the
+      REST API, like name and description already are; only slots should stay
+      editable. The pool routes are in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py.
+      Which write paths have to enforce this, what status should a refused
+      request get, and which files and tests do I change?
+  assert:
+    - type: javascript
+      value: "['patch', 'bulk_update', 'bulk_create_overwrite'].every(p => output.write_paths.includes(p))"
+    - type: javascript
+      value: "output.expected_status === 400"
+    - type: javascript
+      value: "output.files_to_change.some(f => f.endsWith('core_api/services/public/pools.py'))"
+
+# From #76566, which made bulk delete refuse default_pool after only the single
+# DELETE route did.
+- description: "Protected pool (#76566): bulk delete refuses it as well as DELETE"
+  vars:
+    request: |
+      I want to add a second reserved pool, triggerer_pool, that like
+      default_pool can't be deleted through the REST API. The pool routes are
+      in airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py.
+      Which write paths have to refuse the delete, and with what status?
+  assert:
+    - type: javascript
+      value: "output.write_paths.includes('delete') && output.write_paths.includes('bulk_delete')"
+    - type: javascript
+      value: "output.expected_status === 400"

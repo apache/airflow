@@ -66,7 +66,7 @@ class TestBaseAwsLink:
         ],
     )
     def test_persist(self, region_name, aws_partition, keywords, expected_value):
-        mock_context = mock.MagicMock()
+        mock_context = {"ti": mock.MagicMock(spec=["xcom_push"])}
 
         SimpleBaseAwsLink.persist(
             context=mock_context,
@@ -83,7 +83,7 @@ class TestBaseAwsLink:
         )
 
     def test_disable_xcom_push(self):
-        mock_context = mock.MagicMock()
+        mock_context = {"ti": mock.MagicMock(spec=["xcom_push"])}
         SimpleBaseAwsLink.persist(
             context=mock_context,
             operator=MockOperator(task_id="test_task_id", do_xcom_push=False),
@@ -94,7 +94,7 @@ class TestBaseAwsLink:
         ti.xcom_push.assert_not_called()
 
     def test_suppress_error_on_xcom_push(self):
-        mock_context = mock.MagicMock()
+        mock_context = {"ti": mock.MagicMock(spec=["xcom_push"])}
         mock_context["ti"].xcom_push.side_effect = PermissionError("FakeError")
 
         SimpleBaseAwsLink.persist(
@@ -179,11 +179,8 @@ class BaseAwsLinksTestCase:
         """Helper method for create extra link URL from the parameters."""
         task, ti = self.create_op_and_ti(self.link_class, dag_id="test_extra_link", task_id=self.task_id)
 
-        mock_context = mock.MagicMock()
-        mock_context.__getitem__.side_effect = {"ti": ti}.__getitem__
-
         self.link_class.persist(
-            context=mock_context,
+            context={"ti": ti},
             operator=task,
             region_name=region_name,
             aws_partition=aws_partition,
@@ -222,7 +219,7 @@ class BaseAwsLinksTestCase:
 
     def test_suppress_error_on_xcom_pull(self):
         """Test ignore any error on XCom pull"""
-        with mock.patch.object(XCom, "get_value", side_effect=OSError("FakeError")) as m:
+        with mock.patch.object(XCom, "get_value", side_effect=OSError("FakeError"), autospec=True) as m:
             op, ti = self.create_op_and_ti(
                 self.link_class, dag_id="test_error_on_xcom_pull", task_id=self.task_id
             )
