@@ -35,6 +35,7 @@
 
     Operators <operators/index>
     Sensors <sensors/index>
+    OpenID Connect auth manager <auth-manager/oidc/index>
     Configuration <configurations-ref>
 
 .. toctree::
@@ -123,11 +124,12 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-standard[openlineage]
 
 
-===============  ========================================
+===============  ===============================================
 Extra            Dependencies
-===============  ========================================
+===============  ===============================================
 ``openlineage``  ``apache-airflow-providers-openlineage``
-===============  ========================================
+``oidc``         ``pyjwt[crypto]>=2.11.0``, ``requests>=2.32.0``
+===============  ===============================================
 
 Downloading official packages
 -----------------------------
