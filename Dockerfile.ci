@@ -1991,6 +1991,9 @@ common::show_packaging_tool_version_and_location
 install_additional_dependencies
 EOF
 
+# SonarQube checks the variable scope even in quoted, runtime-expanded scripts.
+ARG AIRFLOW_HOME
+
 # The content below is automatically copied from scripts/docker/entrypoint_ci.sh
 COPY <<"EOF" /entrypoint_ci.sh
 #!/usr/bin/env bash
@@ -2871,6 +2874,7 @@ WORKDIR ${AIRFLOW_SOURCES}
 ARG BUILD_ID
 ARG COMMIT_SHA
 ARG AIRFLOW_IMAGE_DATE_CREATED
+ARG AIRFLOW_PYTHON_VERSION
 
 ENV PATH="/files/bin/:/opt/airflow/scripts/in_container/bin/:${PATH}" \
     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm/" \
