@@ -55,6 +55,9 @@ class TestPodTemplateFile:
         assert re.search("Pod", docs[0]["kind"])
         assert jmespath.search("spec.containers[0].image", docs[0]) is not None
         assert jmespath.search("spec.containers[0].name", docs[0]) == "base"
+        assert jmespath.search("spec.containers[0].terminationMessagePolicy", docs[0]) == (
+            "FallbackToLogsOnError"
+        )
 
     def test_should_not_carry_metadata_db_credentials(self):
         """KubernetesExecutor task pods run Dag-author code and must not hold DB credentials.

@@ -47,6 +47,7 @@ spec:
       image: dummy_image
       imagePullPolicy: IfNotPresent
       name: base
+      terminationMessagePolicy: FallbackToLogsOnError
       volumeMounts:
         - mountPath: "/opt/airflow/logs"
           name: airflow-logs

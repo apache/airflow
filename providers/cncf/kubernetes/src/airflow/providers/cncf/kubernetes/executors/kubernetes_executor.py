@@ -60,6 +60,9 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types impor
     get_connection_test_id,
     task_instance_id_from_pod,
 )
+from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils import (
+    format_pod_failure_message,
+)
 from airflow.providers.cncf.kubernetes.kube_config import KubeConfig
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     TRANSIENT_CONNECTION_ERRORS,
@@ -931,7 +934,7 @@ class KubernetesExecutor(BaseExecutor):
                 container_type = failure_details.get("container_type")
                 container_name = failure_details.get("container_name")
 
-                termination_reason = f"Pod failed because of {pod_reason}"
+                termination_reason = format_pod_failure_message(failure_details)
 
                 task_key_str = str(key)
                 self.log.warning(

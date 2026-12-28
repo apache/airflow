@@ -142,6 +142,7 @@ spec:
       lifecycle: {{- tpl (toYaml $containerLifecycleHooks) . | nindent 8 }}
       {{- end }}
       name: base
+      terminationMessagePolicy: FallbackToLogsOnError
       {{- if .Values.workers.kubernetes.command }}
       command: {{ tpl (toYaml .Values.workers.kubernetes.command) . | nindent 8 }}
       {{- end }}
