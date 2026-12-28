@@ -3532,6 +3532,7 @@ def test_run_reconcile_lists_the_files_once_for_both_checks(client, tmp_path):
         CI_PASSED_CHANGES_CI_DESCRIPTION,
     ) in written
     client.add_labels.assert_called_once_with(1, ["needs project ci"])
+    assert "- `.github/workflows/codeql-analysis.yml`" in client.create_comment.call_args.args[1]
 
 
 def _reconcile_with_unreadable_fork_workflow(client, tmp_path, *, changes_ci):
