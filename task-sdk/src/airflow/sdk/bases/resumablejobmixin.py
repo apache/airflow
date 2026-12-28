@@ -459,7 +459,7 @@ class ResumableJobMixin(ABC):
         except Exception:
             self.log.warning("Could not read job status for durable execution history", exc_info=True)
             return
-        if not self.is_job_active(job_status) and not self.is_job_succeeded(job_status):
+        if self.is_job_failed(job_status):
             self._record_try(
                 context, decision, external_id, status="failed", previous_external_id=previous_external_id
             )
@@ -572,6 +572,16 @@ class ResumableJobMixin(ABC):
         Its values are backend-specific (e.g. ``"FINISHED"``, ``"Succeeded"``).
         """
         raise NotImplementedError
+
+    def is_job_failed(self, status: str) -> bool:
+        """
+        Return True if the job ended in failure, for the logs banner only.
+
+        Retries still decide with :meth:`is_job_active` and :meth:`is_job_succeeded`. Override this when
+        a status that is neither active nor succeeded does not mean the job failed, for example a
+        Kubernetes ``Unknown`` pod phase while the node is unreachable.
+        """
+        return not self.is_job_active(status) and not self.is_job_succeeded(status)
 
     @abstractmethod
     def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:

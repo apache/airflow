@@ -107,6 +107,20 @@ to check the current state of the job:
   ``resume_failed_job``. If that returns an identifier, the mixin polls it instead of starting over.
   Otherwise it submits a fresh job.
 
+Telling a failure apart from an unknown state
+---------------------------------------------
+
+.. versionadded:: 3.5.0
+
+The banner records a try as failed when the job's status is neither active nor succeeded. If your
+system has a status that means "the state can't be read right now" rather than "the job failed",
+override the optional ``is_job_failed`` method so the banner doesn't show a failure nobody confirmed:
+
+``is_job_failed(status)``
+    Return ``True`` if the job ended in failure. Only the banner uses it, retries still decide with
+    ``is_job_active`` and ``is_job_succeeded``. The default returns ``True`` for any status that is
+    neither active nor succeeded.
+
 Resuming a failed job
 ---------------------
 

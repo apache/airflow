@@ -382,6 +382,22 @@ class TestDurableRecord:
         assert last_try["status"] == expected_status
         assert last_try["submitted_at"] == "2026-11-10T10:00:00+00:00"
 
+    def test_is_job_failed_override_keeps_unconfirmed_status_out_of_failed(self):
+        op = ConcreteResumableOperator(task_id="t")
+        op.is_job_failed = lambda status: status == "FAILED"
+        task_state = FakeTaskState()
+
+        def poll(external_id, context):
+            op._status_map["job-001"] = "UNKNOWN"
+            raise RuntimeError("poll stopped")
+
+        op.poll_until_complete = poll
+
+        with pytest.raises(RuntimeError, match="poll stopped"):
+            op.execute_resumable(make_context(task_state))
+
+        assert task_state.get(DURABLE_RECORD_KEY)["tries"][-1]["status"] is None
+
 
 class TestRetryWithDifferentJobStatuses:
     def test_skips_submission_when_job_active(self):
