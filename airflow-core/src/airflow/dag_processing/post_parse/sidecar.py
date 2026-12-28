@@ -71,17 +71,25 @@ class SidecarBatch:
     """What the steps ask about each Dag of a file, in the order of the Dags, to send in one call."""
 
     dags: list[DagRequests] = attrs.field(factory=list, init=False)
-    _distinct: dict[str, SidecarRequest] = attrs.field(factory=dict, init=False)
+    _requests: list[SidecarRequest] = attrs.field(factory=list, init=False)
+    _index_by_identity: dict[str, int] = attrs.field(factory=dict, init=False)
+    _result_indexes: list[dict[str, int]] = attrs.field(factory=list, init=False)
 
     @property
     def requests(self) -> list[SidecarRequest]:
         """The requests to send, without the ones that differ only in their location."""
-        return list(self._distinct.values())
+        return list(self._requests)
 
     def add_dag(self, dag: DagRequests) -> None:
         self.dags.append(dag)
-        for request in dag.by_location.values():
-            self._distinct.setdefault(_get_identity(request), request)
+        indexes: dict[str, int] = {}
+        for location, request in dag.by_location.items():
+            identity = _get_identity(request)
+            if identity not in self._index_by_identity:
+                self._index_by_identity[identity] = len(self._requests)
+                self._requests.append(request)
+            indexes[location] = self._index_by_identity[identity]
+        self._result_indexes.append(indexes)
 
     def get_dag_results(
         self, position: int, results: Sequence[SidecarReply | RequestError]
@@ -92,12 +100,13 @@ class SidecarBatch:
         :param results: the answer to each of ``requests``, in their order.
         :raises ValueError: naming each value of the Dag that a step or the sidecar refused.
         """
+        if len(results) != len(self._requests):
+            raise ValueError(f"Expected {len(self._requests)} sidecar results, got {len(results)}")
         dag = self.dags[position]
-        by_identity = dict(zip(self._distinct, results, strict=True))
         answers: dict[str, SidecarReply] = {}
         errors = list(dag.errors)
-        for location, request in dag.by_location.items():
-            result = by_identity[_get_identity(request)]
+        for location, index in self._result_indexes[position].items():
+            request, result = dag.by_location[location], results[index]
             if isinstance(result, RequestError):
                 errors.append(f"Invalid {request.subject} at {location}: {result.error}")
             else:
