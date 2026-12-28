@@ -29,6 +29,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from airflow.dag_processing.bundles.base import DagBundlePublishUnconfirmedError
 from airflow.dag_processing.bundles.manifest import BundleManifestError
 
 if TYPE_CHECKING:
@@ -48,7 +49,7 @@ class BundleManifestNotFoundError(BundleManifestError, FileNotFoundError):
     """
 
 
-class BundleManifestRefDurabilityError(BundleManifestError):
+class BundleManifestRefDurabilityError(BundleManifestError, DagBundlePublishUnconfirmedError):
     """
     Raised when the release reference was, or may have been, replaced but its durability is unconfirmed.
 

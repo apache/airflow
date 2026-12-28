@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
+import re
 import subprocess
 import sys
 from fcntl import LOCK_UN, flock
@@ -29,14 +31,15 @@ import yaml
 
 from airflow.cli.commands import dag_bundle_command
 from airflow.dag_processing.bundles import filesystem_artifact_store
-from airflow.dag_processing.bundles.artifact_store import (
-    BundleManifestLockReleaseError,
-    BundleManifestRefDurabilityError,
+from airflow.dag_processing.bundles.base import (
+    DagBundlePublishCleanupError,
+    DagBundlePublishFailedError,
+    DagBundlePublishResult,
+    DagBundlePublishUnconfirmedError,
+    PublishableDagBundle,
 )
-from airflow.dag_processing.bundles.base import DagBundlePublishResult, PublishableDagBundle
 from airflow.dag_processing.bundles.local import LocalDagBundle
 from airflow.dag_processing.bundles.manager import _get_bundle_config_source
-from airflow.dag_processing.bundles.manifest_bundle import BundlePublishCleanupError
 
 from tests_common.test_utils.config import conf_vars
 
@@ -64,6 +67,18 @@ class FakePublishableDagBundle(LocalDagBundle, PublishableDagBundle):
         )
 
 
+class OutcomeDagBundle(LocalDagBundle, PublishableDagBundle):
+    """Raise the publish outcome that ``source`` names."""
+
+    def publish(self, source, *, expected_current_version=None):
+        committed = DagBundlePublishResult(bundle_name=self.name, version="v2", details={"note": "kept"})
+        raise {
+            "failed": DagBundlePublishFailedError("nothing committed"),
+            "unconfirmed": DagBundlePublishUnconfirmedError("durability unknown"),
+            "cleanup": DagBundlePublishCleanupError("cleanup broke", result=committed),
+        }[source]
+
+
 @pytest.fixture
 def source(tmp_path):
     source = tmp_path / "source"
@@ -81,6 +96,12 @@ def published_root(tmp_path):
 
 
 # caplog keeps log lines out of the captured stdout that the tests parse as JSON.
+def _publish_reporting_disabled_logging(self, source, *, expected_current_version=None):
+    return DagBundlePublishResult(
+        bundle_name=self.name, version="v1", details={"logging_disabled": logging.root.manager.disable}
+    )
+
+
 @pytest.fixture(autouse=True)
 def bundle_config(tmp_path, source, published_root, caplog):
     (tmp_path / "not-a-dir").write_text("")
@@ -100,6 +121,7 @@ def bundle_config(tmp_path, source, published_root, caplog):
         },
         {"name": "not-a-class", "classpath": "os.getcwd", "kwargs": {}},
         {"name": "not-a-bundle", "classpath": f"{__name__}.PublishableNotABundle", "kwargs": {}},
+        {"name": "outcome", "classpath": f"{__name__}.OutcomeDagBundle", "kwargs": {}},
         {
             "name": "custom-publishable",
             "classpath": f"{__name__}.FakePublishableDagBundle",
@@ -140,6 +162,14 @@ def _publish(parser, capsys, bundle_name, source_path, *extra_args):
     return json.loads(capsys.readouterr().out)
 
 
+def _publish_until_exit(args, capsys) -> tuple[int | str | None, str, str]:
+    """Run a publication that must exit, and return its exit status, stdout and stderr."""
+    with pytest.raises(SystemExit) as exc_info:
+        dag_bundle_command.dag_bundle_publish(args)
+    captured = capsys.readouterr()
+    return exc_info.value.code, captured.out, captured.err
+
+
 def test_publish_releases_source_snapshot(parser, capsys, source, published_root):
     result = _publish(parser, capsys, "manifest-local", source)
 
@@ -168,6 +198,35 @@ def test_publish_outputs_typed_yaml(parser, capsys, source):
     assert result["bundle_name"] == "manifest-local"
     assert result["file_count"] == 2
     assert result["created_snapshot"] is True
+
+
+@pytest.mark.parametrize("output_args", [[], ["--output", "plain"]], ids=["table", "plain"])
+def test_publish_prints_the_version_as_text(parser, capsys, output_args):
+    args = parser.parse_args(["dag-bundles", "publish", "custom-publishable", "src", *output_args])
+    dag_bundle_command.dag_bundle_publish(args)
+
+    assert "release-of-src" in capsys.readouterr().out
+
+
+def test_publish_reports_a_reused_snapshot(parser, capsys, source):
+    first = _publish(parser, capsys, "manifest-local", source)
+    second = _publish(parser, capsys, "manifest-local", source)
+
+    assert (second["version"], second["created_snapshot"]) == (first["version"], False)
+
+
+@mock.patch.object(
+    FakePublishableDagBundle, "publish", autospec=True, side_effect=_publish_reporting_disabled_logging
+)
+@pytest.mark.parametrize(
+    ("verbose_args", "disabled_level"),
+    [([], logging.CRITICAL), (["--verbose"], logging.NOTSET)],
+    ids=["quiet", "verbose"],
+)
+def test_publish_silences_logging_unless_verbose(mock_publish, parser, capsys, verbose_args, disabled_level):
+    result = _publish(parser, capsys, "custom-publishable", "src", *verbose_args)
+
+    assert result["logging_disabled"] == disabled_level
 
 
 def test_publish_accepts_any_publishable_bundle_type(parser, capsys):
@@ -261,7 +320,7 @@ def test_publish_accepts_any_publishable_bundle_type(parser, capsys):
     ],
 )
 def test_publish_reports_expected_failures_without_traceback(
-    parser, tmp_path, bundle_name, source_name, extra_args, message
+    parser, capsys, tmp_path, bundle_name, source_name, extra_args, message
 ):
     source_path = tmp_path / source_name
     if source_name != "missing-source":
@@ -269,18 +328,57 @@ def test_publish_reports_expected_failures_without_traceback(
         (source_path / "dag.py").write_text("print('dag')")
     args = parser.parse_args(["dag-bundles", "publish", bundle_name, str(source_path), *extra_args])
 
-    with pytest.raises(SystemExit, match=message):
-        dag_bundle_command.dag_bundle_publish(args)
+    status, out, err = _publish_until_exit(args, capsys)
+
+    assert status == dag_bundle_command.EXIT_PUBLISH_FAILED
+    assert out == ""
+    assert re.match(message, err)
+    assert "Traceback" not in err
 
 
-def test_publish_rejects_team_bundle_without_multi_team_before_writing(parser, source, published_root):
+@pytest.mark.parametrize(
+    ("outcome", "status", "message", "stdout"),
+    [
+        pytest.param(
+            "failed", 1, "Failed to publish Dag bundle 'outcome': nothing committed", "", id="failed"
+        ),
+        pytest.param(
+            "unconfirmed",
+            3,
+            "Cannot confirm publication of Dag bundle 'outcome': durability unknown",
+            "",
+            id="unconfirmed",
+        ),
+        pytest.param(
+            "cleanup",
+            4,
+            "Published Dag bundle 'outcome', but cleanup failed: cleanup broke",
+            {"bundle_name": "outcome", "version": "v2", "note": "kept"},
+            id="cleanup-failed",
+        ),
+    ],
+)
+def test_publish_exits_with_the_status_of_each_outcome(parser, capsys, outcome, status, message, stdout):
+    args = parser.parse_args(["dag-bundles", "publish", "outcome", outcome, "--output", "json"])
+
+    exit_status, out, err = _publish_until_exit(args, capsys)
+
+    assert (exit_status, err) == (status, f"{message}\n")
+    assert (json.loads(out) if out else "") == stdout
+
+
+def test_publish_rejects_team_bundle_without_multi_team_before_writing(
+    parser, capsys, source, published_root
+):
     args = parser.parse_args(["dag-bundles", "publish", "team-scoped", str(source)])
 
-    with pytest.raises(
-        SystemExit,
-        match="Cannot load Dag bundle 'team-scoped': .*cannot have a team name when multi-team mode is disabled",
-    ):
-        dag_bundle_command.dag_bundle_publish(args)
+    status, _, err = _publish_until_exit(args, capsys)
+
+    assert status == dag_bundle_command.EXIT_PUBLISH_FAILED
+    assert re.match(
+        "Cannot load Dag bundle 'team-scoped': .*cannot have a team name when multi-team mode is disabled",
+        err,
+    )
     assert list(published_root.iterdir()) == []
 
 
@@ -306,37 +404,92 @@ def test_publish_reports_committed_release_when_unlock_fails(
     manifest_ref_path = published_root / "refs" / "manifest-local" / "latest.json"
     lock_path = published_root / "_locks" / "manifest-local.lock"
 
-    with pytest.raises(BundlePublishCleanupError if verbose else SystemExit) as exc_info:
-        dag_bundle_command.dag_bundle_publish(args)
+    status, out, err = _publish_until_exit(args, capsys)
 
     committed_version = json.loads(manifest_ref_path.read_text())["version"]
     assert committed_version != first["version"]
     assert (published_root / "versions" / "manifest-local" / committed_version / "dag.py").read_text() == (
         "print('new release')"
     )
-    assert capsys.readouterr().out == ""
+    assert status == dag_bundle_command.EXIT_PUBLISH_CLEANUP_FAILED
+    assert json.loads(out)["version"] == committed_version
+    message = (
+        f"Published Dag bundle 'manifest-local', but cleanup failed: Release {committed_version} was "
+        f"committed to {manifest_ref_path} and need not be published again. Failed cleanup step: "
+        f"Cannot release publication lock {lock_path}: [Errno {errno.EIO}] unlock failed\n"
+    )
     if verbose:
-        assert exc_info.value.result.version == committed_version
-        assert isinstance(exc_info.value.__cause__, BundleManifestLockReleaseError)
+        assert err.startswith("Traceback")
+        assert "BundleManifestLockReleaseError" in err
+        assert err.endswith(message)
     else:
-        assert str(exc_info.value) == (
-            f"Published Dag bundle 'manifest-local', but cleanup failed: Release {committed_version} was "
-            f"committed to {manifest_ref_path} and need not be published again. Failed cleanup step: "
-            f"Cannot release publication lock {lock_path}: [Errno {errno.EIO}] unlock failed"
-        )
+        assert err == message
+
+
+_real_fdopen = os.fdopen
+
+
+class _LockFileFailingToClose:
+    """The publication lock file, whose close() closes it and then fails, as close() can on NFS."""
+
+    def __init__(self, lock_file):
+        self._file = lock_file
+
+    def fileno(self):
+        return self._file.fileno()
+
+    def close(self):
+        self._file.close()
+        raise OSError(errno.EIO, "close failed")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+
+
+def _fdopen_failing_to_close_the_lock(fd, mode="r", *args, **kwargs):
+    # The store opens only the publication lock in this mode; the release reference is written with "wb".
+    if mode == "r+b":
+        return _LockFileFailingToClose(_real_fdopen(fd, mode))
+    return _real_fdopen(fd, mode, *args, **kwargs)
+
+
+@mock.patch.object(
+    filesystem_artifact_store.os, "fdopen", autospec=True, side_effect=_fdopen_failing_to_close_the_lock
+)
+def test_publish_reports_committed_release_when_closing_the_lock_fails(
+    mock_fdopen, parser, capsys, source, published_root
+):
+    args = parser.parse_args(["dag-bundles", "publish", "manifest-local", str(source), "--output", "json"])
+    lock_path = published_root / "_locks" / "manifest-local.lock"
+
+    status, out, err = _publish_until_exit(args, capsys)
+
+    committed_version = json.loads((published_root / "refs" / "manifest-local" / "latest.json").read_text())[
+        "version"
+    ]
+    assert (status, json.loads(out)["version"]) == (
+        dag_bundle_command.EXIT_PUBLISH_CLEANUP_FAILED,
+        committed_version,
+    )
+    assert err.endswith(f"Cannot close publication lock {lock_path}: [Errno {errno.EIO}] close failed\n")
 
 
 @conf_vars({("dag_processor", "dag_bundle_config_list"): "[{"})
-def test_publish_reports_invalid_bundle_config(parser, source):
+def test_publish_reports_invalid_bundle_config(parser, capsys, source):
     args = parser.parse_args(["dag-bundles", "publish", "manifest-local", str(source)])
 
-    with pytest.raises(SystemExit, match="Cannot load Dag bundle 'manifest-local': Unable to parse"):
-        dag_bundle_command.dag_bundle_publish(args)
+    status, _, err = _publish_until_exit(args, capsys)
+
+    assert status == dag_bundle_command.EXIT_PUBLISH_FAILED
+    assert err.startswith("Cannot load Dag bundle 'manifest-local': Unable to parse")
 
 
 @pytest.mark.parametrize("expected_current_version", ["", "latest", STALE_VERSION.upper()])
 def test_publish_rejects_malformed_expected_version_before_writing(
-    parser, source, published_root, expected_current_version
+    parser, capsys, source, published_root, expected_current_version
 ):
     args = parser.parse_args(
         [
@@ -349,19 +502,23 @@ def test_publish_rejects_malformed_expected_version_before_writing(
         ]
     )
 
-    with pytest.raises(
-        SystemExit,
-        match="Failed to publish Dag bundle 'manifest-local': Bundle expected current version is not a valid",
-    ):
-        dag_bundle_command.dag_bundle_publish(args)
+    status, _, err = _publish_until_exit(args, capsys)
+
+    assert status == dag_bundle_command.EXIT_PUBLISH_FAILED
+    assert err.startswith(
+        "Failed to publish Dag bundle 'manifest-local': Bundle expected current version is not a valid"
+    )
     assert list(published_root.iterdir()) == []
 
 
-def test_publish_keeps_traceback_when_verbose(parser, source):
+def test_publish_keeps_traceback_and_status_when_verbose(parser, capsys, source):
     args = parser.parse_args(["dag-bundles", "publish", "missing", str(source), "--verbose"])
 
-    with pytest.raises(ValueError, match="Requested bundle 'missing' is not configured."):
-        dag_bundle_command.dag_bundle_publish(args)
+    status, _, err = _publish_until_exit(args, capsys)
+
+    assert status == dag_bundle_command.EXIT_PUBLISH_FAILED
+    assert err.startswith("Traceback")
+    assert err.endswith("Cannot load Dag bundle 'missing': Requested bundle 'missing' is not configured.\n")
 
 
 @mock.patch.object(filesystem_artifact_store, "fsync_directory", autospec=True)
@@ -394,32 +551,33 @@ def test_publish_reports_uncertain_durability_after_reference_replacement(
         ]
     )
     args.verbose = verbose
-    error_type = BundleManifestRefDurabilityError if verbose else SystemExit
-    message = (
-        "Release reference .* may have been replaced, but durability could not be confirmed"
-        if verbose
-        else "Cannot confirm publication of Dag bundle 'manifest-local': Release reference"
-    )
 
-    with pytest.raises(error_type, match=message) as exc_info:
-        dag_bundle_command.dag_bundle_publish(args)
+    status, out, err = _publish_until_exit(args, capsys)
 
     current_version = json.loads(manifest_ref_path.read_text())["version"]
     assert current_version != first["version"]
     assert (published_root / "versions" / "manifest-local" / current_version / "dag.py").read_text() == (
         "print('new release')"
     )
-    assert "Check the current reference before retrying publication" in str(exc_info.value)
-    assert capsys.readouterr().out == ""
+    assert status == dag_bundle_command.EXIT_PUBLISH_UNCONFIRMED
+    assert out == ""
+    message = (
+        f"Cannot confirm publication of Dag bundle 'manifest-local': Release reference at {manifest_ref_path} "
+        "may have been replaced, but durability could not be confirmed. Check the current reference before "
+        "retrying publication.\n"
+    )
     if verbose:
-        assert exc_info.value.__cause__ is sync_error
-        assert exc_info.value.ref_locator == str(manifest_ref_path)
-        assert exc_info.value.version == current_version
+        assert err.startswith("Traceback")
+        assert "directory sync failed" in err
+        assert err.endswith(message)
+    else:
+        assert err == message
 
     mock_fsync_directory.side_effect = None
     args.verbose = False
-    with pytest.raises(SystemExit, match="manifest reference changed: expected"):
-        dag_bundle_command.dag_bundle_publish(args)
+    status, _, err = _publish_until_exit(args, capsys)
+    assert status == dag_bundle_command.EXIT_PUBLISH_FAILED
+    assert "manifest reference changed: expected" in err
 
 
 def test_publish_outputs_pure_json_without_metadata_db(tmp_path, source, published_root):

@@ -417,16 +417,50 @@ deployment of the bundle at a time. Pass ``--expected-current-version`` on every
 A malformed ``--expected-current-version`` value, such as an empty string from an unset pipeline variable, is
 rejected before anything is written.
 
-When publication fails, for example because of a stale ``--expected-current-version``, an empty source path
-(pass ``.`` to publish the working directory), a missing or empty source, overlapping paths, an invalid bundle
-configuration, or a filesystem error, the command prints the reason on standard error and exits with status 1.
-A failure before replacing the release reference leaves that reference unchanged. Add ``--verbose`` to see the
-full traceback instead.
+The exit status tells a pipeline whether the release was committed. Each non-zero status comes with a one-line
+reason on standard error; add ``--verbose`` to print the full traceback before it.
 
-The final directory sync can fail **after** the release reference has been replaced. In this case, the
-command reports ``Cannot confirm publication`` and exits with status 1. The new release is already visible,
-but the filesystem has not confirmed that the reference change will survive a crash. Airflow does not roll
-the reference back, because other components may already have observed the new release.
+.. list-table::
+   :header-rows: 1
+   :widths: 10 90
+
+   * - Status
+     - Meaning
+   * - 0
+     - Published. The result is printed on standard output.
+   * - 1
+     - Failed, and nothing was committed: the previous release is still current. Fix the cause and publish
+       again.
+   * - 3
+     - The release reference was, or may have been, replaced, but its durability is unconfirmed. Check which
+       release is current before publishing again.
+   * - 4
+     - Published and durable, but cleanup after the commit failed. The result is printed on standard output as
+       for status 0. Do not publish the release again.
+
+Status 2 is not used: the command reports usage errors, such as a missing argument, with status 2 before it
+starts. A script running with ``set -e`` stops on status 4 too; to carry on with the committed release, accept
+it explicitly:
+
+.. code-block:: bash
+
+    status=0
+    result=$(airflow dag-bundles publish my-dags "$DAG_SOURCE" --output json) || status=$?
+    if [ "$status" -ne 0 ] && [ "$status" -ne 4 ]; then
+        exit "$status"
+    fi
+    version=$(jq -er .version <<<"$result")
+
+Status 1 covers, for example, a stale ``--expected-current-version``, an empty source path (pass ``.`` to
+publish the working directory), a missing or empty source, overlapping paths, an invalid bundle configuration,
+or a filesystem error before the release reference is replaced.
+
+Status 3 means the release reference was, or may have been, replaced, but Airflow cannot confirm it: either
+the final directory sync failed **after** the reference was replaced, or replacing the reference reported an
+error without showing whether it took effect. It is reported as ``Cannot confirm publication``. The new release
+may already be visible, but the filesystem has not confirmed that the reference change will survive a crash.
+Airflow does not roll the reference back, because other components may already have observed the new
+release.
 
 Before retrying, investigate the storage error and inspect the ``version`` in the release reference file
 named in the error (``<published_root>/refs/<bundle>/latest.json``). Another publisher may have advanced it
@@ -435,10 +469,10 @@ Decide which release to publish, and pass the version currently recorded in the 
 ``--expected-current-version`` to guard against another publisher changing it in the meantime. Reusing the
 old expected version fails if the reference has already advanced.
 
-If releasing the publication lock fails after the reference has been replaced and synced, the command reports
-``Published Dag bundle '<bundle>', but cleanup failed``, names the committed release, the reference it was
-committed to and the failed step, and exits with status 1. The release is in place and durable, so do not
-publish it again; investigate the storage error before the next publication, which needs the same lock.
+Status 4 means releasing the publication lock failed after the reference was replaced and synced, reported as
+``Published Dag bundle '<bundle>', but cleanup failed`` with the committed release, the reference it was
+committed to and the failed step. The release is in place and durable; investigate the storage error before
+the next publication, which needs the same lock.
 
 Deployment behavior
 ~~~~~~~~~~~~~~~~~~~
@@ -470,8 +504,11 @@ shared storage capacity. Airflow does not identify versions that are safe to del
   pinned again before you remove it, as long as some Dag's latest parsed version is still that version.
   Remove only versions that no Dag in the bundle was last parsed from, and check again immediately before
   removal; leave older versions in place if you cannot rule this out.
-- Prune while holding the bundle's publication lock, for example with ``flock _locks/<bundle>.lock``, so that a
-  publisher cannot reuse a snapshot while it is being removed. Also ensure that no reader can fetch that
+- A manual trigger through the REST API can also name any earlier ``bundle_version`` that a Dag was parsed
+  from. After you remove that version, such a run fails.
+- Prune while holding the bundle's publication lock, for example by running the removal command as
+  ``flock <published_root>/_locks/<bundle>.lock <removal command>``, so that a publisher cannot reuse a
+  snapshot while it is being removed. Also ensure that no reader can fetch that
   version during removal; the publication lock does not block readers.
 - Snapshots are read-only and may belong to a different OS user. Remove them as their owner, or an
   administrator with permission to change their modes, after making them writable (``chmod -R u+w``).
@@ -523,8 +560,10 @@ After a Dag processor refreshes the bundle, the version shown for it on the **Da
 command, and Dag versions recorded from that release carry it as their bundle version.
 
 To check that a release parses without waiting for a Dag processor, list its import errors from any host that
-has the bundle configuration, a migrated metadata database, and write access to its own
-:ref:`config:dag_processor__dag_bundle_storage_path`:
+has the bundle configuration, the packages of every configured bundle class, a migrated metadata database,
+and write access to its own :ref:`config:dag_processor__dag_bundle_storage_path`. Unlike the publish command,
+this command imports the class of every configured bundle; a missing package makes it exit with status 1,
+which a pipeline cannot tell apart from an import error in the release:
 
 .. code-block:: bash
 
@@ -802,9 +841,23 @@ from ``dag_bundle_config_list`` with ``version=None`` and calls
 ``publish(SOURCE, expected_current_version=...)``. What ``SOURCE`` names is up to the bundle.
 
 ``publish`` returns a ``DagBundlePublishResult`` with the bundle name, the version that is now current, and a
-``details`` dictionary of JSON-serializable, bundle-specific facts that the command prints next to them. When ``expected_current_version`` is given, publish only if it is still the
-current version. Raise ``BundleManifestError``, ``OSError`` or ``ValueError`` for expected failures, so that
-the command reports them in one line.
+``details`` dictionary of JSON-serializable, bundle-specific facts that the command prints next to them; its keys
+must not be ``bundle_name`` or ``version``. ``DagBundlePublishResult`` raises ``ValueError`` for details that
+break either rule. When ``expected_current_version`` is given, publish only if it is still the current version.
+
+Report an unsuccessful publication with one of these exceptions from ``airflow.dag_processing.bundles.base``,
+which the command turns into a one-line reason and the matching exit status:
+
+- ``DagBundlePublishFailedError`` (status 1): nothing was committed, for example because
+  ``expected_current_version`` is no longer current.
+- ``DagBundlePublishUnconfirmedError`` (status 3): the release was, or may have been, committed, but its
+  durability is unconfirmed.
+- ``DagBundlePublishCleanupError`` (status 4): the release was committed durably, but cleanup after the commit
+  failed. Pass the committed ``DagBundlePublishResult`` as ``result``; the command prints it.
+
+Any other exception is treated as a bug in the bundle: the command prints its traceback and exits with status 1,
+which tells a pipeline that nothing was committed. Raise one of the exceptions above for every failure after
+the commit, so that a committed release is never reported with status 1.
 
 Other Considerations
 ~~~~~~~~~~~~~~~~~~~~

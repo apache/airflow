@@ -50,6 +50,8 @@ from airflow.dag_processing.bundles.base import (
     BaseDagBundle,
     BundleVersion,
     BundleVersionLock,
+    DagBundlePublishCleanupError,
+    DagBundlePublishResult,
     get_bundle_storage_root_path,
     get_bundle_tracking_file,
 )
@@ -130,8 +132,23 @@ class BundlePublishResult:
     total_size: int
     created_snapshot: bool
 
+    def to_dag_bundle_publish_result(self) -> DagBundlePublishResult:
+        """Return the bundle-type-independent result that ``PublishableDagBundle.publish`` returns."""
+        return DagBundlePublishResult(
+            bundle_name=self.bundle_name,
+            version=self.version,
+            details={
+                "snapshot_locator": self.snapshot_locator,
+                "ref_locator": self.ref_locator,
+                "manifest_sha256": self.manifest_sha256,
+                "file_count": self.file_count,
+                "total_size": self.total_size,
+                "created_snapshot": self.created_snapshot,
+            },
+        )
 
-class BundlePublishCleanupError(BundleManifestError):
+
+class BundlePublishCleanupError(BundleManifestError, DagBundlePublishCleanupError):
     """
     Raised when a publication committed its release, but cleanup after the commit failed.
 
@@ -140,10 +157,10 @@ class BundlePublishCleanupError(BundleManifestError):
     """
 
     def __init__(self, *, result: BundlePublishResult, cleanup_error: Exception) -> None:
-        self.result = result
         super().__init__(
             f"Release {result.version} was committed to {result.ref_locator} and need not be "
-            f"published again. Failed cleanup step: {cleanup_error}"
+            f"published again. Failed cleanup step: {cleanup_error}",
+            result=result.to_dag_bundle_publish_result(),
         )
 
 
@@ -881,6 +898,8 @@ def publish_prepared_manifest_dag_bundle(
     expected_current_version: str | None = None,
 ) -> BundlePublishResult:
     """Publish one prepared local tree as an immutable manifest-backed snapshot."""
+    if expected_current_version is not None:
+        validate_bundle_version(expected_current_version, source="expected current version")
     source_path = prepared_source.root
     _validate_publish_source_path(
         source_path=source_path,
@@ -917,9 +936,6 @@ def _publish_locked_manifest_dag_bundle(
     """Check the expected current version and publish; the caller holds the publication guard."""
     source_path = prepared_source.root
     if expected_current_version is not None:
-        expected_current_version = validate_bundle_version(
-            expected_current_version, source="expected current version"
-        )
         try:
             current_version = bundle._read_current_manifest_ref().version
         except BundleManifestNotFoundError as e:

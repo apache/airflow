@@ -156,7 +156,9 @@ class FilesystemArtifactStore(ArtifactStore):
                     "access. Set its group to a shared publisher group and grant group read/write "
                     "access (chmod 0664), and ensure the lock directory is writable."
                 ) from e
-        with os.fdopen(fd, "r+b") as lock_file:
+        lock_file = os.fdopen(fd, "r+b")
+        published = False
+        try:
             # os.open masks the mode with the umask; repair it whenever this publisher
             # owns the file so other members of the publisher group can acquire it.
             with _raise_storage_error(f"set permissions on publication lock {self._lock_path}"):
@@ -166,7 +168,6 @@ class FilesystemArtifactStore(ArtifactStore):
                     if os.fstat(fd).st_uid == os.geteuid():
                         raise
             self._acquire_publication_lock(lock_file)
-            published = False
             try:
                 with _raise_storage_error(f"remove leftovers of failed publications under {self._root}"):
                     self._remove_publish_leftovers()
@@ -184,6 +185,16 @@ class FilesystemArtifactStore(ArtifactStore):
                         ) from e
                     # The publication's own error tells callers how to recover; keep it.
                     log.warning("Cannot release publication lock %s", self._lock_path, exc_info=True)
+        finally:
+            # close() can fail too, e.g. on NFS; after a publication it must not read as a failure.
+            try:
+                lock_file.close()
+            except OSError as e:
+                if published:
+                    raise BundleManifestLockReleaseError(
+                        f"Cannot close publication lock {self._lock_path}: {e}"
+                    ) from e
+                log.warning("Cannot close publication lock %s", self._lock_path, exc_info=True)
 
     def _acquire_publication_lock(self, lock_file) -> None:
         deadline = time.monotonic() + self._lock_timeout

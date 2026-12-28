@@ -123,6 +123,29 @@ def _fail_unlock(lock_file, operation):
     return flock(lock_file, operation)
 
 
+_real_fdopen = os.fdopen
+
+
+class _FileFailingToClose:
+    """A file whose close() closes it and then fails, as close() can on NFS."""
+
+    def __init__(self, fd, mode):
+        self._file = _real_fdopen(fd, mode)
+
+    def fileno(self):
+        return self._file.fileno()
+
+    def close(self):
+        self._file.close()
+        raise OSError(errno.EIO, "close failed")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+
+
 def _get_lock_path(store: FilesystemArtifactStore) -> Path:
     return store.published_root / "_locks" / f"{BUNDLE_NAME}.lock"
 
@@ -1010,6 +1033,31 @@ class TestFilesystemPublication:
         with (
             pytest.raises(
                 BundleManifestLockReleaseError, match="Cannot release publication lock .*unlock failed"
+            ),
+            store.publication_guard(),
+        ):
+            pass
+
+    @mock.patch.object(store_module, "log", autospec=True)
+    @mock.patch.object(store_module.os, "fdopen", autospec=True, side_effect=_FileFailingToClose)
+    def test_publication_guard_keeps_the_publication_error_when_close_fails(
+        self, mock_fdopen, mock_log, store
+    ):
+        durability_error = BundleManifestRefDurabilityError(ref_locator=store.ref_locator, version="v1")
+
+        with pytest.raises(BundleManifestRefDurabilityError) as raised, store.publication_guard():
+            raise durability_error
+
+        assert raised.value is durability_error
+        mock_log.warning.assert_called_once_with(
+            "Cannot close publication lock %s", _get_lock_path(store), exc_info=True
+        )
+
+    @mock.patch.object(store_module.os, "fdopen", autospec=True, side_effect=_FileFailingToClose)
+    def test_publication_guard_reports_a_failed_close(self, mock_fdopen, store):
+        with (
+            pytest.raises(
+                BundleManifestLockReleaseError, match="Cannot close publication lock .*close failed"
             ),
             store.publication_guard(),
         ):
