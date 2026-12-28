@@ -38,7 +38,7 @@ const extract = dag.task("extract", async (): Promise<number[]> => [3, 5, 8]);
 dag.task(
   "total",
   async ({ rows }: { rows: number[] }) => {
-    await getClient().setXCom({ key: "debug_sum", value: rows.length });
+    await getClient().setXCom({ key: "row_count", value: rows.length });
     return rows.reduce((sum, row) => sum + row, 0);
   },
   { rows: extract },
