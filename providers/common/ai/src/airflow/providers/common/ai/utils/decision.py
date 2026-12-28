@@ -293,6 +293,4 @@ def described_choices(name: str, options: Mapping[str, str | None]) -> type[Any]
     bare ``enum`` list. Text models and decision models both read an option's meaning from there.
     The model has to answer with one of the keys, offered in the order given.
     """
-    if not any(options.values()):
-        return Choices(list(options), name=name)
-    return Choices({key: Choice(text or None) for key, text in options.items()}, name=name)
+    return Choices({key: Choice(text) for key, text in options.items()}, name=name)

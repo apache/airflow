@@ -273,7 +273,7 @@ class TestDescribedChoices:
         assert adapter.validate_python("a") == "a"
 
     def test_described_options_survive_the_anthropic_strict_schema(self):
-        """Anthropic's strict transform rejects an option without a type, which failed every request."""
+        """pydantic-ai has to add a type to each option before the Anthropic SDK transforms the schema."""
         model = AnthropicModel("claude-haiku-5-5", provider=AnthropicProvider(api_key="test"))
         schema = TypeAdapter(described_choices("Options", {"b": "Second.", "a": None})).json_schema()
 
