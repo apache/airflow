@@ -30,7 +30,14 @@ except ImportError:
     pytest.skip("MySQL not available", allow_module_level=True)
 
 
-def mock_get_conn():
+def mock_get_conn(hook):
+    from MySQLdb.connections import Connection as MySqlConnection
+    from MySQLdb.cursors import Cursor as MySqlCursor
+    from vertica_python.vertica.connection import Connection as VerticaConnection
+    from vertica_python.vertica.cursor import Cursor as VerticaCursor
+
+    from airflow.providers.vertica.hooks.vertica import VerticaHook
+
     class MockCol:
         def __init__(self, name):
             self.name = name
@@ -39,13 +46,14 @@ def mock_get_conn():
     col_b = MockCol(name="b")
     col_c = MockCol(name="c")
 
-    commit_mock = mock.MagicMock()
-    cursor_mock = mock.MagicMock(description=[col_a, col_b, col_c])
+    is_vertica = isinstance(hook, VerticaHook)
+    cursor_mock = mock.MagicMock(spec=VerticaCursor if is_vertica else MySqlCursor)
+    if is_vertica:
+        cursor_mock.description = [col_a, col_b, col_c]
+        cursor_mock.iterate.return_value = [["1", "2", "3"]]
     cursor_mock.execute.return_value = []
     cursor_mock.fetchall.return_value = [["1", "2", "3"]]
-    cursor_mock.iterate.return_value = [["1", "2", "3"]]
-    conn_mock = mock.MagicMock()
-    conn_mock.commit.return_value = commit_mock
+    conn_mock = mock.MagicMock(spec=VerticaConnection if is_vertica else MySqlConnection)
     conn_mock.cursor.return_value = cursor_mock
 
     return conn_mock
@@ -57,12 +65,20 @@ class TestVerticaToMySqlTransfer:
         self.dag = DAG("test_dag_id", schedule=None, default_args=args)
 
     @mock.patch(
-        "airflow.providers.mysql.transfers.vertica_to_mysql.VerticaHook.get_conn", side_effect=mock_get_conn
+        "airflow.providers.mysql.transfers.vertica_to_mysql.VerticaHook.get_conn",
+        autospec=True,
+        side_effect=mock_get_conn,
     )
     @mock.patch(
-        "airflow.providers.mysql.transfers.vertica_to_mysql.MySqlHook.get_conn", side_effect=mock_get_conn
+        "airflow.providers.mysql.transfers.vertica_to_mysql.MySqlHook.get_conn",
+        autospec=True,
+        side_effect=mock_get_conn,
     )
-    @mock.patch("airflow.providers.mysql.transfers.vertica_to_mysql.MySqlHook.insert_rows", return_value=True)
+    @mock.patch(
+        "airflow.providers.mysql.transfers.vertica_to_mysql.MySqlHook.insert_rows",
+        autospec=True,
+        return_value=True,
+    )
     def test_select_insert_transfer(self, *args):
         """
         Test check selection from vertica into memory and
@@ -81,10 +97,14 @@ class TestVerticaToMySqlTransfer:
         task.execute(None)
 
     @mock.patch(
-        "airflow.providers.mysql.transfers.vertica_to_mysql.VerticaHook.get_conn", side_effect=mock_get_conn
+        "airflow.providers.mysql.transfers.vertica_to_mysql.VerticaHook.get_conn",
+        autospec=True,
+        side_effect=mock_get_conn,
     )
     @mock.patch(
-        "airflow.providers.mysql.transfers.vertica_to_mysql.MySqlHook.get_conn", side_effect=mock_get_conn
+        "airflow.providers.mysql.transfers.vertica_to_mysql.MySqlHook.get_conn",
+        autospec=True,
+        side_effect=mock_get_conn,
     )
     def test_select_bulk_insert_transfer(self, *args):
         """

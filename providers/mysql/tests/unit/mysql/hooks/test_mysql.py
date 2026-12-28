@@ -34,9 +34,14 @@ from tests_common.test_utils.compat import timezone
 
 try:
     import MySQLdb.cursors
+    from MySQLdb.connections import Connection as DriverConnection
+    from MySQLdb.cursors import Cursor as DriverCursor
 
     MYSQL_AVAILABLE = True
 except ImportError:
+    from pymysql.connections import Connection as DriverConnection
+    from pymysql.cursors import Cursor as DriverCursor
+
     MYSQL_AVAILABLE = False
 
 SSL_DICT = {"cert": "/tmp/client-cert.pem", "ca": "/tmp/server-ca.pem", "key": "/tmp/client-key.pem"}
@@ -56,10 +61,11 @@ class TestMySqlHookConn:
         )
 
         self.db_hook = MySqlHook()
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn(self, mock_connect):
         self.db_hook.get_conn()
         assert mock_connect.call_count == 1
@@ -70,7 +76,7 @@ class TestMySqlHookConn:
         assert kwargs["host"] == "host"
         assert kwargs["db"] == "schema"
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_dummy_connection_setter(self, mock_connect):
         self.db_hook.get_conn()
 
@@ -85,7 +91,7 @@ class TestMySqlHookConn:
         assert kwargs["host"] == "host"
         assert kwargs["db"] == "schema"
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     @pytest.mark.parametrize(
         ("connection_params", "expected_uri"),
         [
@@ -188,7 +194,7 @@ class TestMySqlHookConn:
 
         assert self.db_hook.get_uri() == expected_uri
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_from_connection(self, mock_connect):
         conn = Connection(
             conn_id="test_conn_id",
@@ -204,7 +210,7 @@ class TestMySqlHookConn:
             user="login-conn", passwd="password-conn", host="host", db="schema", port=3306
         )
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_from_connection_with_schema(self, mock_connect):
         conn = Connection(
             conn_id="test_conn_id",
@@ -220,7 +226,7 @@ class TestMySqlHookConn:
             user="login-conn", passwd="password-conn", host="host", db="schema-override", port=3306
         )
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_port(self, mock_connect):
         self.connection.port = 3307
         self.db_hook.get_conn()
@@ -229,7 +235,7 @@ class TestMySqlHookConn:
         assert args == ()
         assert kwargs["port"] == 3307
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_charset(self, mock_connect):
         self.connection.extra = json.dumps({"charset": "utf-8"})
         self.db_hook.get_conn()
@@ -239,7 +245,7 @@ class TestMySqlHookConn:
         assert kwargs["charset"] == "utf-8"
         assert kwargs["use_unicode"] is True
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_cursor(self, mock_connect):
         self.connection.extra = json.dumps({"cursor": "sscursor"})
         self.db_hook.get_conn()
@@ -248,7 +254,7 @@ class TestMySqlHookConn:
         assert args == ()
         assert kwargs["cursorclass"] == MySQLdb.cursors.SSCursor
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_local_infile(self, mock_connect):
         self.db_hook.local_infile = True
         self.db_hook.get_conn()
@@ -257,7 +263,7 @@ class TestMySqlHookConn:
         assert args == ()
         assert kwargs["local_infile"] == 1
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_con_unix_socket(self, mock_connect):
         self.connection.extra = json.dumps({"unix_socket": "/tmp/socket"})
         self.db_hook.get_conn()
@@ -266,7 +272,7 @@ class TestMySqlHookConn:
         assert args == ()
         assert kwargs["unix_socket"] == "/tmp/socket"
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_ssl_as_dictionary(self, mock_connect):
         self.connection.extra = json.dumps({"ssl": SSL_DICT})
         self.db_hook.get_conn()
@@ -275,7 +281,7 @@ class TestMySqlHookConn:
         assert args == ()
         assert kwargs["ssl"] == SSL_DICT
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_ssl_as_string(self, mock_connect):
         self.connection.extra = json.dumps({"ssl": json.dumps(SSL_DICT)})
         self.db_hook.get_conn()
@@ -284,7 +290,7 @@ class TestMySqlHookConn:
         assert args == ()
         assert kwargs["ssl"] == SSL_DICT
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_ssl_mode(self, mock_connect):
         self.connection.extra = json.dumps({"ssl_mode": "DISABLED"})
         self.db_hook.get_conn()
@@ -293,8 +299,8 @@ class TestMySqlHookConn:
         assert args == ()
         assert kwargs["ssl_mode"] == "DISABLED"
 
-    @mock.patch("MySQLdb.connect")
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_client_type")
+    @mock.patch("MySQLdb.connect", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_client_type", autospec=True)
     def test_get_conn_rds_iam(self, mock_client, mock_connect, monkeypatch):
         monkeypatch.setenv("AIRFLOW_CONN_TEST_AWS_IAM_CONN", '{"conn_type": "aws"}')
         self.connection.extra = '{"iam":true, "aws_conn_id": "test_aws_iam_conn"}'
@@ -309,7 +315,7 @@ class TestMySqlHookConn:
             read_default_group="enable-cleartext-plugin",
         )
 
-    @mock.patch("MySQLdb.connect")
+    @mock.patch("MySQLdb.connect", autospec=True)
     def test_get_conn_init_command(self, mock_connect):
         self.db_hook.init_command = "SET time_zone = '+00:00';"
         self.db_hook.get_conn()
@@ -337,8 +343,8 @@ class MockMySQLConnectorConnection:
 @pytest.mark.db_test
 class TestMySqlHook:
     def setup_method(self):
-        self.cur = mock.MagicMock(rowcount=0)
-        self.conn = mock.MagicMock()
+        self.cur = mock.MagicMock(spec=DriverCursor, rowcount=0)
+        self.conn = mock.MagicMock(spec=DriverConnection)
         self.conn.cursor.return_value = self.cur
         conn = self.conn
 
@@ -408,7 +414,7 @@ class TestMySqlHook:
         self.cur.execute.assert_has_calls(calls, any_order=True)
         self.conn.commit.assert_not_called()
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         statement = "SELECT 1"
         self.cur.fetchall.return_value = []
@@ -422,7 +428,7 @@ class TestMySqlHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_insert_rows_hook_lineage(self, mock_send_lineage):
         table = "table"
         rows = [("hello",), ("world",)]
@@ -435,8 +441,8 @@ class TestMySqlHook:
         assert call_kw["sql"] == "INSERT INTO table  VALUES (%s)"
         assert call_kw["row_count"] == 2
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)
@@ -448,8 +454,8 @@ class TestMySqlHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] == parameters
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)
@@ -467,7 +473,7 @@ class TestMySqlHook:
             "LOAD DATA LOCAL INFILE %s INTO TABLE `table`", ("/tmp/file",)
         )
 
-    @mock.patch("airflow.providers.mysql.hooks.mysql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.mysql.hooks.mysql.send_sql_hook_lineage", autospec=True)
     def test_bulk_load_hook_lineage(self, mock_send_lineage):
         self.db_hook.bulk_load("table", "/tmp/file")
 
@@ -482,7 +488,7 @@ class TestMySqlHook:
         self.db_hook.bulk_dump("table", "/tmp/file")
         self.cur.execute.assert_called_once_with("SELECT * INTO OUTFILE %s FROM `table`", ("/tmp/file",))
 
-    @mock.patch("airflow.providers.mysql.hooks.mysql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.mysql.hooks.mysql.send_sql_hook_lineage", autospec=True)
     def test_bulk_dump_hook_lineage(self, mock_send_lineage):
         self.db_hook.bulk_dump("table", "/tmp/file")
         mock_send_lineage.assert_called_once()
@@ -513,7 +519,7 @@ class TestMySqlHook:
             ("/tmp/file",),
         )
 
-    @mock.patch("airflow.providers.mysql.hooks.mysql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.mysql.hooks.mysql.send_sql_hook_lineage", autospec=True)
     def test_bulk_load_custom_hook_lineage(self, mock_send_lineage):
         self.db_hook.bulk_load_custom(
             "table",
@@ -692,11 +698,13 @@ class TestMySql:
                 assert sorted(results) == sorted(records)
 
     @pytest.mark.parametrize("client", ["mysqlclient", "mysql-connector-python"])
-    @mock.patch("airflow.providers.mysql.hooks.mysql.MySqlHook.get_conn")
+    @mock.patch("airflow.providers.mysql.hooks.mysql.MySqlHook.get_conn", autospec=True)
     def test_mysql_hook_test_bulk_dump_mock(self, mock_get_conn, client):
         with MySqlContext(client):
-            mock_execute = mock.MagicMock()
-            mock_get_conn.return_value.cursor.return_value.execute = mock_execute
+            mock_get_conn.return_value = mock.MagicMock(spec=DriverConnection)
+            mock_cursor = mock.MagicMock(spec=DriverCursor)
+            mock_get_conn.return_value.cursor.return_value = mock_cursor
+            mock_execute = mock_cursor.execute
 
             hook = MySqlHook("airflow_db")
             table = "INFORMATION_SCHEMA.TABLES"

@@ -39,8 +39,8 @@ class TestTrinoToMySqlTransfer:
         args = {"owner": "airflow", "start_date": DEFAULT_DATE}
         self.dag = DAG("test_trino_to_mysql_transfer", schedule=None, default_args=args)
 
-    @patch("airflow.providers.mysql.transfers.trino_to_mysql.MySqlHook")
-    @patch("airflow.providers.mysql.transfers.trino_to_mysql.TrinoHook")
+    @patch("airflow.providers.mysql.transfers.trino_to_mysql.MySqlHook", autospec=True)
+    @patch("airflow.providers.mysql.transfers.trino_to_mysql.TrinoHook", autospec=True)
     def test_execute(self, mock_trino_hook, mock_mysql_hook):
         TrinoToMySqlOperator(**self.kwargs).execute(context={})
 
@@ -49,8 +49,8 @@ class TestTrinoToMySqlTransfer:
             table=self.kwargs["mysql_table"], rows=mock_trino_hook.return_value.get_records.return_value
         )
 
-    @patch("airflow.providers.mysql.transfers.trino_to_mysql.MySqlHook")
-    @patch("airflow.providers.mysql.transfers.trino_to_mysql.TrinoHook")
+    @patch("airflow.providers.mysql.transfers.trino_to_mysql.MySqlHook", autospec=True)
+    @patch("airflow.providers.mysql.transfers.trino_to_mysql.TrinoHook", autospec=True)
     def test_execute_with_mysql_preoperator(self, mock_trino_hook, mock_mysql_hook):
         self.kwargs.update(dict(mysql_preoperator="mysql_preoperator"))
 
