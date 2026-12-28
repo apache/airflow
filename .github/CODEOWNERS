@@ -94,6 +94,7 @@ airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/ @Lee-W @jason810496 @guan
 /providers/apache/polaris/ @XD-DENG # + @flyrain @MonkeyCanCode
 /providers/apache/spark/ @aaron-y-chen
 /providers/celery/ @hussein-awala @dheerajturaga
+/providers/clickhousedb/ @eladkal # + @BentsiLeviav
 /providers/cncf/kubernetes @jedcunningham @hussein-awala @jscheffl @henry3260
 /providers/common/messaging/ @vincbeck
 /providers/common/ai/ @gopidesupavan @kaxil @Lee-W @ashb

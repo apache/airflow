@@ -77,7 +77,7 @@ func TestSetupAndTeardownTakeWhatTaskTakes(t *testing.T) {
 	deleted := group.Teardown(
 		deleteCluster,
 		Inputs(created),
-		TaskSpec{TaskID: "delete", Retries: 2},
+		TaskSpec{TaskID: "delete", Retries: ptr(2)},
 	)
 	triggered := dag.Teardown(
 		TriggerDagRun(TriggerDagRunSpec{DagID: "other"}),
