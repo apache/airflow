@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import posixpath
+from contextlib import nullcontext
 from ftplib import FTP, FTP_TLS, error_perm
 from io import StringIO
 from unittest import mock
@@ -167,6 +168,41 @@ class TestFTPHook:
             ftp_hook.create_directory(path, **kwargs)
 
         assert directories == existing
+        assert self.conn_mock.pwd() == "/"
+
+    def test_create_directory_by_default_only_sends_mkd(self):
+        self.conn_mock = _build_ftp_conn({"/", "/a"}, "/")
+
+        with fh.FTPHook() as ftp_hook, pytest.raises(error_perm, match="File exists"):
+            ftp_hook.create_directory("/a")
+
+        self.conn_mock.mkd.assert_called_once_with("/a")
+        self.conn_mock.pwd.assert_not_called()
+        self.conn_mock.cwd.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("exist_ok", "expectation"),
+        [
+            pytest.param(True, nullcontext(), id="exist-ok"),
+            pytest.param(False, pytest.raises(error_perm, match="File exists"), id="no-exist-ok"),
+        ],
+    )
+    def test_create_directory_when_another_task_creates_it_meanwhile(self, exist_ok, expectation):
+        directories = {"/"}
+        self.conn_mock = _build_ftp_conn(directories, "/")
+        change_directory = self.conn_mock.cwd.side_effect
+
+        def change_directory_then_create_all(path: str) -> str:
+            try:
+                return change_directory(path)
+            finally:
+                directories.update({"/a", "/a/b"})
+
+        self.conn_mock.cwd.side_effect = change_directory_then_create_all
+
+        with fh.FTPHook() as ftp_hook, expectation:
+            ftp_hook.create_directory("/a/b", parents=True, exist_ok=exist_ok)
+
         assert self.conn_mock.pwd() == "/"
 
     def test_create_directory_with_unparsable_pwd_keeps_working_directory(self):
