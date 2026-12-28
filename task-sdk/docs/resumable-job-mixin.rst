@@ -236,6 +236,10 @@ It calls two methods instead:
   ``"already_succeeded"``: then the job is done, so take its result instead.
 * ``record_deferred_job_outcome(context, succeeded=...)``, in the method the trigger resumes. It
   records how the job ended, so the banner shows the job's status and the time a reconnect saved.
+  When the trigger fails or times out, ``execute_complete`` is never called, so the mixin records the
+  outcome itself.
+  The time saved runs until this call, so it also counts any wait for a worker after the trigger
+  fires.
 
 .. code-block:: python
 

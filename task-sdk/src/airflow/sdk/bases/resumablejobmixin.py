@@ -26,6 +26,7 @@ from opentelemetry import trace
 
 from airflow.sdk._shared.observability.metrics import stats
 from airflow.sdk.bases.operator import BaseOperatorMeta
+from airflow.sdk.exceptions import TaskDeferralError, TaskDeferralTimeout
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -235,7 +236,8 @@ class ResumableJobMixin(ABC):
 
         Call it from the method the trigger resumes, with ``succeeded`` set from the trigger event. Like
         ``execute_resumable``, it records an outcome only for a reconnected or resumed job, and reads the
-        job's status once to do it.
+        job's status once to do it. The job's end time is taken as the time of this call, so the time saved
+        also counts any wait for a worker after the trigger fires.
         """
         task_state_store = context.get("task_state_store")
         if not self.durable or task_state_store is None:
@@ -262,6 +264,18 @@ class ResumableJobMixin(ABC):
             entry["external_id"],
             previous_external_id=entry.get("previous_external_id"),
         )
+
+    def resume_execution(self, next_method: str, next_kwargs: dict[str, Any] | None, context: Context) -> Any:
+        """Record the job's outcome when the trigger fails or times out, which never calls ``next_method``."""
+        try:
+            # BaseOperator provides resume_execution at runtime; mypy cannot see it through the mixin.
+            return super().resume_execution(next_method, next_kwargs, context)  # type: ignore[misc]
+        except (TaskDeferralError, TaskDeferralTimeout):
+            try:
+                self.record_deferred_job_outcome(context, succeeded=False)
+            except Exception:
+                self.log.warning("Could not record durable execution history", exc_info=True)
+            raise
 
     def get_resume_decision(self, context: Context) -> ResumeDecision:
         """

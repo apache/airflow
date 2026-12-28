@@ -28,13 +28,14 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from airflow.sdk import ResumableJobMixin
-from airflow.sdk.bases.operator import BaseOperator
+from airflow.sdk.bases.operator import TRIGGER_FAIL_REPR, BaseOperator, TriggerFailureReason
 from airflow.sdk.bases.resumablejobmixin import (
     DURABLE_RECORD_KEY,
     DurableDecision,
     ResumeDecision,
     StartedJob,
 )
+from airflow.sdk.exceptions import TaskDeferralError, TaskDeferralTimeout
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -1283,3 +1284,30 @@ class TestRecordDeferredJobOutcome:
 
         last_try = ctx["task_state_store"].get(DURABLE_RECORD_KEY)["tries"][-1]
         assert (last_try["decision"], last_try["status"]) == ("submitted", None)
+
+    @pytest.mark.parametrize(
+        ("trigger_error", "expected_exception"),
+        [
+            pytest.param("Trigger failure", TaskDeferralError, id="trigger-failed"),
+            pytest.param(TriggerFailureReason.TRIGGER_TIMEOUT, TaskDeferralTimeout, id="trigger-timed-out"),
+        ],
+    )
+    def test_trigger_failure_records_the_failed_job_and_reraises(self, trigger_error, expected_exception):
+        op = ConcreteResumableOperator(task_id="t")
+        op._status_map = {"job-001": "RUNNING"}
+        ctx = make_context(FakeTaskState({"test_job_id": "job-001"}))
+        op.start_or_reconnect_job(ctx)
+        op._status_map["job-001"] = "FAILED"
+
+        with pytest.raises(expected_exception):
+            op.resume_execution(TRIGGER_FAIL_REPR, {"error": trigger_error}, ctx)
+
+        last_try = ctx["task_state_store"].get(DURABLE_RECORD_KEY)["tries"][-1]
+        assert (last_try["decision"], last_try["status"]) == ("reconnected", "failed")
+
+    def test_trigger_failure_keeps_its_error_when_recording_fails(self):
+        op = ConcreteResumableOperator(task_id="t")
+        ctx = make_context(FakeTaskState({DURABLE_RECORD_KEY: {"tries": [{"decision": "reconnected"}]}}))
+
+        with pytest.raises(TaskDeferralError, match="Trigger failure"):
+            op.resume_execution(TRIGGER_FAIL_REPR, {"error": "Trigger failure"}, ctx)
