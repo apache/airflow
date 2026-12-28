@@ -54,7 +54,8 @@ string value fails the task. So does ``data_sources`` or ``db_conn_ids`` renderi
 ``None``: an upstream task with no sources to add must return ``[]``. A mapped task is
 different: a ``None`` passed through ``.expand()`` counts as omitting the argument, so the
 task compares only the remaining sources, and fails if there are fewer than two.
-``table_names`` is ignored when there are no ``db_conn_ids``.
+``table_names`` is ignored when there are no ``db_conn_ids``. Fields inside a
+``DataSourceConfig`` are not rendered; template the whole list instead.
 
 Basic context strategy
 ----------------------

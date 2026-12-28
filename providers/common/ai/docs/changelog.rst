@@ -26,6 +26,21 @@ Changelog
 ---------
 
 .. warning::
+  ``LLMSchemaCompareOperator`` **checks its sources when the task runs**
+
+  The number of sources and the contents of ``data_sources``, ``db_conn_ids`` and
+  ``table_names`` are now checked after rendering, so a mistake in them fails the task instead of
+  the Dag import. This also applies to ``@task.llm_schema_compare``. Some inputs that used to run
+  now fail:
+
+  * a native template that leaves only one source in total;
+  * a native template that renders empty ``table_names`` next to ``db_conn_ids`` when
+    ``data_sources`` has entries. The connections were silently skipped before;
+  * a dict for any of the three arguments in use;
+  * an empty string for ``data_sources`` or ``db_conn_ids`` next to enough other sources;
+  * ``data_sources`` items that are not ``DataSourceConfig``.
+
+.. warning::
   **More tool output is now masked before other capabilities see it**
 
   This affects agents with a capability you add, your own or a library's, that looks at tool

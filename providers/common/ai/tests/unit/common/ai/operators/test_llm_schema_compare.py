@@ -268,12 +268,17 @@ class TestLLMSchemaCompareOperator:
             ),
             pytest.param(
                 {"db_conn_ids": 2, "table_names": ["t"]},
-                "'db_conn_ids' must be a list, got int",
+                r"'db_conn_ids' must be a list, got int\.$",
                 id="db_conn_ids_int",
             ),
             pytest.param(
+                {"db_conn_ids": b"ab", "table_names": ["t"]},
+                r"'db_conn_ids' must be a list, got bytes\.$",
+                id="db_conn_ids_bytes",
+            ),
+            pytest.param(
                 {"db_conn_ids": ["a", "b"], "table_names": 1},
-                "'table_names' must be a list, got int",
+                r"'table_names' must be a list, got int\.$",
                 id="table_names_int",
             ),
             pytest.param(
