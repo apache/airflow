@@ -214,7 +214,10 @@ class TestAssetManager:
         session.flush()
         callbacks = []
 
-        with pytest.raises(error, match=message):
+        with (
+            mock.patch("airflow.assets.manager.stats.incr", autospec=True) as mock_incr,
+            pytest.raises(error, match=message),
+        ):
             AssetManager.register_asset_change(
                 asset=asset,
                 consumer_dag_id=consumer.dag_id,
@@ -225,6 +228,7 @@ class TestAssetManager:
         assert callbacks == []
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        mock_incr.assert_not_called()
 
     @conf_vars({("core", "multi_team"): "true"})
     def test_register_asset_change_does_not_override_consumer_team_filter(self, session):
