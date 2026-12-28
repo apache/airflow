@@ -21,7 +21,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { isPlainRecord } from "./dag.js";
-import type { OperatorContext, OperatorOutcome } from "./operator.js";
+import type { OperatorContext, OperatorResult } from "./operator.js";
 import type { TriggerDagRunTask } from "./trigger-dag-run.js";
 
 const DAG_STATE_TRIGGER = "airflow.providers.standard.triggers.external_task.DagStateTrigger";
@@ -32,7 +32,7 @@ const RUN_ID_XCOM_KEY = "trigger_run_id";
 export async function executeTriggerDagRun(
   trigger: TriggerDagRunTask,
   op: OperatorContext,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const { client, logs } = op;
   const logicalDate = new Date();
   const runId = trigger.runId ?? `manual__${pythonIsoformat(logicalDate)}`;
@@ -119,7 +119,7 @@ export async function resumeTriggerDagRun(
   trigger: TriggerDagRunTask,
   op: OperatorContext,
   event: unknown,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const eventData = decodeEvent(event);
   const runIds = eventData?.["run_ids"];
   if (eventData === undefined || !Array.isArray(runIds)) {

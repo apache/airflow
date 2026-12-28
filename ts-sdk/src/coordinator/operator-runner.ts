@@ -30,7 +30,7 @@ import type {
 } from "./protocol.js";
 import { isPlainRecord, skipTasks, type Dag } from "../sdk/dag.js";
 import { getBooleanEnv } from "../sdk/env.js";
-import type { Operator, OperatorContext, OperatorOutcome } from "../sdk/operator.js";
+import type { Operator, OperatorContext, OperatorResult } from "../sdk/operator.js";
 import { runInTaskScope, type TaskContext, type TaskScope } from "../sdk/task.js";
 
 const EXECUTE_COMPLETE = "execute_complete";
@@ -58,7 +58,7 @@ export interface OperatorContextDeps {
 export async function runOperator(
   operator: Operator<never, unknown>,
   op: OperatorContext,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const nextMethod = op.details.ti_context.next_method;
   if (!nextMethod) return operator.execute(op);
   const nextKwargs = op.details.ti_context.next_kwargs;

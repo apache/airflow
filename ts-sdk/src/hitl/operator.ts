@@ -32,7 +32,7 @@
 import type { JsonValue } from "../sdk/client-types.js";
 import { getDagTaskRecords, isPlainRecord, type Dag } from "../sdk/dag.js";
 import { getDagDownstreamTaskIds } from "../sdk/dag-graph.js";
-import { brandOperator, type OperatorContext, type OperatorOutcome } from "../sdk/operator.js";
+import { brandOperator, type OperatorContext, type OperatorResult } from "../sdk/operator.js";
 import type { HITLResult, HITLTask, HITLTaskFields, HITLText, HITLUser } from "./spec.js";
 
 export const APPROVE = "Approve";
@@ -61,7 +61,7 @@ export function createHITLTask<TArgs extends object | void>(
 }
 
 /** The first run: write the request, then park the task until a response arrives. */
-async function executeHITL(task: HITLTask<never>, op: OperatorContext): Promise<OperatorOutcome> {
+async function executeHITL(task: HITLTask<never>, op: OperatorContext): Promise<OperatorResult> {
   const { details, ctx, client, logs } = op;
   // The inputs are read here only, for the text: the resumed run must not depend on upstream
   // XComs still being there.
@@ -113,7 +113,7 @@ async function resumeHITL(
   task: HITLTask<never>,
   op: OperatorContext,
   event: unknown,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const { dag, ctx, logs } = op;
   // Throws, failing the task, when the answer cannot be read or is not allowed.
   const result = readAnswer(event, task);

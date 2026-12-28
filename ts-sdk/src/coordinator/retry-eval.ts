@@ -22,11 +22,13 @@
 // `_handle_current_task_failed`, so a policy decides the same way in either language. See
 // airflow-core/adr/lang-sdk/0021-retry-policies-across-lang-sdks.md.
 //
-// Nothing here talks to the supervisor or reads the environment: `failure.ts` supplies both.
+// `failure.ts` supplies the task run's `FailureHandler`, which holds what these need from the
+// supervisor and the run context.
 
 import { types } from "node:util";
 
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
+import { hasBrand } from "../sdk/brand.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
 import {
   retryChainOf,
@@ -38,6 +40,7 @@ import {
   type RetryDecision,
   type RetryPolicy,
 } from "../sdk/retry.js";
+import type { FailureHandler } from "./failure.js";
 import type { LogChannel } from "./log-channel.js";
 import type { RuntimeRescheduleTask, RuntimeRetryTask, RuntimeTaskState } from "./protocol.js";
 
@@ -93,7 +96,7 @@ export function describeError(err: unknown): ErrorDescription {
 
 /** Internal: whether `err` is a `FailTaskError`, or a subclass of one, from any copy of the package. */
 export function isFailTaskError(err: unknown): boolean {
-  return errorTypesOf(err).includes("FailTaskError");
+  return hasBrand(err, "FailTaskError");
 }
 
 /** What evaluating a policy needs besides the error. */
@@ -227,24 +230,10 @@ export function pyTimedelta(seconds: number): string {
   return text;
 }
 
-/** What turning a decision into a message needs to know about the task and the run. */
-export interface OutcomeEnv {
-  /** `ti_context.should_retry`: the task has a retry left. */
-  readonly shouldRetry: boolean;
-  readonly maxTries: number;
-  /** The task's `retries`, or 0, as core reads a task that sets none. */
-  readonly retries: number;
-  /** The task's `retryDelay` in seconds, or 300, as core reads a task that sets none. */
-  readonly retryDelay: number;
-  /** How many times this try was rescheduled so far. */
-  readonly rescheduleCount: number;
-  /** `ti_context.first_task_reschedule_start_date`, for a server that sends it. */
-  readonly firstRescheduleStart: Date | null;
-  /** Ask the supervisor for the start date of the reschedules of try `tryNumber`. */
-  lookupFirstReschedule(tryNumber: number): Promise<Date | null>;
-  now(): Date;
-  readonly log: Pick<LogChannel, "info" | "warning">;
-}
+// Core reads a TypeScript task that sets no `retries` or `retryDelay` as these, whatever
+// `[core] default_task_retries` and `default_task_retry_delay` say, so the runtime does too.
+const DEFAULT_RETRIES = 0;
+const DEFAULT_RETRY_DELAY_SECONDS = 300;
 
 /** The message that fails the task, with the policy's reason when it gave one. */
 export function buildFailedState(
@@ -300,57 +289,61 @@ function wellFormed(reason: string): string {
  */
 export async function buildOutcome(
   decision: RetryDecision,
-  env: OutcomeEnv,
+  handler: FailureHandler,
 ): Promise<FailureOutcome> {
+  // TODO: retry_reason is sent unmasked until the supervisor masks and truncates it (core ADR-0021 decision 11).
   const reason = decision.reason === undefined ? undefined : wellFormed(decision.reason);
+  const shouldRetry = handler.details.ti_context.should_retry === true;
   switch (decision.action) {
     case "fail":
-      return buildFailedState(
-        { ...(reason !== undefined && reason !== "" && { reason }) },
-        env.now(),
-      );
+      return buildFailedState({ ...(reason !== undefined && reason !== "" && { reason }) });
     case "retry":
-      return buildStandardFailure(
-        env.shouldRetry,
-        {
-          ...(decision.delay !== undefined && { delay: decision.delay }),
-          ...(reason !== undefined && reason !== "" && { reason }),
-        },
-        env.now(),
-      );
+      return buildStandardFailure(shouldRetry, {
+        ...(decision.delay !== undefined && { delay: decision.delay }),
+        ...(reason !== undefined && reason !== "" && { reason }),
+      });
     case "reschedule":
-      return rescheduleOutcome(decision, reason, env);
+      return rescheduleOutcome(decision, reason, handler);
     case "default":
-      return buildStandardFailure(env.shouldRetry, {}, env.now());
+      return buildStandardFailure(shouldRetry);
   }
+}
+
+function toDate(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 async function rescheduleOutcome(
   decision: Extract<RetryDecision, { action: "reschedule" }>,
   reason: string | undefined,
-  env: OutcomeEnv,
+  handler: FailureHandler,
 ): Promise<FailureOutcome> {
+  const { logs } = handler;
+  const shouldRetry = handler.details.ti_context.should_retry === true;
   let limit: string | undefined;
   try {
-    limit = await rescheduleLimit(decision, env);
+    limit = await rescheduleLimit(decision, handler);
   } catch (err) {
     // Python would raise here. A failed lookup must not decide the task's fate, so it keeps the
     // standard logic.
-    env.log.warning(
+    logs.warning(
       "Cannot read when the task was first rescheduled, so the standard retry logic applies",
       {
         error: errorMessage(err),
       },
     );
-    return buildStandardFailure(env.shouldRetry, {}, env.now());
+    return buildStandardFailure(shouldRetry);
   }
-  const now = env.now();
+  const now = new Date();
   if (limit === undefined) {
-    const delay = decision.delay ?? env.retryDelay;
+    const delay =
+      decision.delay ?? handler.retrySettings?.retryDelay ?? DEFAULT_RETRY_DELAY_SECONDS;
     const date = new Date(now.getTime() + delay * 1000);
-    env.log.info("Retry policy rescheduled the task", {
+    logs.info("Retry policy rescheduled the task", {
       reschedule_date: date.toISOString(),
-      reschedule_count: env.rescheduleCount,
+      reschedule_count: handler.details.ti_context.task_reschedule_count ?? 0,
       ...(decision.maxReschedules !== undefined && { max_reschedules: decision.maxReschedules }),
       ...(decision.rescheduleTimeout !== undefined && {
         reschedule_timeout: decision.rescheduleTimeout,
@@ -358,10 +351,10 @@ async function rescheduleOutcome(
     });
     return buildRescheduleTask(date, now);
   }
-  env.log.info("Reschedule limit reached, applying the standard retry logic", { limit });
+  logs.info("Reschedule limit reached, applying the standard retry logic", { limit });
   const text = `Reschedule limit reached (${limit})`;
   return buildStandardFailure(
-    env.shouldRetry,
+    shouldRetry,
     { reason: reason !== undefined && reason !== "" ? `${text}: ${reason}` : text },
     now,
   );
@@ -371,16 +364,20 @@ async function rescheduleOutcome(
 // reschedule of this try, whatever caused it, and `max_reschedules` is checked first.
 async function rescheduleLimit(
   decision: Extract<RetryDecision, { action: "reschedule" }>,
-  env: OutcomeEnv,
+  handler: FailureHandler,
 ): Promise<string | undefined> {
   const { maxReschedules, rescheduleTimeout } = decision;
-  if (maxReschedules !== undefined && env.rescheduleCount >= maxReschedules) {
+  const context = handler.details.ti_context;
+  const rescheduleCount = context.task_reschedule_count ?? 0;
+  if (maxReschedules !== undefined && rescheduleCount >= maxReschedules) {
     return `max_reschedules=${maxReschedules}`;
   }
-  if (rescheduleTimeout === undefined || env.rescheduleCount === 0) return undefined;
+  if (rescheduleTimeout === undefined || rescheduleCount === 0) return undefined;
+  const retries = handler.retrySettings?.retries ?? DEFAULT_RETRIES;
   const first =
-    env.firstRescheduleStart ?? (await env.lookupFirstReschedule(env.maxTries - env.retries + 1));
-  if (first !== null && env.now().getTime() - first.getTime() >= rescheduleTimeout * 1000) {
+    toDate(context.first_task_reschedule_start_date) ??
+    (await handler.client.getTaskRescheduleStartDate(context.max_tries - retries + 1));
+  if (first !== null && new Date().getTime() - first.getTime() >= rescheduleTimeout * 1000) {
     return `reschedule_timeout=${pyTimedelta(rescheduleTimeout)}`;
   }
   return undefined;

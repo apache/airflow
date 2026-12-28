@@ -22,7 +22,13 @@
 /** Internal: the message of a thrown value, or the value as a string when it has none. */
 export function errorMessage(err: unknown): string {
   const message = (err as { message?: unknown } | null | undefined)?.message;
-  return typeof message === "string" ? message : String(err);
+  if (typeof message === "string") return message;
+  try {
+    return String(err);
+  } catch {
+    // `String()` throws for an object without a prototype.
+    return Object.prototype.toString.call(err);
+  }
 }
 
 /** Internal: the stack of a thrown value, or null when it has none. */

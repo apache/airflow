@@ -54,6 +54,10 @@ export class FailTaskError extends Error {
   }
 }
 
+// On the prototype, so a subclass and an error from another copy of the package carry it too, and
+// an unrelated class that happens to be called `FailTaskError` does not.
+brand(FailTaskError.prototype, "FailTaskError");
+
 /**
  * What a retry policy decides. Build one with {@link RetryDecision}. Delays and the reschedule
  * timeout are in seconds.
@@ -63,6 +67,12 @@ export class FailTaskError extends Error {
  * - `reschedule` runs the task again after `delay` without using a retry, until
  *   `maxReschedules` or `rescheduleTimeout` is reached. Then the task's own retries apply.
  * - `default` applies the task's own retries. The runtime also uses it when a policy fails.
+ *
+ * The reason of a `retry` or a `fail` becomes the task instance's retry reason, and so does a
+ * reschedule past its bound, with a reason that names the bound, such as
+ * `Reschedule limit reached (max_reschedules=12)`. The reason of `default`, and of a reschedule
+ * within its bounds, only goes to the task log. The error itself only goes to the task log too, so a
+ * task that fails without a decision has no retry reason.
  */
 export type RetryDecision =
   | { readonly action: "default"; readonly reason?: string }
@@ -86,6 +96,11 @@ interface DecisionFields {
 
 const DECISION_KEYS = ["delay", "reason", "maxReschedules", "rescheduleTimeout"] as const;
 
+// The longest delay or reschedule timeout, `Long.MAX_VALUE` nanoseconds as in the Java SDK: about 292
+// years. A longer one overflows the date the API server adds it to, or leaves the supervisor a
+// reschedule date it cannot parse, and the decision is lost.
+const MAX_SECONDS = 9_223_372_036.854776;
+
 const show = (value: unknown): string =>
   typeof value === "number" ? String(value) : describeType(value);
 
@@ -106,6 +121,7 @@ function decisionProblem(fields: DecisionFields): string | undefined {
     if (typeof delay !== "number" || !Number.isFinite(delay) || delay < 0) {
       return `delay must be a finite number of seconds, 0 or more, not ${show(delay)}`;
     }
+    if (delay > MAX_SECONDS) return `delay must be at most ${MAX_SECONDS} seconds, not ${delay}`;
   }
   if (action !== "reschedule") {
     if (maxReschedules !== undefined || rescheduleTimeout !== undefined) {
@@ -126,6 +142,9 @@ function decisionProblem(fields: DecisionFields): string | undefined {
       rescheduleTimeout <= 0)
   ) {
     return `rescheduleTimeout must be a finite number of seconds above 0, not ${show(rescheduleTimeout)}`;
+  }
+  if (rescheduleTimeout !== undefined && rescheduleTimeout > MAX_SECONDS) {
+    return `rescheduleTimeout must be at most ${MAX_SECONDS} seconds, not ${rescheduleTimeout}`;
   }
   if (maxReschedules === undefined && rescheduleTimeout === undefined) {
     return "a reschedule needs maxReschedules, rescheduleTimeout or both, so that it cannot go on forever";
@@ -162,8 +181,11 @@ export function validateDecision(value: unknown): RetryDecision | undefined {
 }
 
 /**
- * Builders of {@link RetryDecision}. Each throws on what Python's decisions reject, and on a
- * negative or non-finite delay.
+ * Builders of {@link RetryDecision}. Each throws on what Python's decisions reject, such as a
+ * reschedule without a bound. It also throws on a negative or non-finite delay, which Python
+ * accepts but core ADR-0021 has every SDK reject, and on a delay or `rescheduleTimeout` above
+ * 9223372036.854776 seconds (`Long.MAX_VALUE` nanoseconds, about 292 years, as in the Java SDK),
+ * since Airflow cannot store a date that far away.
  *
  * ```ts
  * RetryDecision.retry({ delay: 30, reason: "rate limited" });
@@ -252,7 +274,11 @@ export class RetryRule {
   /**
    * Decide `decision` for an error of the class, or of any class in the array. A rule matches
    * subclasses, as `instanceof` does. With `matchSubclasses: false` it matches only an error whose
-   * constructor is the class itself.
+   * constructor is the class itself. A decision with no reason gets `Matched rule for <ErrorType>`.
+   *
+   * `instanceof` does not match an error from another realm, or one made by a second copy of the
+   * same package, so a rule cannot match such an error. Use a function that checks `error.name` for
+   * one.
    *
    * ```ts
    * RetryRule.on([TimeoutError, ConnectionResetError], RetryDecision.retry({ delay: 30 }));
@@ -381,7 +407,24 @@ export function retryChainOf(policy: ChainPolicy): readonly RetryPolicy[] {
 
 /**
  * Decides what happens when a task fails. It is a function, a rule policy or a chain. Set it as
- * `retryPolicy` on a Dag or a task.
+ * `retryPolicy` on a Dag or a task. A task's own policy replaces the Dag's, and the two never merge.
+ * `RetryPolicy.none()`, which only a task takes, opts a task out of the Dag's policy, as
+ * `retry_policy=None` does in Python. A task of `dag.if`, `dag.switch`, `dag.setup` and
+ * `dag.teardown`, and the gate of a loop, take `retryPolicy` as any task does. A stub `TaskHandler`
+ * of a Python Dag takes none: `@task.stub` has no `retry_policy`, and the `TaskHandler` constructor
+ * throws when it gets a fourth argument.
+ *
+ * A policy is asked about an error of the task's handler, of reading its arguments, of a
+ * `triggerDagRun` or human-in-the-loop task, and of the `until` handler of a loop's gate, and about
+ * a task that ran past its `executionTimeout`. It is not asked when Airflow stops the task, and such
+ * a task takes its `retries`. Nor is it asked when the gate of a loop fails on its own, which is
+ * never retried. A policy that throws, or returns something that is not a decision, counts as
+ * `default`, and a chain asks its next policy.
+ *
+ * A policy runs once the task's handler has returned or thrown. After an `executionTimeout`, it runs
+ * when the handler finishes or Airflow's SIGTERM arrives, and the runtime exits 30 seconds after the
+ * SIGTERM, sooner when `[core] killed_task_cleanup_time` is shorter, so keep it quick. A handler that
+ * has not finished then is left running beside its policy.
  */
 export type RetryPolicy = RetryPolicyFn | RulesPolicy | ChainPolicy;
 
@@ -445,11 +488,10 @@ export function checkRetryPolicy(owner: string, value: unknown, allowNone: boole
 export const RetryPolicy = Object.freeze({
   /**
    * Try the rules in order. The first rule that matches decides, and an error that matches none
-   * gives `default`.
+   * gives `default`, as does a policy with no rules.
    */
   rules(...rules: RetryRule[]): RulesPolicy {
     const label = "RetryPolicy.rules()";
-    if (rules.length === 0) throw new Error(`${label} needs at least one rule`);
     for (const rule of rules) {
       if (rule instanceof RetryRule) continue;
       throw hasBrand(rule, "RetryRule")
@@ -460,7 +502,9 @@ export const RetryPolicy = Object.freeze({
   },
   /**
    * Ask the policies in order. The first decision other than `default` wins, and a policy that
-   * throws counts as `default`. It takes functions, rule policies and chains.
+   * throws counts as `default`. It takes functions, rule policies and chains. The reason names the
+   * policy that decided, such as `RetryRules: bad credentials (after RetryPolicyFunc: no decision)`,
+   * as Python's `ChainRetryPolicy` does.
    */
   chain(...policies: RetryPolicy[]): ChainPolicy {
     const label = "RetryPolicy.chain()";

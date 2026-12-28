@@ -37,13 +37,7 @@ import {
   evaluatePolicy,
   isFailTaskError,
   type FailureOutcome,
-  type OutcomeEnv,
 } from "./retry-eval.js";
-
-// Core reads a TypeScript task that sets no `retries` or `retryDelay` as these, whatever
-// `[core] default_task_retries` and `default_task_retry_delay` say, so the runtime does too.
-const DEFAULT_RETRIES = 0;
-const DEFAULT_RETRY_DELAY_SECONDS = 300;
 
 /** What a Dag says about how a task is retried. */
 export interface RetrySettings {
@@ -56,17 +50,14 @@ export interface RetrySettings {
 }
 
 /** What `handleFailure` needs from the task run. */
-export interface FailureHost {
+export interface FailureHandler {
   readonly details: StartupDetails;
   readonly logs: LogChannel;
-  /**
-   * The task's context. A failure before it exists, such as one that reads the Dag, has nothing to
-   * hand a policy, so the standard retry logic applies.
-   */
-  readonly ctx?: TaskContext;
+  readonly ctx: TaskContext;
   /** Asked for the first reschedule date of a task that a policy reschedules with a timeout. */
-  readonly client?: Pick<CoordinatorClient, "getTaskRescheduleStartDate">;
-  readonly settings?: RetrySettings;
+  readonly client: CoordinatorClient;
+  /** None when the task cannot be found in the bundle, so the standard retry logic applies. */
+  readonly retrySettings?: RetrySettings;
   /**
    * Whether Airflow stopped the task, by SIGTERM, before it failed. A timeout is not such a stop:
    * Python's policy sees an `AirflowTaskTimeout`, so the policy here sees the `TaskTimeoutError`.
@@ -93,31 +84,6 @@ export interface FailureOptions {
   readonly loopDecision?: LoopDecisionPayload;
 }
 
-function toDate(value: string | null | undefined): Date | null {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function outcomeEnv(host: FailureHost, shouldRetry: boolean): OutcomeEnv {
-  const { details, logs, client, settings } = host;
-  const context = details.ti_context;
-  return {
-    shouldRetry,
-    maxTries: context.max_tries,
-    retries: settings?.retries ?? DEFAULT_RETRIES,
-    retryDelay: settings?.retryDelay ?? DEFAULT_RETRY_DELAY_SECONDS,
-    rescheduleCount: context.task_reschedule_count ?? 0,
-    firstRescheduleStart: toDate(context.first_task_reschedule_start_date),
-    lookupFirstReschedule: async (tryNumber) => {
-      if (client === undefined) throw new Error("no supervisor client to ask");
-      return client.getTaskRescheduleStartDate(tryNumber);
-    },
-    now: () => new Date(),
-    log: logs,
-  };
-}
-
 /**
  * The message that ends a task that failed with `err`, which may be any thrown value.
  *
@@ -125,23 +91,24 @@ function outcomeEnv(host: FailureHost, shouldRetry: boolean): OutcomeEnv {
  * and a task with no policy, take the standard logic: a retry when it has one left. Otherwise the
  * task's policy decides. A policy that throws, or a message that cannot be built, falls back to the
  * standard logic too, so a policy never fails the task for its own faults. The policy runs after the
- * task's code returned or was stopped, so an abort that already fired does not cut it short.
+ * task's code returned or was stopped, so an abort that already fired does not cut it short. Call it
+ * once per failed task, outside the task's execution timeout.
  */
 export async function handleFailure(
-  host: FailureHost,
+  handler: FailureHandler,
   err: unknown,
   options: FailureOptions = {},
 ): Promise<FailureOutcome> {
-  const { details, logs, ctx, settings } = host;
+  const { details, logs, ctx, retrySettings } = handler;
   const shouldRetry = details.ti_context.should_retry === true;
   if (options.retry === false || isFailTaskError(err)) {
     return buildFailedState({
       ...(options.loopDecision !== undefined && { loopDecision: options.loopDecision }),
     });
   }
-  const policy = settings?.policy;
+  const policy = retrySettings?.policy;
   // Python fails a task that Airflow stopped without asking its policy.
-  if (policy === undefined || ctx === undefined || host.stopped?.() === true) {
+  if (policy === undefined || handler.stopped?.() === true) {
     return buildStandardFailure(shouldRetry);
   }
   try {
@@ -156,7 +123,7 @@ export async function handleFailure(
       action: decision.action,
       ...(decision.reason !== undefined && { reason: decision.reason }),
     });
-    return await buildOutcome(decision, outcomeEnv(host, shouldRetry));
+    return await buildOutcome(decision, handler);
   } catch (evalError) {
     logs.error("Retry policy evaluation failed, so the standard retry logic applies", {
       task_id: ctx.taskId,

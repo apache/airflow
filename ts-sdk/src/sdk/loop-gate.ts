@@ -27,7 +27,7 @@ import {
   brandOperator,
   type Operator,
   type OperatorContext,
-  type OperatorOutcome,
+  type OperatorResult,
 } from "./operator.js";
 
 /** Core finds a loop's gate by this task type, whatever language the gate runs in (ADR-0017 decision 2). */
@@ -61,7 +61,7 @@ export function createLoopGate(until: UntilCallable<never> | undefined): Operato
 async function executeLoopGate(
   until: UntilCallable<never> | undefined,
   op: OperatorContext,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const { ctx, logs } = op;
   const loop = op.details.ti_context.loop;
   if (loop == null) {

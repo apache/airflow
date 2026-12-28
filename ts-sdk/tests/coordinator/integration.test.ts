@@ -3257,6 +3257,40 @@ describe("coordinator runtime integration", () => {
         expect(seen).toEqual(["cannot decide"]);
       });
 
+      it("asks the policy once when the execution timeout fires while the handler is failing", async () => {
+        const policy = vi.fn(() => RetryDecision.retry({ delay: 1, reason: "timed out" }));
+        declareDag(policy);
+        const group = testDag.taskGroup("g");
+        group.task("leaf", async () => 1);
+        group.loop(
+          () =>
+            new Promise<never>((_, reject) => {
+              const { signal } = getContext();
+              signal.addEventListener("abort", () => reject(new BusyError("aborted")));
+            }),
+          {},
+          { maxIterations: 3 },
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+            ...retryable,
+            loop,
+            execution_timeout: 0.05,
+          }),
+        );
+
+        expect(policy).toHaveBeenCalledOnce();
+        expect(policy.mock.calls[0]).toEqual([expect.any(TaskTimeoutError), expect.anything()]);
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "RetryTask",
+          retry_reason: "timed out",
+        });
+        expect(
+          result.logRecords.filter((r) => r["event"] === "[ts-sdk.runtime] Retry policy decision"),
+        ).toHaveLength(1);
+      });
+
       it("is not asked for a failure that a retry cannot fix", async () => {
         const policy = vi.fn(() => RetryDecision.retry({ reason: "must not run" }));
         declareDag(policy);

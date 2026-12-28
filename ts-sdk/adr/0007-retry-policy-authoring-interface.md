@@ -43,22 +43,19 @@ comes from core ADR-0019, which this ADR extends.
 2. **A policy is a function, a rule policy, a chain, or a `PythonRetryPolicyRef`.** The function
    takes the thrown value and a `RetryContext`, and may be async. It receives `unknown`, since
    JavaScript can throw any value.
-
-   The SDK builds the TypeScript policies only. `retryPolicyRef` needs the `python` entry point of
-   core ADR-0019 and the Python sidecar's evaluation of a reference, and neither exists, so a
-   TypeScript Dag's policy is TypeScript code. The SDK has no ADR-0018 `ti`, so `RetryContext.ti` is
-   the task's `TaskContext`, as `getContext()` returns it.
 3. **Decisions are built by `RetryDecision`.** `RetryDecision.retry`, `fail`, `reschedule` and
    `default` return plain objects tagged by `action`. Delays and the reschedule timeout are seconds,
    as elsewhere in the SDK. `reschedule` throws when it has neither `maxReschedules` nor
    `rescheduleTimeout`, as Python does. Every builder throws when `maxReschedules` is not an
    integer of at least 1, `rescheduleTimeout` is not a finite number above 0, or `delay` is not a
-   finite number of at least 0.
+   finite number of at least 0. A `delay` or `rescheduleTimeout` above 9223372036.854776 seconds
+   (`Long.MAX_VALUE` nanoseconds, about 292 years, as in the Java SDK) throws too, since Airflow
+   cannot store a date that far away.
 4. **`RetryPolicy.rules` and `RetryRule.on` build a rule policy.**
    `RetryRule.on(ErrorClass | ErrorClass[], decision)` matches with `instanceof`. With
    `{ matchSubclasses: false }` it matches only when the error's constructor is the class itself.
    `RetryRule.otherwise(decision)` matches any thrown value, so it goes last. A rule policy that
-   matches nothing returns `default`.
+   matches nothing, or has no rules, returns `default`.
 5. **`RetryPolicy.chain` composes policies.** The first decision other than `default` wins, and a
    policy that throws counts as `default`, as core ADR-0021 decision 4 says. A chain can hold
    functions, rule policies, chains and Python references, and throws when it gets none.
@@ -79,7 +76,7 @@ comes from core ADR-0019, which this ADR extends.
 ```ts
 // @apache-airflow/ts-sdk
 interface DagSpec {
-  readonly retryPolicy?: RetryPolicy;   // default for every task that sets none
+  readonly retryPolicy?: RetryPolicy; // default for every task that sets none
   /* ... */
 }
 interface TaskSpec {
@@ -89,7 +86,7 @@ interface TaskSpec {
 class FailTaskError extends Error {}
 
 type RetryDecision =
-  | { readonly action: "default"; readonly reason?: string }   // set by the runtime for a supervisor reply
+  | { readonly action: "default"; readonly reason?: string } // set by the runtime for a supervisor reply
   | { readonly action: "retry"; readonly delay?: number; readonly reason?: string }
   | { readonly action: "fail"; readonly reason?: string }
   | {
@@ -115,13 +112,15 @@ const RetryDecision: {
 interface RetryContext {
   readonly tryNumber: number;
   readonly maxTries: number;
-  readonly ti: TaskInstance;            // ADR-0018's ti
+  readonly ti: TaskInstance; // ADR-0018's ti
 }
 
 type RetryPolicyFn = (error: unknown, ctx: RetryContext) => RetryDecision | Promise<RetryDecision>;
 type RetryPolicy = RetryPolicyFn | RulesPolicy | ChainPolicy | PythonRetryPolicyRef;
 type ErrorClass = abstract new (...args: never[]) => Error;
-interface NoRetryPolicy { /* opaque */ }
+interface NoRetryPolicy {
+  /* opaque */
+}
 
 const RetryRule: {
   on(
@@ -134,7 +133,7 @@ const RetryRule: {
 const RetryPolicy: {
   rules(...rules: RetryRule[]): RulesPolicy;
   chain(...policies: RetryPolicy[]): ChainPolicy;
-  none(): NoRetryPolicy;                // task only: opts out of the Dag's policy
+  none(): NoRetryPolicy; // task only: opts out of the Dag's policy
 };
 
 // @apache-airflow/ts-sdk/python

@@ -38,7 +38,7 @@ class AuthError extends Error {}
 
 export const dag = new Dag("typescript_retry_policy_example", {
   tags: ["typescript", "retry-policy"],
-  description: "Retry policies declared in TypeScript.",
+  description: "Retry policies declared in TypeScript. Some tasks fail on purpose.",
   queue: "typescript",
   retryPolicy: RetryPolicy.rules(RetryRule.on(AuthError, RetryDecision.fail("bad credentials"))),
 });

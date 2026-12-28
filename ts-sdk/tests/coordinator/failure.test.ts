@@ -23,9 +23,10 @@ import { fakeOf, untyped } from "../helpers/casts.js";
 import {
   handleFailure,
   retrySettingsOf,
-  type FailureHost,
+  type FailureHandler,
   type RetrySettings,
 } from "../../src/coordinator/failure.js";
+import type { CoordinatorClient } from "../../src/coordinator/client.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { StartupDetails } from "../../src/coordinator/protocol.js";
 import { Dag } from "../../src/sdk/dag.js";
@@ -50,7 +51,6 @@ interface HostOptions {
   readonly rescheduleCount?: number;
   readonly firstRescheduleStart?: string;
   readonly settings?: RetrySettings;
-  readonly withContext?: boolean;
   readonly stopped?: boolean;
 }
 
@@ -73,14 +73,12 @@ function makeHost(options: HostOptions = {}) {
       }),
     },
   });
-  const host: FailureHost = {
+  const host: FailureHandler = {
     details,
     logs: untyped<LogChannel>(logs),
-    ...(options.withContext !== false && {
-      ctx,
-      client: { getTaskRescheduleStartDate },
-    }),
-    ...(options.settings && { settings: options.settings }),
+    ctx,
+    client: fakeOf<CoordinatorClient>({ getTaskRescheduleStartDate }),
+    ...(options.settings && { retrySettings: options.settings }),
     ...(options.stopped !== undefined && { stopped: () => options.stopped === true }),
   };
   return { host, logs, ctx, getTaskRescheduleStartDate };
@@ -114,14 +112,6 @@ describe("handleFailure", () => {
         state: "failed",
         end_date: NOW.toISOString(),
       });
-    });
-
-    it("takes the standard logic before the context exists, though the settings have a policy", async () => {
-      const policy = vi.fn(() => RetryDecision.fail("never asked"));
-      const { host } = makeHost({ withContext: false, settings: { policy } });
-
-      expect(await handleFailure(host, new Error("x"))).toMatchObject({ type: "RetryTask" });
-      expect(policy).not.toHaveBeenCalled();
     });
   });
 
@@ -267,10 +257,12 @@ describe("handleFailure", () => {
     });
 
     it("falls back to the standard logic when the message cannot be built", async () => {
-      // A finite delay so long that the reschedule date is past what a Date holds.
-      const policy: RetryPolicyFn = () =>
-        RetryDecision.reschedule({ delay: 1e20, maxReschedules: 2 });
-      const { host, logs } = makeHost({ settings: { policy }, shouldRetry: false });
+      // The task's own retry delay is so long that the reschedule date is past what a Date holds.
+      const policy: RetryPolicyFn = () => RetryDecision.reschedule({ maxReschedules: 2 });
+      const { host, logs } = makeHost({
+        settings: { policy, retryDelay: 1e20 },
+        shouldRetry: false,
+      });
 
       expect(await handleFailure(host, new Error("x"))).toMatchObject({
         type: "TaskState",

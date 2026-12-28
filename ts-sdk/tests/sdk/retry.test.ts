@@ -98,6 +98,16 @@ describe("RetryDecision", () => {
     for (const decision of decisions) expect(Object.isFrozen(decision)).toBe(true);
   });
 
+  it("takes the longest delay and timeout Airflow can store", () => {
+    const longest = 9_223_372_036.854776;
+
+    expect(RetryDecision.retry({ delay: longest })).toEqual({ action: "retry", delay: longest });
+    expect(RetryDecision.reschedule({ rescheduleTimeout: longest })).toEqual({
+      action: "reschedule",
+      rescheduleTimeout: longest,
+    });
+  });
+
   it("takes a delay of 0, a bound of 1 and a fractional timeout", () => {
     expect(RetryDecision.retry({ delay: 0 })).toEqual({ action: "retry", delay: 0 });
     expect(RetryDecision.reschedule({ maxReschedules: 1, rescheduleTimeout: 0.5 })).toEqual({
@@ -116,6 +126,16 @@ describe("RetryDecision", () => {
       "a reschedule delay that is negative",
       () => RetryDecision.reschedule({ delay: -5, maxReschedules: 1 }),
       "RetryDecision.reschedule(): delay must be",
+    ],
+    [
+      "a delay Airflow cannot store",
+      () => RetryDecision.retry({ delay: 1.7e12 }),
+      "delay must be at most 9223372036.854776 seconds, not 1700000000000",
+    ],
+    [
+      "a rescheduleTimeout Airflow cannot store",
+      () => RetryDecision.reschedule({ rescheduleTimeout: 1.7e12 }),
+      "rescheduleTimeout must be at most 9223372036.854776 seconds, not 1700000000000",
     ],
     [
       "a reason that is not a string",
@@ -204,6 +224,8 @@ describe("validateDecision", () => {
     ["a timeout on a fail", { action: "fail", rescheduleTimeout: 1 }],
     ["a negative delay", { action: "retry", delay: -0.1 }],
     ["a non-finite delay", { action: "reschedule", delay: Infinity, maxReschedules: 1 }],
+    ["a delay Airflow cannot store", { action: "retry", delay: 1.7e12 }],
+    ["a timeout Airflow cannot store", { action: "reschedule", rescheduleTimeout: 1.7e12 }],
     ["a reason that is not a string", { action: "retry", reason: 5 }],
     ["a reschedule with no bound", { action: "reschedule", delay: 5 }],
     ["a fractional bound", { action: "reschedule", maxReschedules: 1.5 }],
@@ -349,8 +371,11 @@ describe("RetryPolicy.rules", () => {
     expect(retryPolicyKind(policy)).toBe("rules");
   });
 
-  it("needs a rule", () => {
-    expect(() => RetryPolicy.rules()).toThrow("RetryPolicy.rules() needs at least one rule");
+  it("takes no rules, which decide nothing, as in Python, Go and Java", () => {
+    const policy = RetryPolicy.rules();
+
+    expect(retryRulesOf(policy)).toEqual([]);
+    expect(retryPolicyKind(policy)).toBe("rules");
   });
 
   it("takes rules only", () => {

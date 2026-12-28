@@ -19,9 +19,13 @@
 
 import vm from "node:vm";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeOf, untyped } from "../helpers/casts.js";
+import type { CoordinatorClient } from "../../src/coordinator/client.js";
+import type { FailureHandler } from "../../src/coordinator/failure.js";
+import type { LogChannel } from "../../src/coordinator/log-channel.js";
+import type { StartupDetails } from "../../src/coordinator/protocol.js";
 import {
   buildFailedState,
   buildOutcome,
@@ -31,7 +35,6 @@ import {
   evaluatePolicy,
   isFailTaskError,
   pyTimedelta,
-  type OutcomeEnv,
   type PolicyDeps,
 } from "../../src/coordinator/retry-eval.js";
 import {
@@ -122,15 +125,24 @@ describe("describeError", () => {
 });
 
 describe("isFailTaskError", () => {
-  it("accepts FailTaskError, a subclass, and a lookalike from another copy of the package", () => {
+  it("accepts FailTaskError, a subclass, and one from another copy of the package", () => {
     class BadInput extends FailTaskError {}
     const otherCopy = vm.runInNewContext(
-      "class FailTaskError extends Error {}; class Quota extends FailTaskError {}; new Quota('x')",
+      `class FailTaskError extends Error {}
+       Object.defineProperty(FailTaskError.prototype, Symbol.for("airflow.ts-sdk.FailTaskError"), { value: true });
+       class Quota extends FailTaskError {}
+       new Quota('x')`,
     );
 
     expect(isFailTaskError(new FailTaskError("x"))).toBe(true);
     expect(isFailTaskError(new BadInput("x"))).toBe(true);
     expect(isFailTaskError(otherCopy)).toBe(true);
+  });
+
+  it("rejects an unrelated class that is only named FailTaskError", () => {
+    class FailTaskError extends Error {}
+
+    expect(isFailTaskError(new FailTaskError("x"))).toBe(false);
   });
 
   it.each([new Error("x"), new AuthError("x"), "FailTaskError", undefined, null])(
@@ -361,6 +373,21 @@ describe("evaluatePolicy", () => {
       });
     });
 
+    it("asks the next policy when one throws an object without a prototype", async () => {
+      const { deps } = makeDeps();
+      const chain = RetryPolicy.chain(
+        () => {
+          throw Object.create(null);
+        },
+        () => RetryDecision.fail("next"),
+      );
+
+      expect(await evaluatePolicy(chain, new Error("x"), CTX, deps)).toEqual({
+        action: "fail",
+        reason: "RetryPolicyFunc: next (after RetryPolicyFunc: raised object)",
+      });
+    });
+
     it("gives default, with what every policy said, when none decides", async () => {
       const { deps } = makeDeps();
       const chain = RetryPolicy.chain(rules, () => RetryDecision.default());
@@ -438,20 +465,40 @@ describe("pyTimedelta", () => {
 
 const NOW = new Date("2026-12-16T10:00:00.000Z");
 
-function makeEnv(overrides: Partial<OutcomeEnv> = {}) {
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+interface EnvOverrides {
+  readonly shouldRetry?: boolean;
+  readonly maxTries?: number;
+  readonly retries?: number;
+  readonly retryDelay?: number;
+  readonly rescheduleCount?: number;
+  readonly firstRescheduleStart?: Date | null;
+}
+
+function makeEnv(overrides: EnvOverrides = {}) {
   const log = { info: vi.fn(), warning: vi.fn() };
   const lookup = vi.fn(async (): Promise<Date | null> => null);
-  const env: OutcomeEnv = {
-    shouldRetry: true,
-    maxTries: 3,
-    retries: 3,
-    retryDelay: 300,
-    rescheduleCount: 0,
-    firstRescheduleStart: null,
-    lookupFirstReschedule: lookup,
-    now: () => NOW,
-    log,
-    ...overrides,
+  const env: FailureHandler = {
+    details: fakeOf<StartupDetails>({
+      ti_context: {
+        should_retry: overrides.shouldRetry ?? true,
+        max_tries: overrides.maxTries ?? 3,
+        task_reschedule_count: overrides.rescheduleCount ?? 0,
+        first_task_reschedule_start_date: overrides.firstRescheduleStart?.toISOString() ?? null,
+      },
+    }),
+    logs: untyped<LogChannel>(log),
+    ctx: TI,
+    client: fakeOf<CoordinatorClient>({ getTaskRescheduleStartDate: lookup }),
+    retrySettings: { retries: overrides.retries ?? 3, retryDelay: overrides.retryDelay ?? 300 },
   };
   return { env, log, lookup };
 }

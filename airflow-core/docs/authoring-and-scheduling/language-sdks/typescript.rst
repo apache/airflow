@@ -583,10 +583,9 @@ does. Set ``retryPolicy`` on a task, or on the Dag for every task that sets none
 
     dag.task("audit", auditLedger, undefined, { retries: 2, retryPolicy: RetryPolicy.none() });
 
-A task's own policy replaces the Dag's, and the two never merge. ``RetryPolicy.none()``, which only a task takes,
-opts a task out of the Dag's policy, as ``retry_policy=None`` does in Python. A task of ``dag.if``, ``dag.switch``,
-``dag.setup``, ``dag.teardown`` and the gate of a loop take ``retryPolicy`` as any task does. A policy returns a
-decision, which ``RetryDecision`` builds, with delays and timeouts in seconds:
+A task's own policy replaces the Dag's, and ``RetryPolicy.none()`` opts a task out of it, as ``retry_policy=None``
+does in Python. A policy is a function, ``RetryPolicy.rules(...)`` or ``RetryPolicy.chain(...)``, and returns one of
+four decisions, which ``RetryDecision`` builds, with delays and timeouts in seconds:
 
 * ``RetryDecision.retry({ delay, reason })`` runs the task again if it has a retry left, after ``delay`` or else the
   task's ``retryDelay``. It never adds to ``retries``, so a task without a retry left fails.
@@ -597,46 +596,14 @@ decision, which ``RetryDecision`` builds, with delays and timeouts in seconds:
   bound, the task's retries apply.
 * ``RetryDecision.default()`` leaves the task to its ``retries``.
 
-A builder throws for what Python's decision rejects, such as a negative delay or a reschedule without a bound. A task
-that sets no ``retries`` has none and one that sets no ``retryDelay`` waits 300 seconds, as Airflow reads such a task,
-whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
-
-The reason of a retry or a fail becomes the task instance's retry reason, and so does a reschedule past its bound,
-with a reason that names the bound, such as ``Reschedule limit reached (max_reschedules=12)``. The reason of
-``default`` and of a reschedule within its bounds only goes to the task log. The error itself only goes to the task
-log too, so a task that fails without a decision has no retry reason.
-
-A ``retryPolicy`` is one of these:
-
-* A function that takes the error and a ``RetryContext``. The error is whatever the task threw, typed ``unknown``
-  since JavaScript can throw any value. The context has ``tryNumber``, 1 for the first try, ``maxTries`` and ``ti``,
-  the task's context as ``getContext()`` returns it. The function may be async.
-* ``RetryPolicy.rules(...)``, built from ``RetryRule`` values. ``RetryRule.on(ErrorClass, decision)`` takes a class or
-  an array of classes and matches an error with ``instanceof``. With ``{ matchSubclasses: false }`` it matches only an
-  error built by the class itself. ``RetryRule.otherwise(decision)`` matches any thrown value, so put it last. The
-  first matching rule decides, and an error that matches none gets ``default``. A rule's decision with no reason
-  gets ``Matched rule for <ErrorType>``.
-* ``RetryPolicy.chain(...)``, which asks functions, rule policies and chains in order. The first decision other than
-  ``default`` wins, with a reason that names the policy, such as ``RetryRules: bad credentials (after
-  RetryPolicyFunc: no decision)``, as Python's ``ChainRetryPolicy`` does.
-
-``instanceof`` does not match an error from another realm, or one made by a second copy of the same package, so a rule
-cannot match such an error. Use a function that checks ``error.name`` for one.
-
-A policy is asked about an error of the task's handler, of reading its arguments, of a ``triggerDagRun`` or
-human-in-the-loop task, and of the ``until`` handler of a loop's gate, and about a task that ran past its
-``executionTimeout``. It is not asked when Airflow stops the task, and such a task takes its ``retries``. Nor is it
-asked when the gate of a loop fails on its own, which is never retried. A policy that throws, or returns something
-that is not a decision, counts as ``default``, and a chain asks its next policy.
-
-A policy runs once the task's handler has returned or thrown. After an ``executionTimeout``, it runs when the handler
-finishes or Airflow's SIGTERM arrives, and the runtime exits 30 seconds after the SIGTERM, sooner when
-:ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` is shorter, so keep it quick. A handler
-that has not finished then is left running beside its policy.
+A task that sets no ``retries`` has none and one that sets no ``retryDelay`` waits 300 seconds, as Airflow reads such
+a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
 
 Throw ``FailTaskError``, or a subclass of it, to fail a task without asking its policy and without using its retries,
-as ``AirflowFailException`` does in Python. A stub TaskHandler of a Python Dag takes no policy: ``@task.stub`` has no
-``retry_policy``, and the ``TaskHandler`` constructor throws when it gets a fourth argument.
+as ``AirflowFailException`` does in Python.
+
+The API reference of ``RetryPolicy``, ``RetryRule`` and ``RetryDecision`` describes how rules match, what the retry
+reason says, which failures ask the policy, and when it runs.
 
 A complete example
 ~~~~~~~~~~~~~~~~~~
@@ -1165,6 +1132,9 @@ Limitations
   of a Python Dag's stub task and ``getClient().getXCom()`` read one value, and Airflow refuses a one-value
   read of a loop task from outside its loop. Read the loop's output in a Python task, or declare the Dag in
   TypeScript and pass the loop's ``all()`` as an input.
+* **A retry policy of a Dag declared in TypeScript is TypeScript code.** It cannot name a Python policy, such as the
+  Common AI provider's ``LLMRetryPolicy``. A ``TaskHandler`` takes no retry policy, and a stub task of a Python Dag
+  cannot set one.
 * **Experimental.** The API may change in incompatible ways between releases.
 * **One Node.js process per task instance.** Tasks cannot share in-process state; use XComs or an external
   store.

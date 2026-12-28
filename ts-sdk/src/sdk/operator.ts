@@ -49,6 +49,19 @@ export type OperatorOutcome =
   | RuntimeAwaitInputTask
   | RuntimeRescheduleTask;
 
+/**
+ * What {@link OperatorContext.fail} returns. The runtime asks the task's retry policy for it once the
+ * operator has returned, outside the task's execution timeout, so a task that times out asks once.
+ */
+export interface OperatorFailure {
+  readonly type: "OperatorFailure";
+  readonly error: unknown;
+  readonly options: OperatorEndOptions & { readonly retry?: false };
+}
+
+/** What an operator returns: how it ends the task, or the failure the runtime turns into that. */
+export type OperatorResult = OperatorOutcome | OperatorFailure;
+
 /** What a loop's gate sends core when it ends. */
 export interface OperatorEndOptions {
   readonly loopDecision?: LoopDecisionPayload;
@@ -71,12 +84,12 @@ export interface OperatorContext {
    */
   succeed(value?: JsonValue, options?: OperatorEndOptions): Promise<RuntimeSucceedTask>;
   /**
-   * Fail with `error`, a message or the value an operator caught. The task's retry policy decides
-   * whether it fails, retries or is rescheduled, and a task with none retries while it has retries
-   * left. With `retry` set to false the policy is not asked and the task does not retry. A
-   * `loopDecision` goes with the failure. Its log record is "Task failed" unless `logEvent` names
-   * another, and `logFields` join it. A string is a message, unless `caught` says `error` is a value
-   * the operator caught, which the policy then gets as it was thrown.
+   * Fail with `error`, a message or the value an operator caught, and return the failure to end with.
+   * The task's retry policy then decides whether it fails, retries or is rescheduled, and a task with
+   * none retries while it has retries left. With `retry` set to false the policy is not asked and
+   * the task does not retry. A `loopDecision` goes with the failure. Its log record is "Task failed"
+   * unless `logEvent` names another, and `logFields` join it. A string is a message, unless `caught`
+   * says `error` is a value the operator caught, which the policy then gets as it was thrown.
    */
   fail(
     error: unknown,
@@ -86,7 +99,7 @@ export interface OperatorContext {
       readonly logEvent?: string;
       readonly logFields?: Readonly<Record<string, unknown>>;
     },
-  ): Promise<RuntimeRetryTask | RuntimeTaskState | RuntimeRescheduleTask>;
+  ): OperatorFailure;
   /** Skip `taskIds`, as `SkipMixin.skip` does. */
   skip(taskIds: readonly string[]): Promise<void>;
   /** Park in `awaiting_input`. The next run calls `executeComplete`. `timeout` is in seconds. */
@@ -153,9 +166,9 @@ export interface Operator<TArgs extends object | void = void, TResult = unknown>
   /** @internal The Dags this task depends on. */
   getDagDependencies?(): readonly OperatorDagDependency[];
   /** @internal The task's first run. */
-  execute(op: OperatorContext): Promise<OperatorOutcome>;
+  execute(op: OperatorContext): Promise<OperatorResult>;
   /** @internal The run Airflow resumes with, after `awaitInput` or `defer`. */
-  executeComplete?(op: OperatorContext, event: unknown): Promise<OperatorOutcome>;
+  executeComplete?(op: OperatorContext, event: unknown): Promise<OperatorResult>;
 }
 
 // The operators this copy of the package built. The brand is shared by every copy, but another
