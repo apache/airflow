@@ -504,3 +504,6 @@ func load(actx airflow.Context) error {
 - The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
   change. A new constructor parameter fails the parameter coverage test from core ADR-0019 until the
   builder has it. `Events` sorts its dates.
+- The SDK release that ships this needs a significant newsfragment about the
+  `create_cron_data_intervals` shift in core ADR-0019. The newsfragment shows `schedule.Cron(...)`,
+  which keeps `CronTriggerTimetable`.

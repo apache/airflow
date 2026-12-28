@@ -631,7 +631,8 @@ parsing flow writes.
 - With `[scheduler] create_cron_data_intervals = True`, rebuilding a bundle with an SDK that has
   this ADR moves a Dag with a cron-string schedule from `CronTriggerTimetable` to
   `CronDataIntervalTimetable`. Its logical dates shift and the next run skips one period, as when
-  the option flips for a Python Dag. The cron builder of each SDK keeps `CronTriggerTimetable`.
+  the option flips for a Python Dag. The cron builder of each SDK keeps `CronTriggerTimetable`. Each
+  SDK release that ships this needs a significant newsfragment about it.
 - The SDKs throw on an invalid outlet event (decision 11) whatever
   `[core] outlet_events_check_level` says, unlike Python's default `log`. The user-facing docs
   state this difference.
