@@ -1787,6 +1787,25 @@ class TestTIRunState:
             "schedule_assets": [],
         }
 
+    def test_ti_run_sends_the_single_inlet_of_a_mapped_stub_task(self, client, dag_maker):
+        with dag_maker("test_task_assets_mapped_single_inlet_dag", serialized=True):
+
+            @task.stub(inlets=Asset(name="orders", uri="s3://shop/orders"))
+            def transform(country: str): ...
+
+            transform.expand(country=["uk"])
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["task_assets"]["inlets"] == [
+            {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"}
+        ]
+
     def test_get_task_assets_reads_null_inlets_and_outlets_as_none_declared(self):
         from airflow.api_fastapi.execution_api.services.task_instances import get_task_assets
 
