@@ -969,4 +969,5 @@ def test_hook_imports_without_pyarrow():
 
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
 
-    assert result.stdout.strip() == "ok", result.stderr
+    # Airflow may log to stdout while importing, so look at the last line only.
+    assert result.stdout.strip().splitlines()[-1:] == ["ok"], result.stdout + result.stderr
