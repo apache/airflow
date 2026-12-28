@@ -1398,9 +1398,11 @@ def _member(*answers):
     holds what it was sent.
     """
 
+    calls: list[list[ModelMessage]] = []
+
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        respond.calls.append(messages)
-        answer = answers[min(len(respond.calls), len(answers)) - 1]
+        calls.append(messages)
+        answer = answers[min(len(calls), len(answers)) - 1]
         if isinstance(answer, BaseException):
             raise answer
         output, confidence = answer
@@ -1416,7 +1418,7 @@ def _member(*answers):
             parts=[part], usage=RequestUsage(input_tokens=10, output_tokens=1), provider_details=details
         )
 
-    respond.calls = []
+    respond.calls = calls
     return respond
 
 
