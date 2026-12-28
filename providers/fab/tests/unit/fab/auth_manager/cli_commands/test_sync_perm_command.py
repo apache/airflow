@@ -24,6 +24,8 @@ import pytest
 
 from airflow.cli import cli_parser
 from airflow.providers.fab.auth_manager.cli_commands import sync_perm_command
+from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
+from airflow.providers.fab.www.extensions.init_appbuilder import AirflowAppBuilder
 
 from tests_common.test_utils.config import conf_vars
 
@@ -47,9 +49,12 @@ class TestCliSyncPerm:
             cli_parser.get_parser.cache_clear()
             cls.parser = cli_parser.get_parser()
 
-    @mock.patch("airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder")
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder", autospec=True
+    )
     def test_cli_sync_perm(self, mock_get_application_builder):
-        mock_appbuilder = mock.MagicMock()
+        mock_appbuilder = mock.MagicMock(spec=AirflowAppBuilder)
+        mock_appbuilder.sm = mock.MagicMock(spec=FabAirflowSecurityManagerOverride)
         mock_get_application_builder.return_value.__enter__.return_value = mock_appbuilder
 
         args = self.parser.parse_args(["sync-perm"])
@@ -59,9 +64,12 @@ class TestCliSyncPerm:
         mock_appbuilder.sm.sync_roles.assert_called_once_with()
         mock_appbuilder.sm.create_dag_specific_permissions.assert_not_called()
 
-    @mock.patch("airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder")
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder", autospec=True
+    )
     def test_cli_sync_perm_include_dags(self, mock_get_application_builder):
-        mock_appbuilder = mock.MagicMock()
+        mock_appbuilder = mock.MagicMock(spec=AirflowAppBuilder)
+        mock_appbuilder.sm = mock.MagicMock(spec=FabAirflowSecurityManagerOverride)
         mock_get_application_builder.return_value.__enter__.return_value = mock_appbuilder
 
         args = self.parser.parse_args(["sync-perm", "--include-dags"])

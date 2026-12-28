@@ -27,17 +27,19 @@ from urllib.parse import urlencode
 
 import pytest
 from cachetools import TTLCache
-from flask import g
+from flask import Flask, g
 from flask_appbuilder.const import AUTH_DB, AUTH_LDAP, AUTH_OAUTH, AUTH_REMOTE_USER
 from pydantic import SecretStr
 from sqlalchemy import event, select, update
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, ScalarResult
 from sqlalchemy.exc import OperationalError, PendingRollbackError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from airflow import settings
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN, BaseAuthManager
+from airflow.api_fastapi.auth.tokens import JWTValidator
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.exceptions import AirflowConfigException, AirflowProviderDeprecationWarning
 from airflow.providers.fab.www.app import create_app
@@ -67,6 +69,7 @@ from airflow.providers.fab.auth_manager.api_fastapi.datamodels.users import User
 from airflow.providers.fab.auth_manager.api_fastapi.services.users import FABAuthManagerUsers
 from airflow.providers.fab.auth_manager.fab_auth_manager import DAG_BUNDLES_ACCESS_VIEW, FabAuthManager
 from airflow.providers.fab.auth_manager.models import User
+from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
 from airflow.providers.fab.www.security.permissions import (
     ACTION_CAN_ACCESS_MENU,
@@ -288,22 +291,19 @@ def deserialize(request, auth_manager_with_appbuilder):
 
 @pytest.mark.db_test
 class TestFabAuthManager:
-    @mock.patch("flask_login.utils._get_user")
+    @mock.patch("flask_login.utils._get_user", autospec=True)
     def test_get_user(self, mock_current_user, minimal_app_for_auth_api, auth_manager):
-        user = Mock()
-        user.is_anonymous.return_value = True
+        user = AnonymousUser()
         mock_current_user.return_value = user
         with minimal_app_for_auth_api.app_context():
             assert auth_manager.get_user() == user
 
-    @mock.patch("flask_login.utils._get_user")
+    @mock.patch("flask_login.utils._get_user", autospec=True)
     def test_get_user_from_flask_g(self, mock_current_user, minimal_app_for_auth_api, auth_manager):
-        session_user = Mock()
-        session_user.is_anonymous = True
+        session_user = AnonymousUser()
         mock_current_user.return_value = session_user
 
-        flask_g_user = Mock()
-        flask_g_user.is_anonymous = False
+        flask_g_user = User(active=True)
         with minimal_app_for_auth_api.app_context():
             with user_set(minimal_app_for_auth_api, flask_g_user):
                 assert auth_manager.get_user() == flask_g_user
@@ -355,14 +355,14 @@ class TestFabAuthManager:
         query_result.one_or_none.return_value = user
         query_started = asyncio.Event()
         release_query = asyncio.Event()
-        session = MagicMock(spec=["scalars"])
+        session = mock.create_autospec(AsyncSession, instance=True)
 
         async def scalars(*args, **kwargs):
             query_started.set()
             await release_query.wait()
             return query_result
 
-        session.scalars = mock.AsyncMock(side_effect=scalars)
+        session.scalars.side_effect = scalars
         auth_manager_with_appbuilder.cache.pop(user_id, None)
 
         @asynccontextmanager
@@ -414,16 +414,16 @@ class TestFabAuthManager:
         "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager._get_token_validator",
         autospec=True,
     )
-    @mock.patch.object(FabAuthManager, "deserialize_user")
+    @mock.patch.object(FabAuthManager, "deserialize_user", autospec=True)
     @pytest.mark.asyncio
     async def test_get_user_from_token_uses_async_deserialization(
         self, mock_deserialize_user, mock_get_token_validator, flask_app, auth_manager_with_appbuilder
     ):
         user = create_user(flask_app, "jwt-async-test")
         auth_manager_with_appbuilder.cache.clear()
-        mock_get_token_validator.return_value.avalidated_claims = mock.AsyncMock(
-            return_value={"sub": str(user.id)}
-        )
+        validator = mock.create_autospec(JWTValidator, instance=True)
+        validator.avalidated_claims.return_value = {"sub": str(user.id)}
+        mock_get_token_validator.return_value = validator
 
         result = await auth_manager_with_appbuilder.get_user_from_token("token")
 
@@ -445,22 +445,22 @@ class TestFabAuthManager:
                 assert token == {"sub": "42"}
                 return user
 
-        mock_get_token_validator.return_value.avalidated_claims = mock.AsyncMock(return_value={"sub": "42"})
+        validator = mock.create_autospec(JWTValidator, instance=True)
+        validator.avalidated_claims.return_value = {"sub": "42"}
+        mock_get_token_validator.return_value = validator
 
         result = await CustomFabAuthManager(None).get_user_from_token("token")
 
         assert result is user
 
-    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_session_async")
+    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_session_async", autospec=True)
     @pytest.mark.asyncio
     async def test_deserialize_user_async_propagates_db_error_without_retry(
         self, mock_create_session_async, auth_manager_with_appbuilder
     ):
         user_id = 99996
-        failed_session = MagicMock()
-        failed_session.scalars = mock.AsyncMock(
-            side_effect=OperationalError("connection dropped", None, Exception())
-        )
+        failed_session = mock.create_autospec(AsyncSession, instance=True)
+        failed_session.scalars.side_effect = OperationalError("connection dropped", None, Exception())
         auth_manager_with_appbuilder.cache.pop(user_id, None)
 
         @asynccontextmanager
@@ -532,42 +532,28 @@ class TestFabAuthManager:
         result = auth_manager_with_appbuilder.serialize_user(user)
         assert result == {"sub": str(user_id), "token_generation": 3}
 
-    @mock.patch.object(FabAuthManager, "get_user")
+    @mock.patch.object(FabAuthManager, "get_user", autospec=True)
     def test_is_logged_in(self, mock_get_user, auth_manager_with_appbuilder):
-        user = Mock()
-        user.is_anonymous.return_value = True
-        mock_get_user.return_value = user
+        mock_get_user.return_value = AnonymousUser()
 
         assert auth_manager_with_appbuilder.is_logged_in() is False
 
-    @mock.patch.object(FabAuthManager, "get_user")
+    @mock.patch.object(FabAuthManager, "get_user", autospec=True)
     def test_is_logged_in_with_inactive_user(self, mock_get_user, auth_manager_with_appbuilder):
-        # ``is_anonymous`` and ``is_active`` are properties on the real model, so the
-        # mock has to set attributes rather than ``return_value``; setting the latter
-        # leaves a truthy Mock in place and the assertion passes regardless of state.
-        user = Mock()
-        user.is_anonymous = False
-        user.is_active = False
-        mock_get_user.return_value = user
+        mock_get_user.return_value = User(active=False)
 
         assert auth_manager_with_appbuilder.is_logged_in() is False
 
-    @mock.patch.object(FabAuthManager, "get_user")
+    @mock.patch.object(FabAuthManager, "get_user", autospec=True)
     def test_is_logged_in_with_active_user(self, mock_get_user, auth_manager_with_appbuilder):
-        user = Mock()
-        user.is_anonymous = False
-        user.is_active = True
-        mock_get_user.return_value = user
+        mock_get_user.return_value = User(active=True)
 
         assert auth_manager_with_appbuilder.is_logged_in() is True
 
-    @mock.patch.object(FabAuthManager, "get_user")
+    @mock.patch.object(FabAuthManager, "get_user", autospec=True)
     def test_is_logged_in_with_auth_role_public(self, mock_get_user, flask_app, auth_manager_with_appbuilder):
         """When ``AUTH_ROLE_PUBLIC`` is set on the Flask app, anonymous users are 'logged in'."""
-        user = Mock()
-        user.is_anonymous.return_value = True
-        user.is_active.return_value = False
-        mock_get_user.return_value = user
+        mock_get_user.return_value = AnonymousUser()
 
         previous = flask_app.config.get("AUTH_ROLE_PUBLIC")
         flask_app.config["AUTH_ROLE_PUBLIC"] = "Admin"
@@ -591,7 +577,6 @@ class TestFabAuthManager:
     @pytest.mark.asyncio
     async def test_build_public_user_returns_anonymous_user(self, flask_app, auth_manager_with_appbuilder):
         """``AUTH_ROLE_PUBLIC`` yields an :class:`AnonymousUser` with the role resolved from the DB."""
-        from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 
         previous = flask_app.config.get("AUTH_ROLE_PUBLIC")
         flask_app.config["AUTH_ROLE_PUBLIC"] = "Admin"
@@ -612,7 +597,6 @@ class TestFabAuthManager:
         self, flask_app, auth_manager_with_appbuilder
     ):
         """A misconfigured role name still yields an :class:`AnonymousUser` with empty perms."""
-        from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 
         previous = flask_app.config.get("AUTH_ROLE_PUBLIC")
         flask_app.config["AUTH_ROLE_PUBLIC"] = "DoesNotExist"
@@ -674,8 +658,8 @@ class TestFabAuthManager:
         ],
     )
     def test_create_token(self, auth_type, method, auth_manager_with_appbuilder):
-        user = Mock()
-        security_manager = Mock()
+        user = Mock(spec=User)
+        security_manager = Mock(spec=FabAirflowSecurityManagerOverride)
         security_manager.auth_type = auth_type
         getattr(security_manager, method).return_value = user
 
@@ -725,7 +709,7 @@ class TestFabAuthManager:
         security_manager.auth_user_ldap.assert_not_called()
 
     def test_create_token_ldap_does_not_fall_back_to_db(self, auth_manager_with_appbuilder):
-        security_manager = Mock()
+        security_manager = Mock(spec=FabAirflowSecurityManagerOverride)
         security_manager.auth_type = AUTH_LDAP
         security_manager.auth_user_ldap.return_value = None
         auth_manager_with_appbuilder.security_manager = security_manager
@@ -783,7 +767,7 @@ class TestFabAuthManager:
         ),
     )
     def test_is_authorized(self, api_name, method, user_permissions, expected_result, auth_manager):
-        user = Mock()
+        user = Mock(spec=User)
         user.perms = user_permissions
 
         with ExitStack() as stack:
@@ -1021,7 +1005,7 @@ class TestFabAuthManager:
         expected_result,
         auth_manager_with_appbuilder,
     ):
-        user = Mock()
+        user = Mock(spec=User)
         user.perms = user_permissions
         user.id = 1
         result = auth_manager_with_appbuilder.is_authorized_dag(
@@ -1036,7 +1020,7 @@ class TestFabAuthManager:
         ("method", "dag_access_entity", "dag_details", "user_permissions", "expected_result"),
         HITL_ENDPOINT_TESTS if AIRFLOW_V_3_1_PLUS else [],
     )
-    @mock.patch.object(FabAuthManager, "get_authorized_dag_ids")
+    @mock.patch.object(FabAuthManager, "get_authorized_dag_ids", autospec=True)
     def test_is_authorized_dag_hitl_detail(
         self,
         mock_get_authorized_dag_ids,
@@ -1051,7 +1035,7 @@ class TestFabAuthManager:
         dag_ids = {perm.replace("DAG:", "") for perm in dag_permissions}
         mock_get_authorized_dag_ids.return_value = dag_ids
 
-        user = Mock()
+        user = Mock(spec=User)
         user.perms = user_permissions
         user.id = 1
         result = auth_manager_with_appbuilder.is_authorized_dag(
@@ -1128,7 +1112,7 @@ class TestFabAuthManager:
         ],
     )
     def test_is_authorized_view(self, access_view, user_permissions, expected_result, auth_manager):
-        user = Mock()
+        user = Mock(spec=User)
         user.perms = user_permissions
         result = auth_manager.is_authorized_view(access_view=access_view, user=user)
         assert result == expected_result
@@ -1170,7 +1154,7 @@ class TestFabAuthManager:
         expected_result,
         auth_manager,
     ):
-        user = Mock()
+        user = Mock(spec=User)
         user.perms = user_permissions
         result = auth_manager.is_authorized_custom_view(method=method, resource_name=resource_name, user=user)
         assert result == expected_result
@@ -1247,7 +1231,7 @@ class TestFabAuthManager:
         expected_result,
         auth_manager,
     ):
-        user = Mock()
+        user = Mock(spec=User)
         user.perms = user_permissions
         result = auth_manager.filter_authorized_menu_items(menu_items, user=user)
         assert result == expected_result
@@ -1513,9 +1497,9 @@ class TestFabAuthManager:
         result = auth_manager.get_url_logout()
         assert result == f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout"
 
-    @mock.patch.object(FabAuthManager, "_is_authorized", return_value=True)
+    @mock.patch.object(FabAuthManager, "_is_authorized", autospec=True, return_value=True)
     def test_get_extra_menu_items(self, _, auth_manager_with_appbuilder, flask_app):
-        result = auth_manager_with_appbuilder.get_extra_menu_items(user=Mock())
+        result = auth_manager_with_appbuilder.get_extra_menu_items(user=User())
         assert len(result) == 5
         assert all(item.href.startswith(AUTH_MANAGER_FASTAPI_APP_PREFIX) for item in result)
 
@@ -1529,18 +1513,19 @@ class TestFabAuthManager:
 @conf_vars(
     {("database", "external_db_managers"): "airflow.providers.fab.auth_manager.models.db.FABDBManager"}
 )
-@mock.patch("airflow.providers_manager.ProvidersManager")
-@mock.patch("airflow.providers.fab.auth_manager.models.db.FABDBManager")
-@mock.patch("airflow.utils.db.create_global_lock", new=MagicMock)
-@mock.patch("airflow.utils.db.drop_airflow_models")
-@mock.patch("airflow.utils.db.drop_airflow_moved_tables")
-@mock.patch("airflow.utils.db.initdb")
-@mock.patch("airflow.settings.engine")
+@mock.patch("airflow.providers_manager.ProvidersManager", autospec=True)
+@mock.patch("airflow.providers.fab.auth_manager.models.db.FABDBManager", autospec=True)
+@mock.patch("airflow.utils.db.create_global_lock", autospec=True)
+@mock.patch("airflow.utils.db.drop_airflow_models", autospec=True)
+@mock.patch("airflow.utils.db.drop_airflow_moved_tables", autospec=True)
+@mock.patch("airflow.utils.db.initdb", autospec=True)
+@mock.patch("airflow.settings.engine", autospec=True)
 def test_resetdb(
     mock_engine,
     mock_init,
     mock_drop_moved,
     mock_drop_airflow,
+    mock_lock,
     mock_fabdb_manager,
     mock_pm,
     skip_init,
@@ -1550,7 +1535,7 @@ def test_resetdb(
     mock_engine.dialect.name = "postgresql"
     mock_connect = mock_engine.connect.return_value
 
-    session_mock = MagicMock()
+    session_mock = MagicMock(spec=Session)
     resetdb(session=session_mock, skip_init=skip_init)
 
     # In the non-MySQL path, drop functions are called with the raw connection
@@ -1927,6 +1912,7 @@ class TestDeserializeUserSessionCleanup:
             ),
             mock.patch(
                 "airflow.providers.fab.auth_manager.fab_auth_manager.create_session",
+                autospec=True,
                 return_value=create_session_cm,
             ),
         ):
@@ -1973,11 +1959,9 @@ class TestDeserializeUserSessionCleanup:
 
     def test_db_error_retries_once_and_recovers(self, auth_manager_with_appbuilder):
         """A transient DB disconnect is recovered by removing session and retrying once."""
-        user = Mock()
-        user.id = 99996
-        user.token_generation = 0
+        user = User(id=99996, active=True, token_generation=0)
         original_exc = OperationalError("connection dropped", None, Exception())
-        retry_query_result = Mock()
+        retry_query_result = Mock(spec=ScalarResult)
         retry_query_result.one_or_none.return_value = user
 
         mock_session = MagicMock(spec=["scalars", "remove"])
@@ -2016,7 +2000,7 @@ class TestFabAuthManagerSessionCleanup:
     ensuring session cleanup for ALL requests including those forwarded to Flask via WSGI.
     """
 
-    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_app")
+    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_app", autospec=True)
     def test_session_cleanup_middleware_on_wsgi_route(self, mock_create_app):
         """Test Session.remove() is called after requests to WSGI-mounted Flask routes.
 
@@ -2030,7 +2014,8 @@ class TestFabAuthManagerSessionCleanup:
         from fastapi.testclient import TestClient
 
         # Setup mock Flask app (simulates FAB's Flask app)
-        mock_flask_app = MagicMock()
+        mock_flask_app = Flask(__name__)
+        mock_flask_app.add_url_rule("/users/list/", view_func=lambda: "ok")
         mock_create_app.return_value = mock_flask_app
 
         auth_manager = FabAuthManager()
@@ -2038,7 +2023,7 @@ class TestFabAuthManagerSessionCleanup:
 
         client = TestClient(fastapi_app, raise_server_exceptions=False)
 
-        with patch("airflow.settings.Session") as mock_session:
+        with patch("airflow.settings.Session", autospec=True) as mock_session:
             # Request to a path not handled by FastAPI routers goes to WSGIMiddleware -> Flask
             # This simulates accessing /users/list/ or /roles/list/ which caused the original bug
             client.get("/users/list/")
@@ -2046,7 +2031,7 @@ class TestFabAuthManagerSessionCleanup:
             # Verify Session.remove() was called by the cleanup middleware
             mock_session.remove.assert_called()
 
-    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_app")
+    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_app", autospec=True)
     def test_session_cleanup_middleware_on_fastapi_route(self, mock_create_app):
         """Test Session.remove() is also called after FastAPI route requests.
 
@@ -2058,7 +2043,8 @@ class TestFabAuthManagerSessionCleanup:
 
         from fastapi.testclient import TestClient
 
-        mock_flask_app = MagicMock()
+        mock_flask_app = Flask(__name__)
+        mock_flask_app.add_url_rule("/users/list/", view_func=lambda: "ok")
         mock_create_app.return_value = mock_flask_app
 
         auth_manager = FabAuthManager()
@@ -2066,7 +2052,7 @@ class TestFabAuthManagerSessionCleanup:
 
         client = TestClient(fastapi_app, raise_server_exceptions=False)
 
-        with patch("airflow.settings.Session") as mock_session:
+        with patch("airflow.settings.Session", autospec=True) as mock_session:
             # Request to a FastAPI route (login endpoint)
             client.post("/token", json={"username": "test", "password": "test"})
 
@@ -2085,7 +2071,7 @@ class TestFabAuthManagerSessionCleanupErrorHandling:
     See: https://github.com/apache/airflow/issues/XXXXX
     """
 
-    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_app")
+    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_app", autospec=True)
     def test_session_remove_db_error_does_not_propagate(self, mock_create_app):
         """When Session.remove() raises OperationalError, request should still succeed.
 
@@ -2097,7 +2083,8 @@ class TestFabAuthManagerSessionCleanupErrorHandling:
         from fastapi.testclient import TestClient
         from sqlalchemy.exc import OperationalError
 
-        mock_flask_app = MagicMock()
+        mock_flask_app = Flask(__name__)
+        mock_flask_app.add_url_rule("/users/list/", view_func=lambda: "ok")
         mock_create_app.return_value = mock_flask_app
 
         auth_manager = FabAuthManager()
@@ -2106,8 +2093,8 @@ class TestFabAuthManagerSessionCleanupErrorHandling:
         client = TestClient(fastapi_app, raise_server_exceptions=False)
 
         with (
-            patch("airflow.settings.Session") as mock_session,
-            patch("airflow.providers.fab.auth_manager.fab_auth_manager.log") as mock_log,
+            patch("airflow.settings.Session", autospec=True) as mock_session,
+            patch("airflow.providers.fab.auth_manager.fab_auth_manager.log", autospec=True) as mock_log,
         ):
             # Simulate MySQL 'Server has gone away' error on Session.remove()
             mock_session.remove.side_effect = OperationalError(
@@ -2123,7 +2110,7 @@ class TestFabAuthManagerSessionCleanupErrorHandling:
             mock_log.warning.assert_called()
             assert response is not None
 
-    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_app")
+    @mock.patch("airflow.providers.fab.auth_manager.fab_auth_manager.create_app", autospec=True)
     def test_session_remove_generic_error_does_not_propagate(self, mock_create_app):
         """Any exception from Session.remove() should be caught during cleanup.
 
@@ -2134,7 +2121,8 @@ class TestFabAuthManagerSessionCleanupErrorHandling:
 
         from fastapi.testclient import TestClient
 
-        mock_flask_app = MagicMock()
+        mock_flask_app = Flask(__name__)
+        mock_flask_app.add_url_rule("/users/list/", view_func=lambda: "ok")
         mock_create_app.return_value = mock_flask_app
 
         auth_manager = FabAuthManager()
@@ -2143,8 +2131,8 @@ class TestFabAuthManagerSessionCleanupErrorHandling:
         client = TestClient(fastapi_app, raise_server_exceptions=False)
 
         with (
-            patch("airflow.settings.Session") as mock_session,
-            patch("airflow.providers.fab.auth_manager.fab_auth_manager.log") as mock_log,
+            patch("airflow.settings.Session", autospec=True) as mock_session,
+            patch("airflow.providers.fab.auth_manager.fab_auth_manager.log", autospec=True) as mock_log,
         ):
             mock_session.remove.side_effect = RuntimeError("unexpected session error")
 

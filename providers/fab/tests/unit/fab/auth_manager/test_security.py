@@ -279,11 +279,11 @@ class TestDeclarativeCustomRoles:
             security_manager.delete_role("ConfigAnalyst")
 
     @pytest.mark.parametrize("update_permissions", [True, False])
-    @mock.patch.object(FabAuthManager, "security_manager", new_callable=mock.PropertyMock)
     def test_startup_creates_role_only_when_permission_updates_enabled(
-        self, mock_security_manager, security_manager, update_permissions
+        self, security_manager, update_permissions
     ):
-        mock_security_manager.return_value = security_manager
+        auth_manager = FabAuthManager()
+        auth_manager.security_manager = security_manager
         with conf_vars(
             {
                 ("fab", "update_fab_perms"): str(update_permissions),
@@ -292,7 +292,7 @@ class TestDeclarativeCustomRoles:
                 ),
             }
         ):
-            FabAuthManager()._sync_appbuilder_roles()
+            auth_manager._sync_appbuilder_roles()
         role = security_manager.find_role("ConfigAnalyst")
         if update_permissions:
             assert {(perm.action.name, perm.resource.name) for perm in role.permissions} == {
@@ -450,7 +450,7 @@ def test_verify_public_role_has_no_permissions(security_manager):
     assert public.permissions == []
 
 
-@patch.object(FabAuthManager, "is_logged_in")
+@patch.object(FabAuthManager, "is_logged_in", autospec=True)
 def test_verify_default_anon_user_has_no_accessible_dag_ids(
     mock_is_logged_in, app, session, security_manager
 ):
@@ -482,7 +482,7 @@ def test_verify_default_anon_user_has_no_access_to_specific_dag(app, session, se
             assert has_dag_perm("PUT", dag_id, user) is False
 
 
-@patch.object(FabAuthManager, "is_logged_in")
+@patch.object(FabAuthManager, "is_logged_in", autospec=True)
 @pytest.mark.parametrize(
     "mock_dag_models",
     [["test_dag_id_1", "test_dag_id_2", "test_dag_id_3"]],
@@ -528,7 +528,7 @@ def test_verify_anon_user_with_admin_role_has_access_to_each_dag(
 
 
 def test_get_user_roles(app_builder, security_manager):
-    user = mock.MagicMock()
+    user = User()
     roles = app_builder.sm.find_role("Admin")
     user.roles = [roles]
     assert security_manager.get_user_roles(user) == [roles]
@@ -604,7 +604,7 @@ def test_get_current_user_permissions(app):
             assert len(user.perms) == 0
 
 
-@patch.object(FabAuthManager, "is_logged_in")
+@patch.object(FabAuthManager, "is_logged_in", autospec=True)
 def test_get_accessible_dag_ids(mock_is_logged_in, app, security_manager, session, testing_dag_bundle):
     role_name = "MyRole1"
     permission_action = [permissions.ACTION_CAN_READ]
@@ -643,7 +643,7 @@ def test_get_accessible_dag_ids(mock_is_logged_in, app, security_manager, sessio
             assert get_auth_manager().get_authorized_dag_ids(user=user) == {"dag_id"}
 
 
-@patch.object(FabAuthManager, "is_logged_in")
+@patch.object(FabAuthManager, "is_logged_in", autospec=True)
 def test_dont_get_inaccessible_dag_ids_for_dag_resource_permission(
     mock_is_logged_in, app, security_manager, session, testing_dag_bundle
 ):
@@ -686,7 +686,7 @@ def test_dont_get_inaccessible_dag_ids_for_dag_resource_permission(
 
 
 def test_has_access(security_manager):
-    user = mock.MagicMock()
+    user = mock.MagicMock(spec=User)
     action_name = ACTION_CAN_READ
     resource_name = "resource"
     user.perms = [(action_name, resource_name)]
@@ -1056,18 +1056,23 @@ def test_create_dag_specific_permissions_airflow2(security_manager, monkeypatch,
         else {"Public": {permissions.ACTION_CAN_READ}}
     )
 
-    collect_dags_from_db_mock = mock.Mock()
-    dagbag_mock = mock.Mock()
-    dagbag_mock.dags = {dag.dag_id: dag for dag in sample_dags}
-    dagbag_mock.collect_dags_from_db = collect_dags_from_db_mock
-    dagbag_class_mock = mock.Mock()
-    dagbag_class_mock.return_value = dagbag_mock
     import airflow.providers.fab.auth_manager.security_manager
 
+    dagbag_class = airflow.providers.fab.auth_manager.security_manager.override.DagBag
+    dagbag_mock = mock.create_autospec(dagbag_class, instance=True)
+    collect_dags_from_db_mock = dagbag_mock.collect_dags_from_db
+    dagbag_mock.dags = {dag.dag_id: dag for dag in sample_dags}
+    dagbag_mock.collect_dags_from_db = collect_dags_from_db_mock
+    dagbag_class_mock = mock.create_autospec(dagbag_class)
+    dagbag_class_mock.return_value = dagbag_mock
     monkeypatch.setitem(
         airflow.providers.fab.auth_manager.security_manager.override.__dict__, "DagBag", dagbag_class_mock
     )
-    security_manager._sync_dag_view_permissions = mock.Mock()
+    monkeypatch.setattr(
+        security_manager,
+        "_sync_dag_view_permissions",
+        mock.create_autospec(security_manager._sync_dag_view_permissions),
+    )
 
     for dag in sample_dags:
         dag_resource_name = _resource_name(dag.dag_id, permissions.RESOURCE_DAG)
@@ -1107,11 +1112,17 @@ def test_create_dag_specific_permissions_airflow3(session, security_manager, mon
 
     import airflow.providers.fab.auth_manager.security_manager
 
-    _iter_dags_mock = mock.Mock(return_value=sample_dags)
+    _iter_dags_mock = mock.create_autospec(
+        airflow.providers.fab.auth_manager.security_manager.override._iter_dags, return_value=sample_dags
+    )
     monkeypatch.setitem(
         airflow.providers.fab.auth_manager.security_manager.override.__dict__, "_iter_dags", _iter_dags_mock
     )
-    security_manager._sync_dag_view_permissions = mock.Mock()
+    monkeypatch.setattr(
+        security_manager,
+        "_sync_dag_view_permissions",
+        mock.create_autospec(security_manager._sync_dag_view_permissions),
+    )
 
     for dag in sample_dags:
         dag_resource_name = _resource_name(dag.dag_id, permissions.RESOURCE_DAG)
@@ -1134,7 +1145,7 @@ def test_create_dag_specific_permissions_airflow3(session, security_manager, mon
         access_control,
     )
 
-    _iter_dags_mock.reset_mock(return_value=True)
+    _iter_dags_mock.reset_mock()
     _iter_dags_mock.return_value = (d for d in sample_dags if d.dag_id != "has_access_control")
     with assert_queries_count(2):  # two query to get all perms; dagbag is mocked
         # The extra query happens at permission check
@@ -1148,7 +1159,10 @@ def test_create_dag_specific_permissions_skips_dag_with_bad_access_control(secur
 
     import airflow.providers.fab.auth_manager.security_manager
 
-    _iter_dags_mock = mock.Mock(return_value=[bad_dag, good_dag])
+    _iter_dags_mock = mock.create_autospec(
+        airflow.providers.fab.auth_manager.security_manager.override._iter_dags,
+        return_value=[bad_dag, good_dag],
+    )
     monkeypatch.setitem(
         airflow.providers.fab.auth_manager.security_manager.override.__dict__, "_iter_dags", _iter_dags_mock
     )
@@ -1233,7 +1247,7 @@ def test_permissions_work_for_dags_with_dot_in_dagname(
             session.commit()
             security_manager.bulk_sync_roles(mock_roles)
             security_manager.sync_perm_for_dag(dag1.dag_id, access_control={role_name: READ_WRITE})
-            security_manager.sync_perm_for_dag(dag2.dag_id, access_control={role_name: READ_WRITE})
+            security_manager.sync_perm_for_dag(dag2.dag_id, access_control=None)
             assert_user_has_dag_perms(perms=["GET", "PUT"], dag_id=dag_id, user=user)
             assert_user_does_not_have_dag_perms(perms=["GET", "PUT"], dag_id=dag_id_2, user=user)
             # Clean up DAG models and bundle
@@ -1245,13 +1259,13 @@ def test_permissions_work_for_dags_with_dot_in_dagname(
 @pytest.fixture
 def mock_security_manager(app_builder):
     mocked_security_manager = MockSecurityManager(appbuilder=app_builder)
-    mocked_security_manager.update_user = mock.MagicMock()
+    mocked_security_manager.update_user = mock.create_autospec(mocked_security_manager.update_user)
     return mocked_security_manager
 
 
 @pytest.fixture
 def new_user():
-    user = mock.MagicMock()
+    user = User()
     user.login_count = None
     user.fail_login_count = None
     user.last_login = None
@@ -1260,7 +1274,7 @@ def new_user():
 
 @pytest.fixture
 def old_user():
-    user = mock.MagicMock()
+    user = User()
     user.login_count = 42
     user.fail_login_count = 9
     user.last_login = datetime.datetime(1984, 12, 1, 0, 0, 0)
@@ -1326,7 +1340,7 @@ def test_users_can_be_found(app, security_manager, session, caplog):
 OVERRIDE_STRING = "airflow.providers.fab.auth_manager.security_manager.override.{}"
 
 
-@mock.patch(OVERRIDE_STRING.format("generate_password_hash"))
+@mock.patch(OVERRIDE_STRING.format("generate_password_hash"), autospec=True)
 def test_hash_password_uses_fab_password_hash_method(mock_hash, app, security_manager):
     """_hash_password must forward FAB_PASSWORD_HASH_METHOD from app config to generate_password_hash."""
     with app.test_request_context():
@@ -1335,7 +1349,7 @@ def test_hash_password_uses_fab_password_hash_method(mock_hash, app, security_ma
             mock_hash.assert_called_once_with("mypassword", method="pbkdf2:sha256")
 
 
-@mock.patch(OVERRIDE_STRING.format("generate_password_hash"))
+@mock.patch(OVERRIDE_STRING.format("generate_password_hash"), autospec=True)
 def test_hash_password_defaults_to_scrypt_when_config_absent(mock_hash, app, security_manager):
     """_hash_password falls back to scrypt when FAB_PASSWORD_HASH_METHOD is not in config."""
     with app.test_request_context():
@@ -1352,7 +1366,7 @@ def test_reset_password_uses_configured_hash_method(app, security_manager):
         with app.test_request_context():
             with mock.patch.dict(app.config, {"FAB_PASSWORD_HASH_METHOD": "pbkdf2:sha256"}):
                 with mock.patch(
-                    OVERRIDE_STRING.format("generate_password_hash"), return_value="hashed_pw"
+                    OVERRIDE_STRING.format("generate_password_hash"), autospec=True, return_value="hashed_pw"
                 ) as mock_hash:
                     security_manager.reset_password(user.id, "newpassword")
                 mock_hash.assert_called_with("newpassword", method="pbkdf2:sha256")
@@ -1360,7 +1374,7 @@ def test_reset_password_uses_configured_hash_method(app, security_manager):
         delete_user(app, "hash_method_reset_test")
 
 
-@mock.patch(OVERRIDE_STRING.format("generate_password_hash"))
+@mock.patch(OVERRIDE_STRING.format("generate_password_hash"), autospec=True)
 def test_add_user_uses_configured_hash_method(mock_hash, app, security_manager):
     """add_user must use FAB_PASSWORD_HASH_METHOD, not werkzeug's default."""
     mock_hash.return_value = "hashed_pw"

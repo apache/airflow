@@ -23,22 +23,25 @@ import pytest
 from cachetools import TTLCache
 from fastapi import HTTPException
 from pydantic import SecretStr
+from sqlalchemy.orm import Session
 
 from airflow.providers.fab.auth_manager.api_fastapi.datamodels.roles import Role
 from airflow.providers.fab.auth_manager.api_fastapi.services.users import FABAuthManagerUsers
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
+from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
 
 CALLER = types.SimpleNamespace(id=99, username="caller")
 
 
 @pytest.fixture
 def fab_auth_manager():
-    return MagicMock()
+    return MagicMock(spec=FabAuthManager)
 
 
 @pytest.fixture
 def security_manager():
-    sm = MagicMock()
+    sm = MagicMock(spec=FabAirflowSecurityManagerOverride)
+    sm.session = MagicMock(spec=Session)
 
     def _find_role(name: str):
         if name in {"Admin", "User"}:
@@ -77,10 +80,10 @@ def _make_user_obj(
     )
 
 
-@patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.get_fab_auth_manager")
+@patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.get_fab_auth_manager", autospec=True)
 class TestUsersService:
     def setup_method(self):
-        self.password_mock = MagicMock()
+        self.password_mock = MagicMock(spec=SecretStr)
         self.password_mock.get_secret_value.return_value = "pw"
 
         self.body_base = types.SimpleNamespace(
@@ -97,7 +100,7 @@ class TestUsersService:
             email="bob@example.com",
             first_name="Bob",
             last_name="Builder",
-            password=MagicMock(get_secret_value=MagicMock(return_value="pw2")),
+            password=SecretStr("pw2"),
             roles=[types.SimpleNamespace(name="Admin"), types.SimpleNamespace(name="Admin")],
         )
 
@@ -106,7 +109,7 @@ class TestUsersService:
             email="eve@example.com",
             first_name="Eve",
             last_name="Adams",
-            password=MagicMock(get_secret_value=MagicMock(return_value="pw3")),
+            password=SecretStr("pw3"),
             roles=[types.SimpleNamespace(name="NOPE")],
         )
 
@@ -245,9 +248,9 @@ class TestUsersService:
         assert ex.value.status_code == 404
         assert "nonexistent" in ex.value.detail
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.build_ordering")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.select")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.build_ordering", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.select", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.create_session", autospec=True)
     def test_get_users_success(
         self, mock_create_session, mock_select, mock_build_ordering, get_fab_auth_manager
     ):
@@ -256,7 +259,7 @@ class TestUsersService:
         )
         user2 = _make_user_obj(username="bob", email="bob@example.com", first_name="Bob", last_name="Builder")
 
-        mock_session = MagicMock()
+        mock_session = MagicMock(spec=Session)
         mock_session.scalars.return_value.one.return_value = 2
         mock_session.scalars.return_value.unique.return_value.all.return_value = [user1, user2]
         mock_create_session.return_value.__enter__.return_value = mock_session
@@ -272,10 +275,10 @@ class TestUsersService:
         mock_create_session.assert_called_once_with(scoped=False)
         mock_create_session.return_value.__exit__.assert_called_once_with(None, None, None)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.build_ordering")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.build_ordering", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.users.create_session", autospec=True)
     def test_get_users_invalid_order_by(self, mock_create_session, mock_build_ordering, get_fab_auth_manager):
-        mock_create_session.return_value.__enter__.return_value = MagicMock()
+        mock_create_session.return_value.__enter__.return_value = MagicMock(spec=Session)
         mock_build_ordering.side_effect = HTTPException(
             status_code=400,
             detail="Ordering with 'invalid' is disallowed or the attribute does not exist on the model",
@@ -658,7 +661,7 @@ class TestUsersService:
         fab_auth_manager.security_manager = security_manager
         get_fab_auth_manager.return_value = fab_auth_manager
 
-        password_mock = MagicMock()
+        password_mock = MagicMock(spec=SecretStr)
         password_mock.get_secret_value.return_value = "newpassword"
 
         patch_body = types.SimpleNamespace(

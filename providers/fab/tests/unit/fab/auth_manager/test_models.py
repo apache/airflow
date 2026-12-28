@@ -19,15 +19,16 @@ from __future__ import annotations
 from unittest import mock
 
 from sqlalchemy import Column, MetaData, String, Table
+from sqlalchemy.dialects.postgresql import dialect
+from sqlalchemy.engine import Connection
 
 from airflow.providers.fab.auth_manager.models import (
     add_index_on_ab_register_user_username_postgres,
     add_index_on_ab_user_username_postgres,
 )
 
-_mock_conn = mock.MagicMock()
-_mock_conn.dialect = mock.MagicMock()
-_mock_conn.dialect.name = "postgresql"
+_mock_conn = mock.MagicMock(spec=Connection)
+_mock_conn.dialect = dialect()
 
 
 def test_add_index_on_ab_user_username_postgres():

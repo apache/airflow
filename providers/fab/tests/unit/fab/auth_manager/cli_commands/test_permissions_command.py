@@ -26,10 +26,14 @@ from io import StringIO
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy.engine import ScalarResult
+from sqlalchemy.orm import Session
 
 from airflow.cli import cli_parser
+from airflow.models import DagModel
 from airflow.providers.fab.auth_manager.cli_commands import permissions_command
 from airflow.providers.fab.auth_manager.cli_commands.utils import get_application_builder
+from airflow.providers.fab.auth_manager.models import Resource
 
 from tests_common.test_utils.config import conf_vars
 
@@ -58,9 +62,11 @@ class TestPermissionsCommand:
                 self.appbuilder = appbuilder
                 yield
 
-    @patch("airflow.providers.fab.auth_manager.cli_commands.permissions_command.cleanup_dag_permissions")
-    @patch("airflow.providers.fab.auth_manager.models.Resource")
-    def test_permissions_cleanup_success(self, mock_resource, mock_cleanup_dag_permissions):
+    @patch(
+        "airflow.providers.fab.auth_manager.cli_commands.permissions_command.cleanup_dag_permissions",
+        autospec=True,
+    )
+    def test_permissions_cleanup_success(self, mock_cleanup_dag_permissions):
         """Test successful cleanup of DAG permissions."""
         # Mock args
         args = argparse.Namespace()
@@ -70,24 +76,25 @@ class TestPermissionsCommand:
         args.verbose = True
 
         # Mock orphaned resources
-        mock_orphaned_resource = MagicMock()
-        mock_orphaned_resource.name = "DAG:orphaned_dag"
+        mock_orphaned_resource = Resource(name="DAG:orphaned_dag")
 
         with (
-            patch("airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder"),
-            patch("airflow.utils.session.create_session") as mock_session_ctx,
-            patch("sqlalchemy.select"),
+            patch(
+                "airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder", autospec=True
+            ),
+            patch("airflow.utils.session.create_session", autospec=True) as mock_session_ctx,
+            patch("airflow.utils.db.synchronize_log_template", autospec=True),
             redirect_stdout(StringIO()),
         ):
-            mock_session = MagicMock()
+            mock_session = MagicMock(spec=Session)
             mock_session_ctx.return_value.__enter__.return_value = mock_session
 
             # Mock DagModel query - return existing DAGs
-            mock_dag_result = MagicMock()
-            mock_dag_result.all.return_value = [MagicMock(dag_id="existing_dag")]
+            mock_dag_result = MagicMock(spec=ScalarResult)
+            mock_dag_result.all.return_value = [DagModel(dag_id="existing_dag")]
 
             # Mock Resource query - return orphaned resources
-            mock_resource_result = MagicMock()
+            mock_resource_result = MagicMock(spec=ScalarResult)
             mock_resource_result.all.return_value = [mock_orphaned_resource]
 
             # Setup session.scalars to return different results for different queries
@@ -98,9 +105,11 @@ class TestPermissionsCommand:
         # Verify function calls - it should be called exactly once for the orphaned DAG
         mock_cleanup_dag_permissions.assert_called_once_with("orphaned_dag", session=mock_session)
 
-    @patch("airflow.providers.fab.auth_manager.cli_commands.permissions_command.cleanup_dag_permissions")
-    @patch("airflow.providers.fab.auth_manager.models.Resource")
-    def test_permissions_cleanup_dry_run(self, mock_resource, mock_cleanup_dag_permissions):
+    @patch(
+        "airflow.providers.fab.auth_manager.cli_commands.permissions_command.cleanup_dag_permissions",
+        autospec=True,
+    )
+    def test_permissions_cleanup_dry_run(self, mock_cleanup_dag_permissions):
         """Test dry run mode for permissions cleanup."""
         # Mock args
         args = argparse.Namespace()
@@ -109,24 +118,25 @@ class TestPermissionsCommand:
         args.verbose = True
 
         # Mock orphaned resources
-        mock_orphaned_resource = MagicMock()
-        mock_orphaned_resource.name = "DAG:orphaned_dag"
+        mock_orphaned_resource = Resource(name="DAG:orphaned_dag")
 
         with (
-            patch("airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder"),
-            patch("airflow.utils.session.create_session") as mock_session_ctx,
-            patch("sqlalchemy.select"),
+            patch(
+                "airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder", autospec=True
+            ),
+            patch("airflow.utils.session.create_session", autospec=True) as mock_session_ctx,
+            patch("airflow.utils.db.synchronize_log_template", autospec=True),
             redirect_stdout(StringIO()) as stdout,
         ):
-            mock_session = MagicMock()
+            mock_session = MagicMock(spec=Session)
             mock_session_ctx.return_value.__enter__.return_value = mock_session
 
             # Mock DagModel query - return existing DAGs
-            mock_dag_result = MagicMock()
-            mock_dag_result.all.return_value = [MagicMock(dag_id="existing_dag")]
+            mock_dag_result = MagicMock(spec=ScalarResult)
+            mock_dag_result.all.return_value = [DagModel(dag_id="existing_dag")]
 
             # Mock Resource query - return orphaned resources
-            mock_resource_result = MagicMock()
+            mock_resource_result = MagicMock(spec=ScalarResult)
             mock_resource_result.all.return_value = [mock_orphaned_resource]
 
             # Setup session.scalars to return different results for different queries
@@ -139,9 +149,11 @@ class TestPermissionsCommand:
         # In dry run mode, cleanup_dag_permissions should NOT be called
         mock_cleanup_dag_permissions.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.cli_commands.permissions_command.cleanup_dag_permissions")
-    @patch("airflow.providers.fab.auth_manager.models.Resource")
-    def test_permissions_cleanup_specific_dag(self, mock_resource, mock_cleanup_dag_permissions):
+    @patch(
+        "airflow.providers.fab.auth_manager.cli_commands.permissions_command.cleanup_dag_permissions",
+        autospec=True,
+    )
+    def test_permissions_cleanup_specific_dag(self, mock_cleanup_dag_permissions):
         """Test cleanup for a specific DAG."""
         # Mock args
         args = argparse.Namespace()
@@ -151,27 +163,28 @@ class TestPermissionsCommand:
         args.verbose = True
 
         # Mock orphaned resource for the specific DAG
-        mock_orphaned_resource = MagicMock()
-        mock_orphaned_resource.name = "DAG:test_dag"
+        mock_orphaned_resource = Resource(name="DAG:test_dag")
 
         with (
-            patch("airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder"),
-            patch("airflow.utils.session.create_session") as mock_session_ctx,
-            patch("sqlalchemy.select"),
+            patch(
+                "airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder", autospec=True
+            ),
+            patch("airflow.utils.session.create_session", autospec=True) as mock_session_ctx,
+            patch("airflow.utils.db.synchronize_log_template", autospec=True),
             redirect_stdout(StringIO()),
         ):
-            mock_session = MagicMock()
+            mock_session = MagicMock(spec=Session)
             mock_session_ctx.return_value.__enter__.return_value = mock_session
 
             # Mock DagModel query - return existing DAGs (NOT including the target DAG)
-            mock_dag_result = MagicMock()
+            mock_dag_result = MagicMock(spec=ScalarResult)
             mock_dag_result.all.return_value = [
-                MagicMock(dag_id="existing_dag"),
-                MagicMock(dag_id="another_existing_dag"),
+                DagModel(dag_id="existing_dag"),
+                DagModel(dag_id="another_existing_dag"),
             ]
 
             # Mock Resource query - return orphaned resources
-            mock_resource_result = MagicMock()
+            mock_resource_result = MagicMock(spec=ScalarResult)
             mock_resource_result.all.return_value = [mock_orphaned_resource]
 
             # Setup session.scalars to return different results for different queries
@@ -182,12 +195,12 @@ class TestPermissionsCommand:
         # Should call cleanup_dag_permissions specifically for test_dag
         mock_cleanup_dag_permissions.assert_called_once_with("test_dag", session=mock_session)
 
-    @patch("airflow.providers.fab.auth_manager.cli_commands.permissions_command.cleanup_dag_permissions")
-    @patch("airflow.providers.fab.auth_manager.models.Resource")
-    @patch("builtins.input", return_value="n")
-    def test_permissions_cleanup_no_confirmation(
-        self, mock_input, mock_resource, mock_cleanup_dag_permissions
-    ):
+    @patch(
+        "airflow.providers.fab.auth_manager.cli_commands.permissions_command.cleanup_dag_permissions",
+        autospec=True,
+    )
+    @patch("builtins.input", autospec=True, return_value="n")
+    def test_permissions_cleanup_no_confirmation(self, mock_input, mock_cleanup_dag_permissions):
         """Test cleanup cancellation when user doesn't confirm."""
         # Mock args
         args = argparse.Namespace()
@@ -197,24 +210,25 @@ class TestPermissionsCommand:
         args.verbose = False
 
         # Mock orphaned resources
-        mock_orphaned_resource = MagicMock()
-        mock_orphaned_resource.name = "DAG:orphaned_dag"
+        mock_orphaned_resource = Resource(name="DAG:orphaned_dag")
 
         with (
-            patch("airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder"),
-            patch("airflow.utils.session.create_session") as mock_session_ctx,
-            patch("sqlalchemy.select"),
+            patch(
+                "airflow.providers.fab.auth_manager.cli_commands.utils.get_application_builder", autospec=True
+            ),
+            patch("airflow.utils.session.create_session", autospec=True) as mock_session_ctx,
+            patch("airflow.utils.db.synchronize_log_template", autospec=True),
             redirect_stdout(StringIO()) as stdout,
         ):
-            mock_session = MagicMock()
+            mock_session = MagicMock(spec=Session)
             mock_session_ctx.return_value.__enter__.return_value = mock_session
 
             # Mock DagModel query - return existing DAGs
-            mock_dag_result = MagicMock()
-            mock_dag_result.all.return_value = [MagicMock(dag_id="existing_dag")]
+            mock_dag_result = MagicMock(spec=ScalarResult)
+            mock_dag_result.all.return_value = [DagModel(dag_id="existing_dag")]
 
             # Mock Resource query - return orphaned resources
-            mock_resource_result = MagicMock()
+            mock_resource_result = MagicMock(spec=ScalarResult)
             mock_resource_result.all.return_value = [mock_orphaned_resource]
 
             # Setup session.scalars to return different results for different queries
@@ -255,7 +269,7 @@ class TestDagPermissions:
         from airflow.providers.fab.auth_manager.cli_commands.permissions_command import (
             cleanup_dag_permissions,
         )
-        from airflow.providers.fab.auth_manager.models import Action, Permission, Resource
+        from airflow.providers.fab.auth_manager.models import Action, Permission
         from airflow.providers.fab.www.security.permissions import RESOURCE_DAG_PREFIX
         from airflow.utils.session import create_session
 
@@ -295,7 +309,6 @@ class TestDagPermissions:
         from airflow.providers.fab.auth_manager.cli_commands.permissions_command import (
             cleanup_dag_permissions,
         )
-        from airflow.providers.fab.auth_manager.models import Resource
         from airflow.utils.session import create_session
 
         with create_session() as session:
@@ -308,7 +321,6 @@ class TestDagPermissions:
         from airflow.providers.fab.auth_manager.cli_commands.permissions_command import (
             cleanup_dag_permissions,
         )
-        from airflow.providers.fab.auth_manager.models import Resource
         from airflow.providers.fab.www.security.permissions import RESOURCE_DAG_PREFIX
         from airflow.utils.session import create_session
 
@@ -329,7 +341,6 @@ class TestDagPermissions:
         from airflow.providers.fab.auth_manager.cli_commands.permissions_command import (
             cleanup_dag_permissions,
         )
-        from airflow.providers.fab.auth_manager.models import Resource
         from airflow.providers.fab.www.security.permissions import RESOURCE_DAG_PREFIX
         from airflow.utils.session import create_session
 

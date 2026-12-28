@@ -30,6 +30,7 @@ from airflow.providers.fab.auth_manager.api_fastapi.datamodels.roles import (
     RoleCollectionResponse,
     RoleResponse,
 )
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.www.extensions.init_appbuilder import AirflowAppBuilder
 
 
@@ -37,13 +38,14 @@ from airflow.providers.fab.www.extensions.init_appbuilder import AirflowAppBuild
 class TestRoles:
     # POST /roles
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_create_role(self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -56,15 +58,16 @@ class TestRoles:
             assert resp.json() == dummy_out.model_dump(by_alias=True)
             mock_roles.create_role.assert_called_once()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_create_role_forbidden(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = False
         mock_get_auth_manager.return_value = mgr
 
@@ -73,15 +76,16 @@ class TestRoles:
             assert resp.status_code == 403
             mock_roles.create_role.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_create_role_validation_422_empty_name(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -90,15 +94,16 @@ class TestRoles:
             assert resp.status_code == 422
             mock_roles.create_role.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_create_role_validation_422_missing_name(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -109,12 +114,13 @@ class TestRoles:
 
     # GET /roles
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf", autospec=True)
     def test_get_roles_success_defaults(
         self,
         conf_mock,
@@ -129,7 +135,7 @@ class TestRoles:
             "fallback_page_limit": 25,
         }[option]
 
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -148,12 +154,13 @@ class TestRoles:
             mock_roles.get_roles.assert_called_once_with(order_by="name", limit=100, offset=0)
         mock_get_flask_app.return_value.app_context.assert_called_once()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf", autospec=True)
     def test_get_roles_passes_params_and_clamps_limit(
         self,
         conf_mock,
@@ -168,7 +175,7 @@ class TestRoles:
             "fallback_page_limit": 20,
         }[option]
 
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -181,12 +188,13 @@ class TestRoles:
             assert resp.json() == dummy.model_dump(by_alias=True)
             mock_roles.get_roles.assert_called_once_with(order_by="-name", limit=50, offset=7)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf", autospec=True)
     def test_get_roles_uses_fallback_when_limit_zero(
         self,
         conf_mock,
@@ -201,7 +209,7 @@ class TestRoles:
             "fallback_page_limit": 33,
         }[option]
 
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -214,15 +222,16 @@ class TestRoles:
             assert resp.json() == dummy.model_dump(by_alias=True)
             mock_roles.get_roles.assert_called_once_with(order_by="name", limit=33, offset=0)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_get_roles_forbidden(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = False
         mock_get_auth_manager.return_value = mgr
 
@@ -231,15 +240,16 @@ class TestRoles:
             assert resp.status_code == 403
             mock_roles.get_roles.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_get_roles_validation_422_negative_offset(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -250,13 +260,14 @@ class TestRoles:
 
     # DELETE /roles/{name}
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_delete_role(self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_roles.delete_role.return_value = None
         mock_get_auth_manager.return_value = mgr
@@ -266,15 +277,16 @@ class TestRoles:
             assert resp.status_code == 200
             mock_roles.delete_role.assert_called_once_with(name="roleA")
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_delete_role_forbidden(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = False
         mock_get_auth_manager.return_value = mgr
 
@@ -283,15 +295,16 @@ class TestRoles:
             assert resp.status_code == 403
             mock_roles.delete_role.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_delete_role_validation_404_not_found(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
         mock_roles.delete_role.side_effect = HTTPException(
@@ -304,15 +317,16 @@ class TestRoles:
             assert resp.status_code == 404
             mock_roles.delete_role.assert_called_once_with(name="non_existent_role")
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_delete_role_validation_404_empty_name(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -321,13 +335,14 @@ class TestRoles:
             assert resp.status_code == 404
             mock_roles.delete_role.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_get_role(self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -340,15 +355,16 @@ class TestRoles:
             assert resp.json() == dummy_out.model_dump(by_alias=True)
             mock_roles.get_role.assert_called_once_with(name="roleA")
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_get_role_forbidden(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = False
         mock_get_auth_manager.return_value = mgr
 
@@ -357,15 +373,16 @@ class TestRoles:
             assert resp.status_code == 403
             mock_roles.get_role.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_get_role_validation_404_not_found(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
         mock_roles.get_role.side_effect = HTTPException(
@@ -378,15 +395,16 @@ class TestRoles:
             assert resp.status_code == 404
             mock_roles.get_role.assert_called_once_with(name="non_existent_role")
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_get_role_validation_404_empty_name(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -395,13 +413,14 @@ class TestRoles:
             assert resp.status_code == 404
             mock_roles.get_role.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_patch_role(self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -414,15 +433,16 @@ class TestRoles:
             assert resp.json() == dummy_out.model_dump(by_alias=True)
             mock_roles.patch_role.assert_called_once_with(name="roleA", body=ANY, update_mask=None)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_patch_role_with_update_mask(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -439,15 +459,16 @@ class TestRoles:
             assert resp.json() == dummy_out.model_dump(by_alias=True)
             mock_roles.patch_role.assert_called_once_with(name="roleA", body=ANY, update_mask="name,actions")
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_path_role_forbidden(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = False
         mock_get_auth_manager.return_value = mgr
 
@@ -456,15 +477,16 @@ class TestRoles:
             assert resp.status_code == 403
             mock_roles.patch_role.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_patch_role_validation_404_not_found(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
         mock_roles.patch_role.side_effect = HTTPException(
@@ -481,15 +503,16 @@ class TestRoles:
                 name="non_existent_role", body=ANY, update_mask=None
             )
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_patch_role_validation_404_empty_name(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
         mock_roles.patch_role.side_effect = HTTPException(
@@ -501,15 +524,16 @@ class TestRoles:
             resp = test_client.patch("/fab/v1/roles/", json={"name": "non_existent_role", "actions": []})
             assert resp.status_code == 404
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_path_role_unknown_update_mask(
         self, mock_get_flask_app, mock_get_auth_manager, mock_roles, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -527,15 +551,16 @@ class TestRoles:
             assert resp.status_code == 400
             mock_roles.patch_role.assert_called_once_with(name="roleA", body=ANY, update_mask="unknown_field")
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_get_permissions_success(
         self, mock_get_flask_app, mock_get_auth_manager, mock_permissions, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -551,15 +576,16 @@ class TestRoles:
             assert resp.json() == dummy.model_dump(by_alias=True)
             mock_permissions.get_permissions.assert_called_once_with(order_by="id", limit=100, offset=0)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
     def test_get_permissions_forbidden(
         self, mock_get_flask_app, mock_get_auth_manager, mock_permissions, test_client, as_user
     ):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = False
         mock_get_auth_manager.return_value = mgr
 
@@ -568,12 +594,13 @@ class TestRoles:
             assert resp.status_code == 403
             mock_permissions.get_permissions.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf", autospec=True)
     def test_get_permissions_passes_params_and_clamps_limit(
         self,
         conf_mock,
@@ -588,7 +615,7 @@ class TestRoles:
             "fallback_page_limit": 20,
         }[option]
 
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 
@@ -603,12 +630,13 @@ class TestRoles:
             assert resp.json() == dummy.model_dump(by_alias=True)
             mock_permissions.get_permissions.assert_called_once_with(order_by="-id", limit=50, offset=5)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.roles.FABAuthManagerRoles", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.roles._get_flask_app",
+        autospec=True,
     )
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf", autospec=True)
     def test_get_permissions_uses_fallback_when_limit_zero(
         self,
         conf_mock,
@@ -623,7 +651,7 @@ class TestRoles:
             "fallback_page_limit": 33,
         }[option]
 
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         mock_get_auth_manager.return_value = mgr
 

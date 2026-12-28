@@ -24,6 +24,8 @@ from flask import Flask, Response, g, session
 from flask_appbuilder import AppBuilder
 from flask_appbuilder.security.views import AuthDBView, AuthLDAPView, AuthOAuthView, AuthView
 
+from airflow.providers.fab.auth_manager.models import User
+from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 from airflow.providers.fab.auth_manager.views import auth_login
 from airflow.providers.fab.auth_manager.views.auth_login import (
     CustomAuthDBView,
@@ -43,18 +45,20 @@ def flask_app():
 
 @pytest.fixture
 def mock_get_safe_url():
-    with mock.patch(f"{MODULE}.get_safe_url", side_effect=lambda url: f"safe:{url}") as get_safe_url:
+    with mock.patch(
+        f"{MODULE}.get_safe_url", autospec=True, side_effect=lambda url: f"safe:{url}"
+    ) as get_safe_url:
         yield get_safe_url
 
 
 @pytest.fixture
 def mock_redirect():
-    with mock.patch(f"{MODULE}.redirect") as redirect:
+    with mock.patch(f"{MODULE}.redirect", autospec=True) as redirect:
         yield redirect
 
 
 def _set_user(authenticated: bool | None) -> None:
-    g.user = None if authenticated is None else mock.Mock(is_authenticated=authenticated)
+    g.user = None if authenticated is None else User() if authenticated else AnonymousUser()
 
 
 class TestRedirectIfAuthenticated:
@@ -111,8 +115,12 @@ class TestCustomLoginViews:
         redirect_response = Response(status=302, headers={"Location": "/dags/my_dag"})
         with (
             flask_app.test_request_context("/login/?next=/dags/my_dag"),
-            mock.patch(f"{view_class.__module__}.redirect_if_authenticated", return_value=redirect_response),
-            mock.patch.object(parent_class, "login") as parent_login,
+            mock.patch(
+                f"{view_class.__module__}.redirect_if_authenticated",
+                autospec=True,
+                return_value=redirect_response,
+            ),
+            mock.patch.object(parent_class, "login", autospec=True) as parent_login,
         ):
             response = view.login(*args)
 
@@ -133,13 +141,17 @@ class TestCustomLoginViews:
         view = view_class()
         with (
             flask_app.test_request_context("/login/"),
-            mock.patch(f"{view_class.__module__}.redirect_if_authenticated", return_value=None),
-            mock.patch.object(parent_class, "login", return_value=Response("login page")) as parent_login,
+            mock.patch(
+                f"{view_class.__module__}.redirect_if_authenticated", autospec=True, return_value=None
+            ),
+            mock.patch.object(
+                parent_class, "login", autospec=True, return_value=Response("login page")
+            ) as parent_login,
         ):
             response = view.login(*args)
 
         assert response.get_data(as_text=True) == "login page"
-        parent_login.assert_called_once_with(*expected_args)
+        parent_login.assert_called_once_with(view, *expected_args)
 
 
 class TestEndSessionOnLogout:

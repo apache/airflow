@@ -20,10 +20,12 @@ import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy.orm import scoped_session
 
 from airflow.providers.fab.auth_manager.api_fastapi.datamodels.roles import RoleResponse
 from airflow.providers.fab.auth_manager.api_fastapi.datamodels.users import UserResponse
 from airflow.providers.fab.auth_manager.api_fastapi.routes.login import _release_scoped_session
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 
 ROUTES = "airflow.providers.fab.auth_manager.api_fastapi.routes"
 
@@ -41,20 +43,20 @@ ROLE = RoleResponse(name="Viewer", permissions=[])
 
 
 class TestReleaseScopedSession:
-    @patch("airflow.settings.Session")
+    @patch("airflow.settings.Session", autospec=True)
     def test_removes_session_on_success(self, mock_session):
         with _release_scoped_session():
             pass
         mock_session.remove.assert_called_once_with()
 
-    @patch("airflow.settings.Session")
+    @patch("airflow.settings.Session", autospec=True)
     def test_removes_session_when_the_body_raises(self, mock_session):
         with pytest.raises(ValueError, match="boom"):
             with _release_scoped_session():
                 raise ValueError("boom")
         mock_session.remove.assert_called_once_with()
 
-    @patch("airflow.settings.Session")
+    @patch("airflow.settings.Session", autospec=True)
     def test_a_failing_remove_does_not_mask_the_result(self, mock_session):
         mock_session.remove.side_effect = RuntimeError("connection gone")
         with _release_scoped_session():
@@ -95,15 +97,17 @@ class TestRoutesReleaseSessionOnHandlerThread:
             handler_threads.append(threading.get_ident())
             return result
 
-        mock_session = MagicMock()
+        mock_session = MagicMock(spec=scoped_session)
         mock_session.remove.side_effect = lambda: remove_threads.append(threading.get_ident())
-        auth_manager = MagicMock()
+        auth_manager = MagicMock(spec=FabAuthManager)
         auth_manager.is_authorized_custom_view.return_value = True
 
         with (
-            patch(f"{ROUTES}.{module}.{service}") as mock_service,
-            patch(f"{ROUTES}.{module}._get_flask_app"),
-            patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager") as mock_gam,
+            patch(f"{ROUTES}.{module}.{service}", autospec=True) as mock_service,
+            patch(f"{ROUTES}.{module}._get_flask_app", autospec=True),
+            patch(
+                "airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True
+            ) as mock_gam,
             patch("airflow.settings.Session", mock_session),
             as_user(),
         ):

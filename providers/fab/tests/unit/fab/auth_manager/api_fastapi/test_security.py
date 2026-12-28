@@ -23,12 +23,13 @@ import pytest
 from fastapi import HTTPException
 
 from airflow.providers.fab.auth_manager.api_fastapi.security import requires_fab_custom_view
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 
 
 class TestSecurityDependency:
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     def test_requires_fab_custom_view_allows_when_authorized(self, get_auth_manager):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = True
         get_auth_manager.return_value = mgr
 
@@ -38,9 +39,9 @@ class TestSecurityDependency:
         assert check(user=user) is None
         mgr.is_authorized_custom_view.assert_called_once_with(method="POST", resource_name="Role", user=user)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager", autospec=True)
     def test_requires_fab_custom_view_raises_403_when_unauthorized(self, get_auth_manager):
-        mgr = MagicMock()
+        mgr = MagicMock(spec=FabAuthManager)
         mgr.is_authorized_custom_view.return_value = False
         get_auth_manager.return_value = mgr
 

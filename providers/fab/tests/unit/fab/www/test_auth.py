@@ -17,18 +17,34 @@
 
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 
 import airflow.providers.fab.www.auth as auth
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
-from airflow.models import Connection, Pool, Variable
+from airflow.models import Connection, DagRun, Pool, TaskInstance, Variable
+from airflow.models.xcom import XComModel
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.www import app as application
 
 from tests_common.test_utils.config import conf_vars
 
-mock_call = Mock()
+
+@pytest.fixture
+def handler_no_details():
+    def handler():
+        return True
+
+    return create_autospec(handler, side_effect=handler)
+
+
+@pytest.fixture
+def handler_with_details():
+    def handler(view, items):
+        return True
+
+    return create_autospec(handler, side_effect=handler)
 
 
 @pytest.fixture
@@ -62,65 +78,58 @@ def app():
     ],
 )
 class TestHasAccessNoDetails:
-    def setup_method(self):
-        mock_call.reset_mock()
-
-    def method_test(self):
-        mock_call()
-        return True
-
-    @patch("airflow.providers.fab.www.auth.get_auth_manager")
-    @patch("airflow.providers.fab.www.auth.get_fab_auth_manager")
+    @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
+    @patch("airflow.providers.fab.www.auth.get_fab_auth_manager", autospec=True)
     def test_has_access_no_details_when_authorized(
-        self, _, mock_get_auth_manager, decorator_name, is_authorized_method_name
+        self, _, mock_get_auth_manager, decorator_name, is_authorized_method_name, handler_no_details
     ):
-        auth_manager = Mock()
-        is_authorized_method = Mock()
-        is_authorized_method.return_value = True
-        setattr(auth_manager, is_authorized_method_name, is_authorized_method)
+        auth_manager = create_autospec(FabAuthManager, instance=True)
+        getattr(auth_manager, is_authorized_method_name).return_value = True
         mock_get_auth_manager.return_value = auth_manager
 
-        result = getattr(auth, decorator_name)("GET")(self.method_test)()
+        result = getattr(auth, decorator_name)("GET")(handler_no_details)()
 
-        mock_call.assert_called_once()
+        handler_no_details.assert_called_once_with()
         assert result is True
 
-    @patch("airflow.providers.fab.www.auth.get_auth_manager")
-    @patch("airflow.providers.fab.www.auth.get_fab_auth_manager")
-    @patch("airflow.providers.fab.www.auth.render_template")
+    @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
+    @patch("airflow.providers.fab.www.auth.get_fab_auth_manager", autospec=True)
+    @patch("airflow.providers.fab.www.auth.render_template", autospec=True)
     def test_has_access_no_details_when_no_permission(
-        self, mock_render_template, _, mock_get_auth_manager, decorator_name, is_authorized_method_name
+        self,
+        mock_render_template,
+        _,
+        mock_get_auth_manager,
+        decorator_name,
+        is_authorized_method_name,
+        handler_no_details,
     ):
-        auth_manager = Mock()
-        is_authorized_method = Mock()
-        is_authorized_method.return_value = False
-        setattr(auth_manager, is_authorized_method_name, is_authorized_method)
+        auth_manager = create_autospec(FabAuthManager, instance=True)
+        getattr(auth_manager, is_authorized_method_name).return_value = False
         auth_manager.is_logged_in.return_value = True
         auth_manager.is_authorized_view.return_value = False
         mock_get_auth_manager.return_value = auth_manager
 
-        getattr(auth, decorator_name)("GET")(self.method_test)()
+        getattr(auth, decorator_name)("GET")(handler_no_details)()
 
-        mock_call.assert_not_called()
+        handler_no_details.assert_not_called()
         mock_render_template.assert_called_once()
 
     @pytest.mark.db_test
-    @patch("airflow.providers.fab.www.auth.get_auth_manager")
+    @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
     def test_has_access_no_details_when_not_logged_in(
-        self, mock_get_auth_manager, app, decorator_name, is_authorized_method_name
+        self, mock_get_auth_manager, app, decorator_name, is_authorized_method_name, handler_no_details
     ):
-        auth_manager = Mock()
-        is_authorized_method = Mock()
-        is_authorized_method.return_value = False
-        setattr(auth_manager, is_authorized_method_name, is_authorized_method)
+        auth_manager = create_autospec(FabAuthManager, instance=True)
+        getattr(auth_manager, is_authorized_method_name).return_value = False
         auth_manager.is_logged_in.return_value = False
         auth_manager.get_url_login.return_value = "login_url"
         mock_get_auth_manager.return_value = auth_manager
 
         with app.test_request_context():
-            result = getattr(auth, decorator_name)("GET")(self.method_test)()
+            result = getattr(auth, decorator_name)("GET")(handler_no_details)()
 
-        mock_call.assert_not_called()
+        handler_no_details.assert_not_called()
         assert result.status_code == 302
 
 
@@ -152,45 +161,47 @@ def get_variable():
     ],
 )
 class TestHasAccessWithDetails:
-    def setup_method(self):
-        mock_call.reset_mock()
-
-    def method_test(self, _view, arg):
-        mock_call()
-        return True
-
-    @patch("airflow.providers.fab.www.auth.get_auth_manager")
+    @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
     def test_has_access_with_details_when_authorized(
-        self, mock_get_auth_manager, decorator_name, is_authorized_method_name, items, request
+        self,
+        mock_get_auth_manager,
+        decorator_name,
+        is_authorized_method_name,
+        items,
+        request,
+        handler_with_details,
     ):
         items = request.getfixturevalue(items)
-        auth_manager = Mock()
-        is_authorized_method = Mock()
-        is_authorized_method.return_value = True
-        setattr(auth_manager, is_authorized_method_name, is_authorized_method)
+        auth_manager = create_autospec(FabAuthManager, instance=True)
+        getattr(auth_manager, is_authorized_method_name).return_value = True
         mock_get_auth_manager.return_value = auth_manager
 
-        result = getattr(auth, decorator_name)("GET")(self.method_test)(None, items)
+        result = getattr(auth, decorator_name)("GET")(handler_with_details)(None, items)
 
-        mock_call.assert_called_once()
+        handler_with_details.assert_called_once_with(None, items)
         assert result is True
 
     @pytest.mark.db_test
-    @patch("airflow.providers.fab.www.auth.get_auth_manager")
+    @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
     def test_has_access_with_details_when_unauthorized(
-        self, mock_get_auth_manager, app, decorator_name, is_authorized_method_name, items, request
+        self,
+        mock_get_auth_manager,
+        app,
+        decorator_name,
+        is_authorized_method_name,
+        items,
+        request,
+        handler_with_details,
     ):
         items = request.getfixturevalue(items)
-        auth_manager = Mock()
-        is_authorized_method = Mock()
-        is_authorized_method.return_value = False
-        setattr(auth_manager, is_authorized_method_name, is_authorized_method)
+        auth_manager = create_autospec(FabAuthManager, instance=True)
+        getattr(auth_manager, is_authorized_method_name).return_value = False
         mock_get_auth_manager.return_value = auth_manager
 
         with app.test_request_context():
-            result = getattr(auth, decorator_name)("GET")(self.method_test)(None, items)
+            result = getattr(auth, decorator_name)("GET")(handler_with_details)(None, items)
 
-        mock_call.assert_not_called()
+        handler_with_details.assert_not_called()
         assert result.status_code == 302
 
 
@@ -203,54 +214,54 @@ class TestHasAccessWithDetails:
     ],
 )
 class TestHasAccessDagEntities:
-    def setup_method(self):
-        mock_call.reset_mock()
+    @pytest.fixture
+    def items(self, dag_access_entity):
+        model = {
+            DagAccessEntity.XCOM: XComModel,
+            DagAccessEntity.RUN: DagRun,
+            DagAccessEntity.TASK_INSTANCE: TaskInstance,
+        }[dag_access_entity]
+        return [Mock(spec=model, dag_id="dag_1"), Mock(spec=model, dag_id="dag_2")]
 
-    def method_test(self, _view, arg):
-        mock_call()
-        return True
-
-    @patch("airflow.providers.fab.www.auth.get_auth_manager")
-    def test_has_access_dag_entities_when_authorized(self, mock_get_auth_manager, dag_access_entity):
-        auth_manager = Mock()
+    @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
+    def test_has_access_dag_entities_when_authorized(
+        self, mock_get_auth_manager, dag_access_entity, items, handler_with_details
+    ):
+        auth_manager = create_autospec(FabAuthManager, instance=True)
         auth_manager.batch_is_authorized_dag.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        items = [Mock(dag_id="dag_1"), Mock(dag_id="dag_2")]
+        result = auth.has_access_dag_entities("GET", dag_access_entity)(handler_with_details)(None, items)
 
-        result = auth.has_access_dag_entities("GET", dag_access_entity)(self.method_test)(None, items)
-
-        mock_call.assert_called_once()
+        handler_with_details.assert_called_once_with(None, items)
         assert result is True
 
     @pytest.mark.db_test
-    @patch("airflow.providers.fab.www.auth.get_auth_manager")
-    @patch("airflow.providers.fab.www.auth.get_fab_auth_manager")
+    @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
+    @patch("airflow.providers.fab.www.auth.get_fab_auth_manager", autospec=True)
     def test_has_access_dag_entities_when_unauthorized(
-        self, _, mock_get_auth_manager, app, dag_access_entity
+        self, _, mock_get_auth_manager, app, dag_access_entity, items, handler_with_details
     ):
-        auth_manager = Mock()
+        auth_manager = create_autospec(FabAuthManager, instance=True)
         auth_manager.batch_is_authorized_dag.return_value = False
         mock_get_auth_manager.return_value = auth_manager
-        items = [Mock(dag_id="dag_1"), Mock(dag_id="dag_2")]
-
         with app.test_request_context():
-            result = auth.has_access_dag_entities("GET", dag_access_entity)(self.method_test)(None, items)
+            result = auth.has_access_dag_entities("GET", dag_access_entity)(handler_with_details)(None, items)
 
-        mock_call.assert_not_called()
+        handler_with_details.assert_not_called()
         assert result.headers["Location"] == "/"
 
     @pytest.mark.db_test
-    @patch("airflow.providers.fab.www.auth.get_auth_manager")
-    def test_has_access_dag_entities_when_logged_out(self, mock_get_auth_manager, app, dag_access_entity):
-        auth_manager = Mock()
+    @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
+    def test_has_access_dag_entities_when_logged_out(
+        self, mock_get_auth_manager, app, dag_access_entity, items, handler_with_details
+    ):
+        auth_manager = create_autospec(FabAuthManager, instance=True)
         auth_manager.batch_is_authorized_dag.return_value = False
         auth_manager.is_logged_in.return_value = False
         auth_manager.get_url_login.return_value = "login_url"
         mock_get_auth_manager.return_value = auth_manager
-        items = [Mock(dag_id="dag_1"), Mock(dag_id="dag_2")]
-
         with app.test_request_context():
-            result = auth.has_access_dag_entities("GET", dag_access_entity)(self.method_test)(None, items)
+            result = auth.has_access_dag_entities("GET", dag_access_entity)(handler_with_details)(None, items)
 
-        mock_call.assert_not_called()
+        handler_with_details.assert_not_called()
         assert result.headers["Location"] == "login_url"

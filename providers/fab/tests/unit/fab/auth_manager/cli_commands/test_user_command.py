@@ -45,6 +45,7 @@ TEST_USER3_EMAIL = "test-user3@example.com"
 
 @mock.patch(
     "airflow.providers.fab.auth_manager.cli_commands.user_command.secrets.choice",
+    autospec=True,
     side_effect=secrets.choice,
 )
 def test_create_password_uses_csprng_without_whitespace(mock_choice):

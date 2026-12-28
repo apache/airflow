@@ -40,8 +40,8 @@ class TestLogin:
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.login._rate_limit_failed_logins", autospec=True
     )
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login._get_flask_app")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.FABAuthManagerLogin")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login._get_flask_app", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.FABAuthManagerLogin", autospec=True)
     def test_create_token(
         self, mock_fab_auth_manager_login, mock_get_flask_app, mock_rate_limit_failed_logins, test_client
     ):
@@ -58,8 +58,8 @@ class TestLogin:
     @patch(
         "airflow.providers.fab.auth_manager.api_fastapi.routes.login._rate_limit_failed_logins", autospec=True
     )
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login._get_flask_app")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.FABAuthManagerLogin")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login._get_flask_app", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.FABAuthManagerLogin", autospec=True)
     def test_create_token_cli(
         self, mock_fab_auth_manager_login, mock_get_flask_app, mock_rate_limit_failed_logins, test_client
     ):
@@ -85,7 +85,9 @@ class TestLogin:
 
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.get_fab_auth_manager", autospec=True)
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.login.get_cookie_path", return_value=SUBPATH
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.login.get_cookie_path",
+        autospec=True,
+        return_value=SUBPATH,
     )
     def test_logout_cookie_uses_subpath(self, mock_cookie_path, mock_get_fab_auth_manager, test_client):
         """Cookies on logout must be scoped to the configured subpath."""

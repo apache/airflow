@@ -23,21 +23,16 @@ import pytest
 from fastapi import HTTPException
 
 from airflow.providers.fab.auth_manager.api_fastapi.services.login import FABAuthManagerLogin
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
+from airflow.providers.fab.auth_manager.models import User
 
 
 @pytest.fixture
 def auth_manager():
-    return MagicMock()
+    return MagicMock(spec=FabAuthManager)
 
 
-@pytest.fixture
-def user():
-    user = MagicMock()
-    user.password = "dummy"
-    return user
-
-
-@patch("airflow.providers.fab.auth_manager.api_fastapi.services.login.get_fab_auth_manager")
+@patch("airflow.providers.fab.auth_manager.api_fastapi.services.login.get_fab_auth_manager", autospec=True)
 class TestLogin:
     def setup_method(
         self,
@@ -45,7 +40,8 @@ class TestLogin:
         self.login_body = {"username": "username", "password": "password"}
         self.dummy_token = "DUMMY_TOKEN"
 
-    def test_create_token(self, get_auth_manager, auth_manager, user):
+    def test_create_token(self, get_auth_manager, auth_manager):
+        user = User()
         auth_manager.create_token.return_value = user
         auth_manager.generate_jwt.return_value = self.dummy_token
 
