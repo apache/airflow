@@ -112,7 +112,7 @@ from airflow.serialization.encoders import (
 )
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import TimetableNotRegistered, serialize_template_field
-from airflow.serialization.json_schema import load_dag_schema
+from airflow.serialization.json_schema import load_arg_bindings_schema, load_dag_schema
 from airflow.settings import DAGS_FOLDER, json
 from airflow.task.priority_strategy import (
     PriorityWeightStrategy,
@@ -804,19 +804,16 @@ class BaseSerialization:
         attrs = ("default", "description", "schema", "source")
         kwargs = {}
 
-        def is_serialized(val):
+        def decode(val):
             if isinstance(val, dict):
-                return Encoding.TYPE in val
+                return cls.deserialize(val) if Encoding.TYPE in val else val
             if isinstance(val, list):
-                return all(isinstance(item, dict) and Encoding.TYPE in item for item in val)
-            return False
+                return [decode(item) for item in val]
+            return val
 
         for attr in attrs:
             if attr in param_dict:
-                val = param_dict[attr]
-                if is_serialized(val):
-                    val = cls.deserialize(val)
-                kwargs[attr] = val
+                kwargs[attr] = decode(param_dict[attr])
 
         return SerializedParam(
             default=kwargs.get("default"),
@@ -1041,6 +1038,13 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         # The loop above drops None, which a stub stores as 0 (see _get_stub_execution_timeout_to_store).
         if op.is_stub and "execution_timeout" in op.partial_kwargs and op.execution_timeout is None:
             serialized_op["partial_kwargs"]["execution_timeout"] = cls.serialize(datetime.timedelta(0))
+
+        if op.is_stub:
+            from airflow.sdk.bases.decorator import DecoratedMappedOperator
+            from airflow.serialization.stub_arg_bindings import build_mapped_arg_bindings
+
+            if isinstance(op, DecoratedMappedOperator) and (arg_bindings := build_mapped_arg_bindings(op)):
+                serialized_op["_arg_bindings"] = arg_bindings
 
         serialized_op["_is_mapped"] = True
         return serialized_op
@@ -1785,6 +1789,7 @@ class DagSerialization(BaseSerialization):
     del __get_constructor_defaults
 
     _json_schema: ClassVar[Validator] = lazy_object_proxy.Proxy(load_dag_schema)
+    _arg_bindings_schema: ClassVar[Validator] = lazy_object_proxy.Proxy(load_arg_bindings_schema)
 
     @classmethod
     def serialize_dag(cls, dag: DAG) -> dict:
@@ -2175,12 +2180,12 @@ class DagSerialization(BaseSerialization):
     @classmethod
     def fill_config_defaults(cls, serialized_obj: dict[str, Any]) -> None:
         """
-        Fill in the Dag settings a serialized Dag leaves unset from the Airflow config, as a Python Dag does.
+        Fill in config-backed defaults omitted by a Lang-SDK Dag.
 
-        A Lang-SDK runtime cannot read the Airflow config, so it leaves ``max_active_tasks``,
-        ``max_active_runs``, ``max_consecutive_failed_dag_runs``, ``catchup``,
-        ``disable_bundle_versioning`` and the tasks' default ``execution_timeout`` out unless the Dag
-        sets them. A value the Dag sets is kept. *serialized_obj* is changed in place.
+        Language SDKs cannot read Airflow's config, so core fills missing Dag settings and
+        adds task defaults to ``client_defaults.tasks``. Values already supplied by the
+        payload take precedence.
+        *serialized_obj* is changed in place.
         """
         dag = serialized_obj.get("dag")
         if not isinstance(dag, dict):
@@ -2200,9 +2205,17 @@ class DagSerialization(BaseSerialization):
         ):
             if key not in dag:
                 dag[key] = get(section, option)
-        if (execution_timeout := conf.gettimedelta("core", "default_task_execution_timeout")) is not None:
-            task_defaults = serialized_obj.setdefault("client_defaults", {}).setdefault("tasks", {})
-            task_defaults.setdefault("execution_timeout", execution_timeout.total_seconds())
+        # Native runtimes cannot read Airflow's task defaults, so supply the table a Python Dag
+        # carries. generate_client_defaults() already drops every value equal to its schema
+        # default, which leaves exactly the config-backed fields. A default the payload already
+        # carries wins.
+        task_defaults = OperatorSerialization.generate_client_defaults()
+        if not task_defaults:
+            return
+        client_defaults = serialized_obj.setdefault("client_defaults", {})
+        if not isinstance(client_defaults, dict) or not isinstance(client_defaults.get("tasks", {}), dict):
+            return  # validate_serialized_dag reports the malformed payload.
+        client_defaults["tasks"] = {**task_defaults, **client_defaults.get("tasks", {})}
 
     @classmethod
     def validate_serialized_dag(cls, serialized_obj: dict[str, Any]) -> SerializedDAG:
@@ -2225,6 +2238,16 @@ class DagSerialization(BaseSerialization):
             raise DeserializationError(
                 dag_id, f"Dag {dag_id!r} does not match the schema at {_build_json_path(e)}: {e.message}"
             ) from e
+        for index, task in enumerate(serialized_obj["dag"]["tasks"]):
+            if (bindings := task[Encoding.VAR].get("_arg_bindings")) is None:
+                continue
+            try:
+                cls._arg_bindings_schema.validate(bindings)
+            except ValidationError as e:
+                path = f"$.dag.tasks[{index}].__var._arg_bindings{_build_json_path(e)[1:]}"
+                raise DeserializationError(
+                    dag_id, f"Dag {dag_id!r} does not match the schema at {path}: {e.message}"
+                ) from e
         task_ids = collections.Counter(
             task[Encoding.VAR]["task_id"] for task in serialized_obj["dag"]["tasks"]
         )

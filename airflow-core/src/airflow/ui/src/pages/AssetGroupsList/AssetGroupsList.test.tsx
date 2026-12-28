@@ -19,7 +19,7 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 vi.mock("src/components/Graph/useGraphLayout", () => ({
   useGraphLayout: vi.fn(() => ({ data: { edges: [], nodes: [] } })),
@@ -35,7 +35,7 @@ import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/assets/groups", "/assets/groups/:groupName"]));
+await preloadAppRoutes(["/assets/groups", "/assets/groups/:groupName"]);
 
 describe("AssetGroupsList", () => {
   it("lists asset groups with links to group detail pages and asset counts", async () => {

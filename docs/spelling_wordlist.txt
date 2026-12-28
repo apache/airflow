@@ -427,6 +427,8 @@ Datafusion
 datafusion
 Datagram
 datagram
+Datalab
+datalab
 Datalake
 datamodel
 Datanodes
@@ -1293,6 +1295,7 @@ orm
 os
 OSS
 oss
+Ossie
 ot
 Otari
 OTel

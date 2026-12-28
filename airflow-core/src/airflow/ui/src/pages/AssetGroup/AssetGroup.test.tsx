@@ -22,7 +22,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type * as ReactFlowModule from "@xyflow/react";
 import { http, HttpResponse } from "msw";
 import { RouterProvider } from "react-router-dom";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const capturedGraphNodes = vi.hoisted(() => ({
   edges: [] as Array<{ data?: { rest?: { isSelected?: boolean } }; id: string }>,
@@ -83,7 +83,7 @@ import { getAssetGroupPath } from "src/utils/assetGroup";
 import { createAppRouter } from "src/utils/createAppRouter";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/assets", "/assets/groups", "/assets/groups/:groupName"]));
+await preloadAppRoutes(["/assets", "/assets/groups", "/assets/groups/:groupName"]);
 
 const makeAsset = (assetId: number, group: string) => ({
   aliases: [],

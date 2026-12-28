@@ -36,6 +36,7 @@ import type {
   LoopOptions,
   LoopRef,
   Node,
+  Param,
   SetXComOpts,
   TaskClient,
   Registerable,
@@ -478,6 +479,12 @@ describe("public API", () => {
     expectTypeOf<TeardownArgs<void>>().toEqualTypeOf<
       [inputs?: undefined, options?: TeardownOptions]
     >();
+    // Never called: it only has to type-check, and the line below is rejected.
+    const rejectedGateResult = (group: TaskGroupRef) => {
+      // @ts-expect-error only a task, a setup or a teardown returns the Dag result, not a loop's gate
+      group.loop({ maxIterations: 2, returnsDagResult: true });
+    };
+    expect(rejectedGateResult).toBeTypeOf("function");
     // setup and teardown return what task does, on a Dag and on a group.
     const declareRoleIn = (scope: Dag | TaskGroupRef) => scope.setup("s", async () => 1);
     expectTypeOf(declareRoleIn).returns.toEqualTypeOf<TaskRef<number>>();
@@ -547,10 +554,31 @@ describe("public API", () => {
     // still a plain optional: `undefined` already means "unset".
     expectTypeOf<TaskSpec["retryDelay"]>().toEqualTypeOf<number | undefined>();
     expectTypeOf<TaskSpec["doXcomPush"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<TaskSpec["returnsDagResult"]>().toEqualTypeOf<boolean | undefined>();
     // Dag identity is positional, so the spec does not restate it. A task's is
     // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
     expectTypeOf<TaskSpec["taskId"]>().toEqualTypeOf<string | undefined>();
+  });
+
+  it("takes params as a value or required: true, and never both or neither", () => {
+    expectTypeOf<DagSpec["params"]>().toEqualTypeOf<Readonly<Record<string, Param>> | undefined>();
+    expectTypeOf<TaskSpec["params"]>().toEqualTypeOf<Readonly<Record<string, Param>> | undefined>();
+    // `null` is a default like any other.
+    const params: Readonly<Record<string, Param>> = {
+      region: { value: "us", schema: { enum: ["us", "eu"] } },
+      note: { value: null, description: "Optional note" },
+      owner: { required: true, schema: { type: "string" } },
+    };
+    expectTypeOf(params["owner"]).toEqualTypeOf<Param | undefined>();
+    // @ts-expect-error a param needs a value or required: true
+    const neither: Param = { description: "Where" };
+    // @ts-expect-error a param with a default is not required
+    const both: Param = { value: "us", required: true };
+    // @ts-expect-error required is only ever true
+    const notRequired: Param = { required: false };
+    // The variables exist only for the @ts-expect-error lines above; nothing reads them.
+    void [neither, both, notRequired];
   });
 
   it("uses idiomatic TypeScript names for public client types", () => {

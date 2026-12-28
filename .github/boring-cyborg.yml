@@ -137,6 +137,10 @@ labelPRBasedOnFilePath:
 
   provider:datadog:
     - providers/datadog/**
+
+  provider:datalab:
+    - providers/datalab/**
+
   provider:ibm-db2:
     - providers/ibm/db2/**
 
@@ -258,7 +262,10 @@ labelPRBasedOnFilePath:
     - providers/opsgenie/**
 
   provider:oracle:
-    - providers/oracle/**
+    - deprecated-providers/oracle/**
+
+  provider:oracle-oracledb:
+    - providers/oracle/oracledb/**
 
   provider:pagerduty:
     - providers/pagerduty/**

@@ -37,7 +37,7 @@ import org.apache.airflow.sdk.internal.deriveTaskId
  * ```
  *
  * As an upstream, a group stands for its leaves, the tasks nothing else in the
- * group runs after; as a downstream, for its roots, the tasks that run after
+ * group runs after, teardowns left out; as a downstream, for its roots, the tasks that run after
  * nothing else in the group. What the group holds is read once, rather than at
  * each edge as Python reads it, so a group's edges can be drawn before its
  * tasks are declared. The edges still resolve in the order they were drawn.
@@ -81,6 +81,85 @@ open class TaskGroupRef internal constructor(
     definition: Class<out Task>,
   ): TaskRef<T> {
     val def = TaskDef(qualify(id), definition)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Creates a setup task in this group, as [DagDef.setup] does for the Dag.
+   *
+   * @param id Task ID within this group; the task's ID is `<group ID>.<id>`.
+   * @param definition Class that implements [Task]. Must have a public no-arg
+   *    constructor.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if the Dag already has a task or task
+   *    group with the resulting ID.
+   */
+  fun <T> setup(
+    id: String,
+    definition: Class<out Task>,
+  ): TaskRef<T> {
+    val def = TaskDef.setup(qualify(id), definition)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Creates a setup task in this group that starts a run of another Dag, as [DagDef.setup] does for
+   * the Dag.
+   *
+   * @param id Task ID within this group; the task's ID is `<group ID>.<id>`.
+   * @param trigger What to trigger, and how.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if the Dag already has a task or task
+   *    group with the resulting ID.
+   */
+  fun setup(
+    id: String,
+    trigger: TriggerDagRun,
+  ): TaskRef<Void> {
+    val def = TaskDef.setup(qualify(id), trigger)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Creates a teardown task in this group, as [DagDef.teardown] does for the Dag.
+   *
+   * A group is never a setup or a teardown itself; it holds them. An edge out of the group leaves from
+   * its last tasks that are not teardowns, so the group's teardown runs beside what follows the group.
+   *
+   * @param id Task ID within this group; the task's ID is `<group ID>.<id>`.
+   * @param definition Class that implements [Task]. Must have a public no-arg
+   *    constructor.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if the Dag already has a task or task
+   *    group with the resulting ID.
+   */
+  fun <T> teardown(
+    id: String,
+    definition: Class<out Task>,
+  ): TaskRef<T> {
+    val def = TaskDef.teardown(qualify(id), definition)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Creates a teardown task in this group that starts a run of another Dag, as [DagDef.teardown]
+   * does for the Dag.
+   *
+   * @param id Task ID within this group; the task's ID is `<group ID>.<id>`.
+   * @param trigger What to trigger, and how.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if the Dag already has a task or task
+   *    group with the resulting ID.
+   */
+  fun teardown(
+    id: String,
+    trigger: TriggerDagRun,
+  ): TaskRef<Void> {
+    val def = TaskDef.teardown(qualify(id), trigger)
     adopt(def)
     return TaskRef(def)
   }

@@ -2114,6 +2114,10 @@ def _run_test_command(
     excluded_test_list = excluded_parallel_test_types.split(" ")
     if excluded_test_list:
         test_list = [test for test in test_list if test not in excluded_test_list]
+    if test_type != ALL_TEST_TYPE and not run_in_parallel:
+        # An explicit --test-type selects the tests to run. Left in place, the default --parallel-test-types
+        # (all providers) would override it when --skip-db-tests is used.
+        test_list = []
     shell_params = ShellParams(
         airflow_constraints_reference=airflow_constraints_reference,
         allow_pre_releases=allow_pre_releases,

@@ -379,6 +379,14 @@ XCom references should be defined inside the Python Dag (they are task dependenc
 actually read the values out in the language implementation, and vice versa. See specific language SDK
 documentation on how to do this correctly.
 
+To make the ``/wait`` API return a stub task's value, put :func:`@result <airflow.sdk.result>` on top of
+``@task.stub``. The ``dag-result`` row of the "Python Dag with stub TaskHandler" table in the
+:ref:`compatibility matrix <language-sdks/compat-matrix>` shows which language SDKs support it. If a runtime
+does not, the task still runs and succeeds, but ``/wait`` returns no result for it and reports no error. To
+get the value in that case, name the task in the request: ``/wait?interval=1&result=<task_id>``. The API
+server and the worker's Task SDK must both be on a version that supports ``@result``, because older clients
+do not receive the flag. See :ref:`dag-result`.
+
 .. note::
 
     For a Dag containing stub tasks, the **Code** view in the Airflow UI shows only the Python Dag file,
@@ -445,6 +453,8 @@ Both settings can be supplied as environment variables using the standard Airflo
     AIRFLOW__SDK__COORDINATORS='{"my-coordinator": {...}}'
     AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{"jdk17": "my-coordinator"}'
 
+.. _language-sdks/compat-matrix:
+
 Compatibility matrix
 --------------------
 
@@ -505,9 +515,9 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
      - ✓ 1.0.0
    * - ``dag-params`` (MUST †)
-     - ✗
-     - ✗
-     - ✗
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+     - ✓ 1.1.0
    * - ``dag-callbacks`` (MAY †)
      - ✗
      - ✗
@@ -534,7 +544,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.1.0
    * - ``setup-teardown`` (MAY †)
      - ✓ 1.1.0
-     - ✗
+     - ✓ 1.1.0
      - ✓ 1.1.0
    * - ``if-else-branching`` (SHOULD †)
      - ✓ 1.0.0
@@ -584,6 +594,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
      - ✗
+   * - ``dag-result`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
 
 .. list-table:: Python Dag with stub TaskHandler
    :header-rows: 1
@@ -610,6 +624,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
    * - ``task-callbacks`` (MAY)
+     - ✗
+     - ✗
+     - ✗
+   * - ``dag-result`` (MAY)
      - ✗
      - ✗
      - ✗

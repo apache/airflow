@@ -173,6 +173,8 @@ The arguments shown to the reviewer pass through Airflow's secrets masker first,
 so a value under a key such as ``api_key`` or ``password``, or a value already
 registered as a secret, is shown masked.
 
+.. _howto/tool_approval_notify:
+
 Notify the reviewer
 -------------------
 

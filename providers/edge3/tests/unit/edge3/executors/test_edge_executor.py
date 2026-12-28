@@ -20,6 +20,7 @@ import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
@@ -179,11 +180,10 @@ class TestEdgeExecutor:
         key = TaskInstanceKey(
             dag_id="test_dag", run_id="test_run", task_id="test_task", map_index=-1, try_number=1
         )
-        ti = MagicMock()
-        ti.pool_slots = pool_slots
-        ti.dag_run.dag_id = key.dag_id
-        ti.dag_run.run_id = key.run_id
-        ti.dag_run.start_date = datetime(2021, 1, 1)
+        ti = SimpleNamespace(
+            pool_slots=pool_slots,
+            dag_run=SimpleNamespace(dag_id=key.dag_id, run_id=key.run_id, start_date=datetime(2021, 1, 1)),
+        )
         executor = EdgeExecutor()
         executor.queued_tasks[key] = [None, None, None, ti]
 
@@ -203,7 +203,7 @@ class TestEdgeExecutor:
             ),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_sync_orphaned_tasks(self, mock_stats_incr, executor_kwargs, job_team_name, expected_tags):
         executor = EdgeExecutor(**executor_kwargs)
 
@@ -267,16 +267,16 @@ class TestEdgeExecutor:
             (None, {}),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.timer")
+    @patch(f"{Stats.__module__}.Stats.timer", autospec=True)
     def test_sync_duration_metric_tags_team_name(self, mock_stats_timer, team_name, expected_tags):
         executor = EdgeExecutor(team_name=team_name)
 
         with (
-            mock.patch.object(executor, "_update_orphaned_jobs", return_value=False),
-            mock.patch.object(executor, "_purge_jobs", return_value=False),
-            mock.patch.object(executor, "_check_worker_liveness", return_value=False),
+            mock.patch.object(executor, "_update_orphaned_jobs", return_value=False, autospec=True),
+            mock.patch.object(executor, "_purge_jobs", return_value=False, autospec=True),
+            mock.patch.object(executor, "_check_worker_liveness", return_value=False, autospec=True),
         ):
-            executor.sync(session=MagicMock())
+            executor.sync(session=MagicMock(spec=Session))
 
         mock_stats_timer.assert_called_once_with(
             "edge_executor.sync.duration",
@@ -291,7 +291,7 @@ class TestEdgeExecutor:
             pytest.param((2013, "Lost connection to MySQL server"), {}, False, id="other-error"),
         ],
     )
-    @patch.object(EdgeExecutor, "_purge_jobs")
+    @patch.object(EdgeExecutor, "_purge_jobs", autospec=True)
     def test_sync_survives_only_deadlocks(self, mock_purge_jobs, orig_args, orig_attrs, survives):
         """A deadlock while purging is rolled back and left for the next heartbeat; other errors raise."""
         executor = EdgeExecutor()
@@ -310,13 +310,13 @@ class TestEdgeExecutor:
             session.rollback.assert_not_called()
         session.commit.assert_not_called()
 
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.running_state")
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.success")
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.fail")
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.running_state", autospec=True)
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.success", autospec=True)
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.fail", autospec=True)
     def test_sync(self, mock_fail, mock_success, mock_running_state):
         executor = EdgeExecutor()
 
-        def remove_from_running(key: TaskInstanceKey):
+        def remove_from_running(_, key: TaskInstanceKey):
             executor.running.remove(key)
 
         mock_success.side_effect = remove_from_running
@@ -479,13 +479,14 @@ class TestEdgeExecutor:
         )
 
         # Create a mock task instance
-        ti = MagicMock()
-        ti.key = key
-        ti.dag_id = "test_dag"
-        ti.task_id = "test_task"
-        ti.run_id = "test_run"
-        ti.map_index = -1
-        ti.try_number = 1
+        ti = SimpleNamespace(
+            key=key,
+            dag_id="test_dag",
+            task_id="test_task",
+            run_id="test_run",
+            map_index=-1,
+            try_number=1,
+        )
 
         # Add task to executor's internal state
         executor.running.add(key)
@@ -539,13 +540,14 @@ class TestEdgeExecutor:
         )
 
         # Create a mock task instance
-        ti = MagicMock()
-        ti.key = key
-        ti.dag_id = "nonexistent_dag"
-        ti.task_id = "nonexistent_task"
-        ti.run_id = "nonexistent_run"
-        ti.map_index = -1
-        ti.try_number = 1
+        ti = SimpleNamespace(
+            key=key,
+            dag_id="nonexistent_dag",
+            task_id="nonexistent_task",
+            run_id="nonexistent_run",
+            map_index=-1,
+            try_number=1,
+        )
 
         # Revoke a task that doesn't exist (should not raise error)
         executor.revoke_task(ti=ti)
@@ -787,7 +789,7 @@ class TestEdgeExecutorMultiTeam:
                 with (
                     create_session() as session,
                     patch(
-                        "airflow.providers.edge3.executors.edge_executor.reset_metrics"
+                        "airflow.providers.edge3.executors.edge_executor.reset_metrics", autospec=True
                     ) as mock_reset_metrics,
                 ):
                     executor_a._check_worker_liveness(session)

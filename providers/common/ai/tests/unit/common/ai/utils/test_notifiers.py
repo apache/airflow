@@ -46,6 +46,15 @@ def _render(notifiers, *, context: Any = None, **task_attributes: Any) -> list[R
     return render_notifiers(notifiers, stale_context, task=SimpleNamespace(**task_attributes))
 
 
+class _TextBlock:
+    """An object with its own ``template_fields``, which the templater renders in place."""
+
+    template_fields = ("text",)
+
+    def __init__(self, text: str):
+        self.text = text
+
+
 class TestNormalizeNotifiers:
     def test_bytes_are_refused_by_name(self):
         with pytest.raises(TypeError, match="hitl_notifiers must be a BaseNotifier or an iterable"):
@@ -81,6 +90,17 @@ class TestCheckNotifierTemplates:
 
 
 class TestRenderNotifiers:
+    def test_a_literal_field_is_unwrapped_in_the_context_of_another_field(self):
+        """A notifier built from YAML holds its non-template values as ``LiteralValue``."""
+        literal_value = pytest.importorskip("airflow.sdk.definitions._internal.templater").LiteralValue
+        notifier = RecordingNotifier(subject=literal_value("alerts"), message="to {{ subject }}")
+        probe: Any = {"dag": None}
+        notifier._update_context(probe)
+        if isinstance(probe["subject"], literal_value):
+            pytest.skip("BaseNotifier._update_context does not unwrap LiteralValue in this Airflow version")
+        [rendered] = _render([notifier])
+        assert rendered.notifier.message == "to alerts"
+
     def test_renders_a_copy_and_leaves_the_dags_notifier_as_written(self):
         notifier = RecordingNotifier(message="{{ task.body }}")
 
@@ -98,6 +118,15 @@ class TestRenderNotifiers:
         (rendered,) = _render([notifier], body=body)
 
         assert rendered.notifier.message == body
+
+    def test_a_templated_object_shared_by_two_notifiers_is_rendered_once_for_each(self):
+        block: Any = _TextBlock("{{ task.body }}")
+        body = 'call_api {"note": "{{ 7 * 6 }}"}'
+
+        rendered = _render([RecordingNotifier(message=block), RecordingNotifier(message=block)], body=body)
+
+        assert [item.notifier.message.text for item in rendered] == [body, body]
+        assert block.text == "{{ task.body }}"
 
     def test_task_in_a_template_is_the_operator_asking_not_the_one_in_the_context(self):
         """Airflow 3.1.0 to 3.1.2 runs a copy of the operator and leaves the original in the context."""

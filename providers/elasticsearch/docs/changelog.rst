@@ -27,6 +27,12 @@
 Changelog
 ---------
 
+.. note::
+   ``[elasticsearch] host`` is now a sensitive option, because the client logs in with credentials
+   embedded in its URL. Its whole value is masked as ``***`` in logs, also when it holds no
+   credentials: with ``host = http://localhost:9200``, a log line reading
+   ``Reading logs from http://localhost:9200/_search`` shows ``Reading logs from ***/_search``.
+
 6.10.1
 ......
 

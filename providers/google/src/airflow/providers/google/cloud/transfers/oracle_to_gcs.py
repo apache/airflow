@@ -28,7 +28,12 @@ from typing import TYPE_CHECKING
 import oracledb
 
 from airflow.providers.google.cloud.transfers.sql_to_gcs import BaseSQLToGCSOperator
-from airflow.providers.oracle.hooks.oracle import OracleHook
+
+try:
+    from airflow.providers.oracle.oracledb.hooks.oracle import OracleHook
+except ImportError:
+    # apache-airflow-providers-oracle older than 4.8.0
+    from airflow.providers.oracle.hooks.oracle import OracleHook  # type: ignore[no-redef]
 
 if TYPE_CHECKING:
     from airflow.providers.openlineage.extractors import OperatorLineage
