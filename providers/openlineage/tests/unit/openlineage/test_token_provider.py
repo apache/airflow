@@ -32,7 +32,7 @@ from airflow.providers.openlineage.token_provider import (
 )
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_get_api_key_from_connection_password(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default", conn_type="http", password="api-key"
@@ -43,7 +43,7 @@ def test_get_api_key_from_connection_password(mock_get_connection):
     assert provider.get_api_key() == "api-key"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_get_api_key_from_default_connection_id(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default", conn_type="http", password="api-key"
@@ -54,7 +54,7 @@ def test_get_api_key_from_default_connection_id(mock_get_connection):
     assert provider.get_api_key() == "api-key"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_get_api_key_from_connection_extra(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default", conn_type="http", extra='{"api_key": "api-key-from-extra"}'
@@ -70,7 +70,7 @@ def test_missing_conn_id_raises_custom_exception():
         AirflowConnectionTokenProvider({})
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_missing_token_raises_custom_exception(mock_get_connection):
     mock_get_connection.return_value = Connection(conn_id="openlineage_default", conn_type="http")
 
@@ -80,7 +80,7 @@ def test_missing_token_raises_custom_exception(mock_get_connection):
         provider.get_api_key()
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_resolve_connection_auth_in_composite_transport(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default", conn_type="http", password="api-key"
@@ -109,7 +109,7 @@ def test_resolve_connection_auth_in_composite_transport(mock_get_connection):
     }
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_resolve_connection_auth_in_nested_composite_transport(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default", conn_type="http", password="api-key"
@@ -157,7 +157,7 @@ def test_resolve_connection_auth_in_nested_composite_transport(mock_get_connecti
     assert config["transport"]["transports"][1]["transports"][1] == {"type": "console"}
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_get_openlineage_config_from_connection_extra(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default",
@@ -175,7 +175,7 @@ def test_missing_config_conn_id_raises_custom_exception():
         AirflowConnectionConfigProvider("")
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_missing_config_raises_custom_exception(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default",

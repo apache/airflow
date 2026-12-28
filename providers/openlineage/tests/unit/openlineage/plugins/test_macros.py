@@ -87,7 +87,7 @@ def test_regional_lineage_macro_and_parent_use_exact_execution_uuid(map_index):
 
 
 def test_lineage_job_name():
-    task_instance = mock.MagicMock(
+    task_instance = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         try_number=1,
@@ -98,14 +98,15 @@ def test_lineage_job_name():
 
 def test_lineage_run_id():
     date = datetime(2020, 1, 1, 1, 1, 1, 0, tzinfo=UTC)
-    dag_run = mock.MagicMock(run_id="run_id")
-    dag_run.logical_date = date
-    task_instance = mock.MagicMock(
+    dag_run = SimpleNamespace(run_id="run_id", logical_date=date)
+    task_instance = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         dag_run=dag_run,
         logical_date=date,
         try_number=1,
+        map_index=-1,
+        get_template_context=lambda: {"dag_run": dag_run},
     )
 
     call_result1 = lineage_run_id(task_instance)
@@ -119,14 +120,16 @@ def test_lineage_run_id():
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test only for Airflow 3.0+")
 def test_lineage_run_after_airflow_3():
-    dag_run = mock.MagicMock(run_id="run_id")
-    dag_run.run_after = datetime(2020, 1, 1, 1, 1, 1, 0, tzinfo=UTC)
-    dag_run.logical_date = None
-    task_instance = mock.MagicMock(
+    dag_run = SimpleNamespace(
+        run_id="run_id", run_after=datetime(2020, 1, 1, 1, 1, 1, 0, tzinfo=UTC), logical_date=None
+    )
+    task_instance = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         dag_run=dag_run,
         try_number=1,
+        map_index=-1,
+        get_template_context=lambda: {"dag_run": dag_run},
     )
 
     call_result1 = lineage_run_id(task_instance)
@@ -138,10 +141,10 @@ def test_lineage_run_after_airflow_3():
     assert call_result1.startswith("016f5e9e-c4c8-")
 
 
-@mock.patch("airflow.providers.openlineage.plugins.macros.lineage_run_id")
+@mock.patch("airflow.providers.openlineage.plugins.macros.lineage_run_id", autospec=True)
 def test_lineage_parent_id(mock_run_id):
     mock_run_id.return_value = "run_id"
-    task_instance = mock.MagicMock(
+    task_instance = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         try_number=1,
@@ -322,7 +325,8 @@ def test_lineage_root_macros_use_dagrun_info_when_missing_or_invalid_conf_af3(cr
 )
 @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Test only for Airflow 2")
 def test_lineage_root_macros_use_root_from_conf_af2(conf):
-    task_instance = mock.MagicMock(dag_run=mock.MagicMock(conf=conf))
+    dag_run = SimpleNamespace(conf=conf)
+    task_instance = SimpleNamespace(dag_run=dag_run, get_template_context=lambda: {"dag_run": dag_run})
 
     root_run_id = lineage_root_run_id(task_instance)
     root_job_name = lineage_root_job_name(task_instance)
@@ -341,7 +345,8 @@ def test_lineage_root_macros_use_parent_from_conf_when_root_missing_af2():
             "parentJobName": "parentjob",
         }
     }
-    task_instance = mock.MagicMock(dag_run=mock.MagicMock(conf=conf))
+    dag_run = SimpleNamespace(conf=conf)
+    task_instance = SimpleNamespace(dag_run=dag_run, get_template_context=lambda: {"dag_run": dag_run})
 
     root_run_id = lineage_root_run_id(task_instance)
     root_job_name = lineage_root_job_name(task_instance)
@@ -389,15 +394,14 @@ def test_lineage_root_macros_use_parent_from_conf_when_root_missing_af2():
 def test_lineage_root_macros_use_dagrun_info_when_missing_or_invalid_conf_af2(conf):
     date = datetime(2020, 1, 1, 1, 1, 1, 0, tzinfo=UTC)
     conf = {}
-    dag_run = mock.MagicMock(run_id="run_id", conf=conf)
-    dag_run.logical_date = date
-    dag_run.clear_number = 1
-    task_instance = mock.MagicMock(
+    dag_run = SimpleNamespace(run_id="run_id", conf=conf, logical_date=date, clear_number=1)
+    task_instance = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         dag_run=dag_run,
         logical_date=date,
         try_number=1,
+        get_template_context=lambda: {"dag_run": dag_run},
     )
 
     root_run_id = lineage_root_run_id(task_instance)
@@ -488,4 +492,4 @@ _DAG_TYPE = {"processingType": "BATCH", "integration": "AIRFLOW", "jobType": "DA
 @mock.patch("airflow.providers.openlineage.plugins.macros._get_dag_run_conf", autospec=True)
 def test_lineage_root_job_type(mock_get_conf, dr_conf, expected):
     mock_get_conf.return_value = dr_conf
-    assert lineage_root_job_type(mock.MagicMock()) == expected
+    assert lineage_root_job_type(mock.sentinel.task_instance) == expected

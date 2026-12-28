@@ -23,8 +23,19 @@ from unittest import mock
 import pytest
 from openlineage.client.event_v2 import Dataset, RunState
 
+from airflow.models import DAG, DagRun
+from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.openlineage.api.sql import emit_query_lineage
+from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+from airflow.providers.openlineage.plugins.listener import OpenLineageListener
 from airflow.providers.openlineage.utils.emission_policy import DatasetFilter, EmissionPolicy
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+
+if AIRFLOW_V_3_0_PLUS:
+    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance as TaskInstance
+else:
+    from airflow.models import TaskInstance
 
 _MODULE = "airflow.providers.openlineage.api.sql"
 _CORE = "airflow.providers.openlineage.api.core"
@@ -32,6 +43,7 @@ _CORE = "airflow.providers.openlineage.api.core"
 
 def _make_task_instance(task_id: str = "task_id", dr_conf: dict | None = None):
     ti = mock.MagicMock(
+        spec=TaskInstance,
         dag_id="dag_id",
         task_id=task_id,
         try_number=1,
@@ -39,16 +51,20 @@ def _make_task_instance(task_id: str = "task_id", dr_conf: dict | None = None):
         logical_date=datetime(2024, 1, 1, tzinfo=UTC),
     )
     dag_run = mock.MagicMock(
+        spec=DagRun,
         logical_date=datetime(2024, 1, 1, tzinfo=UTC),
         clear_number=0,
         run_after=datetime(2024, 1, 1, tzinfo=UTC),
         conf=dr_conf or {},
     )
+    dag = mock.MagicMock(spec=DAG, dag_id="dag_id")
+    task = mock.MagicMock(spec=BaseOperator, dag=dag)
     ti.dag_run = dag_run
+    ti.task = task
     ti.get_template_context.return_value = {
         "dag_run": dag_run,
-        "dag": mock.MagicMock(),
-        "task": mock.MagicMock(),
+        "dag": dag,
+        "task": task,
         "task_instance": ti,
     }
     return ti
@@ -68,17 +84,18 @@ def fake_query_counter():
         state["counter"] += 1
         return str(state["counter"])
 
-    with mock.patch(f"{_MODULE}.next_query_counter_from_context", side_effect=_next):
+    with mock.patch(f"{_MODULE}.next_query_counter_from_context", autospec=True, side_effect=_next):
         yield state
 
 
 @pytest.fixture
 def patched_emit():
     with (
-        mock.patch(f"{_CORE}.conf.is_disabled", return_value=False),
-        mock.patch(f"{_CORE}.get_openlineage_listener") as listener_factory,
+        mock.patch(f"{_CORE}.conf.is_disabled", autospec=True, return_value=False),
+        mock.patch(f"{_CORE}.get_openlineage_listener", autospec=True) as listener_factory,
     ):
-        listener = mock.MagicMock()
+        listener = mock.MagicMock(spec=OpenLineageListener)
+        listener.adapter = mock.create_autospec(OpenLineageAdapter, instance=True)
         listener_factory.return_value = listener
         yield listener.adapter.emit
 
@@ -101,8 +118,6 @@ def test_emits_start_and_complete_pair(patched_emit):
     assert start_event.run.facets["externalQuery"].externalQueryId == "qid-1"
     assert start_event.run.facets["externalQuery"].source == "snowflake://ACCT"
     # Parent is the task run; without explicit root info, root resolves to the DAG run.
-    from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
-
     expected_parent_run_id = OpenLineageAdapter.build_task_instance_run_id(
         dag_id=ti.dag_id,
         task_id=ti.task_id,
@@ -212,8 +227,8 @@ def test_uses_explicit_start_and_end_times(patched_emit):
 
 def test_merges_additional_facets(patched_emit):
     ti = _make_task_instance()
-    extra_run_facet = mock.MagicMock()
-    extra_job_facet = mock.MagicMock()
+    extra_run_facet = mock.sentinel.extra_run_facet
+    extra_job_facet = mock.sentinel.extra_job_facet
     emit_query_lineage(
         query_id="qid",
         query_source_namespace="snowflake://ACCT",
@@ -228,8 +243,8 @@ def test_merges_additional_facets(patched_emit):
 
 def test_noop_when_openlineage_disabled():
     with (
-        mock.patch(f"{_CORE}.conf.is_disabled", return_value=True),
-        mock.patch(f"{_CORE}.get_openlineage_listener") as listener_factory,
+        mock.patch(f"{_CORE}.conf.is_disabled", autospec=True, return_value=True),
+        mock.patch(f"{_CORE}.get_openlineage_listener", autospec=True) as listener_factory,
     ):
         emit_query_lineage(query_id="x", query_source_namespace="snowflake://ACCT")
         listener_factory.assert_not_called()
@@ -237,7 +252,7 @@ def test_noop_when_openlineage_disabled():
 
 def test_resolves_task_instance_from_context(patched_emit):
     ti = _make_task_instance()
-    with mock.patch(f"{_MODULE}.get_task_instance_from_context", return_value=ti) as get_ti:
+    with mock.patch(f"{_MODULE}.get_task_instance_from_context", autospec=True, return_value=ti) as get_ti:
         emit_query_lineage(query_id="qid", query_source_namespace="snowflake://ACCT")
         get_ti.assert_called_once()
     assert patched_emit.call_count == 2
@@ -249,7 +264,7 @@ def test_swallows_errors_by_default(patched_emit, caplog):
 
     ti = _make_task_instance()
     with (
-        mock.patch(f"{_MODULE}._create_ol_event_pair", side_effect=RuntimeError("boom")),
+        mock.patch(f"{_MODULE}._create_ol_event_pair", autospec=True, side_effect=RuntimeError("boom")),
         caplog.at_level(logging.WARNING),
     ):
         emit_query_lineage(
@@ -269,6 +284,7 @@ def test_swallows_errors_from_context_resolution_by_default(patched_emit, caplog
     with (
         mock.patch(
             f"{_MODULE}.get_task_instance_from_context",
+            autospec=True,
             side_effect=RuntimeError("no context available"),
         ),
         caplog.at_level(logging.WARNING),
@@ -283,7 +299,7 @@ def test_raises_on_error_when_flag_set(patched_emit):
     """With raise_on_error=True, exceptions raised during event construction propagate."""
     ti = _make_task_instance()
     with (
-        mock.patch(f"{_MODULE}._create_ol_event_pair", side_effect=RuntimeError("boom")),
+        mock.patch(f"{_MODULE}._create_ol_event_pair", autospec=True, side_effect=RuntimeError("boom")),
         pytest.raises(RuntimeError, match="boom"),
     ):
         emit_query_lineage(
@@ -301,6 +317,7 @@ def test_raises_on_context_resolution_failure_when_flag_set(patched_emit):
     with (
         mock.patch(
             f"{_MODULE}.get_task_instance_from_context",
+            autospec=True,
             side_effect=RuntimeError("no context available"),
         ),
         pytest.raises(RuntimeError, match="no context available"),
@@ -320,6 +337,7 @@ def test_noop_when_emission_policy_blocks_emit(patched_emit):
     ti = _make_task_instance()
     with mock.patch(
         f"{_MODULE}.resolve_task_emission_policy",
+        autospec=True,
         return_value=EmissionPolicy(
             emit=False,
             extract_operator_metadata=True,
@@ -345,7 +363,9 @@ def _policy_excluding(patterns: tuple[str, ...]) -> EmissionPolicy:
 
 def test_excludes_datasets_from_events(patched_emit):
     ti = _make_task_instance()
-    with mock.patch(f"{_MODULE}.resolve_task_emission_policy", return_value=_policy_excluding(("ns/drop",))):
+    with mock.patch(
+        f"{_MODULE}.resolve_task_emission_policy", autospec=True, return_value=_policy_excluding(("ns/drop",))
+    ):
         emit_query_lineage(
             query_id="qid-1",
             query_source_namespace="snowflake://ACCT",

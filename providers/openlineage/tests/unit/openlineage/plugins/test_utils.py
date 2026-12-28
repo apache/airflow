@@ -22,7 +22,7 @@ import uuid
 from json import JSONEncoder
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from attrs import define
@@ -93,19 +93,19 @@ class SafeStrDict(dict):
         return str(dict(castable))
 
 
-@patch("airflow.providers.openlineage.utils.utils.metadata.distributions")
+@patch("airflow.providers.openlineage.utils.utils.metadata.distributions", autospec=True)
 def test_get_all_packages_installed(mock_distributions):
-    mock_distributions.return_value = [MagicMock(metadata={"Name": "package1"}, version="1.0.0")]
+    mock_distributions.return_value = [SimpleNamespace(metadata={"Name": "package1"}, version="1.0.0")]
     assert _get_all_packages_installed() == {"package1": "1.0.0"}
 
 
-@patch("airflow.providers.openlineage.utils.utils.conf.debug_mode", return_value=False)
+@patch("airflow.providers.openlineage.utils.utils.conf.debug_mode", autospec=True, return_value=False)
 def test_get_airflow_debug_facet_not_in_debug_mode(mock_debug_mode):
     assert get_airflow_debug_facet() == {}
 
 
-@patch("airflow.providers.openlineage.utils.utils._get_all_packages_installed")
-@patch("airflow.providers.openlineage.utils.utils.conf.debug_mode")
+@patch("airflow.providers.openlineage.utils.utils._get_all_packages_installed", autospec=True)
+@patch("airflow.providers.openlineage.utils.utils.conf.debug_mode", autospec=True)
 def test_get_airflow_debug_facet_logging_set_to_debug(mock_debug_mode, mock_get_packages):
     mock_debug_mode.return_value = True
     mock_get_packages.return_value = {"package1": "1.0.0"}
@@ -341,7 +341,7 @@ def test_get_fully_qualified_class_name():
     assert result == "airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter"
 
 
-@patch("airflow.providers.openlineage.conf.disabled_operators")
+@patch("airflow.providers.openlineage.conf.disabled_operators", autospec=True)
 def test_is_operator_disabled(mock_disabled_operators):
     mock_disabled_operators.return_value = {}
     op = BashOperator(task_id="test", bash_command="exit 0;")
@@ -363,11 +363,11 @@ def test_includes_full_task_info():
     assert (
         "bash_command"
         in get_airflow_run_facet(
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
+            SimpleNamespace(dag_id="test_dag", run_id="run_id"),
+            DAG("test_dag"),
+            SimpleNamespace(dag_id="test_dag", task_id="bash_op", try_number=1, map_index=-1),
             BashOperator(task_id="bash_op", bash_command="sleep 1"),
-            MagicMock(),
+            "task_uuid",
             include_full_task_info=True,
         )["airflow"].task
     )
@@ -379,11 +379,11 @@ def test_does_not_include_full_task_info():
     assert (
         "bash_command"
         not in get_airflow_run_facet(
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
+            SimpleNamespace(dag_id="test_dag", run_id="run_id"),
+            DAG("test_dag"),
+            SimpleNamespace(dag_id="test_dag", task_id="bash_op", try_number=1, map_index=-1),
             BashOperator(task_id="bash_op", bash_command="sleep 1"),
-            MagicMock(),
+            "task_uuid",
             include_full_task_info=False,
         )["airflow"].task
     )
@@ -402,11 +402,11 @@ def test_full_task_info_excludes_init_kwargs():
     with DAG("test_dag", start_date=datetime.datetime(2025, 1, 1)):
         op = BashOperator(task_id="bash_op", bash_command="sleep 1")
     task_dict = get_airflow_run_facet(
-        MagicMock(),
-        MagicMock(),
-        MagicMock(),
+        SimpleNamespace(dag_id="test_dag", run_id="run_id"),
+        DAG("test_dag"),
+        SimpleNamespace(dag_id="test_dag", task_id="bash_op", try_number=1, map_index=-1),
         op,
-        MagicMock(),
+        "task_uuid",
         include_full_task_info=True,
     )["airflow"].task
     assert "_BaseOperator__init_kwargs" not in task_dict
@@ -426,11 +426,11 @@ def test_full_task_info_no_raw_attrs_objects_in_dag_context():
     with DAG("test_dag", start_date=datetime.datetime(2025, 1, 1)):
         op = BashOperator(task_id="bash_op", bash_command="sleep 1")
     task_dict = get_airflow_run_facet(
-        MagicMock(),
-        MagicMock(),
-        MagicMock(),
+        SimpleNamespace(dag_id="test_dag", run_id="run_id"),
+        DAG("test_dag"),
+        SimpleNamespace(dag_id="test_dag", task_id="bash_op", try_number=1, map_index=-1),
         op,
-        MagicMock(),
+        "task_uuid",
         include_full_task_info=True,
     )["airflow"].task
 
@@ -465,8 +465,7 @@ def test_serialize_timetable_complex_with_alias():
         Asset(name="3", uri="test://3", group="test-group"),
         AssetAll(AssetAlias("another"), Asset("4")),
     )
-    dag = MagicMock()
-    dag.timetable = AssetTriggeredTimetable(asset)
+    dag = SimpleNamespace(timetable=AssetTriggeredTimetable(asset))
     dag_info = DagInfo(dag)
 
     expected: dict = {
@@ -701,8 +700,7 @@ def test_serialize_timetable_2_10_complex_with_alias():
         AssetAll(AssetAlias("this-should-not-be-seen"), Asset("4")),
     )
 
-    dag = MagicMock()
-    dag.timetable = DatasetTriggeredTimetable(asset)
+    dag = SimpleNamespace(timetable=DatasetTriggeredTimetable(asset))
     dag_info = DagInfo(dag)
 
     assert dag_info["timetable"] == {

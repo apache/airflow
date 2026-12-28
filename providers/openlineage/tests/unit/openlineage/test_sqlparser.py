@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import sqlite3
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -24,7 +26,9 @@ from openlineage.client.event_v2 import Dataset
 from openlineage.client.facet_v2 import column_lineage_dataset, schema_dataset
 from openlineage.common.sql import DbTableMeta
 
+from airflow.providers.common.compat.sdk import Connection
 from airflow.providers.common.sql.hooks.sql import DbApiHook
+from airflow.providers.openlineage.extractors.base import OperatorLineage
 from airflow.providers.openlineage.sqlparser import (
     DatabaseInfo,
     GetTableSchemasParams,
@@ -37,6 +41,13 @@ DB_SCHEMA_NAME = "PUBLIC"
 DB_TABLE_NAME = DbTableMeta("DISCOUNTS")
 
 NAMESPACE = "test_namespace"
+
+
+def _make_hook():
+    hook = MagicMock(spec=DbApiHook)
+    hook.get_conn.return_value = MagicMock(spec=sqlite3.Connection)
+    hook.get_conn.return_value.cursor.return_value = MagicMock(spec=sqlite3.Cursor)
+    return hook
 
 
 def test_get_table_schemas_params():
@@ -183,7 +194,7 @@ class TestSQLParser:
         parser = SQLParser()
         db_info = DatabaseInfo(scheme="myscheme")
 
-        hook = MagicMock()
+        hook = _make_hook()
 
         def rows(name):
             return [
@@ -235,12 +246,12 @@ class TestSQLParser:
         )
 
     @pytest.mark.parametrize("parser_returns_schema", [True, False])
-    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.parse")
+    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.parse", autospec=True)
     def test_generate_openlineage_metadata_from_sql(self, mock_parse, parser_returns_schema):
         parser = SQLParser(default_schema="ANOTHER_SCHEMA")
         db_info = DatabaseInfo(scheme="myscheme", authority="host:port")
 
-        hook = MagicMock()
+        hook = _make_hook()
 
         returned_schema = DB_SCHEMA_NAME if parser_returns_schema else None
         returned_rows = [
@@ -287,26 +298,24 @@ class TestSQLParser:
 
         hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = returned_rows
 
-        mock_sql_meta = MagicMock()
         if parser_returns_schema:
-            mock_sql_meta.in_tables = [DbTableMeta("PUBLIC.top_delivery_times")]
-            mock_sql_meta.out_tables = [DbTableMeta("PUBLIC.popular_orders_day_of_week")]
+            in_tables = [DbTableMeta("PUBLIC.top_delivery_times")]
+            out_tables = [DbTableMeta("PUBLIC.popular_orders_day_of_week")]
         else:
-            mock_sql_meta.in_tables = [DbTableMeta("top_delivery_times")]
-            mock_sql_meta.out_tables = [DbTableMeta("popular_orders_day_of_week")]
-        mock_column_lineage = MagicMock()
-        mock_column_lineage.descendant.name = "order_day_of_week"
-        mock_lineage = MagicMock()
-        mock_lineage.name = "order_placed_on"
-        mock_lineage.origin.name = "top_delivery_times"
-        mock_lineage.origin.database = None
-        mock_lineage.origin.schema = "PUBLIC" if parser_returns_schema else None
-        mock_column_lineage.lineage = [mock_lineage]
-
-        mock_sql_meta.column_lineage = [mock_column_lineage]
-        mock_sql_meta.errors = []
-
-        mock_parse.return_value = mock_sql_meta
+            in_tables = [DbTableMeta("top_delivery_times")]
+            out_tables = [DbTableMeta("popular_orders_day_of_week")]
+        origin = DbTableMeta("PUBLIC.top_delivery_times" if parser_returns_schema else "top_delivery_times")
+        mock_parse.return_value = SimpleNamespace(
+            in_tables=in_tables,
+            out_tables=out_tables,
+            column_lineage=[
+                SimpleNamespace(
+                    descendant=SimpleNamespace(name="order_day_of_week"),
+                    lineage=[SimpleNamespace(name="order_placed_on", origin=origin)],
+                )
+            ],
+            errors=[],
+        )
 
         formatted_sql = """INSERT INTO popular_orders_day_of_week (order_day_of_week)
         SELECT EXTRACT(ISODOW FROM order_placed_on) AS order_day_of_week
@@ -367,7 +376,7 @@ class TestSQLParser:
         parser = SQLParser(default_schema="ANOTHER_SCHEMA")
         db_info = DatabaseInfo(scheme="myscheme", authority="host:port")
 
-        hook = MagicMock()
+        hook = MagicMock(spec=DbApiHook)
 
         sql = """INSERT INTO popular_orders_day_of_week (order_day_of_week)
         SELECT EXTRACT(ISODOW FROM order_placed_on) AS order_day_of_week
@@ -456,7 +465,7 @@ class TestGetOpenlineageFacetsWithSql:
             conn_id="conn",
             database=None,
             use_connection=False,
-            connection=MagicMock(),
+            connection=MagicMock(spec=Connection),
             database_info=DatabaseInfo(scheme="myscheme"),
             sql_parser=sql_parser,
         )
@@ -472,14 +481,17 @@ class TestGetOpenlineageFacetsWithSql:
         result = get_openlineage_facets_with_sql(hook=hook, sql="SELECT 1", conn_id="conn", database=None)
         assert result is None
 
-    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql")
+    @mock.patch(
+        "airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql",
+        autospec=True,
+    )
     def test_use_connection_false_skips_sqlalchemy_engine(self, mock_generate):
-        hook = MagicMock()
+        hook = MagicMock(spec=DbApiHook)
         db_info = DatabaseInfo(scheme="myscheme", authority="host:port")
         hook.get_openlineage_database_info.return_value = db_info
         hook.get_openlineage_database_dialect.return_value = "generic"
         hook.get_openlineage_default_schema.return_value = "public"
-        mock_generate.return_value = MagicMock()
+        mock_generate.return_value = OperatorLineage()
 
         get_openlineage_facets_with_sql(
             hook=hook, sql="SELECT 1", conn_id="conn", database=None, use_connection=False
@@ -489,14 +501,17 @@ class TestGetOpenlineageFacetsWithSql:
         mock_generate.assert_called_once()
         assert mock_generate.call_args.kwargs["sqlalchemy_engine"] is None
 
-    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql")
+    @mock.patch(
+        "airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql",
+        autospec=True,
+    )
     def test_use_connection_true_attempts_sqlalchemy_engine(self, mock_generate):
-        hook = MagicMock()
+        hook = MagicMock(spec=DbApiHook)
         db_info = DatabaseInfo(scheme="myscheme", authority="host:port")
         hook.get_openlineage_database_info.return_value = db_info
         hook.get_openlineage_database_dialect.return_value = "generic"
         hook.get_openlineage_default_schema.return_value = "public"
-        mock_generate.return_value = MagicMock()
+        mock_generate.return_value = OperatorLineage()
 
         get_openlineage_facets_with_sql(
             hook=hook, sql="SELECT 1", conn_id="conn", database=None, use_connection=True
@@ -504,17 +519,20 @@ class TestGetOpenlineageFacetsWithSql:
 
         hook.get_sqlalchemy_engine.assert_called_once()
 
-    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql")
+    @mock.patch(
+        "airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql",
+        autospec=True,
+    )
     def test_connection_provided_skips_get_connection(self, mock_generate):
         """When a pre-fetched connection is passed, hook.get_connection is not called."""
-        hook = MagicMock()
+        hook = MagicMock(spec=DbApiHook)
         db_info = DatabaseInfo(scheme="myscheme", authority="host:port")
         hook.get_openlineage_database_info.return_value = db_info
         hook.get_openlineage_database_dialect.return_value = "generic"
         hook.get_openlineage_default_schema.return_value = "public"
-        mock_generate.return_value = MagicMock()
+        mock_generate.return_value = OperatorLineage()
 
-        prefetched_connection = MagicMock()
+        prefetched_connection = MagicMock(spec=Connection)
         get_openlineage_facets_with_sql(
             hook=hook,
             sql="SELECT 1",
@@ -527,14 +545,17 @@ class TestGetOpenlineageFacetsWithSql:
         hook.get_connection.assert_not_called()
         hook.get_openlineage_database_info.assert_called_once_with(prefetched_connection)
 
-    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql")
+    @mock.patch(
+        "airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql",
+        autospec=True,
+    )
     def test_database_info_provided_skips_get_openlineage_database_info(self, mock_generate):
         """When pre-fetched database_info is passed, hook.get_openlineage_database_info is not called."""
-        hook = MagicMock()
+        hook = MagicMock(spec=DbApiHook)
         prefetched_db_info = DatabaseInfo(scheme="myscheme", authority="host:port")
         hook.get_openlineage_database_dialect.return_value = "generic"
         hook.get_openlineage_default_schema.return_value = "public"
-        mock_generate.return_value = MagicMock()
+        mock_generate.return_value = OperatorLineage()
 
         get_openlineage_facets_with_sql(
             hook=hook,
@@ -548,15 +569,18 @@ class TestGetOpenlineageFacetsWithSql:
         hook.get_connection.assert_called_once_with("conn")
         hook.get_openlineage_database_info.assert_not_called()
 
-    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql")
+    @mock.patch(
+        "airflow.providers.openlineage.sqlparser.SQLParser.generate_openlineage_metadata_from_sql",
+        autospec=True,
+    )
     def test_both_connection_and_database_info_provided_skips_hook_lookups(self, mock_generate):
         """When both are passed, neither hook.get_connection nor get_openlineage_database_info is called."""
-        hook = MagicMock()
+        hook = MagicMock(spec=DbApiHook)
         hook.get_openlineage_database_dialect.return_value = "generic"
         hook.get_openlineage_default_schema.return_value = "public"
-        mock_generate.return_value = MagicMock()
+        mock_generate.return_value = OperatorLineage()
 
-        prefetched_connection = MagicMock()
+        prefetched_connection = MagicMock(spec=Connection)
         prefetched_db_info = DatabaseInfo(scheme="myscheme", authority="host:port")
         get_openlineage_facets_with_sql(
             hook=hook,

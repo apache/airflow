@@ -18,14 +18,16 @@
 from __future__ import annotations
 
 import datetime as dt
+from types import SimpleNamespace
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from openlineage.client.transport.composite import CompositeConfig, CompositeTransport
 from openlineage.client.transport.http import HttpConfig, HttpTransport
 from openlineage.client.transport.kafka import KafkaConfig, KafkaTransport
 
+from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
 from airflow.providers.openlineage.utils.spark import (
     _get_parent_job_information_as_spark_properties,
     _get_transport_information_as_spark_properties,
@@ -40,15 +42,22 @@ from airflow.providers.openlineage.utils.spark import (
 )
 
 EXAMPLE_CONTEXT = {
-    "ti": MagicMock(
+    "ti": SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         try_number=1,
         map_index=1,
         logical_date=dt.datetime(2024, 11, 11),
-        dag_run=MagicMock(logical_date=dt.datetime(2024, 11, 11), clear_number=0),
+        dag_run=SimpleNamespace(logical_date=dt.datetime(2024, 11, 11), clear_number=0, conf={}),
+        get_template_context=lambda: {},
     )
 }
+
+
+def _make_listener():
+    return SimpleNamespace(adapter=mock.MagicMock(spec=OpenLineageAdapter))
+
+
 EXAMPLE_HTTP_TRANSPORT_CONFIG = {
     "type": "http",
     "url": "https://some-custom.url",
@@ -115,9 +124,9 @@ def test_get_parent_job_information_as_spark_properties():
     assert result == EXAMPLE_PARENT_JOB_SPARK_PROPERTIES
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_get_transport_information_as_spark_properties(mock_ol_listener):
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = HttpTransport(
         HttpConfig.from_dict(EXAMPLE_HTTP_TRANSPORT_CONFIG)
@@ -126,7 +135,7 @@ def test_get_transport_information_as_spark_properties(mock_ol_listener):
     assert result == EXAMPLE_TRANSPORT_SPARK_PROPERTIES
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_get_transport_information_as_spark_properties_does_not_inject_jwt_api_key(mock_ol_listener):
     config = {
         **EXAMPLE_HTTP_TRANSPORT_CONFIG,
@@ -136,7 +145,7 @@ def test_get_transport_information_as_spark_properties_does_not_inject_jwt_api_k
             "tokenEndpoint": "https://auth.example.com/token",
         },
     }
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = HttpTransport(
         HttpConfig.from_dict(config)
@@ -146,7 +155,7 @@ def test_get_transport_information_as_spark_properties_does_not_inject_jwt_api_k
     assert "jwt_exchange_key" not in result.values()
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_get_transport_information_as_spark_properties_unsupported_transport_type(mock_ol_listener):
     kafka_config = KafkaConfig(
         topic="my_topic",
@@ -158,7 +167,7 @@ def test_get_transport_information_as_spark_properties_unsupported_transport_typ
         flush=True,
         messageKey="some",
     )
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = KafkaTransport(
         kafka_config
@@ -167,9 +176,9 @@ def test_get_transport_information_as_spark_properties_unsupported_transport_typ
     assert result == {}
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_get_transport_information_as_spark_properties_composite_transport_type(mock_ol_listener):
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = CompositeTransport(
         CompositeConfig.from_dict(
@@ -329,9 +338,9 @@ def test_inject_parent_job_information_into_spark_properties(properties, should_
         ),
     ],
 )
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_inject_transport_information_into_spark_properties(mock_ol_listener, properties, should_inject):
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = HttpTransport(
         HttpConfig.from_dict(EXAMPLE_HTTP_TRANSPORT_CONFIG)
@@ -370,11 +379,11 @@ def test_inject_transport_information_into_spark_properties(mock_ol_listener, pr
         ),
     ],
 )
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_inject_composite_transport_information_into_spark_properties(
     mock_ol_listener, properties, should_inject
 ):
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = CompositeTransport(
         CompositeConfig(
@@ -395,7 +404,9 @@ def test_inject_composite_transport_information_into_spark_properties(
 # ---------------------------------------------------------------------------
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_glue_arguments_empty_args(mock_get_parent):
     """With no existing --conf, parent props are joined into a new --conf value."""
     mock_get_parent.return_value = {
@@ -411,7 +422,9 @@ def test_inject_parent_job_information_into_glue_arguments_empty_args(mock_get_p
     assert " --conf " in conf
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_glue_arguments_appends_to_existing_conf(mock_get_parent):
     """Existing --conf value is preserved and OL props are appended."""
     mock_get_parent.return_value = {"spark.openlineage.parentJobNamespace": "ns"}
@@ -423,7 +436,9 @@ def test_inject_parent_job_information_into_glue_arguments_appends_to_existing_c
     assert "spark.openlineage.parentJobNamespace=ns" in conf
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_glue_arguments_skips_if_already_present(mock_get_parent):
     """Injection is skipped when parent job info is already in --conf."""
     mock_get_parent.return_value = {"spark.openlineage.parentJobNamespace": "ns"}
@@ -434,7 +449,9 @@ def test_inject_parent_job_information_into_glue_arguments_skips_if_already_pres
     mock_get_parent.assert_not_called()
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_glue_arguments_does_not_mutate_input(mock_get_parent):
     """The original script_args dict is not mutated."""
     mock_get_parent.return_value = {"spark.openlineage.parentJobNamespace": "ns"}
@@ -444,10 +461,10 @@ def test_inject_parent_job_information_into_glue_arguments_does_not_mutate_input
     assert original == original_copy
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_inject_transport_information_into_glue_arguments_empty_args(mock_ol_listener):
     """With no existing --conf, transport props are joined into a new --conf value."""
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = HttpTransport(
         HttpConfig.from_dict(EXAMPLE_HTTP_TRANSPORT_CONFIG)
@@ -459,10 +476,10 @@ def test_inject_transport_information_into_glue_arguments_empty_args(mock_ol_lis
     assert "spark.openlineage.transport.url=https://some-custom.url" in conf
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_inject_transport_information_into_glue_arguments_appends_to_existing_conf(mock_ol_listener):
     """Existing --conf value is preserved and transport props are appended."""
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = HttpTransport(
         HttpConfig.from_dict(EXAMPLE_HTTP_TRANSPORT_CONFIG)
@@ -474,10 +491,10 @@ def test_inject_transport_information_into_glue_arguments_appends_to_existing_co
     assert "spark.openlineage.transport.type=http" in conf
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_inject_transport_information_into_glue_arguments_skips_if_already_present(mock_ol_listener):
     """Injection is skipped when transport info is already in --conf."""
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     existing = "spark.openlineage.transport.type=http"
     script_args = {"--conf": existing}
@@ -491,7 +508,9 @@ def test_inject_transport_information_into_glue_arguments_skips_if_already_prese
 # ---------------------------------------------------------------------------
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_emr_serverless_properties_none_overrides(mock_get_parent):
     """When configuration_overrides is None, creates the full structure with injected properties."""
     mock_get_parent.return_value = {
@@ -506,7 +525,9 @@ def test_inject_parent_job_information_into_emr_serverless_properties_none_overr
     assert spark_defaults["properties"]["spark.openlineage.parentJobName"] == "dag.task"
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_emr_serverless_properties_existing_spark_defaults(
     mock_get_parent,
 ):
@@ -526,7 +547,9 @@ def test_inject_parent_job_information_into_emr_serverless_properties_existing_s
     assert props["spark.openlineage.parentJobNamespace"] == "ns"
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_emr_serverless_properties_no_spark_defaults(mock_get_parent):
     """Creates spark-defaults entry when only other classifications exist."""
     mock_get_parent.return_value = {"spark.openlineage.parentJobNamespace": "ns"}
@@ -544,7 +567,9 @@ def test_inject_parent_job_information_into_emr_serverless_properties_no_spark_d
     assert spark_defaults["properties"]["spark.openlineage.parentJobNamespace"] == "ns"
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_emr_serverless_properties_skips_if_already_present(
     mock_get_parent,
 ):
@@ -564,7 +589,9 @@ def test_inject_parent_job_information_into_emr_serverless_properties_skips_if_a
     mock_get_parent.assert_not_called()
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_emr_serverless_properties_does_not_mutate_input(
     mock_get_parent,
 ):
@@ -582,10 +609,10 @@ def test_inject_parent_job_information_into_emr_serverless_properties_does_not_m
     assert original == original_copy
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_inject_transport_information_into_emr_serverless_properties_empty(mock_ol_listener):
     """With no existing config, transport props are injected into new spark-defaults."""
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = HttpTransport(
         HttpConfig.from_dict(EXAMPLE_HTTP_TRANSPORT_CONFIG)
@@ -596,12 +623,12 @@ def test_inject_transport_information_into_emr_serverless_properties_empty(mock_
     assert props["spark.openlineage.transport.url"] == "https://some-custom.url"
 
 
-@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
 def test_inject_transport_information_into_emr_serverless_properties_skips_if_already_present(
     mock_ol_listener,
 ):
     """Injection is skipped when transport info is already in spark-defaults properties."""
-    fake_listener = mock.MagicMock()
+    fake_listener = _make_listener()
     mock_ol_listener.return_value = fake_listener
     config = {
         "applicationConfiguration": [
@@ -616,7 +643,9 @@ def test_inject_transport_information_into_emr_serverless_properties_skips_if_al
     fake_listener.adapter.get_or_create_openlineage_client.assert_not_called()
 
 
-@patch("airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties")
+@patch(
+    "airflow.providers.openlineage.utils.spark._get_parent_job_information_as_spark_properties", autospec=True
+)
 def test_inject_parent_job_information_into_emr_serverless_preserves_monitoring_config(mock_get_parent):
     """Other keys like monitoringConfiguration are preserved."""
     mock_get_parent.return_value = {"spark.openlineage.parentJobNamespace": "ns"}
