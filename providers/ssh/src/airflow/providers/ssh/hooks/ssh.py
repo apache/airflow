@@ -384,7 +384,6 @@ class SSHHook(BaseHook):
             "timeout": self.conn_timeout,
             "compress": self.compress,
             "port": self.port,
-            "sock": self.host_proxy,
             "look_for_keys": self.look_for_keys,
             "banner_timeout": self.banner_timeout,
             "auth_timeout": self.auth_timeout,
@@ -414,8 +413,15 @@ class SSHHook(BaseHook):
             stop=stop_after_attempt(self.conn_retry_attempts),
             before_sleep=log_before_sleep,
         ):
+            host_proxy = self.host_proxy
             with attempt:
-                client.connect(**connect_kwargs)
+                try:
+                    client.connect(sock=host_proxy, **connect_kwargs)
+                except BaseException:
+                    client.close()
+                    # Closing the client ends its proxy command, so the next attempt needs a new one.
+                    self.__dict__.pop("host_proxy", None)
+                    raise
 
         if self.keepalive_interval:
             # MyPy check ignored because "paramiko" isn't well-typed. The `client.get_transport()` returns
