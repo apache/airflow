@@ -64,9 +64,9 @@ schema's `DagResult` message is the reply to `GetDag` and is unrelated.
    inside a loop. It also rejects a result task with `do_xcom_push` off (TypeScript `doXcomPush`, Go
    `DoXComPush`, Java `config("do_xcom_push", false)`). A Python Dag that does this now gets a
    `RemovedInAirflow4Warning`, which Airflow 4 turns into an error. A Lang SDK Dag is rejected now
-   because it has no older Dags to keep working. SDKs add no check of their own for these two.
-   Each SDK also refuses a condition, a switch or a loop's gate as a result task when the Dag is
-   declared. The Dag processor does not check for a condition or a switch.
+   because it has no older Dags to keep working. Each SDK also refuses a condition, a switch or a
+   loop's gate as a result task when the Dag is declared. The Dag processor does not check for a
+   condition or a switch.
 
 ```
 Dag definition / Python Dag --> serialized task: returns_dag_result

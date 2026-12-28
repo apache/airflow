@@ -104,3 +104,25 @@ def get_dag_result_flags(dag: dict[str, Any]) -> dict[str, bool]:
 )
 def test_a_task_that_marks_the_dag_result_serializes_the_flag(dag_id, expected):
     assert get_dag_result_flags(serialize(dag_id)) == expected
+
+
+@pytest.mark.parametrize(
+    ("task", "message"),
+    [
+        pytest.param(
+            {"task_id": "pick", "branch": {"cases": ["short"]}},
+            "task 'pick': a condition or a switch cannot be a Dag result",
+            id="switch",
+        ),
+        pytest.param(
+            {"task_id": "pick", "branch": {"then": "short"}},
+            "task 'pick': a condition or a switch cannot be a Dag result",
+            id="condition",
+        ),
+    ],
+)
+def test_the_builder_refuses_a_dag_result_that_the_language_sdks_refuse(task, message):
+    case = {"dag_id": "refused", "tasks": [{**task, "dag_result": True}, {"task_id": "short"}]}
+
+    with pytest.raises(ValueError, match=message):
+        load_serialize_python().build_dag(case)

@@ -123,6 +123,9 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
     elif is_setup:
         built = built.as_setup()
     if task.get("dag_result"):
+        # The language SDKs refuse a condition or a switch, which Python's add_result accepts.
+        if "branch" in task:
+            raise ValueError(f"task {task_id!r}: a condition or a switch cannot be a Dag result")
         # returns_dag_result is not an operator argument: add_result sets it, as @result does.
         dag.add_result(built.output)
     return built
