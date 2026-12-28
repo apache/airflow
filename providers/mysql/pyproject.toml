@@ -71,7 +71,9 @@ dependencies = [
     # Older supported Airflow cores derive mysql+aiomysql URLs unconditionally.
     # Keep aiomysql installed until every supported core can select asyncmy.
     "aiomysql>=0.2.0",
-    "pymysql>=1.2.2",
+    # aiomysql imports pymysql.converters.escape_bytes_prefixed, missing from 1.2.0 to 1.2.2;
+    # 1.2.4 is PyMySQL's latest security release (GHSA-m75w-33c4-7v8q).
+    "pymysql>=1.2.4",
 ]
 
 # The optional dependencies should be modified in place in the generated file
