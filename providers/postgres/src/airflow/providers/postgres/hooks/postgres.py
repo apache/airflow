@@ -797,7 +797,7 @@ class PostgresHook(DbApiHook):
         executemany=False,
         fast_executemany=False,
         autocommit=False,
-        array_fields: Iterable[str] | None = None,
+        array_fields: str | Iterable[str] | None = None,
         **kwargs,
     ):
         """
@@ -832,11 +832,14 @@ class PostgresHook(DbApiHook):
             Has no effect on psycopg2, where list values are already passed through
             unchanged for driver adaptation.
         """
-        array_field_set = set(array_fields) if array_fields else set()
+        if isinstance(array_fields, str):
+            array_fields = (array_fields,)
+        array_field_set = set(array_fields) if array_fields is not None else set()
         if array_field_set:
+            target_fields = tuple(target_fields) if target_fields is not None else ()
             if not target_fields:
                 raise ValueError("array_fields requires target_fields to be specified.")
-            unknown_fields = sorted(array_field_set - set(target_fields))
+            unknown_fields = sorted(array_field_set.difference(target_fields))
             if unknown_fields:
                 raise ValueError(f"array_fields contains columns not in target_fields: {unknown_fields}")
             array_indices = frozenset(idx for idx, col in enumerate(target_fields) if col in array_field_set)

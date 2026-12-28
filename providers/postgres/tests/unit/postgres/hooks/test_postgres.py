@@ -1561,8 +1561,8 @@ class TestPostgresHookInsertRowsArrayFields:
         psycopg_json = pytest.importorskip("psycopg.types.json")
         monkeypatch.setattr("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", True)
 
-        cur = mock.MagicMock()
-        conn = mock.MagicMock()
+        cur = mock.MagicMock(spec=CursorSpec)
+        conn = mock.MagicMock(spec=ConnectionSpec)
         conn.cursor.return_value = cur
         hook = PostgresHook()
         monkeypatch.setattr(hook, "get_conn", lambda: conn)
@@ -1572,7 +1572,7 @@ class TestPostgresHookInsertRowsArrayFields:
             table="repro",
             rows=[(1, ["a", "b"], ["c", "d"], None), (2, [], [], {"k": "v"})],
             target_fields=["id", "tags", "doc", "meta"],
-            array_fields=["tags"],
+            array_fields="tags",
             executemany=True,
         )
 
@@ -1592,8 +1592,8 @@ class TestPostgresHookInsertRowsArrayFields:
         psycopg_json = pytest.importorskip("psycopg.types.json")
         monkeypatch.setattr("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", True)
 
-        cur = mock.MagicMock()
-        conn = mock.MagicMock()
+        cur = mock.MagicMock(spec=CursorSpec)
+        conn = mock.MagicMock(spec=ConnectionSpec)
         conn.cursor.return_value = cur
         hook = PostgresHook()
         monkeypatch.setattr(hook, "get_conn", lambda: conn)
@@ -1601,16 +1601,16 @@ class TestPostgresHookInsertRowsArrayFields:
 
         hook.insert_rows(
             table="repro",
-            rows=[(1, ["a", "b"], ["c", "d"])],
-            target_fields=["id", "tags", "doc"],
-            array_fields=["tags"],
+            rows=[(["a", "b"], ["c", "d"], ["e"])],
+            target_fields=iter(["tags", "doc", "labels"]),
+            array_fields=["labels", "tags"],
         )
 
-        sent_row = cur.execute.call_args.args[1]
-        assert sent_row[0] == 1
-        assert sent_row[1] == ["a", "b"]
-        assert isinstance(sent_row[2], psycopg_json.Json)
-        assert sent_row[2].obj == ["c", "d"]
+        sent_row = cur.executemany.call_args.args[1][0]
+        assert sent_row[0] == ["a", "b"]
+        assert isinstance(sent_row[1], psycopg_json.Json)
+        assert sent_row[1].obj == ["c", "d"]
+        assert sent_row[2] == ["e"]
 
     def test_insert_rows_array_fields_requires_target_fields(self):
         hook = PostgresHook()
@@ -1630,8 +1630,8 @@ class TestPostgresHookInsertRowsArrayFields:
     def test_insert_rows_array_fields_psycopg2_no_effect(self, monkeypatch):
         monkeypatch.setattr("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", False)
 
-        cur = mock.MagicMock()
-        conn = mock.MagicMock()
+        cur = mock.MagicMock(spec=CursorSpec)
+        conn = mock.MagicMock(spec=ConnectionSpec)
         conn.cursor.return_value = cur
         hook = PostgresHook()
         monkeypatch.setattr(hook, "get_conn", lambda: conn)
@@ -1644,7 +1644,7 @@ class TestPostgresHookInsertRowsArrayFields:
             array_fields=["tags"],
         )
 
-        sent_row = cur.execute.call_args.args[1]
+        sent_row = cur.executemany.call_args.args[1][0]
         assert sent_row == (1, ["a", "b"], ["c", "d"])
         assert type(sent_row[1]) is list
         assert type(sent_row[2]) is list
