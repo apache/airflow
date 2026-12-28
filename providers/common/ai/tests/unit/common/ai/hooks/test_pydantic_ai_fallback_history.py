@@ -168,6 +168,8 @@ def parse_bedrock(body: dict) -> list[Turn]:
     turns = []
     # Converse wants every result of an assistant turn in the user message right after it.
     for assistant, user in zip(messages[1::2], messages[2::2]):
+        is_call = ["toolUse" in block for block in assistant["content"]]
+        assert is_call == sorted(is_call), "calls must follow the text"
         calls = [block["toolUse"] for block in assistant["content"] if "toolUse" in block]
         results = [block["toolResult"] for block in user["content"] if "toolResult" in block]
         assert [r["toolUseId"] for r in results] == [c["toolUseId"] for c in calls]
@@ -195,6 +197,8 @@ def parse_anthropic(body: dict) -> list[Turn]:
 
     turns = []
     for assistant, user in zip(messages[1::2], messages[2::2]):
+        is_call = [block["type"] == "tool_use" for block in assistant["content"]]
+        assert is_call == sorted(is_call), "calls must follow the text"
         calls = [block for block in assistant["content"] if block["type"] == "tool_use"]
         results = [block for block in user["content"] if block["type"] == "tool_result"]
         assert [r["tool_use_id"] for r in results] == [c["id"] for c in calls]
@@ -226,6 +230,8 @@ def parse_gemini(body: dict) -> list[Turn]:
     turns = []
     # Gemini pairs by position and name: the responses follow their calls, in the same order.
     for model, user in zip(contents[1::2], contents[2::2]):
+        is_call = ["functionCall" in part for part in model["parts"]]
+        assert is_call == sorted(is_call), "calls must follow the text"
         call_parts = [part for part in model["parts"] if "functionCall" in part]
         calls = [part["functionCall"] for part in call_parts]
         responses = [part["functionResponse"] for part in user["parts"] if "functionResponse" in part]
@@ -277,7 +283,11 @@ def parse_azure_responses(body: dict) -> list[Turn]:
     # Only the prompt and the assistant text lead up to the first call. From there on nothing else,
     # a message or a leaked ``reasoning`` item included, has a place between calls and results.
     assert set(types[:first_call]) == {"message"}
+    roles = [item["role"] for item in body["input"][:first_call]]
+    assert roles == ["user"] + ["assistant"] * (len(roles) - 1)
     assert set(types[first_call:]) <= {"function_call", "function_call_output"}
+    # Item IDs belong to the service that issued them; only ``call_id`` may cross over.
+    assert all("id" not in item for item in body["input"])
     assert [item["content"] for item in body["input"][:first_call] if item.get("role") == "user"] == [PROMPT]
     items = body["input"][first_call:]
     texts = [
@@ -285,9 +295,6 @@ def parse_azure_responses(body: dict) -> list[Turn]:
         for item in body["input"][:first_call]
         if item.get("role") == "assistant"
     ]
-    calls = [item for item in items if item["type"] == "function_call"]
-    # Item IDs belong to the service that issued them; only ``call_id`` may cross over.
-    assert all("id" not in call for call in calls)
 
     turns: list[Turn] = []
     index = 0
@@ -676,6 +683,8 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
     ]
     turns = [(join_texts(texts), calls, results) for texts, calls, results in target.parse(body)]
     assert turns == expected_turns
+    # ``==`` takes ``True``, ``1`` and ``1.0`` for the same value; their JSON differs.
+    assert json.dumps(turns, sort_keys=True) == json.dumps(expected_turns, sort_keys=True)
     sent = json.dumps(body, ensure_ascii=False)
     # The history must hold the vendor's opaque reasoning, or its absence below proves nothing.
     opaque = SIGNATURE if origin.sdk == "anthropic" else ENCRYPTED_REASONING
