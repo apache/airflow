@@ -36,7 +36,9 @@ from airflow.providers.cncf.kubernetes.utils.pod_manager import (
     OnFinishAction,
     OnKillAction,
     PodLaunchTimeoutException,
+    PodNotFoundException,
     PodPhase,
+    validate_pod_uid,
 )
 from airflow.providers.cncf.kubernetes.version_compat import (
     AIRFLOW_V_3_0_PLUS,
@@ -104,6 +106,7 @@ class KubernetesPodTrigger(BaseTrigger):
     :param last_log_time: where to resume logs from
     :param trigger_kwargs: additional keyword parameters to send in the event
     :param log_events_on_startup: Log the pod's Kubernetes events while waiting for it to start.
+    :param pod_uid: Optional UID of the pod to verify on every poll and use as a delete precondition.
     """
 
     def __init__(
@@ -129,10 +132,12 @@ class KubernetesPodTrigger(BaseTrigger):
         logging_interval: int | None = None,
         trigger_kwargs: dict | None = None,
         log_events_on_startup: bool = True,
+        pod_uid: str | None = None,
     ):
         super().__init__()
         self.pod_name = pod_name
         self.pod_namespace = pod_namespace
+        self.pod_uid = pod_uid or None
         self.trigger_start_time = trigger_start_time
         self.base_container_name = base_container_name
         self.kubernetes_conn_id = kubernetes_conn_id
@@ -180,10 +185,17 @@ class KubernetesPodTrigger(BaseTrigger):
             "trigger_kwargs": self.trigger_kwargs,
         }
         # Subclass triggers with a fixed __init__ signature and older triggerers reject unknown kwargs,
-        # so the default is never emitted.
+        # so defaults are never emitted.
         if not self.log_events_on_startup:
             kwargs["log_events_on_startup"] = False
+        if self.pod_uid is not None:
+            kwargs["pod_uid"] = self.pod_uid
         return ("airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger", kwargs)
+
+    def _build_event(self, payload: dict[str, Any]) -> TriggerEvent:
+        if self.pod_uid is not None:
+            payload = {**payload, "pod_uid": self.pod_uid}
+        return TriggerEvent(payload)
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         """Get current pod status and yield a TriggerEvent."""
@@ -199,7 +211,7 @@ class KubernetesPodTrigger(BaseTrigger):
         execution_deadline = self.trigger_kwargs.get("_execution_deadline")
         if execution_deadline is not None and time.time() >= execution_deadline:
             self._fired_event = True
-            yield TriggerEvent(
+            yield self._build_event(
                 {
                     "status": "timeout",
                     "namespace": self.pod_namespace,
@@ -215,7 +227,7 @@ class KubernetesPodTrigger(BaseTrigger):
         try:
             state = await self._wait_for_pod_start_within_deadline()
             if state == ContainerState.TERMINATED:
-                event = TriggerEvent(
+                event = self._build_event(
                     {
                         "status": "success",
                         "namespace": self.pod_namespace,
@@ -225,7 +237,7 @@ class KubernetesPodTrigger(BaseTrigger):
                     }
                 )
             elif state == ContainerState.FAILED:
-                event = TriggerEvent(
+                event = self._build_event(
                     {
                         "status": "failed",
                         "namespace": self.pod_namespace,
@@ -242,12 +254,25 @@ class KubernetesPodTrigger(BaseTrigger):
         except PodLaunchTimeoutException as e:
             message = self._format_exception_description(e)
             self._fired_event = True
-            yield TriggerEvent(
+            yield self._build_event(
                 {
                     "name": self.pod_name,
                     "namespace": self.pod_namespace,
                     "status": "timeout",
                     "message": message,
+                    **self.trigger_kwargs,
+                }
+            )
+            return
+        except PodNotFoundException as e:
+            self.log.warning("%s", e)
+            self._fired_event = True
+            yield self._build_event(
+                {
+                    "name": self.pod_name,
+                    "namespace": self.pod_namespace,
+                    "status": "error",
+                    "message": str(e),
                     **self.trigger_kwargs,
                 }
             )
@@ -259,7 +284,7 @@ class KubernetesPodTrigger(BaseTrigger):
                 f"Original error: {e}"
             )
             self._fired_event = True
-            yield TriggerEvent(
+            yield self._build_event(
                 {
                     "name": self.pod_name,
                     "namespace": self.pod_namespace,
@@ -276,7 +301,7 @@ class KubernetesPodTrigger(BaseTrigger):
                 self.pod_namespace,
             )
             self._fired_event = True
-            yield TriggerEvent(
+            yield self._build_event(
                 {
                     "name": self.pod_name,
                     "namespace": self.pod_namespace,
@@ -378,7 +403,7 @@ class KubernetesPodTrigger(BaseTrigger):
                     self.pod_namespace,
                     self.pod_name,
                 )
-                return TriggerEvent(
+                return self._build_event(
                     {
                         "status": "timeout",
                         "namespace": self.pod_namespace,
@@ -394,7 +419,7 @@ class KubernetesPodTrigger(BaseTrigger):
             pod = await self._get_pod()
             pod_container_state = self.define_pod_container_state(pod)
             if pod_container_state == ContainerState.TERMINATED:
-                return TriggerEvent(
+                return self._build_event(
                     {
                         "status": "success",
                         "namespace": self.pod_namespace,
@@ -404,7 +429,7 @@ class KubernetesPodTrigger(BaseTrigger):
                     }
                 )
             if pod_container_state == ContainerState.FAILED:
-                return TriggerEvent(
+                return self._build_event(
                     {
                         "status": "failed",
                         "namespace": self.pod_namespace,
@@ -426,10 +451,16 @@ class KubernetesPodTrigger(BaseTrigger):
             self.log.debug("Sleeping for %s seconds.", self.poll_interval)
             await asyncio.sleep(self.poll_interval)
 
-    @tenacity.retry(stop=tenacity.stop_after_attempt(3), wait=tenacity.wait_exponential(), reraise=True)
+    @tenacity.retry(
+        stop=tenacity.stop_after_attempt(3),
+        wait=tenacity.wait_exponential(),
+        retry=tenacity.retry_if_not_exception_type(PodNotFoundException),
+        reraise=True,
+    )
     async def _get_pod(self) -> V1Pod:
         """Get the pod from Kubernetes with retries."""
         pod = await self.hook.get_pod(name=self.pod_name, namespace=self.pod_namespace)
+        validate_pod_uid(pod, self.pod_uid, pod_name=self.pod_name, pod_namespace=self.pod_namespace)
         # Due to AsyncKubernetesHook overriding get_pod, we need to cast the return
         # value to kubernetes_asyncio.V1Pod, because it's perceived as different type
         return cast("V1Pod", pod)
@@ -514,6 +545,20 @@ class KubernetesPodTrigger(BaseTrigger):
         task_state = await self.get_task_state()
         return task_state != TaskInstanceState.DEFERRED
 
+    async def _delete_pod(self) -> None:
+        self.log.info("Deleting pod %s in namespace %s.", self.pod_name, self.pod_namespace)
+        try:
+            delete_kwargs: dict[str, Any] = {
+                "name": self.pod_name,
+                "namespace": self.pod_namespace,
+                "grace_period_seconds": self.termination_grace_period,
+            }
+            if self.pod_uid is not None:
+                delete_kwargs["pod_uid"] = self.pod_uid
+            await self.hook.delete_pod(**delete_kwargs)
+        except Exception:
+            self.log.exception("Unexpected error while deleting pod %s", self.pod_name)
+
     async def on_kill(self) -> None:
         """
         Delete the pod when the trigger is cancelled by a user action.
@@ -529,15 +574,7 @@ class KubernetesPodTrigger(BaseTrigger):
             self.log.debug("Skipping on_kill since on_kill_action is set to %r.", self.on_kill_action.value)
             return
 
-        self.log.info("Deleting pod %s in namespace %s.", self.pod_name, self.pod_namespace)
-        try:
-            await self.hook.delete_pod(
-                name=self.pod_name,
-                namespace=self.pod_namespace,
-                grace_period_seconds=self.termination_grace_period,
-            )
-        except Exception:
-            self.log.exception("Unexpected error while deleting pod %s", self.pod_name)
+        await self._delete_pod()
 
     async def cleanup(self) -> None:
         """
@@ -583,15 +620,7 @@ class KubernetesPodTrigger(BaseTrigger):
                 )
                 return
 
-            self.log.info("Deleting pod %s in namespace %s.", self.pod_name, self.pod_namespace)
-            try:
-                await self.hook.delete_pod(
-                    name=self.pod_name,
-                    namespace=self.pod_namespace,
-                    grace_period_seconds=self.termination_grace_period,
-                )
-            except Exception:
-                self.log.exception("Unexpected error while deleting pod %s", self.pod_name)
+            await self._delete_pod()
         finally:
             await self.hook.close()
 

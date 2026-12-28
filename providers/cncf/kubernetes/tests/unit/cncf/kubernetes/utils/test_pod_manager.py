@@ -39,12 +39,14 @@ from kubernetes.client import (
     V1ContainerStateTerminated,
     V1ContainerStateWaiting,
     V1ContainerStatus,
+    V1DeleteOptions,
     V1ObjectMeta,
     V1ObjectReference,
     V1Pod,
     V1PodCondition,
     V1PodSpec,
     V1PodStatus,
+    V1Preconditions,
 )
 from kubernetes.client.rest import ApiException
 from kubernetes.stream.ws_client import STDOUT_CHANNEL, WSClient
@@ -59,6 +61,7 @@ from airflow.providers.cncf.kubernetes.utils.pod_manager import (
     PodCommandException,
     PodLogsConsumer,
     PodManager,
+    PodNotFoundException,
     PodPhase,
     XComRetrievalError,
     _parse_log_level,
@@ -1767,6 +1770,59 @@ class TestPodManager:
         assert result is running2
         assert mock_sleep.call_count == 1
 
+    @pytest.mark.parametrize(
+        ("uid", "expected_preconditions"),
+        [
+            pytest.param("uid-123", V1Preconditions(uid="uid-123"), id="with-uid"),
+            pytest.param(None, None, id="without-uid"),
+        ],
+    )
+    def test_delete_pod_sets_uid_precondition(self, uid, expected_preconditions):
+        pod = V1Pod(metadata=V1ObjectMeta(name="my-pod", namespace="my-ns", uid=uid))
+        self.pod_manager.delete_pod(pod)
+
+        self.mock_kube_client.delete_namespaced_pod.assert_called_once_with(
+            "my-pod",
+            "my-ns",
+            body=V1DeleteOptions(preconditions=expected_preconditions),
+        )
+
+    def test_delete_pod_ignores_409_when_uid_precondition_set(self):
+        self.mock_kube_client.delete_namespaced_pod.side_effect = ApiException(status=409, reason="Conflict")
+        pod = V1Pod(metadata=V1ObjectMeta(name="my-pod", namespace="my-ns", uid="uid-123"))
+
+        self.pod_manager.delete_pod(pod)
+
+        self.mock_kube_client.delete_namespaced_pod.assert_called_once()
+
+    @mock.patch("tenacity.nap.time", autospec=True)
+    def test_delete_pod_reraises_409_without_uid(self, _mock_time):
+        self.mock_kube_client.delete_namespaced_pod.side_effect = ApiException(status=409, reason="Conflict")
+        pod = V1Pod(metadata=V1ObjectMeta(name="my-pod", namespace="my-ns"))
+
+        with pytest.raises(ApiException) as exc_info:
+            self.pod_manager.delete_pod(pod)
+
+        assert exc_info.value.status == 409
+
+    @pytest.mark.parametrize(
+        ("returned_uid", "expect_raise"),
+        [
+            pytest.param("uid-123", False, id="matching-uid"),
+            pytest.param("uid-replacement", True, id="mismatched-uid"),
+        ],
+    )
+    def test_read_pod_validates_uid(self, returned_uid, expect_raise):
+        pod = V1Pod(metadata=V1ObjectMeta(name="my-pod", namespace="my-ns", uid="uid-123"))
+        remote_pod = V1Pod(metadata=V1ObjectMeta(name="my-pod", namespace="my-ns", uid=returned_uid))
+        self.mock_kube_client.read_namespaced_pod.return_value = remote_pod
+
+        if expect_raise:
+            with pytest.raises(PodNotFoundException, match="original pod was replaced"):
+                self.pod_manager.read_pod(pod)
+        else:
+            assert self.pod_manager.read_pod(pod) is remote_pod
+
 
 class TestAsyncPodManager:
     @pytest.fixture
@@ -2178,6 +2234,27 @@ class TestAsyncPodManager:
                         _parse_log_level(not_expected), "[%s] %s", container_name, not_expected
                     )
                     assert unexpected_call not in mock_log.mock_calls
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("returned_uid", "expect_raise"),
+        [
+            pytest.param("uid-123", False, id="matching-uid"),
+            pytest.param("uid-replacement", True, id="mismatched-uid"),
+        ],
+    )
+    async def test_read_pod_validates_uid(self, returned_uid, expect_raise):
+        pod = V1Pod(metadata=V1ObjectMeta(name="my-pod", namespace="my-ns", uid="uid-123"))
+        remote_pod = V1Pod(metadata=V1ObjectMeta(name="my-pod", namespace="my-ns", uid=returned_uid))
+        mock_async_hook = mock.AsyncMock(spec=AsyncKubernetesHook)
+        mock_async_hook.get_pod.return_value = remote_pod
+        async_pod_manager = AsyncPodManager(async_hook=mock_async_hook, callbacks=[])
+
+        if expect_raise:
+            with pytest.raises(PodNotFoundException, match="original pod was replaced"):
+                await async_pod_manager.read_pod(pod)
+        else:
+            assert await async_pod_manager.read_pod(pod) is remote_pod
 
     @pytest.mark.asyncio
     async def test_fetch_container_logs_before_current_sec_error_handling(self):

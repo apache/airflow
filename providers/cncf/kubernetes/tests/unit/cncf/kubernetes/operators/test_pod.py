@@ -5163,3 +5163,239 @@ def test_read_pod_container_states_names_the_stuck_init_container(mock_log, mock
         "ImagePullBackOff",
         "Back-off pulling image",
     )
+
+
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.pod_manager",
+    spec=PodManager,
+)
+def test_get_or_create_pod_copies_created_uid_to_pod_request(mock_pod_manager):
+    pod_request = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default"))
+    mock_pod_manager.create_pod.return_value = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default", uid="uid-created")
+    )
+
+    operator = KubernetesPodOperator(task_id="test-task", durable=False)
+    pod = operator.get_or_create_pod(pod_request_obj=pod_request, context={})
+
+    assert pod is pod_request
+    assert pod.metadata.uid == "uid-created"
+
+
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.defer",
+    autospec=True,
+)
+def test_invoke_defer_method_passes_pod_uid_to_trigger(mock_defer):
+    operator = KubernetesPodOperator(task_id="test-task", deferrable=True)
+    operator.pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default", uid="uid-123"))
+
+    operator.invoke_defer_method()
+
+    mock_defer.assert_called_once()
+    trigger = mock_defer.call_args.kwargs["trigger"]
+    assert isinstance(trigger, KubernetesPodTrigger)
+    assert trigger.pod_uid == "uid-123"
+
+
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.trigger_reentry",
+    autospec=True,
+)
+def test_invoke_defer_method_skip_deferral_includes_pod_uid(mock_trigger_reentry):
+    operator = KubernetesPodOperator(task_id="test-task", deferrable=True)
+    operator.pod = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default", uid="uid-123"),
+        status=k8s.V1PodStatus(phase=PodPhase.SUCCEEDED),
+    )
+
+    operator.invoke_defer_method(context=create_context(operator))
+
+    mock_trigger_reentry.assert_called_once()
+    assert mock_trigger_reentry.call_args.kwargs["event"]["pod_uid"] == "uid-123"
+
+
+@pytest.mark.parametrize(
+    ("status", "do_xcom_push", "expect_raise"),
+    [
+        pytest.param("success", False, False, id="success-no-xcom"),
+        pytest.param("success", True, True, id="success-with-xcom"),
+        pytest.param("error", False, True, id="error-status"),
+    ],
+)
+@patch(POD_MANAGER_CLASS, new_callable=pod_manager_mock_factory)
+@patch(HOOK_CLASS, autospec=True)
+def test_trigger_reentry_handles_replaced_pod_uid(
+    mocked_hook, mock_manager, status, do_xcom_push, expect_raise
+):
+    replacement_pod = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default", uid="uid-replacement")
+    )
+    mocked_hook.return_value.get_pod.return_value = replacement_pod
+    operator = KubernetesPodOperator(task_id="test-task", deferrable=True, do_xcom_push=do_xcom_push)
+    context = create_context(operator)
+    context["ti"] = MagicMock(spec=["xcom_push"])
+    event = {
+        "status": status,
+        "name": "my-pod",
+        "namespace": "default",
+        "pod_uid": "uid-original",
+        "message": "done",
+    }
+
+    if expect_raise:
+        with pytest.raises(PodNotFoundException, match="original pod was replaced"):
+            operator.trigger_reentry(context=context, event=event)
+    else:
+        assert operator.trigger_reentry(context=context, event=event) is None
+
+    assert operator.pod is None
+    mock_manager.assert_not_called()
+
+
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator._clean",
+    autospec=True,
+)
+@patch(HOOK_CLASS, autospec=True)
+def test_trigger_reentry_proceeds_when_pod_uid_matches(mocked_hook, mock_clean):
+    matching_pod = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default", uid="uid-123"),
+        status=k8s.V1PodStatus(phase=PodPhase.SUCCEEDED),
+    )
+    mocked_hook.return_value.get_pod.return_value = matching_pod
+    operator = KubernetesPodOperator(task_id="test-task", deferrable=True, get_logs=False)
+    context = create_context(operator)
+    event = {
+        "status": "success",
+        "name": "my-pod",
+        "namespace": "default",
+        "pod_uid": "uid-123",
+    }
+
+    operator.trigger_reentry(context=context, event=event)
+
+    assert operator.pod is matching_pod
+    mock_clean.assert_called_once()
+
+
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.post_complete_action",
+    autospec=True,
+)
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.is_istio_enabled",
+    autospec=True,
+    return_value=False,
+)
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.pod_manager",
+    spec=PodManager,
+)
+def test_clean_skips_cleanup_when_pod_replaced_during_await_completion(
+    mock_pod_manager, _mock_istio, mock_post_complete
+):
+    mock_pod_manager.await_pod_completion.side_effect = PodNotFoundException("original pod was replaced")
+    operator = KubernetesPodOperator(task_id="test-task", deferrable=True)
+    operator.pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default", uid="uid-123"))
+
+    operator._clean(event={"status": "success"}, result=None, context={})
+
+    assert operator.pod is None
+    mock_post_complete.assert_not_called()
+
+
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.pod_manager",
+    spec=PodManager,
+)
+def test_is_istio_enabled_returns_false_when_pod_replaced(mock_pod_manager):
+    mock_pod_manager.read_pod.side_effect = PodNotFoundException("original pod was replaced")
+    operator = KubernetesPodOperator(task_id="test-task")
+    pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default", uid="uid-123"))
+
+    assert operator.is_istio_enabled(pod) is False
+
+
+@pytest.mark.parametrize(
+    ("uid", "grace_period", "side_effect", "expected_kwargs", "expect_exception_log"),
+    [
+        pytest.param(
+            "uid-123",
+            10,
+            ApiException(status=409, reason="Conflict"),
+            {
+                "name": "my-pod",
+                "namespace": "default",
+                "body": k8s.V1DeleteOptions(
+                    grace_period_seconds=10,
+                    preconditions=k8s.V1Preconditions(uid="uid-123"),
+                ),
+            },
+            False,
+            id="uid-with-grace-period-ignores-409",
+        ),
+        pytest.param(
+            None,
+            10,
+            ApiException(status=404, reason="Not Found"),
+            {
+                "name": "my-pod",
+                "namespace": "default",
+                "grace_period_seconds": 10,
+            },
+            False,
+            id="no-uid-ignores-404",
+        ),
+        pytest.param(
+            None,
+            None,
+            ApiException(status=409, reason="Conflict"),
+            {
+                "name": "my-pod",
+                "namespace": "default",
+            },
+            True,
+            id="no-uid-logs-409",
+        ),
+        pytest.param(
+            "uid-123",
+            None,
+            ApiException(status=500, reason="Internal Server Error"),
+            {
+                "name": "my-pod",
+                "namespace": "default",
+                "body": k8s.V1DeleteOptions(
+                    grace_period_seconds=None,
+                    preconditions=k8s.V1Preconditions(uid="uid-123"),
+                ),
+            },
+            True,
+            id="uid-logs-500",
+        ),
+    ],
+)
+@patch("tenacity.nap.time", autospec=True)
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.log",
+    spec=logging.Logger,
+)
+@patch(
+    KUB_OP_PATH.format("client"),
+    new_callable=lambda: MagicMock(spec=["delete_namespaced_pod"]),
+)
+def test_on_kill_uid_preconditions_and_error_handling(
+    mock_client, mock_log, _mock_time, uid, grace_period, side_effect, expected_kwargs, expect_exception_log
+):
+    mock_client.delete_namespaced_pod.side_effect = side_effect
+    operator = KubernetesPodOperator(task_id="test-task", termination_grace_period=grace_period)
+    operator.pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default", uid=uid))
+
+    operator.on_kill()
+
+    if expect_exception_log:
+        assert mock_client.delete_namespaced_pod.call_args.kwargs == expected_kwargs
+        mock_log.exception.assert_called_once()
+    else:
+        mock_client.delete_namespaced_pod.assert_called_once_with(**expected_kwargs)
+        mock_log.exception.assert_not_called()

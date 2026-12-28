@@ -2074,6 +2074,73 @@ class TestAsyncKubernetesHook:
         lib_method.assert_called_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pod_uid", "expected_preconditions"),
+        [
+            pytest.param("uid-123", async_client.V1Preconditions(uid="uid-123"), id="with-uid"),
+            pytest.param("", None, id="empty-uid"),
+            pytest.param(None, None, id="without-uid"),
+        ],
+    )
+    @mock.patch(KUBE_API.format("delete_namespaced_pod"), autospec=True)
+    async def test_delete_pod_sets_uid_precondition(
+        self, lib_method, kube_config_loader, hook, pod_uid, expected_preconditions
+    ):
+        lib_method.return_value = self.mock_await_result(None)
+
+        await hook.delete_pod(
+            name=POD_NAME,
+            namespace=NAMESPACE,
+            grace_period_seconds=5,
+            pod_uid=pod_uid,
+        )
+
+        lib_method.assert_called_once()
+        assert lib_method.call_args.kwargs == {
+            "name": POD_NAME,
+            "namespace": NAMESPACE,
+            "body": async_client.V1DeleteOptions(
+                grace_period_seconds=5,
+                preconditions=expected_preconditions,
+            ),
+        }
+
+    @pytest.mark.asyncio
+    @mock.patch(KUBE_API.format("delete_namespaced_pod"), autospec=True)
+    async def test_delete_pod_ignores_409_when_pod_uid_set(self, lib_method, kube_config_loader, hook):
+        lib_method.side_effect = async_client.ApiException(status=409, reason="Conflict")
+
+        await hook.delete_pod(
+            name=POD_NAME,
+            namespace=NAMESPACE,
+            pod_uid="uid-123",
+        )
+
+        lib_method.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pod_uid", [None, ""])
+    @mock.patch.object(
+        AsyncKubernetesHook.delete_pod.retry,
+        "sleep",
+        new_callable=lambda: mock.AsyncMock(spec=asyncio.sleep),
+    )
+    @mock.patch(KUBE_API.format("delete_namespaced_pod"), autospec=True)
+    async def test_delete_pod_reraises_409_without_pod_uid(
+        self, lib_method, _mock_sleep, kube_config_loader, hook, pod_uid
+    ):
+        lib_method.side_effect = async_client.ApiException(status=409, reason="Conflict")
+
+        with pytest.raises(async_client.ApiException) as exc_info:
+            await hook.delete_pod(
+                name=POD_NAME,
+                namespace=NAMESPACE,
+                pod_uid=pod_uid,
+            )
+
+        assert exc_info.value.status == 409
+
+    @pytest.mark.asyncio
     @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
     async def test_read_logs(self, lib_method, kube_config_loader, hook):
         mock_raw_resp = mock.create_autospec(ClientResponse, instance=True)
