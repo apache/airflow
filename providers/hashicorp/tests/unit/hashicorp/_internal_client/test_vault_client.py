@@ -17,13 +17,14 @@
 from __future__ import annotations
 
 import json
+from operator import attrgetter
 from unittest import mock
 from unittest.mock import call, mock_open, patch
 
 import hvac
 import pytest
 from hvac.exceptions import Forbidden, InvalidPath, VaultError
-from requests import Session
+from requests import Response, Session
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
@@ -1675,3 +1676,145 @@ class TestVaultClient:
 
         with pytest.raises(VaultError, match="Vault Authentication Error!"):
             _ = self._radius_client().client
+
+    @pytest.mark.parametrize(
+        ("lease_duration", "elapsed", "expected_logins"),
+        [(3600, 3539, 1), (3600, 3540, 2), (30, 26, 1), (30, 27, 2), (0, 10**9, 1)],
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.time", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    def test_client_logs_in_again_before_token_expires(
+        self, mock_hvac, mock_time, lease_duration, elapsed, expected_logins
+    ):
+        mock_client = mock.MagicMock(spec=hvac.Client)
+        mock_hvac.Client.return_value = mock_client
+        login = mock_client.auth.approle.login
+
+        def take_time_to_log_in(**kwargs):
+            mock_time.monotonic.return_value = 1002
+            return {"auth": {"lease_duration": lease_duration}}
+
+        login.side_effect = take_time_to_log_in
+        vault_client = _VaultClient(auth_type="approle", role_id="role", secret_id="pass", session=None)
+
+        mock_time.monotonic.return_value = 1000
+        _ = vault_client.client
+        mock_time.monotonic.return_value = 1000 + elapsed
+        _ = vault_client.client
+
+        assert login.call_count == expected_logins
+
+    @pytest.mark.parametrize("auth_mount_point", [None, "other"])
+    @pytest.mark.parametrize(
+        ("auth_type", "auth_kwargs", "login_method"),
+        [
+            ("approle", {"role_id": "role"}, "auth.approle.login"),
+            ("aws_iam", {"key_id": "user", "secret_id": "pass"}, "auth.aws.iam_login"),
+            ("github", {"token": "token"}, "auth.github.login"),
+            ("jwt", {"jwt_role": "role", "jwt_token": "jwt"}, "auth.jwt.jwt_login"),
+            ("ldap", {"username": "user", "password": "pass"}, "auth.ldap.login"),
+            ("userpass", {"username": "user", "password": "pass"}, "auth.userpass.login"),
+        ],
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.time", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    def test_every_login_method_tracks_token_lease(
+        self, mock_hvac, mock_time, auth_type, auth_kwargs, login_method, auth_mount_point
+    ):
+        mock_client = mock.MagicMock(spec=hvac.Client)
+        mock_hvac.Client.return_value = mock_client
+        login = attrgetter(login_method)(mock_client)
+        login.return_value = {"auth": {"lease_duration": 600}}
+        vault_client = _VaultClient(
+            auth_type=auth_type, auth_mount_point=auth_mount_point, session=None, **auth_kwargs
+        )
+
+        mock_time.monotonic.return_value = 1000
+        _ = vault_client.client
+        mock_time.monotonic.return_value = 1600
+        _ = vault_client.client
+
+        assert login.call_count == 2
+
+    @pytest.mark.parametrize("auth_mount_point", [None, "other"])
+    @mock.patch("builtins.open", mock_open(read_data="data"))
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.time", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes", autospec=True)
+    def test_kubernetes_login_tracks_token_lease(
+        self, mock_kubernetes, mock_hvac, mock_time, auth_mount_point
+    ):
+        mock_hvac.Client.return_value = mock.MagicMock(spec=hvac.Client)
+        login = mock_kubernetes.return_value.login
+        login.return_value = {"auth": {"lease_duration": 600}}
+        vault_client = _VaultClient(
+            auth_type="kubernetes",
+            kubernetes_role="kube_role",
+            kubernetes_jwt_path="path",
+            auth_mount_point=auth_mount_point,
+            session=None,
+        )
+
+        mock_time.monotonic.return_value = 1000
+        _ = vault_client.client
+        mock_time.monotonic.return_value = 1600
+        _ = vault_client.client
+
+        assert login.call_count == 2
+
+    @pytest.mark.parametrize("auth_mount_point", [None, "other"])
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.time", autospec=True)
+    def test_gcp_login_tracks_token_lease(
+        self,
+        mock_time,
+        mock_google_build,
+        mock_hvac_client,
+        mock_get_credentials,
+        mock_get_scopes,
+        auth_mount_point,
+    ):
+        mock_get_scopes.return_value = ["scope1", "scope2"]
+        mock_credentials = mock.Mock(spec=[])
+        mock_credentials.client_email = "service_account_email"
+        mock_get_credentials.return_value = (mock_credentials, "project_id")
+        mock_sign_jwt = (
+            mock_google_build.return_value.projects.return_value.serviceAccounts.return_value.signJwt
+        )
+        mock_sign_jwt.return_value.execute.return_value = {"signedJwt": "mocked_jwt"}
+        mock_time.time.return_value = 1234567890.0
+        login = mock_hvac_client.return_value.auth.gcp.login
+        login.return_value = {"auth": {"lease_duration": 600}}
+        vault_client = _VaultClient(
+            auth_type="gcp",
+            gcp_scopes="scope1,scope2",
+            role_id="role",
+            auth_mount_point=auth_mount_point,
+            session=None,
+        )
+
+        mock_time.monotonic.return_value = 1000
+        _ = vault_client.client
+        mock_time.monotonic.return_value = 1600
+        _ = vault_client.client
+
+        assert login.call_count == 2
+
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    def test_client_accepts_unparsed_login_response(self, mock_hvac):
+        mock_client = mock.MagicMock(spec=hvac.Client)
+        mock_hvac.Client.return_value = mock_client
+        login = mock_client.auth.approle.login
+        login.return_value = mock.MagicMock(spec=Response)
+        vault_client = _VaultClient(auth_type="approle", role_id="role", secret_id="pass", session=None)
+
+        _ = vault_client.client
+        _ = vault_client.client
+
+        login.assert_called_once()

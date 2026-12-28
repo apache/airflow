@@ -314,9 +314,11 @@ class VaultHook(BaseHook):
 
         :return: connection used.
         """
-        if not self.vault_client.client.is_authenticated():
+        client = self.vault_client.client
+        if not client.is_authenticated():
             self.vault_client._invalidate_client()
-        return self.vault_client.client
+            client = self.vault_client.client
+        return client
 
     def get_secret(self, secret_path: str, secret_version: int | None = None) -> dict | None:
         """
