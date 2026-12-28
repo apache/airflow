@@ -344,8 +344,9 @@ export function createRuntimeAbort(
  * second Dag with the same `dag_id` from a different `fileloc`.
  *
  * No handler body runs: a `TaskRef` is inert, so reading a Dag only walks what
- * its module already built. Reading it is also what enforces that every task
- * was called exactly once, which is why a Dag that is not fully laid out
+ * its module already built. Reading it is also what checks that the Dag is
+ * complete — every condition names a branch, every switch has a case, and every
+ * loop ends in one task — which is why a Dag that is not fully laid out
  * surfaces here.
  *
  * A Dag that cannot be finalized or serialized becomes an import error against

@@ -191,7 +191,7 @@ class TestGetExecutorAsyncKubeClient:
 
 class TestGetAsyncKubeClient:
     @pytest.mark.asyncio
-    @mock.patch("kubernetes_asyncio.config.load_incluster_config")
+    @mock.patch("kubernetes_asyncio.config.load_incluster_config", autospec=True)
     async def test_wraps_client_with_request_timeout(self, mock_load_incluster):
         """The async client carries the shared client-side request-timeout wrapper."""
         with conf_vars(
@@ -218,7 +218,7 @@ class TestGetAsyncKubeClient:
     )
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client._TimeoutAsyncK8sApiClient", autospec=True)
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.async_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.async_config", autospec=True)
     async def test_team_uses_its_own_connection_settings(
         self,
         mock_async_config,
@@ -229,7 +229,6 @@ class TestGetAsyncKubeClient:
         verify_ssl,
         monkeypatch,
     ):
-        mock_async_config.load_kube_config = mock.AsyncMock()
         monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__IN_CLUSTER", "False")
         monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__CONFIG_FILE", "/team-a/kubeconfig")
         monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__CLUSTER_CONTEXT", "team-a-context")

@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -79,7 +79,7 @@ class TestDbtCloudJobRunSensor:
             (10, True),  # SUCCESS
         ],
     )
-    @patch.object(DbtCloudHook, "get_job_run_status")
+    @patch.object(DbtCloudHook, "get_job_run_status", autospec=True)
     def test_poke(self, mock_job_run_status, job_run_status, expected_poke_result):
         mock_job_run_status.return_value = job_run_status
 
@@ -92,8 +92,8 @@ class TestDbtCloudJobRunSensor:
             (30, "exception"),  # CANCELLED
         ],
     )
-    @patch.object(DbtCloudHook, "log_job_run_failure_details")
-    @patch.object(DbtCloudHook, "get_job_run_status")
+    @patch.object(DbtCloudHook, "log_job_run_failure_details", autospec=True)
+    @patch.object(DbtCloudHook, "get_job_run_status", autospec=True)
     def test_poke_with_exception(
         self, mock_job_run_status, mock_log_failure_details, job_run_status, expected_poke_result
     ):
@@ -108,10 +108,10 @@ class TestDbtCloudJobRunSensor:
         with pytest.raises(DbtCloudJobRunException, match=error_message):
             self.sensor.poke({})
 
-        mock_log_failure_details.assert_called_once_with(run_id=RUN_ID, account_id=ACCOUNT_ID)
+        mock_log_failure_details.assert_called_once_with(ANY, run_id=RUN_ID, account_id=ACCOUNT_ID)
 
-    @mock.patch("airflow.providers.dbt.cloud.sensors.dbt.DbtCloudHook")
-    @mock.patch("airflow.providers.dbt.cloud.sensors.dbt.DbtCloudJobRunSensor.defer")
+    @mock.patch("airflow.providers.dbt.cloud.sensors.dbt.DbtCloudHook", autospec=True)
+    @mock.patch("airflow.providers.dbt.cloud.sensors.dbt.DbtCloudJobRunSensor.defer", autospec=True)
     def test_dbt_cloud_job_run_sensor_finish_before_deferred(self, mock_defer, mock_hook):
         task = DbtCloudJobRunSensor(
             dbt_cloud_conn_id=self.CONN_ID,
@@ -121,10 +121,10 @@ class TestDbtCloudJobRunSensor:
             deferrable=True,
         )
         mock_hook.return_value.get_job_run_status.return_value = DbtCloudJobRunStatus.SUCCESS.value
-        task.execute(mock.MagicMock())
+        task.execute({})
         assert not mock_defer.called
 
-    @mock.patch("airflow.providers.dbt.cloud.sensors.dbt.DbtCloudHook")
+    @mock.patch("airflow.providers.dbt.cloud.sensors.dbt.DbtCloudHook", autospec=True)
     def test_execute_with_deferrable_mode(self, mock_hook):
         """Assert execute method defer for Dbt cloud job run status sensors"""
         task = DbtCloudJobRunSensor(
@@ -150,7 +150,7 @@ class TestDbtCloudJobRunSensor:
         )
 
         msg = f"Job run {self.DBT_RUN_ID} has completed successfully."
-        with mock.patch.object(task.log, "info") as mock_log_info:
+        with mock.patch.object(task.log, "info", autospec=True) as mock_log_info:
             task.execute_complete(
                 context={}, event={"status": "success", "message": msg, "run_id": self.DBT_RUN_ID}
             )

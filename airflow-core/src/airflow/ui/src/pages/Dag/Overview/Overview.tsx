@@ -126,8 +126,8 @@ export const Overview = () => {
           colorPalette={failedTaskCount === 0 ? "green" : "failed"}
           count={failedTaskCount}
           endDate={endDate}
-          events={(failedTasks?.task_instances ?? []).map((ti) => ({
-            timestamp: ti.start_date ?? ti.logical_date,
+          events={(failedTasks?.task_instances ?? []).map((taskInstance) => ({
+            timestamp: taskInstance.start_date ?? taskInstance.logical_date,
           }))}
           isLoading={isLoading}
           label={translate("overview.buttons.failedTask", { count: failedTaskCount })}
@@ -141,8 +141,8 @@ export const Overview = () => {
           colorPalette={(failedRuns?.total_entries ?? 0) === 0 ? "green" : "failed"}
           count={failedRuns?.total_entries ?? 0}
           endDate={endDate}
-          events={(failedRuns?.dag_runs ?? []).map((dr) => ({
-            timestamp: dr.run_after,
+          events={(failedRuns?.dag_runs ?? []).map((dagRun) => ({
+            timestamp: dagRun.run_after,
           }))}
           isLoading={isLoadingFailedRuns}
           label={translate("overview.buttons.failedRun", { count: failedRuns?.total_entries ?? 0 })}
@@ -155,7 +155,7 @@ export const Overview = () => {
       </HStack>
       <HStack alignItems="flex-start" flexWrap="wrap" order={3}>
         <Box
-          borderRadius={4}
+          borderRadius="sm"
           borderStyle="solid"
           borderWidth={1}
           flex="1 1 520px"
@@ -175,7 +175,7 @@ export const Overview = () => {
           )}
         </Box>
         <Box
-          borderRadius={4}
+          borderRadius="sm"
           borderStyle="solid"
           borderWidth={1}
           flex="1 1 520px"

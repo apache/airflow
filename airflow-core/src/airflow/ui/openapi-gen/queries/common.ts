@@ -176,41 +176,6 @@ export const UseBackfillServiceListBackfillDagRunsKeyFn = ({ backfillId, limit, 
   offset?: number | undefined;
   orderBy?: string[] | undefined;
 }, queryKey?: Array<unknown>) => [useBackfillServiceListBackfillDagRunsKey, ...(queryKey ?? [{ backfillId, limit, offset, orderBy }])];
-export type BackfillServiceListBackfillsUiDefaultResponse = Awaited<ReturnType<typeof BackfillService.listBackfillsUi>>;
-export type BackfillServiceListBackfillsUiQueryResult<TData = BackfillServiceListBackfillsUiDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
-export const useBackfillServiceListBackfillsUiKey = "BackfillServiceListBackfillsUi";
-export const UseBackfillServiceListBackfillsUiKeyFn = ({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }: {
-  active?: boolean | null | undefined;
-  completedAtGt?: string | null | undefined;
-  completedAtGte?: string | null | undefined;
-  completedAtLt?: string | null | undefined;
-  completedAtLte?: string | null | undefined;
-  createdAtGt?: string | null | undefined;
-  createdAtGte?: string | null | undefined;
-  createdAtLt?: string | null | undefined;
-  createdAtLte?: string | null | undefined;
-  dagId?: string | null | undefined;
-  durationGt?: number | null | undefined;
-  durationGte?: number | null | undefined;
-  durationLt?: number | null | undefined;
-  durationLte?: number | null | undefined;
-  fromDateGt?: string | null | undefined;
-  fromDateGte?: string | null | undefined;
-  fromDateLt?: string | null | undefined;
-  fromDateLte?: string | null | undefined;
-  limit?: number | undefined;
-  maxActiveRunsGt?: number | null | undefined;
-  maxActiveRunsGte?: number | null | undefined;
-  maxActiveRunsLt?: number | null | undefined;
-  maxActiveRunsLte?: number | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  reprocessBehavior?: ReprocessBehavior | null | undefined;
-  toDateGt?: string | null | undefined;
-  toDateGte?: string | null | undefined;
-  toDateLt?: string | null | undefined;
-  toDateLte?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useBackfillServiceListBackfillsUiKey, ...(queryKey ?? [{ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }])];
 export type BackfillServiceGetBackfillProgressDefaultResponse = Awaited<ReturnType<typeof BackfillService.getBackfillProgress>>;
 export type BackfillServiceGetBackfillProgressQueryResult<TData = BackfillServiceGetBackfillProgressDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useBackfillServiceGetBackfillProgressKey = "BackfillServiceGetBackfillProgress";
@@ -906,15 +871,16 @@ export const UseImportErrorServiceGetImportErrorKeyFn = ({ importErrorId }: {
 export type ImportErrorServiceGetImportErrorsDefaultResponse = Awaited<ReturnType<typeof ImportErrorService.getImportErrors>>;
 export type ImportErrorServiceGetImportErrorsQueryResult<TData = ImportErrorServiceGetImportErrorsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useImportErrorServiceGetImportErrorsKey = "ImportErrorServiceGetImportErrors";
-export const UseImportErrorServiceGetImportErrorsKeyFn = ({ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }: {
+export const UseImportErrorServiceGetImportErrorsKeyFn = ({ bundleName, filename, filenameFolder, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }: {
   bundleName?: string | null | undefined;
   filename?: string | null | undefined;
+  filenameFolder?: string | null | undefined;
   filenamePattern?: string | null | undefined;
   filenamePrefixPattern?: string | null | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
   orderBy?: string[] | undefined;
-} = {}, queryKey?: Array<unknown>) => [useImportErrorServiceGetImportErrorsKey, ...(queryKey ?? [{ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }])];
+} = {}, queryKey?: Array<unknown>) => [useImportErrorServiceGetImportErrorsKey, ...(queryKey ?? [{ bundleName, filename, filenameFolder, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }])];
 export type JobServiceGetJobsDefaultResponse = Awaited<ReturnType<typeof JobService.getJobs>>;
 export type JobServiceGetJobsQueryResult<TData = JobServiceGetJobsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useJobServiceGetJobsKey = "JobServiceGetJobs";
@@ -1436,6 +1402,7 @@ export type BackfillServiceCancelBackfillMutationResult = Awaited<ReturnType<typ
 export type AssetStateStoreServiceSetAssetStateStoreMutationResult = Awaited<ReturnType<typeof AssetStateStoreService.setAssetStateStore>>;
 export type TaskStateStoreServiceSetTaskStateStoreMutationResult = Awaited<ReturnType<typeof TaskStateStoreService.setTaskStateStore>>;
 export type DagParsingServiceReparseDagFileMutationResult = Awaited<ReturnType<typeof DagParsingService.reparseDagFile>>;
+export type AssetServicePatchAssetWatcherMutationResult = Awaited<ReturnType<typeof AssetService.patchAssetWatcher>>;
 export type ConnectionServicePatchConnectionMutationResult = Awaited<ReturnType<typeof ConnectionService.patchConnection>>;
 export type ConnectionServiceBulkConnectionsMutationResult = Awaited<ReturnType<typeof ConnectionService.bulkConnections>>;
 export type DagRunServicePatchDagRunMutationResult = Awaited<ReturnType<typeof DagRunService.patchDagRun>>;

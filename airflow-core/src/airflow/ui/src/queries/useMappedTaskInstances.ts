@@ -67,7 +67,7 @@ export const useMappedTaskInstances = ({
         // A finished run's map indexes only change when cleared, and clearing invalidates them.
         refetchInterval: (query: { state: { data?: TaskInstanceCollectionResponse } }) =>
           isStatePending(runState) ||
-          query.state.data?.task_instances.some((ti) => isStatePending(ti.state)) === true
+          query.state.data?.task_instances.some((taskInstance) => isStatePending(taskInstance.state)) === true
             ? refetchInterval
             : false,
       };

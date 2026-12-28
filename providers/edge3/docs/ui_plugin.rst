@@ -48,7 +48,8 @@ Web UI Plugin
 The Edge provider adds a web UI plugin to the Airflow web UI. The plugin is
 made to be able to see job queue and Edge Worker status.
 
-Pending and processes tasks can be checked in "Admin" - "Edge Worker Jobs" page.
+Pending and processes tasks can be checked in "Admin" - "Edge Worker Jobs" page. The page lists the
+jobs of Dags that you can read, and the callbacks and connection tests, which belong to no Dag.
 
 Worker status can be checked via the web UI in the "Admin" - "Edge Worker" page.
 

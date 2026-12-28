@@ -256,3 +256,86 @@ def test_mirror_outputs_the_os_deps_base_digests_of_a_newer_patchlevel_too(mock_
         PINNED_TAG: NEW_DIGEST,
         "3.14.99-debian13-dev": newer_digest,
     }
+
+
+def _latest_for_preview_only(python, debian_version=None):
+    return "3.15.1" if python == "3.15" else None
+
+
+@pytest.mark.parametrize(
+    ("all_versions", "mirrored_as_preview"),
+    [
+        pytest.param(["3.14"], True, id="preview"),
+        pytest.param(["3.14", "3.15"], False, id="already-supported"),
+    ],
+)
+@mock.patch(
+    "airflow_breeze.commands.release_management_commands.PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS", ["3.15"]
+)
+@mock.patch(
+    "airflow_breeze.commands.release_management_commands.get_latest_hardened_python_patchlevel",
+    autospec=True,
+    side_effect=_latest_for_preview_only,
+)
+def test_mirror_copies_a_preview_python_at_its_newest_published_patchlevel(
+    mock_latest, all_versions, mirrored_as_preview, tmp_path
+):
+    preview_tag = "3.15.1-debian13-dev"
+    registry = FakeRegistry({PINNED_TAG: PINNED_DIGEST, preview_tag: NEW_DIGEST})
+    github_output = tmp_path / "github_output"
+    with (
+        mock.patch(
+            "airflow_breeze.commands.release_management_commands.ALL_PYTHON_MAJOR_MINOR_VERSIONS",
+            all_versions,
+        ),
+        # A version that joins Airflow gets its patchlevel pinned in the same change.
+        mock.patch.dict(
+            ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION, {} if mirrored_as_preview else {"3.15": "3.15.1"}
+        ),
+        mock.patch(
+            "airflow_breeze.commands.release_management_commands.run_command",
+            autospec=True,
+            side_effect=registry,
+        ),
+    ):
+        result = CliRunner().invoke(
+            mirror_base_images, [], env={"GITHUB_OUTPUT": str(github_output)}, catch_exceptions=False
+        )
+
+    assert result.exit_code == 0
+    preview_copies = [
+        targets for source, targets in registry.copies if source == f"dhi.io/python:{preview_tag}"
+    ]
+    assert preview_copies == [[f"{MIRROR}:{preview_tag}", f"{MIRROR}:3.15-debian13-dev"]]
+    # A preview version moves no pin and has no OS-dependencies images; a supported one has both.
+    expected_digests = {PINNED_TAG: PINNED_DIGEST}
+    if not mirrored_as_preview:
+        expected_digests[preview_tag] = NEW_DIGEST
+    assert github_output.read_text() == (
+        f"moved-past-pins={'false' if mirrored_as_preview else 'true'}\n"
+        f"os-deps-base-image-digests={json.dumps(expected_digests)}\n"
+    )
+
+
+@mock.patch("airflow_breeze.commands.release_management_commands.ALL_PYTHON_MAJOR_MINOR_VERSIONS", ["3.14"])
+@mock.patch(
+    "airflow_breeze.commands.release_management_commands.PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS", ["3.15"]
+)
+@mock.patch(
+    "airflow_breeze.commands.release_management_commands.get_latest_hardened_python_patchlevel",
+    autospec=True,
+    return_value=None,
+)
+def test_mirror_skips_a_preview_python_docker_does_not_publish(mock_latest):
+    registry = FakeRegistry({PINNED_TAG: PINNED_DIGEST})
+    with mock.patch(
+        "airflow_breeze.commands.release_management_commands.run_command",
+        autospec=True,
+        side_effect=registry,
+    ):
+        result = CliRunner().invoke(
+            mirror_base_images, [], env={"GITHUB_OUTPUT": None}, catch_exceptions=False
+        )
+
+    assert result.exit_code == 0
+    assert {source.split(":")[1].rsplit(".", 1)[0] for source in registry.sources} == {"3.14"}

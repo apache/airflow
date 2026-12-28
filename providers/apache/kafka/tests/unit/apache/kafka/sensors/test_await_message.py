@@ -30,7 +30,7 @@ def test_await_message_sensor_passes_timeout(mocker):
         timeout=timedelta(seconds=30),
     )
 
-    defer_mock = mocker.patch.object(sensor, "defer")
+    defer_mock = mocker.patch.object(sensor, "defer", autospec=True)
 
     sensor.execute({})
 

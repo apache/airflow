@@ -136,7 +136,7 @@ export const GridTI = ({
       >
         <Box
           as="span"
-          borderRadius={4}
+          borderRadius="sm"
           display="flex"
           outlineColor={isSelectedTaskInstance ? selectedOutlineColor : undefined}
           outlineOffset={isStacked ? "0px" : "1px"}
@@ -158,7 +158,7 @@ export const GridTI = ({
           >
             <Badge
               alignItems="center"
-              borderRadius={4}
+              borderRadius="sm"
               colorPalette={frontCardState}
               data-selected={isSelectedTaskInstance || undefined}
               data-testid="task-state-badge"

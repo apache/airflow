@@ -100,10 +100,10 @@ describe("groupFoldersByBundle", () => {
     ]);
 
     const analytics = bundles.find((bundle) => bundle.bundleName === "analytics");
-    const ml = bundles.find((bundle) => bundle.bundleName === "ml");
+    const mlBundle = bundles.find((bundle) => bundle.bundleName === "ml");
 
     expect(analytics?.tree[0]?.children[0]?.path).toBe("team_a/etl");
-    expect(ml?.tree[0]?.children[0]?.path).toBe("team_a/etl");
+    expect(mlBundle?.tree[0]?.children[0]?.path).toBe("team_a/etl");
   });
 
   it("builds a full folder tree within each bundle", () => {

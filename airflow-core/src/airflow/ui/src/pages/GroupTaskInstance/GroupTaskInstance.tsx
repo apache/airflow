@@ -36,7 +36,7 @@ export const GroupTaskInstance = () => {
 
   const { summariesByRunId } = useGridTiSummariesStream({ dagId, runIds: runId ? [runId] : [] });
   const gridTISummaries = summariesByRunId.get(runId);
-  const taskInstance = gridTISummaries?.task_instances.find((ti) => ti.task_id === groupId);
+  const taskInstance = gridTISummaries?.task_instances.find((instance) => instance.task_id === groupId);
 
   const isLoopGroup = useIsLoopGroup(groupId);
 

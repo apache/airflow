@@ -85,9 +85,9 @@ No single layer is sufficient on its own. They work together.
        agent: ``toolsets``, ``agent_params``, or any capability, including your own.
        That covers ``AgentOperator``, the other LLM operators, an agent you build with
        ``PydanticAIHook.create_agent``, and one you build with ``Agent(...)`` and give
-       ``MaskingCapability`` (see :doc:`frameworks/pydantic_ai`). The SQL, hook, object storage, DataFusion, MCP,
-       sandbox and managed-agent toolsets apply it wherever they run, including in a Pydantic AI agent
-       you build yourself.
+       ``MaskingCapability`` (see :doc:`frameworks/pydantic_ai`). The SQL, hook, object storage, HTTP,
+       DataFusion, MCP, sandbox and managed-agent toolsets apply it wherever they run, including in a
+       Pydantic AI agent you build yourself.
      - Masks only secrets Airflow has registered, such as connection passwords and
        sensitive connection extras. A credential that exists only in the data itself is
        not recognized. Not masked: prompts, model output, errors raised while validating
@@ -106,6 +106,21 @@ No single layer is sufficient on its own. They work together.
        real limit, so scope its role or key to the prefix you pass as ``path``. On a
        filesystem that follows symlinks on the server side, such as SFTP, the path check
        cannot see where a link leads.
+   * - **HttpToolset: one fixed GET endpoint**
+     - The agent can call one ``GET`` endpoint on the host of the connection and fill in only
+       the query parameters ``query_schema`` declares. Every limit in it (``enum``,
+       ``pattern``, ranges) is enforced when the agent calls the tool, before the request is sent,
+       and a keyword the toolset cannot enforce is refused when the Dag is parsed. The method, path, headers and request
+       options are not the model's to set. Redirects are never followed, and the wait for the
+       connection and for each read of the response is limited to 30 seconds unless you change
+       ``timeout``.
+     - The host and credentials come from the connection, so what that connection can reach is
+       the real limit: scope its credentials. The response body goes to the model, and text
+       from a server you do not control can try to instruct it. ``timeout`` is not a limit on
+       the whole request: a server that keeps sending slowly can take longer. A header value the
+       server echoes back is masked only when Airflow's secrets masker treats the header name
+       as sensitive; keep credentials in the connection.
+       See :ref:`howto/toolset:http:headers`.
    * - **HookToolset: explicit allow-list**
      - Only methods listed in ``allowed_methods`` are exposed as tools.
        Auto-discovery is not supported. Methods are validated at Dag parse
@@ -116,7 +131,10 @@ No single layer is sufficient on its own. They work together.
      - ``allow_writes=False`` (default) validates every SQL query through
        ``validate_sql()``: SELECT-family and read-only metadata
        (``DESCRIBE``/``SHOW``) statements pass; INSERT, UPDATE, DELETE, DROP,
-       and writes hidden behind ``EXPLAIN`` are rejected.
+       writes hidden behind ``EXPLAIN``, SQL comments (``/*+ ... */`` hints included)
+       and Unicode-escaped identifiers or strings (``U&"..."``, ``U&'...'``) are
+       rejected. With ``allow_writes=True`` comments and Unicode escapes are rejected
+       only when ``allowed_tables`` is set; without it the SQL is sent as written.
      - Does not prevent the agent from reading sensitive data that the
        database user has SELECT access to. Without ``allowed_tables`` the check is
        statement-level only: a side-effecting function inside a SELECT
@@ -132,7 +150,8 @@ No single layer is sufficient on its own. They work together.
    * - **DataFusionToolset: read-only by default**
      - ``allow_writes=False`` (default) validates every SQL query through
        ``validate_sql()`` and rejects CREATE TABLE, CREATE VIEW, INSERT
-       INTO, and other non-SELECT statements.
+       INTO, other non-SELECT statements, and any query with a SQL comment or a
+       Unicode-escaped identifier or string.
      - Does not prevent the agent from reading any registered data source.
    * - **SQLToolset: allowed_tables**
      - Restricts the agent to listed tables across ``list_tables``,
@@ -141,9 +160,21 @@ No single layer is sufficient on its own. They work together.
        ``DESCRIBE``) is checked against the list before execution.
      - Rejects ``COPY`` and every function sqlglot cannot type (the channel for
        ``pg_read_file`` / ``query_to_xml`` / ``dblink``) unless named in
-       ``allowed_functions``. Fail-closed, but only as exact as the SQL parser. Not a
+       ``allowed_functions``, and every table-valued function, including one under
+       ``LATERAL``, even when named there. Fail-closed, but only as exact as the SQL
+       parser. Not a
        security boundary -- always pair it with least-privilege database grants. See
        :ref:`allowed-tables-enforcement` below.
+   * - **SQLToolset: allowed_columns**
+     - With ``allowed_tables``, narrows the agent to some columns of a listed table.
+       ``get_schema`` shows only those columns, and ``query`` replaces each restricted table
+       with a subquery of its allowed columns before running, so the database refuses any
+       other column of that table. A query that cannot be rewritten that way is refused. See
+       :ref:`allowed-columns-enforcement`.
+     - Only as exact as the SQL parser, and columns are restricted by name. Not a security
+       boundary -- the database's column privileges, views or masking policies are. Table
+       comments and database error text are not filtered. Column lists are read once per
+       toolset, so recreate it after a schema change.
    * - **SQLToolset: max_rows / max_result_bytes**
      - Bounds a query result by rows (default 50) and by serialized size
        (default 64 KiB), preventing the agent from pulling entire tables into
@@ -196,14 +227,22 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
   caught too -- through subqueries, CTEs, JOINs, set operations (``UNION`` etc.),
   ``DESCRIBE``, catalog views such as ``information_schema``, and DML. CTE
   references are excluded by lexical scope, so a same-named CTE in another scope
-  cannot hide a real table, and the database/catalog is part of the match, so a
-  cross-database reference like ``otherdb.public.orders`` is refused.
+  cannot hide a real table. A reference to a CTE's own name inside its definition is
+  taken for the CTE only under ``WITH RECURSIVE`` in the last branch of a ``UNION`` or
+  ``UNION ALL`` (not DuckDB's ``UNION BY NAME``); anywhere else it is checked as a
+  table. The database/catalog is part of the match, so a cross-database reference like
+  ``otherdb.public.orders`` is refused. Table names are compared ignoring ASCII case only, while a
+  reference names a CTE only when spelled in the same case (see :ref:`sql-toolset-name-matching`).
 - Constructs the list cannot describe are rejected outright while it is active:
-  table-valued functions (``dblink``), ``TABLE('name')`` row sources, the
-  ``TABLE <name>`` shorthand, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``
-  (file/program I/O), and **inline comments** -- because parser-vs-engine differences
-  hide in comments (MySQL executes ``/*! ... */`` while sqlglot and other engines
-  ignore it).
+  table-valued functions (``dblink``), including one under ``LATERAL`` other than a
+  subquery or a column generator such as ``UNNEST``, ``TABLE('name')`` row sources, the
+  ``TABLE <name>`` shorthand, ``x IN <name>`` with a bare name, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``
+  (file/program I/O), and **comments and Unicode escapes** (``U&"..."``), even with
+  ``allow_writes=True`` -- because parser-vs-engine differences hide in them (MySQL
+  executes ``/*! ... */`` while sqlglot and other engines ignore it, and PostgreSQL
+  decodes ``U&"n\0065xtval"`` to ``nextval`` while whether sqlglot does depends on its
+  release and the dialect). With
+  ``allow_writes=False`` these are rejected whether or not ``allowed_tables`` is set.
 - **Any function sqlglot does not recognize is rejected (fail-closed).** A function
   whose string argument reaches data outside the table graph --
   ``pg_read_file('/etc/passwd')`` (a file), ``query_to_xml('SELECT * FROM other_table', ...)``
@@ -222,6 +261,10 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
           allowed_tables=["orders"],
           allowed_functions=["json_build_object"],  # opt in per function you trust
       )
+
+  Listing a function only permits calling it on values. Used as a table source, in
+  ``FROM`` or under ``LATERAL``, it is still refused, because the tables it reads cannot
+  be checked against the list.
 
 So ``SELECT * FROM secrets`` with ``allowed_tables=["orders"]`` is refused, and
 the rejection is handed back to the agent so it can re-target an allowed table.
@@ -248,11 +291,48 @@ correctable error), while the database role is the boundary that holds even if
 the agent reaches data the parser cannot see. The connection should use a
 database user with the minimum privileges required.
 
+.. _allowed-columns-enforcement:
+
+How ``allowed_columns`` is enforced
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``allowed_columns`` narrows the tables on the ``allowed_tables`` list further, to some of
+their columns. ``get_schema`` leaves the other columns out. Before ``query`` runs a statement,
+each reference to a restricted table is replaced by a subquery of its allowed columns,
+``FROM customers c`` becoming ``FROM (SELECT "id", "name" FROM customers) c``, and the rest of
+the SQL runs as written. The database resolves every column itself, so a column that is not
+allowed does not exist for the query and the database reports it as missing. The rewritten
+SQL is parsed again, and a query in which a restricted table is not read through its subquery
+is refused. ``check_query`` makes the same checks without running the query, so it does not
+report a column that is not allowed.
+
+A query that cannot be rewritten is refused before it runs: one that reaches a restricted
+table when the connection's SQL dialect cannot be resolved, ``DESCRIBE`` of a restricted
+table, ``PRAGMA`` and ``SHOW`` whatever they name, an ``INSERT``, ``UPDATE``, ``DELETE``,
+``MERGE`` or ``CREATE TABLE ... AS`` that reaches a restricted table, a restricted table
+with syntax attached to it (``TABLESAMPLE``, ``PIVOT``, ``ONLY``, a table hint, time
+travel) or outside a plain ``FROM`` or ``JOIN`` item, a ``WITH RECURSIVE`` CTE named like a
+restricted table that uses that name in its own definition, a reference to a CTE that sits
+inside the definition of another CTE whose name differs from it only in case
+(``WITH customers AS (...), Customers AS (SELECT * FROM customers)``), and ``IN <name>`` with a
+bare name, on every dialect, whichever table it names.
+
+Like ``allowed_tables``, this is an application-level guardrail and not a boundary: it
+relies on the parser reading the query as the database does, so combine it with the
+database's column-level ``GRANT``, views or masking policies. Columns are restricted by name:
+a hidden column renamed to an allowed name, or the same data exposed by a view or another
+allowed table, can be read. A function in ``allowed_functions`` that reads a whole table or
+runs arbitrary SQL is beyond its reach. Table comments are not filtered. The column lists
+are read once per toolset, so create a new toolset after a schema change. See
+:ref:`sql-toolset-allowed-columns` for the configuration, what changes for the agent's
+queries, and how column names are matched.
+
 ``HookToolset`` guidelines
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - List only the methods the agent needs. Never expose ``run()`` or
-  ``get_connection()``: these give broad access.
+  ``get_connection()``: these give broad access. To let an agent call an HTTP endpoint, use
+  :doc:`toolsets/http` instead of exposing ``HttpHook.run()``.
 - Prefer read-only methods (``list_*``, ``get_*``, ``describe_*``).
 - The agent controls arguments. If a method accepts a ``path`` parameter,
   the agent can pass any path the hook has access to, unless the Dag author pins it with

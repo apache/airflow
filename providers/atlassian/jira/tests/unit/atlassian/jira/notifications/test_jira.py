@@ -37,7 +37,7 @@ jira_create_issue_payload = dict(
 
 
 class TestJiraNotifier:
-    @mock.patch.object(JiraHook, "get_conn")
+    @mock.patch.object(JiraHook, "get_conn", autospec=True)
     def test_jira_notifier(self, mock_jira_hook, create_dag_without_db):
         notifier = send_jira_notification(
             jira_conn_id="jira_default",
@@ -50,7 +50,7 @@ class TestJiraNotifier:
         notifier({"dag": create_dag_without_db("test_jira_notifier")})
         mock_jira_hook.return_value.create_issue.assert_called_once_with(jira_create_issue_payload)
 
-    @mock.patch.object(JiraHook, "get_conn")
+    @mock.patch.object(JiraHook, "get_conn", autospec=True)
     def test_jira_notifier_with_notifier_class(self, mock_jira_hook, create_dag_without_db):
         notifier = JiraNotifier(
             jira_conn_id="jira_default",
@@ -63,7 +63,7 @@ class TestJiraNotifier:
         notifier({"dag": create_dag_without_db("test_jira_notifier")})
         mock_jira_hook.return_value.create_issue.assert_called_once_with(jira_create_issue_payload)
 
-    @mock.patch.object(JiraHook, "get_conn")
+    @mock.patch.object(JiraHook, "get_conn", autospec=True)
     def test_jira_notifier_templated(self, mock_jira_hook, create_dag_without_db):
         notifier = send_jira_notification(
             jira_conn_id="jira_default",
@@ -98,7 +98,7 @@ class TestJiraNotifier:
     @pytest.mark.asyncio
     @mock.patch(
         "airflow.providers.atlassian.jira.notifications.jira.JiraAsyncHook.create_issue",
-        new_callable=mock.AsyncMock,
+        autospec=True,
     )
     async def test_jira_async_notifier(self, mock_jira_hook, create_dag_without_db):
         notifier = send_jira_notification(
@@ -111,4 +111,4 @@ class TestJiraNotifier:
             labels=["airflow-dag-failure"],
         )
         await notifier.async_notify({"dag": create_dag_without_db("test_jira_notifier")})
-        mock_jira_hook.assert_called_once_with(jira_create_issue_payload)
+        mock_jira_hook.assert_called_once_with(mock.ANY, jira_create_issue_payload)
