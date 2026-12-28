@@ -437,7 +437,7 @@ def _as_airflow_tool(
             if result.content:
                 log.warning(
                     "Tool %s: ToolReturn.content is not sent to this framework's model; "
-                    "put it in return_value",
+                    "put any text it needs in return_value",
                     name,
                 )
             result = result.return_value

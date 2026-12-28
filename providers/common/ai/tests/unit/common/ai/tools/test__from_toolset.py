@@ -214,7 +214,8 @@ class TestToolReturnResult:
         asyncio.run(step.call({}))
 
         message = (
-            "Tool step: ToolReturn.content is not sent to this framework's model; put it in return_value"
+            "Tool step: ToolReturn.content is not sent to this framework's model; "
+            "put any text it needs in return_value"
         )
         assert [r.levelno for r in caplog.records if r.getMessage() == message] == (
             [logging.WARNING] if warned else []

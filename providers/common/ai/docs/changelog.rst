@@ -56,10 +56,11 @@ Changelog
   bridge returns one for a tool that declares an MCP Apps UI resource, and from pydantic-ai
   2.84.0 also for a result that carries application ``_meta`` or a block meant only for the
   user. The model now gets ``return_value``. ``metadata`` is not sent, and neither is
-  ``content``: a custom toolset that needs the model to see it has to put it in
-  ``return_value``. A ``ToolReturn`` nested inside another value, such as a list, a dict or
-  another ``ToolReturn``'s ``return_value``, is still handed on as before. ``AgentOperator``
-  does not use these adapters, so its behavior does not change.
+  ``content``: a custom toolset has to put any text the model needs in ``return_value``.
+  Images and other binary content cannot be passed this way, because these adapters do not
+  turn ``return_value`` into media. A ``ToolReturn`` nested inside another value, such as a
+  list, a dict or another ``ToolReturn``'s ``return_value``, is still handed on as before.
+  ``AgentOperator`` does not use these adapters, so its behavior does not change.
 
 .. warning::
   ``ModalSandboxBackend`` **no longer runs the image's default command**
