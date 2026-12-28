@@ -24,6 +24,8 @@ import pytest
 from airflow.providers.amazon.aws.hooks.elasticache_replication_group import ElastiCacheReplicationGroupHook
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 class TestElastiCacheReplicationGroupHook:
     REPLICATION_GROUP_ID = "test-elasticache-replication-group-hook"
@@ -46,7 +48,7 @@ class TestElastiCacheReplicationGroupHook:
     def setup_method(self):
         self.hook = ElastiCacheReplicationGroupHook()
         # noinspection PyPropertyAccess
-        self.hook.conn = mock.Mock()
+        self.hook.conn = mock.Mock(spec=get_client_class("elasticache"))
 
         # We need this for every test
         self.hook.conn.create_replication_group.return_value = {

@@ -60,9 +60,11 @@ class TestBatchClient:
         assert self.batch_client.client == self.client_mock  # setup client property
 
         # don't pause in these unit tests
-        self.mock_delay = mock.Mock(return_value=None)
+        self.mock_delay = mock.create_autospec(self.batch_client.delay, return_value=None)
         self.batch_client.delay = self.mock_delay
-        self.mock_exponential_delay = mock.Mock(return_value=0)
+        self.mock_exponential_delay = mock.create_autospec(
+            self.batch_client.exponential_delay, return_value=0
+        )
         self.batch_client.exponential_delay = self.mock_exponential_delay
 
     def test_init(self):
@@ -124,22 +126,13 @@ class TestBatchClient:
         self.client_mock.describe_jobs.return_value = {"jobs": [{"jobId": JOB_ID, "status": "SUCCEEDED"}]}
 
         batch_log_fetcher = mock.Mock(spec=AwsTaskLogFetcher)
-        mock_get_batch_log_fetcher = mock.Mock(return_value=batch_log_fetcher)
+        mock_get_batch_log_fetcher = mock.Mock(spec=["__call__"], return_value=batch_log_fetcher)
 
-        thread_start = mock.Mock()
-        thread_stop = mock.Mock()
-        thread_join = mock.Mock()
-
-        with (
-            mock.patch.object(batch_log_fetcher, "start", thread_start) as mock_fetcher_start,
-            mock.patch.object(batch_log_fetcher, "stop", thread_stop) as mock_fetcher_stop,
-            mock.patch.object(batch_log_fetcher, "join", thread_join) as mock_fetcher_join,
-        ):
-            self.batch_client.wait_for_job(JOB_ID, get_batch_log_fetcher=mock_get_batch_log_fetcher)
-            mock_get_batch_log_fetcher.assert_called_with(JOB_ID)
-            mock_fetcher_start.assert_called_once()
-            mock_fetcher_stop.assert_called_once()
-            mock_fetcher_join.assert_called_once()
+        self.batch_client.wait_for_job(JOB_ID, get_batch_log_fetcher=mock_get_batch_log_fetcher)
+        mock_get_batch_log_fetcher.assert_called_with(JOB_ID)
+        batch_log_fetcher.start.assert_called_once()
+        batch_log_fetcher.stop.assert_called_once()
+        batch_log_fetcher.join.assert_called_once()
 
     def test_poll_job_running_for_status_running(self):
         self.client_mock.describe_jobs.return_value = {"jobs": [{"jobId": JOB_ID, "status": "RUNNING"}]}

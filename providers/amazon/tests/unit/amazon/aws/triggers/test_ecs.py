@@ -24,6 +24,7 @@ import pytest
 from botocore.exceptions import ClientError, WaiterError
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.providers.amazon.aws.hooks.base_aws import AwsGenericHook
 from airflow.providers.amazon.aws.hooks.ecs import EcsHook
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.triggers.ecs import (
@@ -31,16 +32,15 @@ from airflow.providers.amazon.aws.triggers.ecs import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 if TYPE_CHECKING:
     from airflow.triggers.base import TriggerEvent
 
 
 def _make_async_hook(client):
-    ctx = mock.MagicMock()
-    ctx.__aenter__ = AsyncMock(return_value=client)
-    ctx.__aexit__ = AsyncMock(return_value=False)
-    instance = mock.MagicMock()
-    instance.get_async_conn = AsyncMock(return_value=ctx)
+    instance = mock.MagicMock(spec=AwsGenericHook)
+    instance.get_async_conn.return_value.__aenter__.return_value = client
     return instance
 
 
@@ -121,10 +121,10 @@ class TestTaskDoneTrigger:
     @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
     async def test_run_builds_hooks_with_generic_params(self, ecs_hook_cls, logs_hook_cls):
-        ecs_client = mock.MagicMock()
-        ecs_client.get_waiter().wait = AsyncMock()
+        ecs_client = mock.MagicMock(spec=get_client_class("ecs"))
+        ecs_client.get_waiter().wait = AsyncMock(spec=["__call__"])
         ecs_hook_cls.return_value = _make_async_hook(ecs_client)
-        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock())
+        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock(spec=get_client_class("logs")))
 
         trigger = TaskDoneTrigger(
             cluster="cluster",
@@ -160,10 +160,10 @@ class TestTaskDoneTrigger:
     async def test_run_reads_logs_from_log_region(
         self, ecs_hook_cls, logs_hook_cls, log_region_name, expected_logs_hook_region
     ):
-        ecs_client = mock.MagicMock()
-        ecs_client.get_waiter().wait = AsyncMock()
+        ecs_client = mock.MagicMock(spec=get_client_class("ecs"))
+        ecs_client.get_waiter().wait = AsyncMock(spec=["__call__"])
         ecs_hook_cls.return_value = _make_async_hook(ecs_client)
-        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock())
+        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock(spec=get_client_class("logs")))
 
         trigger = TaskDoneTrigger(
             cluster="cluster",
@@ -258,9 +258,9 @@ class TestTaskDoneTrigger:
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
     @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_until_error(self, _, client_mock):
-        a_mock = mock.MagicMock()
+        a_mock = mock.MagicMock(spec=get_client_class("ecs"))
         client_mock.return_value.__aenter__.return_value = a_mock
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = [
             WaiterError("name", "reason", {"tasks": [{"lastStatus": "my_status"}]}),
             WaiterError("name", "reason", {"tasks": [{"lastStatus": "my_status"}]}),
@@ -279,9 +279,9 @@ class TestTaskDoneTrigger:
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
     @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_until_timeout(self, _, client_mock):
-        a_mock = mock.MagicMock()
+        a_mock = mock.MagicMock(spec=get_client_class("ecs"))
         client_mock.return_value.__aenter__.return_value = a_mock
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         wait_mock.side_effect = WaiterError("name", "reason", {"tasks": [{"lastStatus": "my_status"}]})
         a_mock.get_waiter().wait = wait_mock
 
@@ -298,9 +298,9 @@ class TestTaskDoneTrigger:
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
     @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_success(self, _, client_mock):
-        a_mock = mock.MagicMock()
+        a_mock = mock.MagicMock(spec=get_client_class("ecs"))
         client_mock.return_value.__aenter__.return_value = a_mock
-        wait_mock = AsyncMock()
+        wait_mock = AsyncMock(spec=["__call__"])
         a_mock.get_waiter().wait = wait_mock
 
         trigger = TaskDoneTrigger("cluster", "my_task_arn", 0, 10, None, None)

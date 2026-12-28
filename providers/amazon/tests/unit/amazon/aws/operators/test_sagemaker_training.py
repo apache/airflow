@@ -108,7 +108,7 @@ class TestSageMakerTrainingOperator:
             "ResponseMetadata": {"HTTPStatusCode": 200},
         }
         self.sagemaker.check_if_job_exists = False
-        self.sagemaker._check_if_job_exists = mock.MagicMock()
+        self.sagemaker._check_if_job_exists = mock.create_autospec(self.sagemaker._check_if_job_exists)
         self.sagemaker.execute({})
         self.sagemaker._check_if_job_exists.assert_not_called()
         mock_training.assert_called_once_with(

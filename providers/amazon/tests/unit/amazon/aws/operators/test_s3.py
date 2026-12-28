@@ -18,11 +18,12 @@
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import shutil
 import sys
 from datetime import timedelta
-from io import BytesIO
+from io import BufferedReader, BytesIO
 from tempfile import mkdtemp
 from unittest import mock
 from unittest.mock import ANY
@@ -267,7 +268,7 @@ class TestS3FileTransformOperator:
                 raise e
 
     @mock.patch("subprocess.Popen", autospec=True)
-    @mock.patch.object(S3FileTransformOperator, "log")
+    @mock.patch.object(S3FileTransformOperator, "log", spec=logging.Logger)
     @mock_aws
     def test_execute_with_transform_script(self, mock_log, mock_popen):
         process_output = [b"Foo", b"Bar", b"Baz"]
@@ -416,11 +417,12 @@ class TestS3FileTransformOperator:
 
     @staticmethod
     def mock_process(mock_popen, return_code=0, process_output=None):
-        mock_proc = mock.MagicMock()
+        mock_proc = mock_popen.return_value
+        mock_proc.__enter__.return_value = mock_proc
         mock_proc.returncode = return_code
+        mock_proc.stdout = mock.MagicMock(spec=BufferedReader)
         mock_proc.stdout.readline.side_effect = process_output or []
         mock_proc.wait.return_value = None
-        mock_popen.return_value.__enter__.return_value = mock_proc
 
     def s3_paths(self):
         conn = boto3.client("s3")
@@ -452,7 +454,7 @@ class TestS3ListOperator:
             prefix="TEST",
             delimiter=".csv",
         )
-        operator.hook = mock.MagicMock()
+        operator.hook = mock.MagicMock(spec=S3Hook)
         operator.hook.list_keys.return_value = ["TEST1.csv", "TEST2.csv", "TEST3.csv"]
 
         files = operator.execute(None)
@@ -480,7 +482,7 @@ class TestS3ListPrefixesOperator:
         operator = S3ListPrefixesOperator(
             task_id="test-s3-list-prefixes-operator", bucket=BUCKET_NAME, prefix="test/", delimiter="/"
         )
-        operator.hook = mock.MagicMock()
+        operator.hook = mock.MagicMock(spec=S3Hook)
         operator.hook.list_prefixes.return_value = ["test/"]
 
         subfolders = operator.execute(None)
@@ -1212,7 +1214,7 @@ class TestS3DeleteObjectsOperator:
         )
 
         op = S3DeleteObjectsOperator(task_id="test_task_s3_delete_single_object", bucket=bucket, keys=keys)
-        op.hook = mock.MagicMock()
+        op.hook = mock.MagicMock(spec=S3Hook)
         op.execute(None)
 
         lineage = op.get_openlineage_facets_on_complete(None)
@@ -1252,7 +1254,7 @@ class TestS3DeleteObjectsOperator:
         ]
 
         op = S3DeleteObjectsOperator(task_id="test_task_s3_delete_single_object", bucket=bucket, keys=keys)
-        op.hook = mock.MagicMock()
+        op.hook = mock.MagicMock(spec=S3Hook)
         op.execute(None)
 
         lineage = op.get_openlineage_facets_on_complete(None)

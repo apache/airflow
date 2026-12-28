@@ -248,8 +248,11 @@ Draft state and labels:
 Like project CI, fork CI tests your branch merged with the target branch, as the target branch was
 when the run started; a push that conflicts with it fails at once and asks you to rebase. The
 ``CI passed`` check that merging requires is reported only when that commit of the target branch is
-fewer than 200 commits behind the target branch. Otherwise the pull request comment asks you to
-rebase on ``upstream/main`` (or the target branch) and push, which runs fork CI again. Details:
+fewer than 300 commits behind the target branch. Otherwise the pull request comment asks you to
+rebase on ``upstream/main`` (or the target branch) and push, which runs fork CI again. On a pull
+request to ``main`` this is checked again while it waits, by the rules in
+`When CI passed asks to rebase`_, so a green pull request that waits long for review can be asked
+to rebase later. Details:
 `Tested base <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#tested-base>`__.
 
 When fork CI fails in code you did not change
@@ -284,7 +287,8 @@ Changes to CI files
 ^^^^^^^^^^^^^^^^^^^
 
 If your pull request changes files that decide which CI jobs run and where (anything under
-``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
+``.github/``, except files such as templates, ``CODEOWNERS`` and agent skills, anything under
+``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
 ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a run in your fork cannot verify it,
 because that run would use the files you changed. As soon as the monitor sees such a commit, the
 pull request is labelled ``needs project ci`` instead of ``ready for maintainer review``,
@@ -360,10 +364,13 @@ merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefo
 with "Author's turn: rebase onto main and push" when its latest green run started before
 ``main`` reached a commit that is:
 
-* 199 commits behind the current ``main``, so the run tested a ``main`` 200 or more commits
-  behind, or
+* 299 commits behind the current ``main``, so the run tested a ``main`` 300 or more commits
+  behind (about nine days of ``main``), or
 * the merge of the newest pull request a maintainer labelled ``must rebase``, for example one
   that added a static check open pull requests may fail. The status names that pull request.
+
+On a pull request that uses fork CI, the same two rules apply to the commit of ``main`` that its
+fork run tested, and ``CI passed`` waits with "Author's turn: rebase and push".
 
 Maintainers add ``must rebase`` to a pull request, before or after it merges, when green CI runs
 of an older ``main`` should no longer count once it is in. What counts is when it merged, not when

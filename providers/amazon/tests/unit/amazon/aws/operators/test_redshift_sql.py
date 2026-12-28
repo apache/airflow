@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import call, create_autospec, patch
 
 import pytest
 
@@ -33,6 +33,8 @@ from airflow.providers.common.compat.openlineage.facet import (
     SQLJobFacet,
 )
 from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 MOCK_REGION_NAME = "eu-north-1"
 
@@ -65,7 +67,7 @@ class TestRedshiftSQLOpenLineage:
             ),
         ],
     )
-    @patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn")
+    @patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.conn", spec=get_client_class("redshift"))
     def test_execute_openlineage_events(
         self,
         mock_aws_hook_conn,
@@ -88,14 +90,13 @@ class TestRedshiftSQLOpenLineage:
         }
 
         class RedshiftSQLHook(OriginalRedshiftSQLHook):
-            get_conn = MagicMock(name="conn")
-            get_connection = MagicMock()
-
             def get_first(self, *_):
                 self.log.error("CALLING FIRST")
                 return [f"{DB_NAME}.{DB_SCHEMA_NAME}"]
 
         dbapi_hook = RedshiftSQLHook()
+        dbapi_hook.get_conn = create_autospec(dbapi_hook.get_conn)
+        dbapi_hook.get_connection = create_autospec(dbapi_hook.get_connection)
 
         class RedshiftOperatorForTest(SQLExecuteQueryOperator):
             def get_db_hook(self):

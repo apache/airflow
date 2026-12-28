@@ -23,7 +23,8 @@ from sqlalchemy import delete, or_
 
 from airflow import models
 from airflow.providers.amazon.aws.transfers.s3_to_sql import S3ToSqlOperator
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, BaseHook
+from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.utils.session import create_session
 
 pytestmark = pytest.mark.db_test
@@ -66,20 +67,18 @@ class TestS3ToSqlTransfer:
 
     @pytest.fixture
     def mock_parser(self):
-        return MagicMock()
+        return MagicMock(spec=["__call__"])
 
     @pytest.fixture
     def mock_bad_hook(self):
-        bad_hook = MagicMock()
-        del bad_hook.insert_rows
-        return bad_hook
+        return MagicMock(spec=BaseHook)
 
     @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.NamedTemporaryFile", autospec=True)
     @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.BaseHook.get_connection", autospec=True)
     @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.S3Hook.get_key", autospec=True)
     def test_execute(self, mock_get_key, mock_get_connection, mock_tempfile, mock_parser):
-        mock_conn = MagicMock()
-        mock_hook = MagicMock()
+        mock_conn = MagicMock(spec=["get_hook"])
+        mock_hook = MagicMock(spec=DbApiHook)
         mock_conn.get_hook.return_value = mock_hook
         mock_get_connection.return_value = mock_conn
 
@@ -111,7 +110,7 @@ class TestS3ToSqlTransfer:
     def test_execute_with_bad_hook(
         self, mock_get_key, mock_get_connection, mock_tempfile, mock_parser, mock_bad_hook
     ):
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=["get_hook"])
         mock_conn.get_hook.return_value = mock_bad_hook
         mock_get_connection.return_value = mock_conn
 
@@ -120,8 +119,8 @@ class TestS3ToSqlTransfer:
 
     @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.BaseHook.get_connection", autospec=True)
     def test_hook_params(self, mock_get_connection, mock_parser):
-        mock_conn = MagicMock()
-        mock_hook = MagicMock()
+        mock_conn = MagicMock(spec=["get_hook"])
+        mock_hook = MagicMock(spec=DbApiHook)
         mock_hook.log_sql = False
         mock_conn.get_hook.return_value = mock_hook
         mock_get_connection.return_value = mock_conn

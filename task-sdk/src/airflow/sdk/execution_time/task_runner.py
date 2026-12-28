@@ -196,6 +196,7 @@ if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger as Logger
 
     from airflow.dag_processing.dagbag import BundleDagBag
+    from airflow.sdk.api.datamodels._generated import BundleInfo
     from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
     from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
     from airflow.sdk.definitions.context import Context
@@ -263,9 +264,6 @@ class RuntimeTaskInstance(TaskInstance):
 
     _state_store_clear_owed: bool = False
     """True once a successful task has been reported to the supervisor and ``clear_on_success`` still owes the custom backend a delete; finalize() does it last, after every callback and listener, so a slow remote delete cannot eat the task_success_overtime budget ahead of them. finalize() is the seam both the subprocess and the in-process (dag.test()) paths cross."""
-
-    _failure_metrics_emitted: bool = False
-    """True once the failure counters have been recorded, so a second pass through the failure path (one attempt raised part-way through) does not count the same failure twice."""
 
     _ti_context_from_server: Annotated[TIRunContext | None, Field(repr=False)] = None
     """The Task Instance context from the API server, if any."""
@@ -1976,6 +1974,33 @@ def parse_bundle_dag_file(
     )
 
 
+def load_dag_task(
+    bundle_info: BundleInfo, dag_rel_path: str, dag_id: str, task_id: str
+) -> BaseOperator | MappedOperator:
+    """
+    Import the Dag file at *dag_rel_path* from its pinned bundle, and return task *task_id* of Dag *dag_id*.
+
+    The Python sidecar uses this to resolve the arguments of a Python Dag's mapped stub task. It registers
+    the Dag's XCom model classes as :func:`parse` does, so the sidecar reads a structured upstream output.
+
+    :raises LookupError: if the file declares no such Dag or task.
+    """
+    bundle_instance = initialize_ti_bundle(bundle_info)
+    bag = parse_bundle_dag_file(
+        os.fspath(Path(bundle_instance.path, dag_rel_path)), bundle_instance.path, bundle_info.name
+    )
+    if (dag := bag.dags.get(dag_id)) is None:
+        message = f"Dag {dag_id!r} is not in {dag_rel_path!r}"
+        if bag.import_errors:
+            message += "; importing it failed: " + "\n".join(bag.import_errors.values())
+        raise LookupError(message)
+    task = dag.task_dict.get(task_id)
+    if not isinstance(task, (BaseOperator, MappedOperator)):
+        raise LookupError(f"Task {task_id!r} is not in Dag {dag_id!r}")
+    _register_deserialization_allowed_classes(dag, log)
+    return task
+
+
 @detail_span("parse")
 def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
     bundle_info = what.bundle_info
@@ -2662,9 +2687,6 @@ def run(
     state: TaskInstanceState | None = None
     error: BaseException | None = None
 
-    stats_tags = ti.stats_tags
-    stats.incr("ti.start", tags=stats_tags)
-
     try:
         state, msg, error = _run_task_and_map_outcome(ti, context, log)
     except Exception as e:
@@ -2673,11 +2695,6 @@ def run(
         # skipping the retry decision and every callback in ``finalize()``.
         msg, state, error = _handle_handler_failure(ti, e, log, context)
     finally:
-        # `state` may still be unset if an exception handler above raised before
-        # binding it
-        if state is not None:
-            stats.incr("ti.finish", tags={**stats_tags, "state": state.value})
-
         if msg:
             # If the supervisor rejects the terminal-state report
             # (e.g. the server already moved the TI to a terminal state and
@@ -2766,13 +2783,6 @@ def _handle_current_task_success(
 ) -> tuple[SucceedTask, TaskInstanceState]:
     end_date = datetime.now(tz=UTC)
     ti.end_date = end_date
-
-    # Record operator and task instance success metrics
-    operator = ti.task.__class__.__name__
-    stats_tags = ti.stats_tags
-
-    stats.incr("operator_successes", tags={**stats_tags, "operator_name": operator})
-    stats.incr("ti_successes", tags=stats_tags)
 
     task_outlets = list(_build_asset_profiles(ti.task.outlets))
     outlet_events = list(_serialize_outlet_events(context["outlet_events"]))
@@ -2965,17 +2975,6 @@ def _finalize_task_failure(
     """
     end_date = datetime.now(tz=UTC)
     ti.end_date = end_date
-
-    # Record operator and task instance failed metrics. One failure is one increment even
-    # if this runs twice, which happens when a first pass raised after counting -- see
-    # `_handle_handler_failure`.
-    if not ti._failure_metrics_emitted:
-        operator = ti.task.__class__.__name__
-        stats_tags = ti.stats_tags
-
-        stats.incr("operator_failures", tags={**stats_tags, "operator_name": operator})
-        stats.incr("ti_failures", tags=stats_tags)
-        ti._failure_metrics_emitted = True
 
     if ti._ti_context_from_server and ti._ti_context_from_server.should_retry:
         retry_kwargs: dict[str, Any] = {"end_date": end_date}
@@ -3520,11 +3519,6 @@ def finalize(
     log: Logger,
     error: BaseException | None = None,
 ):
-    # Record task duration metrics for all terminal states
-    if ti.start_date and ti.end_date:
-        duration_ms = (ti.end_date - ti.start_date).total_seconds() * 1000
-        stats.timing("task.duration", duration_ms, tags=ti.stats_tags)
-
     task = ti.task
     # Pushing xcom for each operator extra links defined on the operator only.
     for oe in task.operator_extra_links:
