@@ -110,7 +110,8 @@ def example_llm_fallback_on_uncertain():
     """Ask a decision model first, and a text model only when the decision model is unsure."""
     LLMOperator(
         task_id="is_the_ticket_urgent",
-        prompt="Is this support ticket urgent? 'Checkout has returned errors for ten minutes.'",
+        system_prompt="Is this support ticket urgent?",
+        prompt="Checkout has returned errors for ten minutes.",
         llm_conn_id="decision_default",
         fallback_conn_ids=["text_model"],
         output_type=bool,

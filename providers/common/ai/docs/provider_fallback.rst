@@ -158,8 +158,11 @@ Costs to know:
   reports no confidence, so every run makes at least two calls.
 
 Every connection in the chain must be able to answer the same ``output_type``. A decision
-model cannot write free text, so use a type such as ``bool``, ``Literal`` or ``Enum``. The
-task fails before any model call when there is no connection to fall back to.
+model cannot write free text, so use a type such as ``bool``, ``Literal`` or ``Enum``. Put
+the question in ``system_prompt`` and only the text to judge in ``prompt``: a decision model
+does not read a question from ``prompt``, so a ``bool`` without one in ``system_prompt``
+fails the task before the first request, and the next connection is not tried. The task also
+fails before any model call when there is no connection to fall back to.
 
 Where this sits among the retry layers
 --------------------------------------
