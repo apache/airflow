@@ -233,12 +233,17 @@ class AirflowProcessor : AbstractProcessor() {
   /**
    * Why [el] cannot carry [Airflow.Result], or null when it can. The annotation marks a task that a
    * Java Dag declares with [Airflow.Task], [Airflow.Setup] or [Airflow.Teardown]. A condition, a switch
-   * or a loop's gate cannot be a result. A task handler's task belongs to a Python Dag, which marks it
-   * with `@result` itself.
+   * or a loop's gate cannot be a result, nor can a task in a loop's body, as Python's `@result` refuses
+   * one, or a task that triggers another Dag, which returns no value. A task handler's task belongs to a
+   * Python Dag, which marks it with `@result` itself.
    */
   private fun checkResult(el: Element): String? {
     val kinds = TaskKind.declaring.filter { kind -> el.annotationMirrors.any { it.names(kind.annotation) } }
     val other = kinds.firstOrNull { it !in TaskKind.result }
+    val loop =
+      generateSequence(el.enclosingElement) { it.enclosingElement }
+        .filterIsInstance<TypeElement>()
+        .firstOrNull { it.getAnnotation(Airflow.Loop::class.java) != null }
     return when {
       el.getAnnotation(Airflow.TaskHandler::class.java) != null ->
         "@Airflow.Result cannot go on task handler '${el.simpleName}'; its task belongs to the Python Dag, " +
@@ -249,6 +254,12 @@ class AirflowProcessor : AbstractProcessor() {
       kinds.isEmpty() ->
         "@Airflow.Result on '${el.simpleName}' needs @Airflow.Task, @Airflow.Setup or @Airflow.Teardown " +
           "beside it, to declare the task whose return value is the result"
+      el is ExecutableElement && with(processingEnv) { isType(el.returnType, TRIGGER_TYPE) } ->
+        "@Airflow.Result cannot go on '${el.simpleName}', which returns a TriggerDagRun; that task returns no " +
+          "value, so it has no result"
+      loop != null ->
+        "@Airflow.Result cannot go on '${el.simpleName}', which is inside @Airflow.Loop class ${loop.simpleName}; " +
+          "a task in a loop cannot be a Dag result, so publish the result through a task outside the loop"
       else -> null
     }
   }

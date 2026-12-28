@@ -706,9 +706,10 @@ A result task's return value is the Dag run's result. The
 ``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
 for a Python :ref:`Dag result <dag-result>`.
 
-A task, a setup or a teardown can be a result; a condition, a switch or a loop's gate cannot. With annotations,
-put ``@Airflow.Result`` beside the ``@Airflow.Task``, ``@Airflow.Setup`` or ``@Airflow.Teardown`` that declares
-the task:
+A task, a setup or a teardown can be a result. A condition, a switch, a loop's gate and a task from
+``TriggerDagRun``, which returns no value, cannot: the build fails for an annotated method, and ``result()`` throws
+for the interface. With annotations, put ``@Airflow.Result`` beside the ``@Airflow.Task``, ``@Airflow.Setup`` or
+``@Airflow.Teardown`` that declares the task:
 
 .. code-block:: java
 
@@ -741,11 +742,12 @@ Each style has one spelling: ``result()`` throws ``IllegalStateException`` when 
 calls it, and ``returns_dag_result`` is not a ``config`` key. Any number of tasks can be a result. Only the return
 value is part of the result, so a value a task writes with ``client.setXCom`` under a key other than
 ``return_value`` is not returned. A task that never writes ``return_value`` adds nothing to it: a ``Task``, or a
-``void`` annotated method, that does not call ``client.setXCom(value)``, and a task from ``TriggerDagRun``. A
-method that returns ``null`` is in the result as ``null``, where Python leaves out a task that returns ``None``.
+``void`` annotated method, that does not call ``client.setXCom(value)``. A method that returns ``null`` is in the
+result as ``null``, where Python leaves out a task that returns ``None``.
 
-A result task cannot sit inside a task loop, and it cannot set ``do_xcom_push`` to ``false``, because it would
-have nothing to return. The Dag fails to load in both cases.
+A result task cannot sit inside a task loop, as in Python: the build fails for an annotated method, and
+``Bundle.register`` throws for the interface. It cannot set ``do_xcom_push`` to ``false`` either, because it would
+have nothing to return; the Dag then fails to load.
 
 For a Python Dag, put ``@result`` above ``@task.stub``. The Java task handler does not change; it returns the value
 as any task does, and ``@Airflow.Result`` on it does not compile.

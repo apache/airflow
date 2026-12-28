@@ -844,14 +844,19 @@ class TaskDef(
    *
    * This is the spelling of a Dag built with [DagDef]. An `@Airflow.Deps` wiring class marks the
    * task method with [Airflow.Result] instead, so calling this while one runs throws. A condition,
-   * a switch or a loop's gate cannot be a result. Nor can a task in a loop's body, or one that
-   * sets `do_xcom_push` to `false`: the Dag then fails to load.
+   * a switch, a loop's gate or a task that triggers another Dag cannot be a result. Nor can a task
+   * in a loop's body: [Bundle.register] then throws. A task that sets `do_xcom_push` to `false`
+   * cannot be one either: the Dag then fails to load.
    *
    * @return This task definition, for chaining.
-   * @throws IllegalStateException if this task is a condition, a switch or a loop's gate, or if an
-   *    `@Airflow.Deps` wiring class is running.
+   * @throws IllegalStateException if this task is a condition, a switch, a loop's gate or a task
+   *    that triggers another Dag, or if an `@Airflow.Deps` wiring class is running.
    */
   fun result(): TaskDef {
+    check(trigger == null) {
+      "Cannot call result() on task '$id', which triggers Dag '${trigger?.dagId}'; that task returns no " +
+        "value, so it has no result"
+    }
     check(decider == null && loopGate == null) {
       val what =
         when {

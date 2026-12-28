@@ -88,6 +88,62 @@ internal class DagResultTest {
   }
 
   @Test
+  @DisplayName("Should refuse result() on a task that triggers another Dag, which returns no value")
+  fun shouldRefuseResultOnTrigger() {
+    val dag = DagDef("d")
+    val trigger = dag.task("trigger_downstream", TriggerDagRun("downstream_etl"))
+    val setup = dag.setup("trigger_setup", TriggerDagRun("setup_etl"))
+    val teardown = dag.teardown("trigger_teardown", TriggerDagRun("teardown_etl"))
+
+    val onTask = assertThrows(IllegalStateException::class.java) { trigger.result() }
+    val onSetup = assertThrows(IllegalStateException::class.java) { setup.result() }
+
+    assertEquals(
+      "Cannot call result() on task 'trigger_downstream', which triggers Dag 'downstream_etl'; that task returns " +
+        "no value, so it has no result",
+      onTask.message,
+    )
+    assertTrue("'setup_etl'" in onSetup.message!!, onSetup.message)
+    assertThrows(IllegalStateException::class.java) { teardown.result() }
+  }
+
+  @Test
+  @DisplayName("Should refuse to register a Dag whose result task is in a loop's body, or in a group inside one")
+  fun shouldRefuseResultInLoop() {
+    listOf("refine.improve", "refine.step.improve").forEach { taskId ->
+      val dag = DagDef("d")
+      val loop = dag.loop("refine", 2)
+      val direct = loop.task<Long>("improve", NoopTask::class.java)
+      val nested = loop.taskGroup("step").task<Long>("improve", NoopTask::class.java)
+      loop.until("accurate_enough", LoopUntil::class.java)
+      (if (taskId == "refine.improve") direct else nested).result()
+
+      val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+
+      assertEquals(
+        "Task '$taskId' of Dag 'd' is inside loop 'refine' and cannot be a Dag result; " +
+          "publish the result through a task outside the loop",
+        error.message,
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("Should register a Dag with a loop whose result task is outside the loop")
+  fun shouldRegisterResultOutsideLoop() {
+    val dag = DagDef("d")
+    val loop = dag.loop("refine", 2)
+    loop.task<Long>("improve", NoopTask::class.java)
+    loop.until("accurate_enough", LoopUntil::class.java)
+    dag.taskGroup("report").task<Long>("summary", NoopTask::class.java).result()
+    dag.task<Long>("total", NoopTask::class.java).result()
+
+    Bundle().register(dag)
+
+    assertEquals(true, serialized(dag).getValue("report.summary")["returns_dag_result"])
+  }
+
+  @Test
   @DisplayName("Should refuse result() while an @Airflow.Deps wiring class runs, naming @Airflow.Result")
   fun shouldRefuseResultInWiring() {
     val dag = DagDef("d")

@@ -3966,6 +3966,64 @@ class AirflowProcessorTest {
   }
 
   @Test
+  @DisplayName("fail to compile @Airflow.Result on a method that returns a TriggerDagRun")
+  fun rejectDagResultOnTrigger() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.TriggerDagRun;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Result
+          @Airflow.Task(id = "trigger_downstream")
+          public TriggerDagRun triggerDownstream() { return new TriggerDagRun("downstream_etl"); }
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining(
+      "@Airflow.Result cannot go on 'triggerDownstream', which returns a TriggerDagRun; that task returns no " +
+        "value, so it has no result",
+    )
+  }
+
+  @Test
+  @DisplayName("fail to compile @Airflow.Result on a task in a loop, or in a task group inside one")
+  fun rejectDagResultInLoop() {
+    listOf(
+      "@Airflow.Result @Airflow.Task(id = \"improve\") public long improve() { return 1L; }",
+      "@Airflow.TaskGroup(id = \"step\") static class Step {\n" +
+        "  @Airflow.Result @Airflow.Task(id = \"improve\") public long improve() { return 1L; }\n}",
+    ).forEach { body ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          import org.apache.airflow.sdk.LoopDecision;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.Loop(id = "refine", maxIterations = 3)
+            static class Refine {
+              $body
+              @Airflow.Until(id = "done") public LoopDecision done() { return new LoopDecision(true, "done"); }
+            }
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(
+        "@Airflow.Result cannot go on 'improve', which is inside @Airflow.Loop class Refine; a task in a loop " +
+          "cannot be a Dag result, so publish the result through a task outside the loop",
+      )
+    }
+  }
+
+  @Test
   @DisplayName("fail to compile a teardown that sets a trigger rule")
   fun rejectTriggerRuleOnTeardown() {
     val compilation =

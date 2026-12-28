@@ -663,8 +663,9 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   * ```
             |   *
             |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Beside [If],
-            |   * [Switch] or [Until] it fails the build. A task inside a loop, or one that sets
-            |   * `do_xcom_push` to `false`, cannot be a result either: the Dag then fails to load.
+            |   * [Switch] or [Until], on a method that returns a `TriggerDagRun` or on one inside a
+            |   * [Loop] class, it fails the build. A task that sets `do_xcom_push` to `false` cannot be a
+            |   * result either: the Dag then fails to load.
             |   */
             |  @Target(AnnotationTarget.FUNCTION)
             |  @MustBeDocumented

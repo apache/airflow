@@ -36,10 +36,13 @@ This ADR records the Java spelling.
 1. **`@Airflow.Result` on a task method marks a result task**, as `@result` does on a Python `@task`.
    It goes beside the annotation that declares the task: `@Airflow.Task`, `@Airflow.Setup` or
    `@Airflow.Teardown`. The build fails when it stands alone, beside `@Airflow.If`, `@Airflow.Switch` or
-   `@Airflow.Until`, or on an `@Airflow.TaskHandler` method, whose task a Python Dag marks with `@result`.
+   `@Airflow.Until`, on an `@Airflow.TaskHandler` method, whose task a Python Dag marks with `@result`, on
+   a method that returns a `TriggerDagRun`, which returns no value, or on a method inside an
+   `@Airflow.Loop` class, as Python's `@result` refuses a task in a loop.
 2. **The interface style calls `result()` on the task's handle.** `TaskRef` and `TaskDef` have it;
-   `ConditionRef` and `SwitchRef` do not, and `result()` on a condition, a switch or the gate a loop's
-   `until` returns throws `IllegalStateException`. Only the interface style offers it. In an
+   `ConditionRef` and `SwitchRef` do not, and `result()` on a condition, a switch, the gate a loop's
+   `until` returns or a task from `TriggerDagRun` throws `IllegalStateException`. `Bundle.register`
+   throws `IllegalArgumentException` for a result task in a loop's body. Only the interface style offers it. In an
    annotation-style wiring class, `result()` throws `IllegalStateException` naming `@Airflow.Result`, so
    an annotation-style Dag has one spelling.
 3. **`returns_dag_result` stays in `excludedTaskKeys`**, so it is neither an `@Airflow.Task`
