@@ -207,6 +207,8 @@ class TestSparkResources:
             pytest.param("512Mi", "365m", id="mebibytes"),
             pytest.param("512M", "365m", id="megabytes"),
             pytest.param("2g", "1462m", id="spark-gigabytes"),
+            pytest.param(".5G", "365m", id="leading-decimal-point"),
+            pytest.param("2.G", "1462m", id="trailing-decimal-point"),
         ],
     )
     def test_spark_resources_memory_limit_units(self, limit, expected):

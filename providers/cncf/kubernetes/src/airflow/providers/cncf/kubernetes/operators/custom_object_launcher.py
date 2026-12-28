@@ -101,11 +101,11 @@ class KubernetesSpec:
             self.env_from.extend([convert_secret(c) for c in self.from_env_secret])
 
 
-_MEMORY_LIMIT_PATTERN = re.compile(r"(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>[A-Za-z]+)")
+_MEMORY_LIMIT_PATTERN = re.compile(r"(?P<value>\d+\.?\d*|\.\d+)\s*(?P<unit>[A-Za-z]+)")
 _MEBIBYTES_PER_MEMORY_UNIT = {"g": 1024, "gi": 1024, "m": 1, "mi": 1}
 
 
-def _memory_limit_to_mebibytes(limit: str) -> float:
+def _convert_memory_limit_to_mebibytes(limit: str) -> float:
     """Convert a memory limit such as ``2Gi``, ``2g``, ``512Mi`` or ``512m`` to mebibytes."""
     match = _MEMORY_LIMIT_PATTERN.fullmatch(limit.strip())
     if not match or match["unit"].lower() not in _MEBIBYTES_PER_MEMORY_UNIT:
@@ -177,7 +177,7 @@ class SparkResources:
         for resources in (self.driver, self.executor):
             if isinstance(limit := resources["memory"].get("limit"), str):
                 # Adjusting the memory value as operator adds 40% to the given value
-                resources["memory"]["limit"] = f"{int(_memory_limit_to_mebibytes(limit) / 1.4)}m"
+                resources["memory"]["limit"] = f"{int(_convert_memory_limit_to_mebibytes(limit) / 1.4)}m"
 
         if self.driver["cpu"].get("request"):
             self.driver["cpu"]["request"] = int(float(self.driver["cpu"]["request"]))
