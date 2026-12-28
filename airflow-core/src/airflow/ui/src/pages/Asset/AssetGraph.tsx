@@ -16,25 +16,17 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useToken } from "@chakra-ui/react";
-import { Background, Controls, MiniMap, ReactFlow, type Node as ReactFlowNode } from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
 import { useParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
 import type { AssetResponse } from "openapi/requests/types.gen";
 
+import { AssetDependencyGraph } from "src/components/Graph/AssetDependencyGraph";
 import type { Direction } from "src/components/Graph/DirectionDropdown";
-import { DownloadButton } from "src/components/Graph/DownloadButton";
-import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
-import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
-import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
 import { directionKey } from "src/constants/localStorage";
-import { useColorMode } from "src/context/colorMode";
 import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
-import { getReactFlowThemeStyle } from "src/theme";
 
 export const AssetGraph = ({
   asset,
@@ -44,7 +36,6 @@ export const AssetGraph = ({
   readonly dependencyType?: "data" | "scheduling";
 }) => {
   const { assetId } = useParams();
-  const { colorMode = "light" } = useColorMode();
 
   // Fetch graph data from backend - filtering is done server-side
   const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(`asset:${assetId}`, {
@@ -54,69 +45,15 @@ export const AssetGraph = ({
   const [defaultDirection] = useDefaultGraphDirection();
   const [direction] = useLocalStorage<Direction>(directionKey(assetId ?? ""), defaultDirection);
 
-  const { data: layoutData } = useGraphLayout({
-    ...graphData,
-    direction,
-    openGroupIds: [],
-  });
-
-  const [selectedDarkColor, selectedLightColor] = useToken("colors", ["bg.muted", "bg.emphasized"]);
-
-  const selectedColor = colorMode === "dark" ? selectedDarkColor : selectedLightColor;
-
-  const isNodeSelected = (nodeId: string) => nodeId === `asset:${assetId}`;
-
-  const nodes = layoutData?.nodes.map((node) =>
-    isNodeSelected(node.id) ? { ...node, data: { ...node.data, isSelected: true } } : node,
-  );
-
-  const gatePathEdgeIds = layoutData
-    ? getGatePathEdgeIdsForSelection(layoutData.nodes, layoutData.edges, isNodeSelected)
-    : new Set<string>();
-
-  const edges = (layoutData?.edges ?? []).map((edge) => ({
-    ...edge,
-    data: {
-      ...edge.data,
-      rest: {
-        ...edge.data?.rest,
-        edgeType: dependencyType,
-        isSelected:
-          `asset:${asset?.id}` === edge.source ||
-          `asset:${asset?.id}` === edge.target ||
-          gatePathEdgeIds.has(edge.id),
-      },
-    },
-  }));
+  const selectedNodeIds = assetId === undefined ? [] : [`asset:${assetId}`];
 
   return (
-    <ReactFlow
-      defaultEdgeOptions={{ zIndex: 1 }}
-      edges={edges}
-      edgeTypes={edgeTypes}
-      // Fit view to selected task or the whole graph on render
-      fitView
-      forceColorMode={colorMode}
-      maxZoom={1.5}
-      minZoom={0.25}
-      nodes={nodes}
-      nodesDraggable={false}
-      nodeTypes={nodeTypes}
-      onlyRenderVisibleElements
-      style={getReactFlowThemeStyle(colorMode)}
-    >
-      <Background />
-      <Controls showInteractive={false}>
-        <DownloadButton name={asset?.name ?? asset?.uri ?? "asset"} />
-      </Controls>
-      <MiniMap
-        nodeStrokeColor={(node: ReactFlowNode<CustomNodeProps>) =>
-          node.data.isSelected && selectedColor !== undefined ? selectedColor : ""
-        }
-        nodeStrokeWidth={15}
-        pannable
-        zoomable
-      />
-    </ReactFlow>
+    <AssetDependencyGraph
+      dependencyType={dependencyType}
+      direction={direction}
+      downloadName={asset?.name ?? asset?.uri ?? "asset"}
+      graphData={graphData}
+      selectedNodeIds={selectedNodeIds}
+    />
   );
 };

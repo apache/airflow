@@ -35,7 +35,7 @@ import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/asset_groups", "/asset_groups/:groupName"]));
+beforeAll(() => preloadAppRoutes(["/assets/groups", "/assets/groups/:groupName"]));
 
 describe("AssetGroupsList", () => {
   it("lists asset groups with links to group detail pages and asset counts", async () => {
@@ -54,12 +54,13 @@ describe("AssetGroupsList", () => {
       ),
     );
 
-    render(<AppWrapper initialEntries={["/asset_groups"]} />);
+    render(<AppWrapper initialEntries={["/assets/groups"]} />);
 
     const groupLink = await screen.findByRole("link", { name: "gitlab_commits" });
 
-    expect(groupLink).toHaveAttribute("href", "/asset_groups/g-gitlab_commits");
+    expect(groupLink).toHaveAttribute("href", "/assets/groups/g-gitlab_commits");
     expect(screen.getByText("3")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-assets-link")).toHaveAttribute("aria-current", "page");
   });
 
   it("renders safe encoded links for empty, dot-segment, prefixed, and special group names", async () => {
@@ -78,18 +79,18 @@ describe("AssetGroupsList", () => {
       ),
     );
 
-    render(<AppWrapper initialEntries={["/asset_groups"]} />);
+    render(<AppWrapper initialEntries={["/assets/groups"]} />);
 
     expect(await screen.findByRole("link", { name: "emptyGroup" })).toHaveAttribute(
       "href",
-      "/asset_groups/g-",
+      "/assets/groups/g-",
     );
-    expect(screen.getByRole("link", { name: "." })).toHaveAttribute("href", "/asset_groups/g-.");
-    expect(screen.getByRole("link", { name: ".." })).toHaveAttribute("href", "/asset_groups/g-..");
-    expect(screen.getByRole("link", { name: "g-foo" })).toHaveAttribute("href", "/asset_groups/g-g-foo");
+    expect(screen.getByRole("link", { name: "." })).toHaveAttribute("href", "/assets/groups/g-.");
+    expect(screen.getByRole("link", { name: ".." })).toHaveAttribute("href", "/assets/groups/g-..");
+    expect(screen.getByRole("link", { name: "g-foo" })).toHaveAttribute("href", "/assets/groups/g-g-foo");
     expect(screen.getByRole("link", { name: "team/data" })).toHaveAttribute(
       "href",
-      "/asset_groups/g-team%2Fdata",
+      "/assets/groups/g-team%2Fdata",
     );
   });
 
@@ -106,7 +107,7 @@ describe("AssetGroupsList", () => {
     );
 
     render(
-      <AppWrapper initialEntries={["/asset_groups?group_pattern=gitlab&limit=10&offset=1&sort=group"]} />,
+      <AppWrapper initialEntries={["/assets/groups?group_pattern=gitlab&limit=10&offset=1&sort=group"]} />,
     );
 
     const firstPage = { limit: "10", offset: "0", order_by: "group" };
@@ -123,42 +124,26 @@ describe("AssetGroupsList", () => {
     expect(requests.at(-1)).toMatchObject(firstPage);
   });
 
-  it("returns to the first page and retains the page size when switching to prefix search", async () => {
+  it("switches the group search from substring to prefix matching", async () => {
     const requests: Array<Record<string, string>> = [];
 
     server.use(
       http.get("/ui/asset_groups", ({ request }) => {
-        const params = Object.fromEntries(new URL(request.url).searchParams);
-        const prefix = params.group_prefix_pattern === "sales";
-        const total = prefix ? 1 : 11;
-        const group = prefix ? "sales_eu" : "team_sales";
+        requests.push(Object.fromEntries(new URL(request.url).searchParams));
 
-        requests.push(params);
-
-        return HttpResponse.json({
-          asset_groups:
-            Number(params.offset) < total
-              ? [{ asset_count: 1, group, last_asset_event_timestamp: null }]
-              : [],
-          total_entries: total,
-        });
+        return HttpResponse.json({ asset_groups: [], total_entries: 0 });
       }),
     );
 
     render(
-      <AppWrapper
-        initialEntries={["/asset_groups?group_pattern=sales&advanced_search=asset_groups&limit=10&offset=1"]}
-      />,
+      <AppWrapper initialEntries={["/assets/groups?group_pattern=sales&advanced_search=asset_groups"]} />,
     );
 
-    expect(await screen.findByRole("link", { name: "team_sales" })).toBeInTheDocument();
+    await waitFor(() => expect(requests.at(-1)).toMatchObject({ group_pattern: "sales" }));
+    expect(requests.at(-1)).not.toHaveProperty("group_prefix_pattern");
     fireEvent.click(screen.getByTestId("advanced-search-toggle"));
-
-    expect(await screen.findByRole("link", { name: "sales_eu" })).toBeInTheDocument();
-    expect(requests).toMatchObject([
-      { group_pattern: "sales", limit: "10", offset: "10" },
-      { group_prefix_pattern: "sales", limit: "10", offset: "0" },
-    ]);
+    await waitFor(() => expect(requests.at(-1)).toMatchObject({ group_prefix_pattern: "sales" }));
+    expect(requests.at(-1)).not.toHaveProperty("group_pattern");
   });
 
   it("refreshes group timestamps and ordering after creating an asset event and returning via breadcrumb", async () => {
@@ -240,7 +225,7 @@ describe("AssetGroupsList", () => {
       }),
     );
 
-    render(<AppWrapper initialEntries={["/asset_groups"]} />);
+    render(<AppWrapper initialEntries={["/assets/groups"]} />);
 
     await screen.findByRole("link", { name: "alpha" });
     const initialRowTexts = screen.getAllByRole("row").map((row) => row.textContent);

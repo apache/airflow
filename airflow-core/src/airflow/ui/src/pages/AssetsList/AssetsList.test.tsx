@@ -26,7 +26,7 @@ import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/assets", "/asset_groups/:groupName"]));
+beforeAll(() => preloadAppRoutes(["/assets", "/assets/groups/:groupName"]));
 
 // The assets mock handler (see src/mocks/handlers/assets.ts) returns a single asset
 // with one consuming task, one alias and one watcher.
@@ -99,13 +99,13 @@ describe("AssetsList columns", () => {
 
     expect(await screen.findByRole("link", { name: "emptyGroup" })).toHaveAttribute(
       "href",
-      "/asset_groups/g-",
+      "/assets/groups/g-",
     );
-    expect(screen.getByRole("link", { name: "." })).toHaveAttribute("href", "/asset_groups/g-.");
-    expect(screen.getByRole("link", { name: ".." })).toHaveAttribute("href", "/asset_groups/g-..");
+    expect(screen.getByRole("link", { name: "." })).toHaveAttribute("href", "/assets/groups/g-.");
+    expect(screen.getByRole("link", { name: ".." })).toHaveAttribute("href", "/assets/groups/g-..");
     expect(screen.getByRole("link", { name: "g-custom" })).toHaveAttribute(
       "href",
-      "/asset_groups/g-g-custom",
+      "/assets/groups/g-g-custom",
     );
   });
 });
@@ -244,57 +244,28 @@ describe("AssetsList filtering", () => {
     expect(screen.queryByTestId("dag_id-pill")).not.toBeInTheDocument();
   });
 
-  it("passes uri_prefix_pattern to the Assets API when filtering by URI", async () => {
-    const requestedUriPatterns: Array<string | null> = [];
+  it("switches the URI filter from substring to prefix matching", async () => {
+    const requests: Array<Record<string, string>> = [];
 
     server.use(
       http.get("/ui/assets", ({ request }) => {
-        requestedUriPatterns.push(new URL(request.url).searchParams.get("uri_prefix_pattern"));
+        requests.push(Object.fromEntries(new URL(request.url).searchParams));
 
         return HttpResponse.json({ assets: [], total_entries: 0 });
       }),
     );
 
-    render(<AppWrapper initialEntries={["/assets?uri_pattern=gs://"]} />);
+    render(<AppWrapper initialEntries={["/assets?uri_pattern=gs://&advanced_search=uri_pattern"]} />);
 
-    await waitFor(() => expect(requestedUriPatterns.at(-1)).toBe("gs://"));
-    expect(screen.getByTestId("uri_pattern-pill")).toBeInTheDocument();
-  });
-
-  it("resets the page when narrowing a URI filter to prefix matches", async () => {
-    const requests: Array<Record<string, string>> = [];
-
-    server.use(
-      http.get("/ui/assets", ({ request }) => {
-        const params = Object.fromEntries(new URL(request.url).searchParams);
-        const prefix = params.uri_prefix_pattern === "s3://";
-
-        requests.push(params);
-
-        return HttpResponse.json({
-          assets: prefix
-            ? [assetWithDependencies].slice(Number(params.offset))
-            : [{ ...assetWithDependencies, name: "other_asset", uri: "archive/s3://bucket/asset" }],
-          total_entries: prefix ? 1 : 11,
-        });
-      }),
-    );
-
-    render(
-      <AppWrapper
-        initialEntries={["/assets?uri_pattern=s3://&advanced_search=uri_pattern&offset=1&limit=10"]}
-      />,
-    );
-
-    expect(await screen.findByRole("link", { name: "other_asset" })).toBeInTheDocument();
+    await waitFor(() => expect(requests.at(-1)).toMatchObject({ uri_pattern: "gs://" }));
+    expect(requests.at(-1)).not.toHaveProperty("uri_prefix_pattern");
     fireEvent.click(screen.getByTestId("uri_pattern-pill"));
-    fireEvent.click(screen.getByRole("button", { name: "search.advanced.toggleLabel", pressed: true }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "search.advanced.toggleLabel", pressed: true }),
+    );
 
-    expect(await screen.findByRole("link", { name: "asset_with_dependencies" })).toBeInTheDocument();
-    expect(requests).toMatchObject([
-      { limit: "10", offset: "10", uri_pattern: "s3://" },
-      { limit: "10", offset: "0", uri_prefix_pattern: "s3://" },
-    ]);
+    await waitFor(() => expect(requests.at(-1)).toMatchObject({ uri_prefix_pattern: "gs://" }));
+    expect(requests.at(-1)).not.toHaveProperty("uri_pattern");
   });
 
   it("renders Asset Groups tab and links group names to the group detail page", async () => {
@@ -304,10 +275,10 @@ describe("AssetsList filtering", () => {
 
     const assetGroupsTab = screen.getByRole("link", { name: "assetGroup_other" });
 
-    expect(assetGroupsTab).toHaveAttribute("href", "/asset_groups");
+    expect(assetGroupsTab).toHaveAttribute("href", "/assets/groups");
     expect(screen.getByRole("link", { name: "asset_group" })).toHaveAttribute(
       "href",
-      "/asset_groups/g-asset_group",
+      "/assets/groups/g-asset_group",
     );
     expect(screen.getByText("s3://bucket/asset")).toBeInTheDocument();
   });

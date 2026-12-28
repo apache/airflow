@@ -224,11 +224,11 @@ export const routerConfig = [
       },
       {
         lazy: loadAssetGroupsList,
-        path: "asset_groups",
+        path: "assets/groups",
       },
       {
         lazy: loadAssetGroup,
-        path: "asset_groups/:groupName",
+        path: "assets/groups/:groupName",
       },
       {
         lazy: loadConfigs,

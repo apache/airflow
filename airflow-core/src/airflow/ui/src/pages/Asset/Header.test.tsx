@@ -100,9 +100,9 @@ describe("Asset header", () => {
   });
 
   it.each([
-    { expectedHref: "/asset_groups/g-asset_group", expectedText: "asset_group", group: "asset_group" },
-    { expectedHref: "/asset_groups/g-", expectedText: "emptyGroup", group: "" },
-    { expectedHref: "/asset_groups/g-..", expectedText: "..", group: ".." },
+    { expectedHref: "/assets/groups/g-asset_group", expectedText: "asset_group", group: "asset_group" },
+    { expectedHref: "/assets/groups/g-", expectedText: "emptyGroup", group: "" },
+    { expectedHref: "/assets/groups/g-..", expectedText: "..", group: ".." },
   ])(
     "links the group stat for '$group' to '$expectedHref'",
     async ({ expectedHref, expectedText, group }) => {

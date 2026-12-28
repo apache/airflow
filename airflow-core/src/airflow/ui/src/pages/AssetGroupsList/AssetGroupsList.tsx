@@ -77,7 +77,7 @@ export const AssetGroupsList = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const groupPattern = searchParams.get(GROUP_PATTERN) ?? "";
-  const advancedSearch = useAdvancedSearch("asset_groups", { resetOffset: groupPattern !== "" });
+  const advancedSearch = useAdvancedSearch("asset_groups");
 
   const { setTableURLState, tableURLState } = useTableURLState();
   const { pagination, sorting } = tableURLState;

@@ -65,7 +65,6 @@ export type FilterConfig = {
   readonly min?: number;
   readonly options?: Array<{ label: ReactNode | string; value: string }>;
   readonly placeholder?: string;
-  readonly resetOffsetOnToggle?: boolean;
   readonly startKey?: string;
   // Set on filters whose API endpoint exposes both ``*_pattern`` (substring)
   // and ``*_prefix_pattern`` (prefix) variants. The pill renders a toggle that

@@ -45,7 +45,7 @@ describe("assetGroup route encoding", () => {
     const path = getAssetGroupPath(group);
 
     expect(encoded).toBe(expectedEncoded);
-    expect(path).toBe(`/asset_groups/${expectedEncoded}`);
+    expect(path).toBe(`/assets/groups/${expectedEncoded}`);
 
     // Browser URL normalization must preserve the single path segment (no "." or ".." collapse).
     const parsedUrl = new URL(path, "http://localhost");
@@ -60,9 +60,9 @@ describe("assetGroup route encoding", () => {
   });
 
   it("falls back cleanly for malformed percent-encoding or unmatched pathnames", () => {
-    expect(decodeAssetGroupFromPathname("/asset_groups/g-%E0%A4%A", "g-fallback")).toBe("fallback");
+    expect(decodeAssetGroupFromPathname("/assets/groups/g-%E0%A4%A", "g-fallback")).toBe("fallback");
     expect(decodeAssetGroupFromPathname("/other/path", "g-other")).toBe("other");
-    expect(decodeAssetGroupFromPathname("/asset_groups/g-gitlab/", undefined)).toBe("gitlab");
+    expect(decodeAssetGroupFromPathname("/assets/groups/g-gitlab/", undefined)).toBe("gitlab");
   });
 
   it("distinguishes undefined from an empty group name", () => {

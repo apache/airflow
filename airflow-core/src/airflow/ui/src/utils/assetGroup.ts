@@ -18,13 +18,13 @@
  */
 
 const ASSET_GROUP_ROUTE_PREFIX = "g-";
-const ASSET_GROUP_PATH_PATTERN = /^\/asset_groups\/(?<segment>[^/]+)\/?$/iu;
+const ASSET_GROUP_PATH_PATTERN = /^\/assets\/groups\/(?<segment>[^/]+)\/?$/iu;
 
 export const encodeAssetGroupRouteParam = (group: string): string =>
   `${ASSET_GROUP_ROUTE_PREFIX}${encodeURIComponent(group)}`;
 
 export const getAssetGroupPath = (group: string): string =>
-  `/asset_groups/${encodeAssetGroupRouteParam(group)}`;
+  `/assets/groups/${encodeAssetGroupRouteParam(group)}`;
 
 export const decodeAssetGroupRouteParam = (param: string | undefined): string | undefined => {
   if (param === undefined) {

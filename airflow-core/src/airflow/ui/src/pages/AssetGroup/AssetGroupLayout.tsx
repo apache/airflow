@@ -125,7 +125,7 @@ export const AssetGroupLayout = () => {
     <>
       <HStack justifyContent="space-between" mb={3}>
         <BreadcrumbRow aria-label={translate("common:breadcrumb")} data-testid="asset-group-breadcrumb">
-          <CrumbLink shape={{ hasNotch: false, hasPoint: true }} to="/asset_groups">
+          <CrumbLink shape={{ hasNotch: false, hasPoint: true }} to="/assets/groups">
             <CrumbStack
               caption={translate("common:nav.assets")}
               value={translate("common:assetGroup_other")}

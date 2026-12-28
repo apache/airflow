@@ -83,7 +83,7 @@ import { getAssetGroupPath } from "src/utils/assetGroup";
 import { createAppRouter } from "src/utils/createAppRouter";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/assets", "/asset_groups", "/asset_groups/:groupName"]));
+beforeAll(() => preloadAppRoutes(["/assets", "/assets/groups", "/assets/groups/:groupName"]));
 
 const makeAsset = (assetId: number, group: string) => ({
   aliases: [],
@@ -178,6 +178,10 @@ describe("AssetGroup", () => {
       "asset:1",
       "asset:51",
     ]);
+    expect(capturedGraphNodes.edges).toMatchObject([
+      { data: { rest: { edgeType: "scheduling", isSelected: true } }, id: "dag:producer_page_one-asset:1" },
+      { data: { rest: { edgeType: "scheduling", isSelected: true } }, id: "dag:producer_page_two-asset:51" },
+    ]);
     expect(graphGroups).toEqual(["large_group"]);
 
     // Sorting and navigating to page 2 refetch /ui/assets without altering graph membership or highlighting.
@@ -266,7 +270,13 @@ describe("AssetGroup", () => {
     { expectedLabel: "..", group: "..", path: getAssetGroupPath("..") },
     { expectedLabel: "emptyGroup", group: "", path: getAssetGroupPath("") },
     { expectedLabel: "g-foo", group: "g-foo", path: getAssetGroupPath("g-foo") },
-    { expectedLabel: "gitlab", group: "gitlab", path: "/asset_groups/gitlab" },
+    { expectedLabel: "partitions", group: "partitions", path: getAssetGroupPath("partitions") },
+    {
+      expectedLabel: "asset-state-store",
+      group: "asset-state-store",
+      path: getAssetGroupPath("asset-state-store"),
+    },
+    { expectedLabel: "gitlab", group: "gitlab", path: "/assets/groups/gitlab" },
   ])("decodes route '$path' to exact group '$group'", async ({ expectedLabel, group, path }) => {
     const requestedAssetGroups: Array<string | null> = [];
     const requestedGraphGroups: Array<string | null> = [];
@@ -290,6 +300,7 @@ describe("AssetGroup", () => {
     await waitFor(() => expect(requestedGraphGroups.at(-1)).toBe(group));
     expect(await screen.findByRole("heading", { name: expectedLabel })).toBeInTheDocument();
     expect(screen.getByTestId("asset-group-breadcrumb")).toHaveTextContent(expectedLabel);
+    expect(screen.getByTestId("nav-assets-link")).toHaveAttribute("aria-current", "page");
   });
 
   it("shows a graph permission error while keeping the asset table usable", async () => {

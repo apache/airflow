@@ -27,7 +27,7 @@ export const AssetsLayout = ({ children }: PropsWithChildren) => {
 
   const tabs = [
     { label: translate("nav.assets"), value: "/assets" },
-    { label: translate("assetGroup_other"), value: "/asset_groups" },
+    { label: translate("assetGroup_other"), value: "/assets/groups" },
   ];
 
   return (
