@@ -381,7 +381,9 @@ def test_cancelled_run_asks_to_re_run_or_push(failed_run, expected_commands):
     ],
 )
 def test_failure_notice_comment(run_url, failed_run, fork, expected_commands):
-    comment = failure_notice_comment(sha="abc1234567890", run_url=run_url, failed_run=failed_run, fork=fork)
+    comment = failure_notice_comment(
+        TurnCase("failed"), sha="abc1234567890", run_url=run_url, failed_run=failed_run, fork=fork
+    )
 
     assert comment.startswith("**Author's turn: fix the failed jobs**")
     assert "`abc1234567`" in comment
@@ -389,6 +391,22 @@ def test_failure_notice_comment(run_url, failed_run, fork, expected_commands):
     assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
     assert comment.endswith(FOOTER)
     assert "<!--" not in comment
+
+
+def test_failure_notice_comment_for_a_run_that_could_not_start():
+    comment = failure_notice_comment(
+        TurnCase("startup_failure"),
+        sha="abc1234567890",
+        run_url="https://run",
+        failed_run=None,
+        fork="u/airflow",
+    )
+
+    assert comment.startswith("**Author's turn: check your fork's Actions settings**")
+    assert "could not start in your fork, so no job ran" in comment
+    assert "fix the failed jobs" not in comment
+    assert "lists the jobs" not in comment
+    assert comment.endswith(FOOTER)
 
 
 @pytest.mark.parametrize("startup_failure", [False, True])

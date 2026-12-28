@@ -1131,6 +1131,12 @@ def classify(
     target_url = fork.run_url or fork_actions_url(pr.head_repo)
     startup_failure = state == ForkState.FAILED and fork.suite_conclusion == "STARTUP_FAILURE"
     cancelled = state == ForkState.FAILED and fork.suite_conclusion == "CANCELLED"
+    # A run cancelled after some of its jobs failed has a result to fix, not just one to re-run.
+    early_failed_jobs: list[FailedJob] | None = None
+    if cancelled and fork.run_id is not None:
+        early_failed_jobs = find_failed_jobs()
+        if early_failed_jobs and any(job.conclusion == "failure" for job in early_failed_jobs):
+            cancelled = False
     author_draft = _is_author_draft(pr)
     case = find_turn_case(
         state.value,
@@ -1165,7 +1171,7 @@ def classify(
     # state comment would otherwise post it again every time.
     notice = (
         failure_notice_comment(
-            sha=pr.head_sha, run_url=fork.run_url, failed_run=new_marker.failed_run, fork=pr.head_repo
+            case, sha=pr.head_sha, run_url=fork.run_url, failed_run=new_marker.failed_run, fork=pr.head_repo
         )
         if not cancelled and is_new_failure(marker, new_marker)
         else None
@@ -1192,7 +1198,7 @@ def classify(
             and strip_failed_job_list(pr.marker_comment_body) == render(new_marker, [])
         ):
             return plan
-        failed_jobs = find_failed_jobs()
+        failed_jobs = early_failed_jobs if early_failed_jobs is not None else find_failed_jobs()
     if failed_jobs is None:
         # Only a comment that already shows this head as failed is worth keeping; anything else
         # describes a state the pull request is no longer in.

@@ -661,18 +661,29 @@ def build_rerun_block(failed_run: str, fork: str) -> str:
     return _build_bash_block(f"gh run rerun {run_id} --failed -R {fork}")
 
 
-def failure_notice_comment(*, sha: str, run_url: str | None, failed_run: str | None, fork: str | None) -> str:
+def failure_notice_comment(
+    case: TurnCase, *, sha: str, run_url: str | None, failed_run: str | None, fork: str | None
+) -> str:
     """
     A new comment telling the author that fork CI failed.
 
     The state comment says so too, but it is edited, and GitHub notifies nobody of an edit.
+
+    :param case: the turn of the failed run, ``failed`` or ``startup_failure``.
     """
+    turn = TURNS[case]
     run = f"[The fork run]({run_url})" if run_url else "The fork run"
-    parts = [
-        f"**{Owner.AUTHOR.value}: fix the failed jobs**",
-        f"{run} of `{sha[:10]}` failed in your fork. The fork CI comment earlier in this pull request "
-        "lists the jobs that did not pass and what to do next.",
-    ]
+    if case.state == "startup_failure":
+        what = (
+            f"{run} of `{sha[:10]}` could not start in your fork, so no job ran. The fork CI comment "
+            "earlier in this pull request says what to do next."
+        )
+    else:
+        what = (
+            f"{run} of `{sha[:10]}` failed in your fork. The fork CI comment earlier in this pull request "
+            "lists the jobs that did not pass and what to do next."
+        )
+    parts = [f"**{turn.owner.value}: {turn.action}**", what]
     if failed_run and fork:
         parts.append(f"{_RERUN_INTROS['failed']}\n\n{build_rerun_block(failed_run, fork)}")
     return "\n\n".join(parts) + FOOTER

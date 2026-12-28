@@ -6912,41 +6912,53 @@ def test_state_comment_is_left_for_the_next_run_only_when_it_shows_the_head_fail
 LISTED_FAILED_MARKER = dataclasses.replace(_marker("failed"), failed_run="1:1")
 
 
+FIX_THE_FAILED_JOBS = "**Author's turn: fix the failed jobs**"
+CANCELLED = dataclasses.replace(COMPLETED_RUN, suite_conclusion="CANCELLED")
+CANCELLED_JOB = FailedJob("Tests", "https://job/2", "cancelled")
+
+
 @pytest.mark.parametrize(
-    ("marker", "fork", "notified"),
+    ("marker", "fork", "find_failed", "headline"),
     [
-        pytest.param(_marker("running"), COMPLETED_RUN, True, id="running-to-failed"),
-        pytest.param(_marker("green"), COMPLETED_RUN, True, id="green-to-failed"),
-        pytest.param(_marker("failed", sha="older"), COMPLETED_RUN, True, id="failed-earlier-head"),
-        pytest.param(None, COMPLETED_RUN, False, id="first-state-comment"),
-        pytest.param(LISTED_FAILED_MARKER, COMPLETED_RUN, False, id="same-failed-run"),
+        pytest.param(_marker("running"), COMPLETED_RUN, None, FIX_THE_FAILED_JOBS, id="running-to-failed"),
+        pytest.param(_marker("green"), COMPLETED_RUN, None, FIX_THE_FAILED_JOBS, id="green-to-failed"),
         pytest.param(
-            LISTED_FAILED_MARKER, dataclasses.replace(COMPLETED_RUN, run_attempt=2), True, id="re-run-failed"
+            _marker("failed", sha="older"), COMPLETED_RUN, None, FIX_THE_FAILED_JOBS, id="failed-earlier-head"
         ),
-        pytest.param(_marker("failed"), COMPLETED_RUN, False, id="jobs-listed-only-now"),
+        pytest.param(None, COMPLETED_RUN, None, None, id="first-state-comment"),
+        pytest.param(LISTED_FAILED_MARKER, COMPLETED_RUN, None, None, id="same-failed-run"),
+        pytest.param(
+            LISTED_FAILED_MARKER,
+            dataclasses.replace(COMPLETED_RUN, run_attempt=2),
+            None,
+            FIX_THE_FAILED_JOBS,
+            id="re-run-failed",
+        ),
+        pytest.param(_marker("failed"), COMPLETED_RUN, None, None, id="jobs-listed-only-now"),
         pytest.param(
             _marker("running"),
             dataclasses.replace(COMPLETED_RUN, suite_conclusion="STARTUP_FAILURE"),
-            True,
+            None,
+            "**Author's turn: check your fork's Actions settings**",
             id="startup-failure",
         ),
+        pytest.param(_marker("running"), CANCELLED, lambda: [CANCELLED_JOB], None, id="cancelled"),
         pytest.param(
             _marker("running"),
-            dataclasses.replace(COMPLETED_RUN, suite_conclusion="CANCELLED"),
-            False,
-            id="cancelled",
+            CANCELLED,
+            lambda: [FAILED_JOB, CANCELLED_JOB],
+            FIX_THE_FAILED_JOBS,
+            id="cancelled-after-a-job-failed",
         ),
-        pytest.param(_marker("running"), RUNNING_RUN, False, id="still-running"),
+        pytest.param(_marker("running"), RUNNING_RUN, None, None, id="still-running"),
     ],
 )
-def test_a_new_failure_tells_the_author_in_a_new_comment(marker, fork, notified):
-    plan = _classify_failed(_pr(marker=marker), fork)
+def test_a_new_failure_tells_the_author_in_a_new_comment(marker, fork, find_failed, headline):
+    plan = _classify_failed(_pr(marker=marker), fork, find_failed=find_failed)
 
-    notices = [
-        comment for comment in plan.new_comments if "**Author's turn: fix the failed jobs**" in comment
-    ]
-    assert len(notices) == int(notified)
-    if notified:
+    notices = [comment for comment in plan.new_comments if "in your fork" in comment]
+    assert [notice.split("\n", 1)[0] for notice in notices] == ([headline] if headline else [])
+    if headline:
         assert f"[The fork run]({RUN_URL})" in notices[0]
 
 
@@ -6963,15 +6975,23 @@ def test_a_failed_re_run_whose_jobs_cannot_be_read_waits_with_its_notice():
 
 
 def test_a_cancelled_run_asks_to_re_run_or_push():
-    fork = dataclasses.replace(COMPLETED_RUN, suite_conclusion="CANCELLED")
-
-    plan = _classify_failed(_pr(marker=_marker("running")), fork)
+    plan = _classify_failed(_pr(marker=_marker("running")), CANCELLED, find_failed=lambda: [CANCELLED_JOB])
 
     assert plan.state == ForkState.FAILED
     assert plan.status == ("failure", RUN_URL, "Author's turn: re-run or push")
     assert "**Author's turn: re-run or push**" in plan.marker_comment
     assert "gh run rerun 1 --failed -R someone/airflow" in plan.marker_comment
     assert plan.new_comments == []
+
+
+def test_a_run_cancelled_after_a_job_failed_asks_to_fix_it():
+    plan = _classify_failed(
+        _pr(marker=_marker("running")), CANCELLED, find_failed=lambda: [FAILED_JOB, CANCELLED_JOB]
+    )
+
+    assert plan.status == ("failure", RUN_URL, "Author's turn: fix the failed jobs")
+    assert "was cancelled before it finished" not in plan.marker_comment
+    assert "Static checks" in plan.marker_comment
 
 
 def _classify_failed(pr, fork=COMPLETED_RUN, find_failed=None):
