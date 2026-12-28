@@ -941,19 +941,19 @@ PROVIDERS_COMPATIBILITY_TESTS_MATRIX: list[dict[str, str | list[str]]] = [
     {
         "python-version": "3.11",
         "airflow-version": "2.11.1",
-        "remove-providers": "anthropic apache.polaris common.messaging common.dataquality edge3 fab git huggingface keycloak informatica modal opensearch",
+        "remove-providers": "anthropic apache.polaris common.messaging common.dataquality edge3 fab git huggingface keycloak informatica modal onepassword opensearch",
         "run-unit-tests": "true",
     },
     {
         "python-version": "3.11",
         "airflow-version": "3.0.6",
-        "remove-providers": "apache.polaris",
+        "remove-providers": "apache.polaris onepassword",
         "run-unit-tests": "true",
     },
     {
         "python-version": "3.11",
         "airflow-version": "3.1.8",
-        "remove-providers": "",
+        "remove-providers": "onepassword",
         "run-unit-tests": "true",
     },
     {

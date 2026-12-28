@@ -287,6 +287,8 @@ These are extras that add dependencies needed for integration with external serv
 +---------------------+-----------------------------------------------------+-----------------------------------------------------+
 | huggingface         | ``pip install 'apache-airflow[huggingface]'``       | Hugging Face                                        |
 +---------------------+-----------------------------------------------------+-----------------------------------------------------+
+| onepassword         | ``pip install 'apache-airflow[onepassword]'``       | 1Password secrets backend                           |
++---------------------+-----------------------------------------------------+-----------------------------------------------------+
 | openai              | ``pip install 'apache-airflow[openai]'``            | Open AI hooks and operators                         |
 +---------------------+-----------------------------------------------------+-----------------------------------------------------+
 | opsgenie            | ``pip install 'apache-airflow[opsgenie]'``          | OpsGenie hooks and operators                        |
