@@ -49,3 +49,12 @@ var TaskStateNotFound = errors.New("task state not found")
 // TaskTimeout is the cause of a task's context when the task runs past its execution_timeout.
 // Check errors.Is(context.Cause(ctx), TaskTimeout) to tell a timeout from Airflow stopping the task.
 var TaskTimeout = errors.New("task timed out")
+
+// SkipTask ends the task instance as skipped when a handler returns it, or an error that wraps
+// it: errors.Is(err, airflow.SkipTask). The handler's result is not pushed. It is named as
+// fs.SkipDir is, a sentinel that tells the caller what to do next. Python's AirflowSkipException
+// does the same.
+//
+// It lives in package sdk because the runtime that recognises it cannot import package airflow;
+// airflow.SkipTask is the same value.
+var SkipTask = errors.New("skip this task instance")

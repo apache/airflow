@@ -18,7 +18,10 @@
 package airflow
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -176,4 +179,63 @@ func TestFromContextOnPlainContext(t *testing.T) {
 	got, ok = FromContext(nil)
 	assert.False(t, ok)
 	assert.Equal(t, Context{}, got)
+}
+
+func TestSkipTaskIsTheSdkValue(t *testing.T) {
+	assert.Same(t, sdk.SkipTask, SkipTask)
+	assert.True(t, errors.Is(fmt.Errorf("wrapped: %w", SkipTask), sdk.SkipTask))
+}
+
+// labelClient is an sdk.Client that can label a task instance.
+type labelClient struct {
+	fakeClient
+	labels []string
+	err    error
+}
+
+func (c *labelClient) SetRenderedMapIndex(_ context.Context, label string) error {
+	c.labels = append(c.labels, label)
+	return c.err
+}
+
+func TestSetRenderedMapIndex(t *testing.T) {
+	logger, _, ti, dagRun := testValues()
+
+	t.Run("sends the label through the client", func(t *testing.T) {
+		client := &labelClient{}
+		actx := NewContext(context.Background(), logger, client, ti, dagRun)
+
+		require.NoError(t, SetRenderedMapIndex(actx, "eu-west-1/a.csv"))
+
+		assert.Equal(t, []string{"eu-west-1/a.csv"}, client.labels)
+	})
+	t.Run("passes an empty label on, for the server to refuse", func(t *testing.T) {
+		client := &labelClient{}
+		actx := NewContext(context.Background(), logger, client, ti, dagRun)
+
+		require.NoError(t, SetRenderedMapIndex(actx, ""))
+
+		assert.Equal(t, []string{""}, client.labels)
+	})
+	t.Run("returns the client's error, wrapped", func(t *testing.T) {
+		sendErr := errors.New("supervisor said no")
+		actx := NewContext(
+			context.Background(), logger, &labelClient{err: sendErr}, ti, dagRun,
+		)
+
+		err := SetRenderedMapIndex(actx, "x")
+
+		assert.ErrorIs(t, err, sendErr)
+		assert.EqualError(t, err, "airflow.SetRenderedMapIndex: supervisor said no")
+	})
+	t.Run("warns and returns nil for a client that cannot label", func(t *testing.T) {
+		var logs bytes.Buffer
+		warnLogger := slog.New(slog.NewTextHandler(&logs, nil))
+		actx := NewContext(context.Background(), warnLogger, &fakeClient{}, ti, dagRun)
+
+		require.NoError(t, SetRenderedMapIndex(actx, "x"))
+
+		assert.Contains(t, logs.String(), "level=WARN")
+		assert.Contains(t, logs.String(), "this client cannot label a task instance")
+	})
 }

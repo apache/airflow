@@ -20,8 +20,10 @@ package airflow
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -202,6 +204,9 @@ type TaskRef struct {
 	// isSetup is true for a task from Setup, and isTeardown for a task from Teardown, as Python
 	// keeps is_setup and is_teardown on an operator.
 	isSetup, isTeardown bool
+	// mapped is true for a task that runs once per element of its expanded inputs, which are the
+	// inputs with an expand source.
+	mapped bool
 }
 
 // Task adds a task that runs fn to the Dag and returns the new task.
@@ -251,7 +256,30 @@ type TaskRef struct {
 //     takes it
 //   - the Dag is already registered
 func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil, false, false)
+	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil, false, false, false)
+}
+
+// MappedTask adds a task that runs once for each element of its expanded inputs, as Python's
+// expand() does, and returns it. It takes what [DagRef.Task] takes. At least one input passed to
+// [Inputs] has to be marked with [Expand]; the other inputs, which Python calls partial, are the
+// same for every instance.
+//
+//	files := dag.Task(listFiles)
+//	sizes := dag.MappedTask(measure, airflow.Inputs(airflow.Literal("raw"), airflow.Expand(files)))
+//	dag.Task(summarise, airflow.Inputs(sizes)) // summarise takes an airflow.XComSequence
+//
+// An instance gets one element of each expanded input, and with several the task runs over their
+// cross product. The results of the instances reach a later task as an [XComSequence], in map
+// index order. An instance that returns nil is an element like any other, read as null, where
+// Python's returns no value.
+//
+// MappedTask panics for the reasons that DagRef.Task lists. It also panics when no input is
+// marked Expand, when an element cannot be assigned to its parameter or a [Literal] is not a list
+// or a dict, when the task uses the trigger rule [TriggerRuleAlways] over a task it expands, and
+// when fn comes from [TriggerDagRun]. A mapped task cannot be a setup, a teardown, a condition,
+// a switch or the gate of a loop.
+func (d *DagRef) MappedTask(fn any, opts ...TaskOption) *TaskRef {
+	return d.addTask("airflow.DagRef.MappedTask", nil, fn, opts, nil, false, false, true)
 }
 
 // Setup adds a setup task to the Dag and returns it, as Python's @setup does. It takes what
@@ -268,7 +296,7 @@ func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
 // A task from [TriggerDagRun] can be a setup or a teardown. A condition from [DagRef.If] or a
 // switch from [DagRef.Switch] cannot.
 func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, true, false)
+	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, true, false, false)
 }
 
 // Teardown adds a teardown task to the Dag and returns it, as Python's @teardown does. It takes
@@ -287,7 +315,7 @@ func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 // Set OnFailureFailDagrun in the [TaskSpec] to fail the Dag run when the teardown fails. Teardown
 // also panics if the TaskSpec sets TriggerRule, as Python's @teardown decorator does.
 func (d *DagRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, false, true)
+	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, false, true, false)
 }
 
 // decider is the IfRef that If returns or the SwitchRef that Switch returns. addTask uses it to
@@ -338,7 +366,7 @@ func precheckTaskParams(opts []TaskOption) ([]TaskOption, error) {
 // the task.
 func (d *DagRef) addTask(
 	method string, group *TaskGroupRef, fn any, opts []TaskOption, decider decider,
-	isSetup, isTeardown bool,
+	isSetup, isTeardown, mapped bool,
 ) *TaskRef {
 	trigger, isTrigger := fn.(TriggerDagRunTask)
 	var triggerSpec *TriggerDagRunSpec
@@ -353,6 +381,13 @@ func (d *DagRef) addTask(
 	// The same goes for the Params of a TaskSpec: checking them marshals each Value. paramsErr is
 	// reported where the other checks of the TaskSpec report, so that their order does not change.
 	opts, paramsErr := precheckTaskParams(opts)
+
+	// Decoding a literal runs the author's UnmarshalJSON, which may call the Dag, so it happens
+	// here and not under the lock. The checks below only read the results.
+	var decoded decodeResults
+	if !isTrigger {
+		decoded = prepassDecode(fn, opts)
+	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -465,6 +500,13 @@ func (d *DagRef) addTask(
 	}
 	var taskInputs []taskInput
 	var resultType reflect.Type
+	if isTrigger && mapped {
+		panic(fmt.Sprintf(
+			"%s: task %q of Dag %q comes from airflow.TriggerDagRun and takes no airflow.Inputs, "+
+				"so it cannot be mapped",
+			method, taskID, d.dagID,
+		))
+	}
 	if isTrigger {
 		if cfg.hasInputs {
 			panic(fmt.Sprintf(
@@ -475,18 +517,59 @@ func (d *DagRef) addTask(
 		}
 	} else {
 		fnType := reflect.TypeOf(fn)
-		taskInputs = d.checkInputs(method, taskID, fnType, cfg.inputs)
+		if mapped && !slices.ContainsFunc(cfg.inputs, func(in Input) bool {
+			_, ok := in.(sourceInput)
+			return ok
+		}) {
+			panic(fmt.Sprintf(
+				"%s: task %q of Dag %q has no airflow.Expand among its inputs, so nothing varies "+
+					"per instance; mark an input with airflow.Expand, or add the task with "+
+					"airflow.DagRef.Task",
+				method, taskID, d.dagID,
+			))
+		}
+		taskInputs = d.checkInputs(
+			method, taskID, fnType, cfg.inputs, d.expandRefusal(
+				method, taskID, group, decider, isSetup, isTeardown, mapped, cfg.inputs,
+			), decoded,
+		)
 		// newTaskFunction has checked that fn returns either error or (result, error).
 		if fnType.NumOut() == 2 {
 			resultType = fnType.Out(0)
 		}
+		d.checkResultType(method, taskID, resultType)
+		if mapped {
+			// When the loop is not made yet, Register checks the read.
+			for _, input := range taskInputs {
+				if input.expand == nil {
+					continue
+				}
+				for _, ref := range input.expand.refs() {
+					if msg := expandLoopViolation(method, taskID, d.dagID, group, ref); msg != "" {
+						panic(msg)
+					}
+				}
+			}
+			d.checkMappedSpec(method, taskID, cfg.spec, taskInputs)
+			wrapped = newMappedTask(wrapped, taskInputs)
+		}
+	}
+	spec := copySpec(cfg.spec)
+	if spec.MapIndexTemplate != "" {
+		slog.Warn(fmt.Sprintf(
+			"%s: task %q of Dag %q: TaskSpec.MapIndexTemplate is deprecated and ignored, because "+
+				"nothing renders its Jinja template; label an instance with "+
+				"airflow.SetRenderedMapIndex",
+			method, taskID, d.dagID,
+		))
+		spec.MapIndexTemplate = ""
 	}
 
 	task := &TaskRef{
 		dag:           d,
 		group:         group,
 		taskID:        taskID,
-		spec:          copySpec(cfg.spec),
+		spec:          spec,
 		resultType:    resultType,
 		inputs:        taskInputs,
 		task:          wrapped,
@@ -494,6 +577,7 @@ func (d *DagRef) addTask(
 		decider:       decider,
 		isSetup:       isSetup,
 		isTeardown:    isTeardown,
+		mapped:        mapped,
 	}
 	if decider != nil {
 		decider.bind(task)
@@ -509,7 +593,12 @@ func (d *DagRef) addTask(
 	// Inputs passes a task once per parameter it fills, so the same task can arrive twice. The
 	// edge is one either way, and the task is new, so no edge to it carries a label to settle.
 	for _, input := range taskInputs {
-		if !input.literal {
+		switch {
+		case input.expand != nil:
+			for _, ref := range input.expand.refs() {
+				d.addEdgeLocked(ref, task, "")
+			}
+		case !input.literal:
 			d.addEdgeLocked(input.ref, task, "")
 		}
 	}

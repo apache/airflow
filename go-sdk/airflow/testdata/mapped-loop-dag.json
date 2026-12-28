@@ -1,0 +1,179 @@
+{
+  "__version": 3,
+  "dag": {
+    "allowed_run_types": null,
+    "dag_dependencies": [],
+    "dag_id": "go_mapped_loop_fixture",
+    "deadline": null,
+    "edge_info": {},
+    "fileloc": "mapped.go",
+    "params": [],
+    "relative_fileloc": "mapped.go",
+    "task_group": {
+      "_group_id": null,
+      "children": {
+        "collect": [
+          "operator",
+          "collect"
+        ],
+        "rounds": [
+          "taskgroup",
+          {
+            "_group_id": "rounds",
+            "children": {
+              "rounds.double": [
+                "operator",
+                "rounds.double"
+              ],
+              "rounds.gate": [
+                "operator",
+                "rounds.gate"
+              ],
+              "rounds.seed": [
+                "operator",
+                "rounds.seed"
+              ]
+            },
+            "downstream_group_ids": [],
+            "downstream_task_ids": [],
+            "group_display_name": "",
+            "loop": {
+              "gate_task_id": "rounds.gate",
+              "has_until": true,
+              "max_iterations": 3,
+              "terminal_task_id": "rounds.double"
+            },
+            "prefix_group_id": true,
+            "tooltip": "",
+            "ui_color": "CornflowerBlue",
+            "ui_fgcolor": "#000",
+            "upstream_group_ids": [],
+            "upstream_task_ids": []
+          }
+        ]
+      },
+      "downstream_group_ids": [],
+      "downstream_task_ids": [],
+      "group_display_name": "",
+      "prefix_group_id": true,
+      "tooltip": "",
+      "ui_color": "CornflowerBlue",
+      "ui_fgcolor": "#000",
+      "upstream_group_ids": [],
+      "upstream_task_ids": []
+    },
+    "tasks": [
+      {
+        "__type": "operator",
+        "__var": {
+          "_needs_expansion": false,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "downstream_task_ids": [
+            "rounds.double"
+          ],
+          "is_stub": true,
+          "language": "go",
+          "queue": "golang",
+          "task_id": "rounds.seed",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "param",
+              "name": "arg0"
+            }
+          ],
+          "_disallow_kwargs_override": false,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_is_mapped": true,
+          "_needs_expansion": true,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "downstream_task_ids": [
+            "rounds.gate"
+          ],
+          "is_stub": true,
+          "language": "go",
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "arg0": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "key": "return_value",
+                    "task_id": "rounds.seed"
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_args": [],
+            "op_kwargs": {
+              "__type": "dict",
+              "__var": {}
+            },
+            "queue": "golang"
+          },
+          "task_id": "rounds.double",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "sequence",
+              "name": "arg0",
+              "task_id": "rounds.double"
+            }
+          ],
+          "_needs_expansion": false,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "downstream_task_ids": [
+            "collect"
+          ],
+          "is_stub": true,
+          "language": "go",
+          "queue": "golang",
+          "task_id": "rounds.gate",
+          "task_type": "LoopGateOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "sequence",
+              "name": "arg0",
+              "task_id": "rounds.double"
+            }
+          ],
+          "_needs_expansion": false,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "is_stub": true,
+          "language": "go",
+          "queue": "golang",
+          "task_id": "collect",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      }
+    ],
+    "timetable": {
+      "__type": "airflow.timetables.simple.NullTimetable",
+      "__var": {}
+    },
+    "timezone": "UTC"
+  }
+}

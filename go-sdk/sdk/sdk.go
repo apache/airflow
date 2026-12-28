@@ -226,6 +226,16 @@ func WithRetention(retention time.Duration) SetOption {
 	}
 }
 
+// RenderedMapIndexClient labels the running task instance in the Airflow UI, as Python's
+// map_index_template does. It is not part of [Client], so a fake client that implements Client
+// keeps compiling; the client the runtime gives a task implements both. See
+// airflow.SetRenderedMapIndex.
+type RenderedMapIndexClient interface {
+	// SetRenderedMapIndex sets the label of the running task instance, which Airflow shows in
+	// place of its map index. The server refuses an empty label.
+	SetRenderedMapIndex(ctx context.Context, label string) error
+}
+
 // Client is the full task-facing API: read/write Variables, read Connections,
 // read/write XCom, and read/write the task state store. A task gets one from
 // its airflow.Context by calling actx.Client(). A helper that needs only one

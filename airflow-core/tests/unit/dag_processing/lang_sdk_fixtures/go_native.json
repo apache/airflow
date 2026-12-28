@@ -2042,7 +2042,6 @@
             "_task_module": "airflow.sdk.coordinators.executable",
             "is_stub": true,
             "language": "go",
-            "map_index_template": "{{ task.task_id }}",
             "task_id": "label",
             "task_type": "GoOperator",
             "template_fields": []

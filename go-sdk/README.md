@@ -150,14 +150,14 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `mapped-task-groups` | MAY † | ✗ | – | – |  |
 | capability: `mapped-operator-tasks` | MAY † | ✗ | – | – |  |
 | capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
-| capability: `mapped-tasks` | MAY † | ✗ | – | – |  |
+| capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.MappedTask / TaskGroupRef.MappedTask |
 | capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no ReturnsDagResult field in TaskSpec yet |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
-| capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 | mapped stubs excluded |
-| capability: `mapped-tasks` | MAY | ✗ | – | – | Airflow does not bind arguments to mapped stubs yet |
+| capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
+| capability: `mapped-tasks` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Entry, airflow.XComSequence and SkipTask in a task handler |
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
@@ -179,7 +179,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
-| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | airflow.TriggerDagRun with SkipWhenAlreadyExists only |
+| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | airflow.SkipTask, and airflow.TriggerDagRun with SkipWhenAlreadyExists |
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | airflow.TriggerDagRun with Deferrable only; resumes in the Go runtime |
 | state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
 | state: `awaiting_input` | MAY | ✗ | – | – | runtime does not emit AwaitInputTask yet |

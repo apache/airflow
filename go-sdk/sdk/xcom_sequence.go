@@ -17,6 +17,8 @@
 
 package sdk
 
+import "iter"
+
 // XComSequence is every value a task stored under one key, fetched as it is read: each instance
 // of a mapped task in map-index order, or each iteration of a loop body task, read from outside
 // the loop, in iteration order. Nothing is fetched until a method is called, as Python's
@@ -37,11 +39,24 @@ type XComSequence interface {
 	Len() (int, error)
 
 	// At returns the value at offset as it arrived, as [XComClient.GetXCom] returns a stored
-	// value. Offsets count from 0, and a negative offset counts back from the end. With no value
-	// at offset, the error wraps [XComNotFound].
+	// value. Offsets count from 0, and a negative offset is an error, as no Go index takes one.
+	// With no value at offset, the error wraps [XComNotFound].
 	At(offset int) (any, error)
 
 	// UnmarshalAt decodes the value at offset into out with encoding/json, as
 	// [TaskStateStore.UnmarshalJSONValue] decodes a value. out must be a non-nil pointer.
 	UnmarshalAt(offset int, out any) error
+
+	// Slice returns the values from start up to stop, as they arrived. stop is exclusive, as in a
+	// slice expression, and a bound past the end is clamped, as a Python slice clamps it. A
+	// negative bound is an error. It returns an empty slice when start is not below stop.
+	Slice(start, stop int) ([]any, error)
+
+	// UnmarshalSlice decodes the values from start up to stop into out, a non-nil pointer to a
+	// slice, with encoding/json. The bounds are those of [XComSequence.Slice].
+	UnmarshalSlice(start, stop int, out any) error
+
+	// All yields every value in order, and reads them in pages. A read that fails yields the
+	// error with a nil value and ends the loop.
+	All() iter.Seq2[any, error]
 }

@@ -27,7 +27,6 @@ import (
 	"strings"
 
 	"github.com/apache/airflow/go-sdk/internal/jsonvalue"
-	"github.com/apache/airflow/go-sdk/pkg/binding"
 )
 
 // Input is a value that [Inputs] passes to a parameter of a task function: the result of another
@@ -44,6 +43,9 @@ func (*TaskRef) input() {}
 type literal struct {
 	value any
 	err   error
+	// typ is the Go type of the value that was passed, which says why a literal that is not a list
+	// or a dict is refused when it is expanded. It is nil for a nil value.
+	typ reflect.Type
 }
 
 func (literal) input() {}
@@ -65,9 +67,9 @@ func (literal) input() {}
 // The method that adds the task panics if the literal does not decode into the parameter type, or
 // if value holds a *TaskRef, because a literal is data and a TaskRef is an edge. Pass the TaskRef
 // to Inputs itself instead. A literal adds no edge to the Dag.
-func Literal(value any) Input {
+func Literal(value any) Expandable {
 	copied, err := copyLiteral(value)
-	return literal{value: copied, err: err}
+	return literal{value: copied, err: err, typ: reflect.TypeOf(value)}
 }
 
 // copyLiteral returns a copy of value made by way of JSON, with each number in the type that
@@ -153,6 +155,9 @@ type taskInput struct {
 	literal bool
 	// paramType is the type of the parameter that the input fills.
 	paramType reflect.Type
+	// expand is the source of an input that varies per instance of a mapped task, and nil for an
+	// input every instance gets alike. It replaces ref and value.
+	expand *source
 }
 
 type inputs []Input
@@ -202,10 +207,26 @@ func (d *DagRef) checkInputs(
 	method, taskID string,
 	fnType reflect.Type,
 	in []Input,
+	noExpand string,
+	pre decodeResults,
 ) []taskInput {
 	checked := make([]taskInput, len(in))
 	for i, input := range in {
 		switch input := input.(type) {
+		case sourceInput:
+			if reflect.ValueOf(input).IsNil() || input.sourceOf() == nil {
+				panic(fmt.Sprintf(
+					"%s: task %q of Dag %q: airflow.Inputs got an airflow.Expand of nothing at index %d",
+					method, taskID, d.dagID, i,
+				))
+			}
+			if noExpand != "" {
+				panic(noExpand)
+			}
+			for _, ref := range input.sourceOf().refs() {
+				d.checkInputRef(method, taskID, i, ref)
+			}
+			checked[i] = taskInput{expand: input.sourceOf()}
 		case nil:
 			panic(fmt.Sprintf(
 				"%s: task %q of Dag %q: airflow.Inputs got a nil input at index %d",
@@ -232,6 +253,10 @@ func (d *DagRef) checkInputs(
 		param := i + 1
 		paramType := fnType.In(param)
 		checked[i].paramType = paramType
+		if input.expand != nil {
+			d.checkExpandInput(method, taskID, param, paramType, input.expand, pre)
+			continue
+		}
 		if input.literal && paramType == xcomSequenceType {
 			panic(fmt.Sprintf(
 				"%s: task %q of Dag %q: parameter %d is an airflow.XComSequence, which reads the "+
@@ -247,7 +272,7 @@ func (d *DagRef) checkInputs(
 				))
 			}
 			// The runtime decodes the literal with the same function.
-			if _, err := binding.DecodeLiteral(input.value, paramType); err != nil {
+			if err := pre.err(param, partLiteral, 0, ""); err != nil {
 				panic(fmt.Sprintf(
 					"%s: task %q of Dag %q: the airflow.Literal for parameter %d cannot "+
 						"be decoded into %s: %v",
@@ -269,6 +294,14 @@ func (d *DagRef) checkInputs(
 				"%s: task %q of Dag %q takes parameter %d from task %q, "+
 					"but that task returns only an error",
 				method, taskID, d.dagID, param, upstream.taskID,
+			))
+		case upstream.mapped && paramType != xcomSequenceType:
+			panic(fmt.Sprintf(
+				"%s: task %q of Dag %q: parameter %d is %s, but task %q is mapped, so "+
+					"airflow.Inputs passes it as the results of every instance; declare the "+
+					"parameter as airflow.XComSequence, or pass airflow.Expand(%s) to run once "+
+					"per instance",
+				method, taskID, d.dagID, param, paramType, upstream.taskID, upstream.taskID,
 			))
 		// Registration checks an XComSequence against where the two tasks sit, once every loop is
 		// made.
@@ -320,7 +353,9 @@ func describeInputs(inputs []taskInput) string {
 	}
 	described := make([]string, len(inputs))
 	for i, input := range inputs {
-		if input.literal {
+		if input.expand != nil {
+			described[i] = "an airflow.Expand"
+		} else if input.literal {
 			described[i] = "a literal"
 		} else {
 			described[i] = strconv.Quote(input.ref.taskID)

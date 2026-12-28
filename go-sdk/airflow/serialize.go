@@ -448,7 +448,7 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		// is empty.
 		data["template_fields"] = []string{}
 		if len(task.inputs) > 0 {
-			data["_arg_bindings"] = serializeArgBindings(task.inputs)
+			data["_arg_bindings"] = serializeArgBindings(task.inputs, task.mapped)
 		}
 		if _, isGate := task.decider.(*LoopRef); task.decider != nil && !isGate {
 			// Python writes _can_skip_downstream for a branch operator. Airflow reads the skipmixin_key XCom
@@ -462,9 +462,8 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 	// the task runs, as it does for a @task.stub task of a Python Dag.
 	data["is_stub"] = true
 	// Airflow reads _needs_expansion as a strict bool when it builds a loop's context from the loop's
-	// terminal task, so a task that leaves it out fails every task of the loop as it starts. A Go task
-	// cannot be mapped yet.
-	data["_needs_expansion"] = false
+	// terminal task, so a task that leaves it out fails every task of the loop as it starts.
+	data["_needs_expansion"] = task.mapped
 	// The worker picks a runtime by queue, so a task from TriggerDagRun takes the queue of the Dag too.
 	if spec.Queue == "" {
 		spec.Queue = d.spec.Queue
@@ -478,9 +477,13 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		data["is_teardown"] = true
 		spec.TriggerRule = TriggerRuleAllDoneSetupSuccess
 	}
-	writeSpecFields(data, spec, taskSpecRules)
+	if task.mapped {
+		writeMappedTask(data, task, spec)
+	} else {
+		writeSpecFields(data, spec, taskSpecRules)
+	}
 	// Python gives a task the params of its Dag, with its own on top, and writes params only for a
-	// task that has some.
+	// task that has some. A mapped task writes them at the top level too, outside partial_kwargs.
 	if params := mergeParams(d.spec.Params, spec.Params); len(params) > 0 {
 		data["params"] = serializeParams(params)
 	}
@@ -498,20 +501,77 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 // arguments by position. So each binding is named after the position of its parameter: arg0 for the
 // first parameter after the Context, arg1 for the next, and so on. A literal is written as it is,
 // not wrapped in {"__type", "__var"}, as Python writes a literal argument.
-func serializeArgBindings(inputs []taskInput) []any {
+//
+// A task that reads the results of a mapped task through an XComSequence parameter gets a sequence
+// binding, which the server forwards as one. A mapped task has a param binding for every parameter,
+// which the sidecar resolves for each instance.
+func serializeArgBindings(inputs []taskInput, mapped bool) []any {
 	bindings := make([]any, len(inputs))
 	for i, input := range inputs {
-		binding := map[string]any{"name": "arg" + strconv.Itoa(i)}
-		if input.literal {
+		binding := map[string]any{"name": argName(i)}
+		switch {
+		case mapped:
+			binding["kind"] = "param"
+		case input.literal:
 			binding["kind"] = "literal"
 			binding["value"] = copyJSON(input.value)
-		} else {
+		case input.ref.mapped && input.paramType == xcomSequenceType:
+			binding["kind"] = "sequence"
+			binding["task_id"] = input.ref.taskID
+		default:
 			binding["kind"] = "xcom"
 			binding["task_id"] = input.ref.taskID
 		}
 		bindings[i] = binding
 	}
 	return bindings
+}
+
+// argName is the name of the binding for the parameter after the Context at index i.
+func argName(i int) string { return "arg" + strconv.Itoa(i) }
+
+// writeMappedTask writes what makes a task of data a mapped one, as Python's serializer writes a
+// mapped operator: the expand input of the inputs that vary, and partial_kwargs, which holds the
+// others and the settings of the task. Python keeps start_date and end_date on the task itself.
+func writeMappedTask(data map[string]any, task *TaskRef, spec TaskSpec) {
+	expanded := map[string]any{}
+	partial := map[string]any{}
+	for i, input := range task.inputs {
+		switch {
+		case input.expand != nil:
+			expanded[argName(i)] = encodeExpandValue(input.expand)
+		case input.literal:
+			partial[argName(i)] = encodeForExpand(input.value)
+		default:
+			partial[argName(i)] = encodeXComRef(xcomRef(input.ref.taskID))
+		}
+	}
+	data["_is_mapped"] = true
+	data["_expand_input_attr"] = "op_kwargs_expand_input"
+	// Python's expand() passes strict=False, and the sidecar reads the flag.
+	data["_disallow_kwargs_override"] = false
+	data["op_kwargs_expand_input"] = map[string]any{
+		"type":  "dict-of-lists",
+		"value": map[string]any{"__type": "dict", "__var": expanded},
+	}
+	settings := map[string]any{}
+	writeSpecFields(settings, spec, taskSpecRules)
+	for _, name := range []string{"StartDate", "EndDate"} {
+		key := taskSpecFields[name].key
+		if value, ok := settings[key]; ok {
+			data[key] = value
+			delete(settings, key)
+		}
+	}
+	// Python keeps the display name of a mapped operator in partial_kwargs without the underscore.
+	displayKey := taskSpecFields["TaskDisplayName"].key
+	if value, ok := settings[displayKey]; ok {
+		settings["task_display_name"] = value
+		delete(settings, displayKey)
+	}
+	settings["op_kwargs"] = map[string]any{"__type": "dict", "__var": partial}
+	settings["op_args"] = []any{}
+	data["partial_kwargs"] = settings
 }
 
 // writeTriggerDagRun writes a task from TriggerDagRun as Python's serializer writes a
