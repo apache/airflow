@@ -1025,6 +1025,38 @@ class TestLLMSQLQueryOperatorTableScope:
         assert any(_UNVERIFIABLE in message for message in warnings)
         assert any(f"{_OUTSIDE}salaries." in message for message in warnings)
 
+    @pytest.mark.parametrize(
+        ("dialect", "sql", "named"),
+        [
+            pytest.param(
+                "postgres", 'SELECT * FROM "salaries"', 'a quoted identifier ("salaries")', id="quoted"
+            ),
+            pytest.param(
+                "sqlite",
+                "SELECT * FROM orders WHERE id IN payroll",
+                "an IN <table name> form (payroll)",
+                id="in-table-name",
+            ),
+        ],
+    )
+    def test_uncheckable_source_is_named_in_the_warning(self, caplog, dialect, sql, named):
+        op = _make_scoped_operator(table_names=["orders"], dialect=dialect)
+
+        op._check_sql(sql)
+
+        [message] = _get_scope_warnings(caplog)
+        assert named in message
+
+    def test_unprintable_table_name_is_escaped_in_the_warning(self, caplog):
+        op = _make_scoped_operator(table_names=["orders"])
+
+        op._check_sql("WITH Sal\u202eary AS (SELECT * FROM orders) SELECT * FROM sal\u202eary")
+
+        [message] = _get_scope_warnings(caplog)
+        assert f"{_OUTSIDE}sal\\u202eary." in message
+        assert "write Sal\\u202eary." in message
+        assert "\u202e" not in message
+
     def test_outside_table_warning_explains_a_cte_spelled_in_another_case(self, caplog):
         op = _make_scoped_operator(table_names=["orders"])
 
@@ -1214,6 +1246,11 @@ class TestLLMSQLQueryOperatorTableScope:
             pytest.param({"table_names": "  "}, "table_names is empty ('  ')", id="whitespace"),
             pytest.param({"table_names": []}, "table_names is empty ([])", id="empty-list"),
             pytest.param({"table_names": "orders"}, "got the string 'orders'", id="string"),
+            pytest.param(
+                {"table_names": "orders", "datasource_config": _datasource("orders")},
+                "not checked against table_names and datasource_config.",
+                id="string-with-datasource",
+            ),
             pytest.param({"table_names": [1]}, "entries must be strings, got 1.", id="not-a-string"),
             pytest.param({"table_names": [None]}, "entries must be strings, got None.", id="none-entry"),
             pytest.param({"table_names": ["orders", 1]}, "entries must be strings, got 1.", id="mixed"),
@@ -1565,6 +1602,19 @@ class TestLLMSQLQueryOperatorAllowedTables:
     ):
         with pytest.raises(SQLSafetyError, match=f"not in allowed_tables: {disallowed}\\."):
             self._execute(mock_hook_cls, make_mock_run_result, sql, ["orders"])
+
+    def test_unprintable_table_name_is_escaped_in_the_refusal(self):
+        op = _make_allowed_tables_operator()
+
+        with pytest.raises(SQLSafetyError, match=r"not in allowed_tables: sal\\u202eary\."):
+            op._check_sql("SELECT * FROM sal\u202eary")
+
+    def test_allowed_tables_emptied_after_construction_is_rejected(self):
+        op = _make_allowed_tables_operator()
+        op.allowed_tables = []
+
+        with pytest.raises(ValueError, match=r"allowed_tables must name at least one table\.$"):
+            op._check_sql("SELECT * FROM orders")
 
     @pytest.mark.parametrize(
         ("sql", "dialect"),

@@ -1823,6 +1823,17 @@ class TestSQLToolsetAllowedTablesQueryEnforcement:
         assert "secret_salaries" in exc_info.value.message
         ts._hook.run.assert_not_called()
 
+    def test_query_refusal_escapes_an_unprintable_table_name(self):
+        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts._hook = _make_mock_db_hook()
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, "SELECT * FROM sal\u202eary")
+
+        assert "sal\\u202eary" in exc_info.value.message
+        assert "\u202e" not in exc_info.value.message
+        ts._hook.run.assert_not_called()
+
     @pytest.mark.parametrize("dialect_name", ["postgresql", "sqlite", "duckdb", "mysql"])
     def test_query_refusal_names_a_cte_spelled_in_another_case(self, dialect_name):
         ts = SQLToolset("pg_default", allowed_tables=["orders"])

@@ -28,6 +28,7 @@ try:
         DEFAULT_ALLOWED_TYPES,
         SQLSafetyError,
         _build_cte_case_hint,
+        _escape_unprintable,
         canonical_allowed_functions,
         canonical_allowed_tables,
         find_allowed_tables_violations,
@@ -360,7 +361,8 @@ class LLMSQLQueryOperator(LLMOperator):
         if violations.disallowed_tables:
             raise SQLSafetyError(
                 "SQL references tables that are not in allowed_tables: "
-                f"{', '.join(violations.disallowed_tables)}. Allowed tables: {', '.join(self.allowed_tables)}."
+                f"{_escape_unprintable(', '.join(violations.disallowed_tables))}. "
+                f"Allowed tables: {', '.join(self.allowed_tables)}."
             )
 
     def _warn_outside_table_scope(self, sql: str, statements: list[exp.Expr]) -> None:
@@ -387,7 +389,7 @@ class LLMSQLQueryOperator(LLMOperator):
                 "otherwise add the table to table_names, or set allowed_tables to reject such SQL. Adding "
                 "to table_names needs schema_context when there is no db_conn_id, and for most databases "
                 "when the name is schema.table.%s",
-                ", ".join(violations.disallowed_tables),
+                _escape_unprintable(", ".join(violations.disallowed_tables)),
                 f" {hint}" if hint else "",
             )
 
@@ -414,7 +416,7 @@ class LLMSQLQueryOperator(LLMOperator):
         if isinstance(self.table_names, str) and self.table_names.strip():
             self.log.warning(
                 "table_names must be a list of table names, got the string %r. "
-                "The generated SQL is not checked against it.",
+                "The generated SQL is not checked against table_names and datasource_config.",
                 self.table_names,
             )
             return []

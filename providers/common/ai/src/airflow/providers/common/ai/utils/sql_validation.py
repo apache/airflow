@@ -24,6 +24,7 @@ This is safer than a denylist because new/unexpected statement types
 
 from __future__ import annotations
 
+import itertools
 import string
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -695,7 +696,7 @@ def _build_cte_case_hint(near_miss_ctes: Mapping[str, tuple[str, ...]], disallow
                 f"Note: {name} was read as a table, not as the CTE {spellings} that is in scope, "
                 f"because a CTE is matched by its exact spelling. To read the CTE, write {spellings}."
             )
-    return " ".join(notes)
+    return _escape_unprintable(" ".join(notes))
 
 
 def _is_dialect_generator(source: exp.Expr, dialect: str | None) -> bool:
@@ -711,10 +712,20 @@ def _is_dialect_generator(source: exp.Expr, dialect: str | None) -> bool:
     return False
 
 
+def _escape_unprintable(text: str) -> str:
+    """Return ``text`` with line breaks and other unprintable characters escaped, so it stays on one line."""
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
+
+
+def _join_name_parts(parts: Iterable[str]) -> str:
+    """Join ``catalog, schema, table``, dropping missing leading parts and keeping a gap as ``..``."""
+    return ".".join(itertools.dropwhile(lambda part: not part, parts))
+
+
 def _build_source_label(source: exp.Expr) -> str:
-    """Return ``source`` as SQL for a message, or its node type when sqlglot cannot render it."""
+    """Return ``source`` as one line of SQL for a message, or its node type when sqlglot cannot render it."""
     try:
-        return source.sql()
+        return _escape_unprintable(source.sql())
     except (AttributeError, KeyError, TypeError, ValueError):
         return type(source).__name__
 
@@ -834,7 +845,7 @@ def collect_table_references(
         )
         if unknown:
             unverifiable.append(
-                f"function(s) the parser cannot verify ({', '.join(unknown)}); "
+                f"function(s) the parser cannot verify ({_escape_unprintable(', '.join(unknown))}); "
                 "if these functions are trusted, permit them via allowed_functions"
             )
 
@@ -848,8 +859,9 @@ def collect_table_references(
 
         # `TABLE('name')` / `TABLE($$name$$)` name a table through a string the parser
         # cannot resolve; sqlglot models them as TableFromRows, not exp.Table.
-        if any(True for _ in stmt.find_all(exp.TableFromRows)):
-            unverifiable.append("a TABLE(...) row source")
+        row_sources = dict.fromkeys(map(_build_source_label, stmt.find_all(exp.TableFromRows)))
+        if row_sources:
+            unverifiable.append(f"a TABLE(...) row source ({', '.join(row_sources)})")
 
         # A function under LATERAL (DuckDB `LATERAL read_parquet('...')`, Postgres
         # `LATERAL generate_series(...)`) has no exp.Table node, so the table-valued
@@ -879,8 +891,11 @@ def collect_table_references(
         # models the name as a column in ``exp.In``'s ``field`` arg, with no ``exp.Table``.
         # A function there (``IN json_each(...)``) is a row source too, even when it is in
         # allowed_functions.
-        if any(node.args.get("field") for node in stmt.find_all(exp.In)):
-            unverifiable.append("an IN <table name> form")
+        in_sources = dict.fromkeys(
+            _build_source_label(field) for node in stmt.find_all(exp.In) if (field := node.args.get("field"))
+        )
+        if in_sources:
+            unverifiable.append(f"an IN <table name> form ({', '.join(in_sources)})")
 
         target_ids = _find_write_target_ids(stmt)
         for table in stmt.find_all(exp.Table):
@@ -895,11 +910,10 @@ def collect_table_references(
             # carry quoting), so a quoted reference cannot be matched soundly: on
             # Postgres/Snowflake ``"Orders"`` is a *different* table from the allow-listed
             # ``orders``. Reject rather than risk reaching a case-distinct table.
-            if any(
-                isinstance(part, exp.Identifier) and part.args.get("quoted")
-                for part in (table.this, table.args.get("db"), table.args.get("catalog"))
-            ):
-                unverifiable.append("a quoted identifier")
+            parts = [table.args.get(key) for key in ("catalog", "db", "this")]
+            if any(isinstance(part, exp.Identifier) and part.args.get("quoted") for part in parts):
+                labels = (_build_source_label(part) if part else "" for part in parts)
+                unverifiable.append(f"a quoted identifier ({_join_name_parts(labels)})")
                 continue
             tables.append((table.catalog, table.db, name))
             if not table.db and not table.catalog and id(table) not in target_ids:
@@ -1442,7 +1456,7 @@ def find_allowed_tables_violations(
     """
     scan = collect_table_references(statements, allowed_functions=allowed_functions, dialect=dialect)
     disallowed = {
-        ".".join(part for part in (catalog, schema, table) if part)
+        _join_name_parts((catalog, schema, table))
         for catalog, schema, table in scan.tables
         if build_table_key(catalog, schema or default_schema, table) not in allowed
     }

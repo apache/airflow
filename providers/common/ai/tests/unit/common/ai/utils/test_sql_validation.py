@@ -37,6 +37,7 @@ from airflow.providers.common.ai.utils.sql_validation import (
     canonical_allowed_functions,
     canonical_allowed_tables,
     collect_table_references,
+    find_allowed_tables_violations,
     find_visible_column_names,
     fold_ascii_case,
     narrow_restricted_tables,
@@ -1252,14 +1253,71 @@ class TestCollectTableReferences:
         assert scan.unverifiable_sources or ("", "", "secret") in scan.tables
 
     @pytest.mark.parametrize(
-        "sql",
-        ['SELECT * FROM public."Orders"', 'SELECT * FROM "Orders"', 'SELECT * FROM "PUBLIC".orders'],
-        ids=["quoted_table", "quoted_bare", "quoted_schema"],
+        ("sql", "dialect", "name"),
+        [
+            pytest.param('SELECT * FROM public."Orders"', "postgres", 'public."Orders"', id="quoted-table"),
+            pytest.param('SELECT * FROM "Orders" AS o', "postgres", '"Orders"', id="quoted-bare-with-alias"),
+            pytest.param('SELECT * FROM "PUBLIC".orders', "postgres", '"PUBLIC".orders', id="quoted-schema"),
+            pytest.param(
+                'SELECT * FROM "Db".public.orders', "postgres", '"Db".public.orders', id="quoted-catalog"
+            ),
+            pytest.param("SELECT * FROM `salaries`", "mysql", '"salaries"', id="backticks"),
+            pytest.param("SELECT * FROM [salaries]", "tsql", '"salaries"', id="brackets"),
+            pytest.param("SELECT * FROM public..[orders]", "tsql", 'public.."orders"', id="omitted-schema"),
+            pytest.param('SELECT * FROM "sal\r\naries"', "postgres", r'"sal\r\naries"', id="line-break"),
+        ],
     )
-    def test_flags_quoted_identifier_as_unverifiable(self, sql):
+    def test_flags_quoted_identifier_as_unverifiable(self, sql, dialect, name):
         """A quoted identifier is case-sensitive; case-insensitive matching can't verify it."""
-        scan = collect_table_references(parse_sql(sql, dialect="postgres"))
-        assert scan.unverifiable_sources
+        scan = collect_table_references(parse_sql(sql, dialect=dialect))
+
+        assert scan.unverifiable_sources == [f"a quoted identifier ({name})"]
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "source"),
+        [
+            pytest.param(
+                "SELECT * FROM orders WHERE a IN payroll OR b IN bonuses OR c IN payroll",
+                "sqlite",
+                "an IN <table name> form (payroll, bonuses)",
+                id="in-table-names",
+            ),
+            pytest.param(
+                "SELECT * FROM TABLE('salaries')",
+                "snowflake",
+                "a TABLE(...) row source (TABLE('salaries'))",
+                id="table-row-source",
+            ),
+            pytest.param(
+                "SELECT * FROM orders WHERE id IN json_each('a\nb')",
+                "sqlite",
+                r"an IN <table name> form (JSON_EACH('a\nb'))",
+                id="line-break-in-argument",
+            ),
+        ],
+    )
+    def test_unverifiable_source_is_named_on_one_line(self, sql, dialect, source):
+        scan = collect_table_references(
+            parse_sql(sql, dialect=dialect), allowed_functions=frozenset({"json_each"})
+        )
+
+        assert scan.unverifiable_sources == [source]
+
+    def test_omitted_schema_is_kept_in_a_disallowed_table_name(self):
+        statements = parse_sql("SELECT * FROM otherdb..orders", dialect="tsql")
+
+        violations = find_allowed_tables_violations(
+            statements, canonical_allowed_tables(["orders"]), dialect="tsql"
+        )
+
+        assert violations.disallowed_tables == ["otherdb..orders"]
+
+    def test_line_break_in_a_function_name_is_escaped(self):
+        scan = collect_table_references(parse_sql('SELECT "pg\nsleep"(1)', dialect="postgres"))
+
+        [source] = scan.unverifiable_sources
+        assert r"(pg\nsleep)" in source
+        assert "\n" not in source
 
     def test_dml_target_is_real_but_cte_source_is_excluded(self):
         """A CTE used as a DML source is not a base table; the target and CTE body are."""
@@ -1340,7 +1398,7 @@ class TestCollectTableReferences:
             parse_sql("SELECT * FROM orders WHERE id IN json_each('[1]')", dialect="sqlite"),
             allowed_functions=frozenset({"json_each"}),
         )
-        assert scan.unverifiable_sources == ["an IN <table name> form"]
+        assert scan.unverifiable_sources == ["an IN <table name> form (JSON_EACH('[1]'))"]
 
     @pytest.mark.parametrize(
         ("sql", "dialect"),
@@ -1501,20 +1559,20 @@ class TestCollectTableReferences:
         assert scan.unverifiable_sources
 
     @pytest.mark.parametrize(
-        "sql",
+        ("sql", "name"),
         [
-            "SELECT * FROM orders WHERE (1, 'a') IN customers",
-            "SELECT * FROM orders WHERE id IN customers",
-            "SELECT * FROM orders WHERE id NOT IN customers",
-            "SELECT * FROM orders WHERE id IN main.customers",
-            'SELECT * FROM orders WHERE id IN "customers"',
+            ("SELECT * FROM orders WHERE (1, 'a') IN customers", "customers"),
+            ("SELECT * FROM orders WHERE id IN customers", "customers"),
+            ("SELECT * FROM orders WHERE id NOT IN customers", "customers"),
+            ("SELECT * FROM orders WHERE id IN main.customers", "main.customers"),
+            ('SELECT * FROM orders WHERE id IN "customers"', '"customers"'),
         ],
         ids=["tuple", "bare", "not-in", "qualified", "quoted"],
     )
-    def test_flags_sqlite_in_table_name_as_unverifiable(self, sql):
+    def test_flags_sqlite_in_table_name_as_unverifiable(self, sql, name):
         """SQLite reads ``x IN customers`` as a subquery over the table; sqlglot parses a column."""
         scan = collect_table_references(parse_sql(sql, dialect="sqlite"))
-        assert scan.unverifiable_sources == ["an IN <table name> form"]
+        assert scan.unverifiable_sources == [f"an IN <table name> form ({name})"]
 
     @pytest.mark.parametrize(
         "sql",

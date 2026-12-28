@@ -31,6 +31,7 @@ try:
     from airflow.providers.common.ai.utils.sql_validation import (
         SQLSafetyError,
         _build_cte_case_hint,
+        _escape_unprintable,
         _reject_comments_and_unicode_escapes,
         build_table_key,
         canonical_allowed_functions,
@@ -1056,7 +1057,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         if violations.disallowed_tables:
             message = (
                 f"Query references tables that are not in the allowed tables list: "
-                f"{', '.join(violations.disallowed_tables)}. "
+                f"{_escape_unprintable(', '.join(violations.disallowed_tables))}. "
                 f"Use {self._build_tool_name('list_tables')} to see the allowed tables."
             )
             hint = _build_cte_case_hint(violations.near_miss_ctes, violations.disallowed_tables)
