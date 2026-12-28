@@ -634,16 +634,38 @@ def test_fork_main_freshness(behind, status):
 @mock.patch("airflow_breeze.commands.ci_commands.user_confirm", autospec=True, return_value=Answer.YES)
 @mock.patch("airflow_breeze.utils.ci_audit.run_audit", autospec=True)
 @pytest.mark.parametrize(
-    ("args", "second_report", "exit_code", "expected_commands"),
+    ("args", "second_report", "returncode", "exit_code", "expected_commands"),
     [
-        pytest.param([], None, 1, [], id="report-only"),
-        pytest.param(["--fix"], [], 0, [["git", "remote", "add", "upstream", "u"]], id="fixed"),
+        pytest.param([], None, 0, 1, [], id="report-only"),
+        pytest.param(
+            ["--fix"],
+            [],
+            0,
+            0,
+            [["git", "remote", "add", "upstream", "u"], ["git", "fetch", "upstream"]],
+            id="fixed",
+        ),
+        pytest.param(
+            ["--fix"], [], 1, 1, [["git", "remote", "add", "upstream", "u"]], id="fix-command-failed"
+        ),
     ],
 )
 def test_audit_command(
-    mock_run_audit, mock_confirm, mock_run_command, args, second_report, exit_code, expected_commands
+    mock_run_audit,
+    mock_confirm,
+    mock_run_command,
+    args,
+    second_report,
+    returncode,
+    exit_code,
+    expected_commands,
 ):
-    failing = [CheckResult(2, "remotes", CheckStatus.FAIL, "no upstream", ("git remote add upstream u",))]
+    mock_run_command.return_value.returncode = returncode
+    failing = [
+        CheckResult(
+            2, "remotes", CheckStatus.FAIL, "no upstream", ("git remote add upstream u", "git fetch upstream")
+        )
+    ]
     mock_run_audit.side_effect = [failing] if second_report is None else [failing, second_report]
 
     result = CliRunner().invoke(audit, args)

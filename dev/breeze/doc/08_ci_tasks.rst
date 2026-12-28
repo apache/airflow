@@ -173,7 +173,8 @@ run, including whether GitHub has paused GitHub Actions in your fork (when your 
 how far your fork's ``main`` is behind, the branch you are on, which workflows in your fork only start
 runs that fork CI does not need, and whether your fork has a ``Tests (AMD)`` run for the latest commit of
 your branch.
-Each failing check prints the command that fixes it; ``--fix`` runs those commands after asking.
+Each failing check prints the command that fixes it; ``--fix`` runs those commands after asking. A fix
+stops at its first command that fails, and ``audit`` then exits non-zero.
 
 These are all available flags of ``audit`` command:
 
