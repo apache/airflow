@@ -81,3 +81,26 @@ def test_a_dag_level_policy_reaches_the_gate_of_a_loop():
     dag = serialize("conformance_retry_policy_loop_gate")
 
     assert get_retry_policy_flags(dag) == {"refine.improve": False, "refine.accurate_enough": True}
+
+
+def get_dag_result_flags(dag: dict[str, Any]) -> dict[str, bool]:
+    return {task_id: task.get("returns_dag_result", False) for task_id, task in get_tasks(dag).items()}
+
+
+@pytest.mark.parametrize(
+    ("dag_id", "expected"),
+    [
+        pytest.param(
+            "conformance_dag_result",
+            {"extract": False, "total": True, "report.summary": True},
+            id="task-and-group",
+        ),
+        pytest.param(
+            "conformance_dag_result_setup_teardown",
+            {"create_cluster": True, "run_query": False, "delete_cluster": True},
+            id="setup-and-teardown",
+        ),
+    ],
+)
+def test_a_task_that_marks_the_dag_result_serializes_the_flag(dag_id, expected):
+    assert get_dag_result_flags(serialize(dag_id)) == expected

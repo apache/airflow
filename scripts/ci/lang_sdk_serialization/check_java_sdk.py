@@ -55,7 +55,7 @@ if __name__ == "__main__":
         "java",
         "--supports",
         # setup_teardown included: SerializeJava.kt builds setups and teardowns
-        "all,-group_options,-derived_gate_names,-retry_policy",
+        "all,-group_options,-derived_gate_names,-retry_policy,-dag_result",
         "--",
         *serializer,
     ]

@@ -80,6 +80,7 @@ FEATURES = frozenset(
         "derived_gate_names",
         "params",
         "retry_policy",
+        "dag_result",
     }
 )
 
