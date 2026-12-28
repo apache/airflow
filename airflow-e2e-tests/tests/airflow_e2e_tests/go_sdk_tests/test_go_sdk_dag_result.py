@@ -100,11 +100,11 @@ def test_wait_returns_every_result_task_and_only_those(run: _Run):
 
 
 def test_an_extra_xcom_of_a_result_task_is_not_the_result(run: _Run):
-    debug_sum = run.client.get_xcom_value(
-        dag_id=_DAG_ID, task_id="totalRows", run_id=run.run_id, key="debug_sum"
+    row_count = run.client.get_xcom_value(
+        dag_id=_DAG_ID, task_id="totalRows", run_id=run.run_id, key="row_count"
     )["value"]
 
-    assert debug_sum == 3
+    assert row_count == 3
     assert run.result()["totalRows"] == 16
 
 

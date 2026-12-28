@@ -42,7 +42,7 @@ func extractRows(airflow.Context) ([]int, error) { return []int{3, 5, 8}, nil }
 // totalRows also pushes an XCom of its own, which the Dag run's result leaves out: only the return
 // value is part of it.
 func totalRows(actx airflow.Context, rows []int) (int, error) {
-	if err := actx.Client().PushXCom(actx, actx.TaskInstance(), "debug_sum", rows[0]); err != nil {
+	if err := actx.Client().PushXCom(actx, actx.TaskInstance(), "row_count", len(rows)); err != nil {
 		return 0, err
 	}
 	sum := 0
