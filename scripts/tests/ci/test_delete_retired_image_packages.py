@@ -26,6 +26,7 @@ import pytest
 
 MODULE_PATH = Path(__file__).resolve().parents[3] / "scripts" / "ci" / "delete_retired_image_packages.py"
 KEEP = ["--keep-branches", "main v3-4-test", "--keep-python", "3.11 3.12"]
+KEPT_LISTING = "airflow/main/ci/python3.11\nairflow/v3-4-test/ci/python3.12\n"
 
 
 @pytest.fixture
@@ -83,7 +84,7 @@ def test_only_narrows_the_retired_packages(script, only, expected):
 def test_dry_run_deletes_nothing(script, monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_REPOSITORY", "apache/airflow")
     monkeypatch.setattr(sys, "argv", ["script", *KEEP, "--dry-run"])
-    listing = "airflow/main/ci/python3.11\nairflow/main/ci/python3.10\n"
+    listing = KEPT_LISTING + "airflow/main/ci/python3.10\n"
     with mock.patch.object(script, "_gh_api", autospec=True, return_value=_completed(stdout=listing)) as gh:
         assert script.main() == 0
 
@@ -94,7 +95,7 @@ def test_dry_run_deletes_nothing(script, monkeypatch, capsys):
 def test_deletes_retired_packages_and_reports_failures(script, monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_REPOSITORY", "apache/airflow")
     monkeypatch.setattr(sys, "argv", ["script", *KEEP])
-    listing = "airflow/main/ci/python3.11\nairflow/main/ci/python3.10\nairflow/v2-2-test/ci/python3.7\n"
+    listing = KEPT_LISTING + "airflow/main/ci/python3.10\nairflow/v2-2-test/ci/python3.7\n"
 
     def gh_api(args):
         if args[0] == "--paginate":
@@ -114,6 +115,32 @@ def test_deletes_retired_packages_and_reports_failures(script, monkeypatch, caps
     out = capsys.readouterr().out
     assert "Deleted airflow/main/ci/python3.10" in out
     assert "Could not delete airflow/v2-2-test/ci/python3.7: Package not found. (HTTP 404)" in out
+
+
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
+@pytest.mark.parametrize(
+    ("branches", "python", "unknown"),
+    [
+        pytest.param("main,v3-4-test", "3.11 3.12", "main,v3-4-test", id="commas-in-branches"),
+        pytest.param("main v3-4-test", "3.11,3.12", "3.11,3.12", id="commas-in-python"),
+        pytest.param("main v3-4-tests", "3.11 3.12", "v3-4-tests", id="typo-in-branch"),
+        pytest.param("main v3-4-test", "3.11 3.21", "3.21", id="typo-in-python"),
+        pytest.param("main v3-4-test docs", "3.11 3.12", "docs", id="only-in-other-packages"),
+    ],
+)
+def test_refuses_to_keep_what_matches_no_package(
+    script, monkeypatch, capsys, branches, python, unknown, dry_run
+):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "apache/airflow")
+    monkeypatch.setattr(
+        sys, "argv", ["script", "--keep-branches", branches, "--keep-python", python, *dry_run]
+    )
+    listing = KEPT_LISTING + "airflow/docs/python3.10\nairflow-site/docs/ci/python3.21\n"
+    with mock.patch.object(script, "_gh_api", autospec=True, return_value=_completed(stdout=listing)) as gh:
+        assert script.main() == 1
+
+    assert gh.call_count == 1
+    assert f"no image package matches: {unknown}\n" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

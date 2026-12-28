@@ -655,15 +655,24 @@ lists `main` and every branch with a `scheduled-upgrade-check-<branch>.yml` work
 Python versions in `keep-python`, so when a maintained branch still supports a Python version that
 `main` dropped, add that version to `keep-python` for the run.
 
+The workflow stops without deleting anything when a branch or Python version to keep matches no image
+package, because a misspelled or comma-separated value would not protect the images it was meant to
+keep. Leave out a new branch that has no images yet.
+
 Always start with a dry run and check the list, then delete one package before the rest:
 
 ```bash
 gh workflow run delete-retired-image-packages.yml -R apache/airflow \
   -f keep-branches="main v3-4-test" -f keep-python="3.11 3.12 3.13 3.14"
 gh workflow run delete-retired-image-packages.yml -R apache/airflow \
-  -f only="airflow/v2-2-test/prod/python3.6" -f dry-run=false
+  -f only="airflow/v2-11-test/ci/python3.12" -f dry-run=false
 gh workflow run delete-retired-image-packages.yml -R apache/airflow -f dry-run=false
 ```
+
+GitHub [does not delete a public package](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package)
+when one of its versions has more than 5,000 downloads. The run reports such a package as failed and
+goes on with the others; ask GitHub Support to delete it. Start with a package that has few downloads,
+as in the example, so that a failure shows a problem with the token and not this limit.
 
 Deleting a package removes all of its versions. GitHub can restore a deleted package within 30
 days, from the organization's package settings, as long as nothing has been pushed under the same

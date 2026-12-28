@@ -21,7 +21,8 @@ Delete the CI and PROD image packages of branches and Python versions that are n
 Every branch and Python version keeps its ``<repo>/<branch>/(ci|prod)/python<version>`` package in
 ghcr.io after it is retired, with all its versions. A package is deleted unless its branch is in
 ``--keep-branches`` and its Python version in ``--keep-python``; ``--only`` narrows the run to the
-packages matching one of its glob patterns, for example to delete a single package first. Deleting a
+packages matching one of its glob patterns, for example to delete a single package first. Nothing is
+deleted when a value to keep matches no package, as a misspelled one would not protect any. Deleting a
 package removes all of its versions in one call; GitHub can restore it within 30 days unless the
 name is pushed to again.
 
@@ -67,6 +68,16 @@ def find_retired_packages(
     return sorted(retired)
 
 
+def find_unknown_keep_values(
+    names: list[str], repo: str, keep_branches: set[str], keep_python: set[str]
+) -> list[str]:
+    """Return the values to keep that match no image package, such as a misspelled branch."""
+    matches = [match for name in names if (match := get_image_package_pattern(repo).match(name))]
+    unknown_branches = keep_branches - {match["branch"] for match in matches}
+    unknown_python = keep_python - {match["python"] for match in matches}
+    return [*sorted(unknown_branches), *sorted(unknown_python)]
+
+
 def _gh_api(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["gh", "api", *args], check=False, capture_output=True, text=True)
 
@@ -100,9 +111,12 @@ def main() -> int:
     if listing.returncode != 0:
         print(f"Cannot list the packages: {listing.stderr.strip()}")
         return 1
-    retired = find_retired_packages(
-        listing.stdout.split(), repo, keep_branches, keep_python, args.only.split()
-    )
+    names = listing.stdout.split()
+    if unknown := find_unknown_keep_values(names, repo, keep_branches, keep_python):
+        print(f"Refusing to run, no image package matches: {' '.join(unknown)}")
+        print("Check the spelling, and separate the values to keep with spaces.")
+        return 1
+    retired = find_retired_packages(names, repo, keep_branches, keep_python, args.only.split())
     print(f"{len(retired)} retired image package(s), keeping {sorted(keep_branches)} x {sorted(keep_python)}")
     if args.dry_run:
         for name in retired:
