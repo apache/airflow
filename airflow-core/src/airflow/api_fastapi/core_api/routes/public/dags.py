@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Query, Response, status
@@ -560,12 +561,16 @@ def delete_dag(
     session: SessionDep,
 ) -> Response:
     """Delete the specific Dag."""
+    callbacks: list[Callable[[], None]] = []
     try:
-        delete_dag_module.delete_dag(dag_id, session=session)
+        delete_dag_module.delete_dag(dag_id, callback_sink=callbacks, session=session)
     except DagNotFound:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Dag with id: {dag_id} was not found")
     except AirflowException:
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"Task instances of dag with id: '{dag_id}' are still running"
         )
+    session.commit()
+    for callback in callbacks:
+        callback()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

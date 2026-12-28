@@ -18,16 +18,21 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest import mock
 
 import pytest
 from sqlalchemy import event, func, select
 
+from airflow.api.client.local_client import Client
 from airflow.api.common.delete_dag import delete_dag
 from airflow.exceptions import AirflowException
+from airflow.listeners import hookimpl
 from airflow.models import DagModel
 from airflow.models.errors import ParseImportError
 from airflow.models.taskinstance import TaskInstance
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.utils.db import get_sqla_model_classes
+from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.db import clear_db_import_errors
@@ -170,3 +175,56 @@ def test_delete_dag_removes_import_errors_for_its_file(
     session.commit()
 
     assert session.scalars(select(ParseImportError.stacktrace)).all() == ["unrelated"]
+
+
+def test_local_client_delete_dag_notifies_listener_after_commit(
+    dag_maker: DagMaker[SerializedDAG], session, listener_manager
+):
+    calls = []
+
+    class Listener:
+        @hookimpl
+        def on_dag_deleted(self, dag_id, bundle_name):
+            with create_session(scoped=False) as listener_session:
+                calls.append((dag_id, bundle_name, listener_session.get(DagModel, dag_id)))
+            raise RuntimeError("listener failed")
+
+    with dag_maker(DAG_ID, session=session):
+        EmptyOperator(task_id="task")
+    session.commit()
+    bundle_name = session.scalar(select(DagModel.bundle_name).where(DagModel.dag_id == DAG_ID))
+    session.commit()
+    listener_manager(Listener())
+
+    assert Client().delete_dag(DAG_ID).startswith("Removed")
+
+    assert calls == [(DAG_ID, bundle_name, None)]
+
+
+@mock.patch("airflow.api.common.delete_dag.get_sqla_model_classes", autospec=True)
+def test_overlapping_deletes_queue_one_listener_callback(
+    mock_get_classes, dag_maker: DagMaker[SerializedDAG], session
+):
+    with dag_maker(DAG_ID, session=session):
+        EmptyOperator(task_id="task")
+    session.commit()
+
+    model_classes = get_sqla_model_classes()
+    winner_callbacks: list = []
+    loser_callbacks: list = []
+
+    def finish_other_delete_first():
+        mock_get_classes.side_effect = None
+        mock_get_classes.return_value = model_classes
+        with create_session(scoped=False) as other_session:
+            delete_dag(DAG_ID, callback_sink=winner_callbacks, session=other_session)
+        return model_classes
+
+    # delete_dag gets the model classes after it has looked up the Dag.
+    mock_get_classes.side_effect = finish_other_delete_first
+
+    with create_session(scoped=False) as loser_session:
+        delete_dag(DAG_ID, callback_sink=loser_callbacks, session=loser_session)
+
+    assert len(winner_callbacks) == 1
+    assert loser_callbacks == []
