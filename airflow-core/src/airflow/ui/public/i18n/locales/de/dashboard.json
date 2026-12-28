@@ -1,7 +1,7 @@
 {
   "alerts": {
     "collapseAlerts": "Zeige weniger Alarme",
-    "expandAlerts_one": "Zeige mehr Alarme",
+    "expandAlerts_one": "Zeige {{count, number}} weiteren Alarm",
     "expandAlerts_other": "Zeige {{count, number}} mehr Alarme",
     "seeLessContext": "Weniger anzeigen",
     "seeMoreContext": "Mehr anzeigen",

@@ -148,7 +148,7 @@
   "filters": {
     "addFilter": "Filter hinzufügen",
     "allIterations": "Alle",
-    "clearInput": "Zurücksetzen {{label}}",
+    "clearInput": "{{label}} zurücksetzen",
     "completedAt": "Fertiggestellt um",
     "date": "Datum",
     "durationFrom": "Laufzeit Von",
@@ -164,7 +164,7 @@
     "maxActiveRunsFrom": "Maximale aktive Läufe von",
     "maxActiveRunsTo": "Maximale aktive Läufe bis",
     "removeFilter": "Filter entfernen",
-    "removeNamedFilter": "Entfernen {{label}} Filter",
+    "removeNamedFilter": "Filter {{label}} entfernen",
     "runAfterFrom": "Gelaufen-nach von filtern",
     "runAfterTo": "Gelaufen-nach bis filtern",
     "searchAsset": "Datenset (Asset) suchen",
