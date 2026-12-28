@@ -22,13 +22,14 @@ from contextlib import ExitStack, contextmanager
 from json import JSONDecodeError
 from typing import Any
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from aiohttp import ClientSession
 from azure.core import AsyncPipelineClient
-from azure.core.credentials_async import AsyncSupportsTokenInfo, AsyncTokenCredential
+from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.pipeline.transport._aiohttp import AioHttpTransport
+from azure.identity.aio import DefaultAzureCredential
 from azure.identity.aio._internal import AadClient
 from httpx import Headers, Response
 from kiota_abstractions.authentication import AuthenticationProvider, BaseBearerTokenAuthenticationProvider
@@ -341,8 +342,8 @@ def mock_token_credentials(closed: bool | None = None):
     client = Mock(spec=AadClient)
     client._pipeline = pipeline
     credentials = Mock(spec=AsyncTokenCredential)
+    credentials.get_token_info = mock.create_autospec(DefaultAzureCredential, instance=True).get_token_info
     credentials._client = client
-    credentials.get_token_info = AsyncMock(spec=AsyncSupportsTokenInfo.get_token_info)
     return credentials
 
 
