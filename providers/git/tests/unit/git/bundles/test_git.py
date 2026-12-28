@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 import pytest
 import structlog
-from git import Git as GitCmd, RemoteReference, Repo
+from git import Commit, Git as GitCmd, RemoteReference, Repo
 from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 
 from airflow.dag_processing.bundles import base as bundle_base
@@ -65,7 +65,7 @@ def _clone_from_creating_target(*_, to_path=None, **__):
 @pytest.fixture(autouse=True)
 def no_retry_wait():
     """The bare clone backs off between retries; do not spend that wall-clock time in tests."""
-    with mock.patch.object(GitDagBundle._clone_bare_repo_if_required.retry, "sleep"):
+    with mock.patch.object(GitDagBundle._clone_bare_repo_if_required.retry, "sleep", autospec=True):
         yield
 
 
@@ -215,10 +215,11 @@ class TestGitDagBundle:
         assert logs[0]["bundle_name"] == "test"
         assert logs[0]["repo_path"] == bundle.repo_path
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_get_current_version(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
 
         bundle.initialize()
@@ -227,10 +228,11 @@ class TestGitDagBundle:
 
         assert_repo_is_closed(bundle)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_get_specific_version(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         starting_commit = repo.head.commit
 
         # Add new file to the repo
@@ -256,10 +258,11 @@ class TestGitDagBundle:
 
         assert_repo_is_closed(bundle)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_get_tag_version(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         starting_commit = repo.head.commit
 
         # add tag
@@ -285,10 +288,11 @@ class TestGitDagBundle:
         files_in_repo = {f.name for f in bundle.path.iterdir() if f.is_file()}
         assert {"test_dag.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_get_latest(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         starting_commit = repo.head.commit
 
         file_path = repo_path / "new_test.py"
@@ -307,10 +311,11 @@ class TestGitDagBundle:
 
         assert_repo_is_closed(bundle)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_removes_git_dir_for_versioned_bundle_by_default(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         starting_commit = repo.head.commit
 
         bundle = GitDagBundle(
@@ -328,10 +333,11 @@ class TestGitDagBundle:
 
         assert_repo_is_closed(bundle)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_keeps_git_dir_when_disabled(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         starting_commit = repo.head.commit
 
         bundle = GitDagBundle(
@@ -348,11 +354,12 @@ class TestGitDagBundle:
 
         assert_repo_is_closed(bundle)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_second_initialize_reuses_pruned_worktree_without_recloning(self, mock_githook, git_repo):
         """When version path exists without .git (pruned), second initialize() uses it and does not re-clone."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         starting_commit = repo.head.commit
         version = starting_commit.hexsha
         bundle_name = "test_pruned_reuse"
@@ -371,7 +378,7 @@ class TestGitDagBundle:
         version_path = bundle1.repo_path
 
         # Second init: same name and version; should detect pruned worktree and skip clone
-        with patch.object(GitDagBundle, "_clone_repo_if_required") as mock_clone:
+        with patch.object(GitDagBundle, "_clone_repo_if_required", autospec=True) as mock_clone:
             bundle2 = GitDagBundle(
                 name=bundle_name,
                 git_conn_id=CONN_HTTPS,
@@ -387,11 +394,12 @@ class TestGitDagBundle:
         files_in_repo = {f.name for f in bundle2.path.iterdir() if f.is_file()}
         assert {"test_dag.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_second_initialize_skips_clone_when_local_repo_has_version(self, mock_githook, git_repo):
         """When the local repo already has the correct version checked out (with .git intact), skip re-cloning."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         version = repo.head.commit.hexsha
         bundle_name = "test_version_reuse"
 
@@ -409,8 +417,8 @@ class TestGitDagBundle:
 
         # Should detect local repo has correct version and skip clone
         with (
-            patch.object(GitDagBundle, "_clone_bare_repo_if_required") as mock_bare_clone,
-            patch.object(GitDagBundle, "_clone_repo_if_required") as mock_clone,
+            patch.object(GitDagBundle, "_clone_bare_repo_if_required", autospec=True) as mock_bare_clone,
+            patch.object(GitDagBundle, "_clone_repo_if_required", autospec=True) as mock_clone,
         ):
             bundle2 = GitDagBundle(
                 name=bundle_name,
@@ -423,11 +431,12 @@ class TestGitDagBundle:
             mock_bare_clone.assert_not_called()
             mock_clone.assert_not_called()
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_initialize_with_different_versions_creates_separate_repos(self, mock_githook, git_repo):
         """Initializing the same bundle with different versions creates separate repos, each at the requested version."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         first_commit = repo.head.commit.hexsha
 
         # Add a second commit
@@ -463,11 +472,12 @@ class TestGitDagBundle:
         assert _version_str(bundle2.get_current_version()) == first_commit
         assert bundle1.repo_path != bundle2.repo_path
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_local_repo_has_version_returns_false_when_head_mismatches(self, mock_githook, git_repo):
         """When the local repo exists at the version path but HEAD doesn't match, _local_repo_has_version returns False."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         first_commit = repo.head.commit.hexsha
 
         # Add a second commit
@@ -500,11 +510,12 @@ class TestGitDagBundle:
         # Same bundle config but now HEAD doesn't match version — should return False
         assert bundle._local_repo_has_version() is False
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_skip_path_resolves_hexsha_when_version_is_tag(self, mock_githook, git_repo):
         """When the skip path is taken and version is a tag, get_current_version() returns the resolved hexsha."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         hexsha = repo.head.commit.hexsha
         repo.create_tag("v1.0")
 
@@ -529,19 +540,20 @@ class TestGitDagBundle:
             prune_dotgit_folder=False,
         )
         with (
-            patch.object(GitDagBundle, "_clone_bare_repo_if_required") as mock_bare_clone,
-            patch.object(GitDagBundle, "_clone_repo_if_required") as mock_clone,
+            patch.object(GitDagBundle, "_clone_bare_repo_if_required", autospec=True) as mock_bare_clone,
+            patch.object(GitDagBundle, "_clone_repo_if_required", autospec=True) as mock_clone,
         ):
             bundle2.initialize()
             mock_bare_clone.assert_not_called()
             mock_clone.assert_not_called()
         assert _version_str(bundle2.get_current_version()) == hexsha
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_skip_path_cleans_dirty_working_tree(self, mock_githook, git_repo):
         """The fast-path discards working-tree mutations left by previous task runs."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         version = repo.head.commit.hexsha
         bundle_name = "test_dirty_tree"
 
@@ -573,11 +585,12 @@ class TestGitDagBundle:
         assert tracked.read_text() != "mutated by a previous task"
         assert not untracked.exists()
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_skip_path_prunes_dotgit_when_config_flipped(self, mock_githook, git_repo):
         """If prune_dotgit_folder is True but a prior run left .git intact, the fast-path prunes it."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         version = repo.head.commit.hexsha
         bundle_name = "test_prune_flip"
 
@@ -610,11 +623,12 @@ class TestGitDagBundle:
             False,
         ],
     )
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh(self, mock_githook, git_repo, amend):
         """Ensure that the bundle refresh works when tracking a branch, with a new commit and amending the commit"""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         starting_commit = repo.head.commit
 
         with repo.config_writer() as writer:
@@ -644,11 +658,12 @@ class TestGitDagBundle:
 
         assert_repo_is_closed(bundle)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_tag(self, mock_githook, git_repo):
         """Ensure that the bundle refresh works when tracking a tag"""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         starting_commit = repo.head.commit
 
         # add tag
@@ -675,11 +690,12 @@ class TestGitDagBundle:
         files_in_repo = {f.name for f in bundle.path.iterdir() if f.is_file()}
         assert {"test_dag.py", "new_test.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_tag_force_pushed_to_unrelated_commit(self, mock_githook, git_repo):
         """Ensure that refresh follows a tag moved to an unrelated commit."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         repo.create_tag("release")
         initial_commit = repo.head.commit
@@ -705,11 +721,12 @@ class TestGitDagBundle:
         files_in_repo = {f.name for f in bundle.path.iterdir() if f.is_file()}
         assert {"new_file.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_branch_force_pushed_to_unrelated_commit(self, mock_githook, git_repo):
         """Ensure that refresh follows a branch force-pushed to an unrelated commit."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         # Create a second branch to track
         repo.create_head("release")
@@ -738,11 +755,12 @@ class TestGitDagBundle:
         files_in_repo = {f.name for f in bundle.path.iterdir() if f.is_file()}
         assert {"branch_new.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_tag_moved_forward_and_backward(self, mock_githook, git_repo):
         """Ensure refresh follows a tag moved forward then backward across refreshes."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         commit_a = repo.head.commit
         repo.create_tag("moving")
@@ -771,13 +789,14 @@ class TestGitDagBundle:
         files_in_repo = {f.name for f in bundle.path.iterdir() if f.is_file()}
         assert {"test_dag.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_tracking_ref_commit_sha_rollback(self, mock_githook, git_repo):
         """Ensure tracking_ref accepts a full commit SHA, and rolling back to an
         already-local SHA succeeds after a config-driven bundle re-creation.
         """
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         first_commit = repo.head.commit
 
         file_path = repo_path / "new_test.py"
@@ -803,7 +822,7 @@ class TestGitDagBundle:
         files_in_repo = {f.name for f in bundle.path.iterdir() if f.is_file()}
         assert {"test_dag.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_tracking_ref_commit_sha_promote_fails_without_clearing_storage(self, mock_githook, git_repo):
         """A SHA created after the bundle's local storage was first populated can't be
         promoted to in-place: the working clone never fetches it before checkout.
@@ -814,6 +833,7 @@ class TestGitDagBundle:
         """
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         first_commit = repo.head.commit
 
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=first_commit.hexsha)
@@ -834,13 +854,14 @@ class TestGitDagBundle:
         with pytest.raises(GitCommandError, match="reference is not a tree|unable to read tree"):
             bundle.initialize()
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_tracking_ref_commit_sha_promote_succeeds_with_fresh_storage(self, mock_githook, git_repo):
         """Promoting a SHA-pinned tracking_ref to a new commit succeeds once local storage
         is cleared (e.g. a fresh pod), since that re-clones from the updated bare mirror.
         """
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         first_commit = repo.head.commit
 
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=first_commit.hexsha)
@@ -860,11 +881,12 @@ class TestGitDagBundle:
         files_in_repo = {f.name for f in bundle.path.iterdir() if f.is_file()}
         assert {"test_dag.py", "new_test.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_after_force_push_does_not_reclone(self, mock_githook, git_repo):
         """Refresh after force-push must fetch+reset, never clone."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         repo.create_tag("release")
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="release")
@@ -882,7 +904,7 @@ class TestGitDagBundle:
         bare_repo_path = bundle.bare_repo_path
         working_repo_path = bundle.repo_path
 
-        with mock.patch("airflow.providers.git.bundles.git.Repo.clone_from") as mock_clone:
+        with mock.patch("airflow.providers.git.bundles.git.Repo.clone_from", autospec=True) as mock_clone:
             bundle.refresh()
             mock_clone.assert_not_called()
 
@@ -891,11 +913,12 @@ class TestGitDagBundle:
         assert working_repo_path.exists()
         assert _version_str(bundle.get_current_version()) == unrelated_commit.hexsha
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_repeated_refreshes_after_force_push_stable(self, mock_githook, git_repo):
         """Repeated refreshes after a force-push remain stable."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         repo.create_tag("release")
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="release")
@@ -922,11 +945,12 @@ class TestGitDagBundle:
         files_after_second = {f.name for f in bundle.path.iterdir() if f.is_file()}
         assert {"stable_file.py"} == files_after_second
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_reinitialize_reuses_repos_after_force_push(self, mock_githook, git_repo):
         """Re-initialization with a new bundle object reuses existing repos after force-push."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         repo.create_tag("release")
         bundle1 = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="release")
@@ -946,7 +970,7 @@ class TestGitDagBundle:
 
         # Simulate DAG processor restart: new bundle object, same name
         bundle2 = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="release")
-        with mock.patch("airflow.providers.git.bundles.git.Repo.clone_from") as mock_clone:
+        with mock.patch("airflow.providers.git.bundles.git.Repo.clone_from", autospec=True) as mock_clone:
             bundle2.initialize()
             mock_clone.assert_not_called()
 
@@ -956,20 +980,22 @@ class TestGitDagBundle:
 
         assert_repo_is_closed(bundle2)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_head(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         repo.create_head("test")
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="test")
         bundle.initialize()
         assert bundle.repo.head.ref.name == "test"
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_version_not_found(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         bundle = GitDagBundle(
             name="test",
             git_conn_id=CONN_HTTPS,
@@ -980,10 +1006,11 @@ class TestGitDagBundle:
         with pytest.raises(AirflowException, match="Version not_found not found in the repository"):
             bundle.initialize()
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_subdir(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         subdir = "somesubdir"
         subdir_path = repo_path / subdir
@@ -1007,10 +1034,11 @@ class TestGitDagBundle:
         assert str(bundle.path).endswith(subdir)
         assert {"some_new_file.py"} == files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_sparse_checkout(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         subdir = "some/subdir"
         subdir_path = repo_path / subdir
@@ -1040,10 +1068,11 @@ class TestGitDagBundle:
         assert "some_other_file.py" not in files_in_repo
         assert "some_relevant_file.py" in files_in_repo
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_sparse_checkout_with_version_prunes_dotgit(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         subdir = "some/subdir"
         subdir_path = repo_path / subdir
         subdir_path.mkdir(parents=True)
@@ -1080,10 +1109,12 @@ class TestGitDagBundle:
         with pytest.raises(AirflowException, match=f"Connection {CONN_NO_REPO_URL} doesn't have a host url"):
             bundle.initialize()
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_with_path_as_repo_url(self, mock_gitRepo, mock_githook):
         mock_gitRepo.clone_from.side_effect = _clone_from_creating_target
+        mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
+        mock_githook.return_value.env = {}
         bundle = GitDagBundle(
             name="test",
             git_conn_id=CONN_ONLY_PATH,
@@ -1094,7 +1125,7 @@ class TestGitDagBundle:
         # Once in the staging clone, once more in _initialize, where it is a no-op on a fresh clone
         assert mock_gitRepo.return_value.git.checkout.call_count == 2
 
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_refresh_with_git_connection(self, mock_gitRepo):
         mock_gitRepo.clone_from.side_effect = _clone_from_creating_target
         bundle = GitDagBundle(
@@ -1162,7 +1193,7 @@ class TestGitDagBundle:
             ),
         ],
     )
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_view_url(
         self, mock_gitrepo, repo_url, extra_conn_kwargs, expected_url, create_connection_without_db
     ):
@@ -1180,7 +1211,7 @@ class TestGitDagBundle:
             git_conn_id="my_git_connection",
             tracking_ref="main",
         )
-        bundle.initialize = mock.MagicMock()
+        bundle.initialize = mock.create_autospec(bundle.initialize)
         view_url = bundle.view_url("0f0f0f")
         assert view_url == expected_url
         bundle.initialize.assert_not_called()
@@ -1251,7 +1282,7 @@ class TestGitDagBundle:
             ),
         ],
     )
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_view_url_subdir(
         self, mock_gitrepo, repo_url, extra_conn_kwargs, expected_url, create_connection_without_db
     ):
@@ -1270,7 +1301,7 @@ class TestGitDagBundle:
             subdir="subdir",
             git_conn_id="git_default",
         )
-        bundle.initialize = mock.MagicMock()
+        bundle.initialize = mock.create_autospec(bundle.initialize)
         view_url = bundle.view_url("0f0f0f")
         assert view_url == expected_url
         bundle.initialize.assert_not_called()
@@ -1346,7 +1377,7 @@ class TestGitDagBundle:
             ),
         ],
     )
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_view_url_template_subdir(
         self, mock_gitrepo, repo_url, extra_conn_kwargs, expected_url, create_connection_without_db
     ):
@@ -1365,12 +1396,12 @@ class TestGitDagBundle:
             subdir="subdir",
             git_conn_id="git_default",
         )
-        bundle.initialize = mock.MagicMock()
+        bundle.initialize = mock.create_autospec(bundle.initialize)
         view_url_template = bundle.view_url_template()
         assert view_url_template == expected_url
         bundle.initialize.assert_not_called()
 
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_view_url_returns_none_when_no_version_in_view_url(self, mock_gitrepo):
         bundle = GitDagBundle(
             name="test",
@@ -1379,12 +1410,12 @@ class TestGitDagBundle:
         view_url = bundle.view_url(None)
         assert view_url is None
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_clone_bare_repo_git_command_error(self, mock_githook):
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
         mock_githook.return_value.env = {}
 
-        with mock.patch("airflow.providers.git.bundles.git.Repo.clone_from") as mock_clone:
+        with mock.patch("airflow.providers.git.bundles.git.Repo.clone_from", autospec=True) as mock_clone:
             mock_clone.side_effect = GitCommandError("clone", "Simulated error")
             bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="main")
             with pytest.raises(
@@ -1393,12 +1424,15 @@ class TestGitDagBundle:
             ):
                 bundle.initialize()
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_clone_repo_no_such_path_error(self, mock_githook):
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
+        mock_githook.return_value.env = {}
 
-        with mock.patch("airflow.providers.git.bundles.git.os.path.exists", return_value=False):
-            with mock.patch("airflow.providers.git.bundles.git.Repo.clone_from") as mock_clone:
+        with mock.patch(
+            "airflow.providers.git.bundles.git.os.path.exists", autospec=True, return_value=False
+        ):
+            with mock.patch("airflow.providers.git.bundles.git.Repo.clone_from", autospec=True) as mock_clone:
                 mock_clone.side_effect = NoSuchPathError("Path not found")
                 bundle = GitDagBundle(name="test", tracking_ref="main")
                 with pytest.raises(FileNotFoundError) as exc_info:
@@ -1449,12 +1483,13 @@ class TestGitDagBundle:
         assert bundle.hook is None
         assert bundle.repo_url == "https://github.com/apache/airflow.git"
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_lock_used(self, mock_githook, git_repo):
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
-        with mock.patch("airflow.providers.git.bundles.git.GitDagBundle.lock") as mock_lock:
+        with mock.patch("airflow.providers.git.bundles.git.GitDagBundle.lock", autospec=True) as mock_lock:
             bundle.initialize()
             assert mock_lock.call_count == 2  # both initialize and refresh
 
@@ -1481,7 +1516,7 @@ class TestGitDagBundle:
             )
             assert bundle.repo_url == expected
 
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_clone_passes_env_from_githook(self, mock_gitRepo):
         def _fake_clone_from(*_, **kwargs):
             if "env" not in kwargs:
@@ -1492,10 +1527,10 @@ class TestGitDagBundle:
 
         mock_gitRepo.clone_from.side_effect = _fake_clone_from
         # Mock needs to support the fetch operation called in _clone_bare_repo_if_required
-        mock_repo_instance = mock.MagicMock()
+        mock_repo_instance = mock.MagicMock(spec=Repo)
         mock_gitRepo.return_value = mock_repo_instance
 
-        with mock.patch("airflow.providers.git.bundles.git.GitHook") as mock_githook:
+        with mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True) as mock_githook:
             mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
             mock_githook.return_value.env = EXPECTED_ENV
 
@@ -1553,10 +1588,11 @@ class TestGitDagBundle:
             assert os.environ["GIT_TERMINAL_PROMPT"] == "1"
             assert "AIRFLOW_GIT_TOKEN" not in os.environ
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_bare_repo_remote_url_is_rewritten_when_credentials_are_stored(self, mock_githook, git_repo):
         repo_path, _ = git_repo
         mock_githook.return_value.repo_url = str(repo_path)
+        mock_githook.return_value.env = {}
 
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
         bundle.initialize()
@@ -1570,14 +1606,14 @@ class TestGitDagBundle:
         # A restart on the upgraded version is what has to clean the bundle up. The fetch is
         # patched out because an unrewritten remote would reach for the real host over the network.
         upgraded = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
-        with mock.patch.object(GitDagBundle, "_fetch_bare_repo"):
+        with mock.patch.object(GitDagBundle, "_fetch_bare_repo", autospec=True):
             upgraded._clone_bare_repo_if_required()
 
         assert ACCESS_TOKEN not in bare_config.read_text()
         assert Repo(bundle.bare_repo_path).remotes.origin.url == str(repo_path)
 
     @pytest.mark.parametrize("prune_dotgit_folder", [True, False])
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_version_pinned_bundle_remote_url_is_rewritten_when_credentials_are_stored(
         self, mock_githook, prune_dotgit_folder, git_repo
     ):
@@ -1586,6 +1622,7 @@ class TestGitDagBundle:
         """
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = str(repo_path)
+        mock_githook.return_value.env = {}
         version = repo.head.commit.hexsha
         bundle_kwargs = {
             "name": "test",
@@ -1605,7 +1642,7 @@ class TestGitDagBundle:
         assert ACCESS_TOKEN in bare_config.read_text()
 
         upgraded = GitDagBundle(**bundle_kwargs)
-        with mock.patch.object(GitDagBundle, "_clone_bare_repo_if_required") as mock_clone:
+        with mock.patch.object(GitDagBundle, "_clone_bare_repo_if_required", autospec=True) as mock_clone:
             upgraded.initialize()
             mock_clone.assert_not_called()
 
@@ -1625,13 +1662,14 @@ class TestGitDagBundle:
             pytest.param(lambda path: (path / "config").write_bytes(b"\x00" * 64), id="config-corrupt"),
         ],
     )
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_initialize_survives_a_bare_repo_that_cannot_be_rewritten(
         self, mock_githook, break_bare_repo, prune_dotgit_folder, git_repo, caplog
     ):
         """A bundle servable from disk must not fail just because the credential scrub could not run."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = str(repo_path)
+        mock_githook.return_value.env = {}
         version = repo.head.commit.hexsha
         bundle_kwargs = {
             "name": "test",
@@ -1662,12 +1700,13 @@ class TestGitDagBundle:
             "cleartext in the bundle's bare/config"
         ) in caplog
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_relative_local_repo_url_keeps_the_origin_git_resolved(self, mock_githook, git_repo, monkeypatch):
         """git records an absolute origin for a local clone; replacing it breaks every later fetch."""
         repo_path, _ = git_repo
         monkeypatch.chdir(repo_path.parent)
         mock_githook.return_value.repo_url = repo_path.name
+        mock_githook.return_value.env = {}
 
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
         bundle.initialize()
@@ -1675,7 +1714,7 @@ class TestGitDagBundle:
         assert os.path.isabs(Repo(bundle.bare_repo_path).remotes.origin.url)
         bundle.refresh()
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_clone_path_recovers_when_the_origin_rewrite_fails(self, mock_githook, git_repo):
         """On the clone path a failed rewrite must drop the bare repo and re-clone it.
 
@@ -1686,6 +1725,7 @@ class TestGitDagBundle:
         """
         repo_path, _ = git_repo
         mock_githook.return_value.repo_url = str(repo_path)
+        mock_githook.return_value.env = {}
 
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
         bundle.initialize()
@@ -1698,12 +1738,12 @@ class TestGitDagBundle:
         assert ACCESS_TOKEN in bare_config.read_text()
 
         upgraded = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
-        with mock.patch.object(GitDagBundle, "_fetch_bare_repo"):
+        with mock.patch.object(GitDagBundle, "_fetch_bare_repo", autospec=True):
             upgraded._clone_bare_repo_if_required()
 
         assert ACCESS_TOKEN not in bare_config.read_text()
 
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_clone_passes_token_credential_env_to_gitpython(self, mock_gitRepo, create_connection_without_db):
         conn_id = "my_git_conn_token_clone"
         create_connection_without_db(
@@ -1729,9 +1769,9 @@ class TestGitDagBundle:
 
         assert not os.path.exists(helper_path)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
     def test_clone_bare_repo_invalid_repository_error_retry(self, mock_exists, mock_shutil, mock_githook):
         """Test that InvalidGitRepositoryError triggers cleanup and retry."""
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
@@ -1740,15 +1780,15 @@ class TestGitDagBundle:
         # Set up exists to return True for the bare repo path (simulating corrupted repo exists)
         mock_exists.return_value = True
 
-        with mock.patch("airflow.providers.git.bundles.git.Repo") as mock_repo_class:
+        with mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True) as mock_repo_class:
             # First call to Repo() raises InvalidGitRepositoryError, second call succeeds
             mock_repo_class.side_effect = [
                 InvalidGitRepositoryError("Invalid git repository"),
-                mock.MagicMock(),  # Second attempt succeeds
+                mock.MagicMock(spec=Repo),  # Second attempt succeeds
             ]
 
             # Mock successful clone_from for the retry attempt
-            mock_repo_class.clone_from = mock.MagicMock()
+            mock_repo_class.clone_from.return_value = mock_repo_class.return_value
 
             bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="main")
 
@@ -1761,9 +1801,9 @@ class TestGitDagBundle:
             # Verify Repo was called twice (failed attempt + retry)
             assert mock_repo_class.call_count == 2
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
     def test_clone_bare_repo_invalid_repository_error_retry_fails(
         self, mock_exists, mock_shutil, mock_githook
     ):
@@ -1775,7 +1815,7 @@ class TestGitDagBundle:
         # Set up exists to return True for the bare repo path
         mock_exists.return_value = True
 
-        with mock.patch("airflow.providers.git.bundles.git.Repo") as mock_repo_class:
+        with mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True) as mock_repo_class:
             # Both calls to Repo() raise InvalidGitRepositoryError
             mock_repo_class.side_effect = InvalidGitRepositoryError("Invalid git repository")
 
@@ -1799,7 +1839,7 @@ class TestGitDagBundle:
             pytest.param(False, 2, id="other-auth-fails-fast"),
         ],
     )
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_clone_bare_repo_retry_policy_depends_on_auth(
         self, mock_githook, github_app_auth, expected_attempts
     ):
@@ -1815,6 +1855,7 @@ class TestGitDagBundle:
         with (
             mock.patch(
                 "airflow.providers.git.bundles.git.Repo.clone_from",
+                autospec=True,
                 side_effect=GitCommandError(["git", "clone"], 128, stderr="remote: Repository not found."),
             ) as mock_clone,
             mock.patch.object(GitDagBundle._clone_bare_repo_if_required.retry, "sleep", sleeps.append),
@@ -1828,11 +1869,12 @@ class TestGitDagBundle:
         else:
             assert not any(sleeps), "no wait for connections the token window cannot affect"
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_survives_upstream_tag_deletion(self, mock_githook, git_repo):
         """Refresh succeeds when tracked tag is deleted upstream; local copy persists."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         initial_commit = repo.head.commit
 
         repo.create_tag("ephemeral")
@@ -1908,6 +1950,7 @@ class TestGitDagBundle:
         self, mock_githook, mock_fetch, failure_stage, expose_refresh_contract, monkeypatch
     ):
         mock_githook.return_value.repo_url = AIRFLOW_HTTPS_URL
+        mock_githook.return_value.env = {}
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
         bundle.repo = mock.MagicMock(spec=Repo)
         error = RuntimeError("Unable to acquire GitHub App credentials")
@@ -1938,6 +1981,7 @@ class TestGitDagBundle:
     @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_unexpected_fetch_failure_propagates(self, mock_githook, mock_fetch, fetch_stage):
         mock_githook.return_value.repo_url = AIRFLOW_HTTPS_URL
+        mock_githook.return_value.env = {}
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
         bundle.repo = mock.MagicMock(spec=Repo)
         error = RuntimeError("Unexpected fetch failure")
@@ -1981,11 +2025,12 @@ class TestGitDagBundle:
             assert not isinstance(exc_info.value, DagBundleRefreshError)
         assert exc_info.value is error or exc_info.value.__cause__ is error
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_versioned_bundle_raises(self, mock_githook, git_repo):
         """Calling refresh() on a versioned bundle must raise AirflowException."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         version = repo.head.commit.hexsha
 
         bundle = GitDagBundle(
@@ -2002,9 +2047,9 @@ class TestGitDagBundle:
 
         assert_repo_is_closed(bundle)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
     def test_clone_repo_invalid_repository_error_retry(self, mock_exists, mock_shutil, mock_githook):
         """Test that InvalidGitRepositoryError on working repo triggers cleanup and retry."""
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
@@ -2012,13 +2057,13 @@ class TestGitDagBundle:
 
         mock_exists.return_value = True
 
-        with mock.patch("airflow.providers.git.bundles.git.Repo") as mock_repo_class:
+        with mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True) as mock_repo_class:
             # First call to Repo() raises InvalidGitRepositoryError, second succeeds
             mock_repo_class.side_effect = [
                 InvalidGitRepositoryError("Invalid git repository"),
-                mock.MagicMock(),  # Second attempt succeeds
+                mock.MagicMock(spec=Repo),  # Second attempt succeeds
             ]
-            mock_repo_class.clone_from = mock.MagicMock()
+            mock_repo_class.clone_from.return_value = mock_repo_class.return_value
 
             bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="main")
             bundle.bare_repo_path = "/fake/bare"
@@ -2153,21 +2198,22 @@ class TestGitDagBundle:
         assert_repo_is_closed(bundle)
 
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_initialize_fetches_submodules_when_enabled(
         self, mock_repo_class, mock_githook, mock_exists, mock_shutil
     ):
         """Test that submodules are synced and updated when submodules=True during initialization."""
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
+        mock_githook.return_value.env = {}
 
         # Mock exists to return True so we skip the clone logic and go straight to initialization
         mock_exists.return_value = True
 
         mock_repo_instance = mock_repo_class.return_value
         # Ensure _has_version returns True so we don't try to fetch origin
-        mock_repo_instance.commit.return_value = mock.MagicMock()
+        mock_repo_instance.commit.return_value = mock.MagicMock(spec=Commit)
 
         bundle = GitDagBundle(
             name="test",
@@ -2186,14 +2232,15 @@ class TestGitDagBundle:
         mock_shutil.rmtree.assert_not_called()
 
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_refresh_fetches_submodules_when_enabled(
         self, mock_repo_class, mock_githook, mock_exists, mock_shutil
     ):
         """Test that submodules are synced and updated when submodules=True during refresh."""
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
+        mock_githook.return_value.env = {}
         mock_exists.return_value = True
 
         mock_repo_instance = mock_repo_class.return_value
@@ -2215,12 +2262,13 @@ class TestGitDagBundle:
         mock_shutil.rmtree.assert_not_called()
 
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_submodules_disabled_by_default(self, mock_repo_class, mock_githook, mock_exists, mock_shutil):
         """Test that submodules are NOT fetched by default."""
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
+        mock_githook.return_value.env = {}
         mock_exists.return_value = True
 
         mock_repo_instance = mock_repo_class.return_value
@@ -2239,18 +2287,19 @@ class TestGitDagBundle:
         mock_repo_instance.git.submodule.assert_not_called()
 
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_submodule_fetch_error_raises_runtime_error(
         self, mock_repo_class, mock_githook, mock_exists, mock_shutil
     ):
         """Test that a GitCommandError during submodule update is raised as a RuntimeError."""
         mock_githook.return_value.repo_url = "git@github.com:apache/airflow.git"
+        mock_githook.return_value.env = {}
         mock_exists.return_value = True
 
         mock_repo_instance = mock_repo_class.return_value
-        mock_repo_instance.commit.return_value = mock.MagicMock()
+        mock_repo_instance.commit.return_value = mock.MagicMock(spec=Commit)
 
         # Simulate a git error when running submodule update
         mock_repo_instance.git.submodule.side_effect = GitCommandError("submodule update", "failed")
@@ -2276,7 +2325,7 @@ class TestGitDagBundle:
             "GIT_CONFIG_VALUE_0": "always",
         },
     )
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_with_real_submodules_after_ref_change(self, mock_githook, tmp_path_factory):
         """Refresh with real submodules works when the main repo changes but submodule ref stays the same."""
         # Create submodule repo
@@ -2335,11 +2384,12 @@ class TestGitDagBundle:
         sub_content = (bundle.repo_path / "mysub" / "sub_file.py").read_text()
         assert sub_content == "sub content"
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_refresh_ambiguous_ref_prefers_branch_over_tag(self, mock_githook, git_repo):
         """When tracking_ref matches both a branch and tag, refresh follows the branch."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         # Create a branch named "ambiguous" at the initial commit
         repo.create_head("ambiguous")
@@ -2372,9 +2422,9 @@ class TestGitDagBundle:
         assert "branch_file.py" in files_in_repo
 
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_fetch_submodules_applies_ssh_env_during_initialize(
         self, mock_repo_class, mock_githook, mock_exists, mock_shutil
     ):
@@ -2384,9 +2434,9 @@ class TestGitDagBundle:
         mock_githook.return_value.env = {"GIT_SSH_COMMAND": SSH_CMD}
         mock_exists.return_value = True  # Skips clone
 
-        mock_submodules_repo_instance = mock.MagicMock()
-        mock_repo_class.side_effect = [mock.MagicMock(), mock_submodules_repo_instance]
-        mock_submodules_repo_instance.commit.return_value = mock.MagicMock()
+        mock_submodules_repo_instance = mock.MagicMock(spec=Repo)
+        mock_repo_class.side_effect = [mock.MagicMock(spec=Repo), mock_submodules_repo_instance]
+        mock_submodules_repo_instance.commit.return_value = mock.MagicMock(spec=Commit)
 
         bundle = GitDagBundle(
             name="test",
@@ -2401,9 +2451,9 @@ class TestGitDagBundle:
         mock_shutil.rmtree.assert_not_called()
 
     @mock.patch("airflow.providers.git.bundles.git.shutil", autospec=True)
-    @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
-    @mock.patch("airflow.providers.git.bundles.git.Repo")
+    @mock.patch("airflow.providers.git.bundles.git.os.path.exists", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    @mock.patch("airflow.providers.git.bundles.git.Repo", autospec=True)
     def test_fetch_submodules_applies_ssh_env_during_refresh(
         self, mock_repo_class, mock_githook, mock_exists, mock_shutil
     ):
@@ -2413,8 +2463,8 @@ class TestGitDagBundle:
         mock_githook.return_value.env = {"GIT_SSH_COMMAND": SSH_CMD}
         mock_exists.return_value = True
 
-        mock_working_repo = mock.MagicMock()
-        mock_repo_class.side_effect = [mock.MagicMock(), mock_working_repo]
+        mock_working_repo = mock.MagicMock(spec=Repo)
+        mock_repo_class.side_effect = [mock.MagicMock(spec=Repo), mock_working_repo]
 
         bundle = GitDagBundle(
             name="test",
