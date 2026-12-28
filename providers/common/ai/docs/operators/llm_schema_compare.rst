@@ -48,8 +48,12 @@ Provide ``db_conn_ids`` pointing to two or more database connections and
 
 ``db_conn_ids``, ``table_names`` and ``data_sources`` can be Jinja templates or an
 upstream task's output. Their contents and the number of sources are checked when the
-task runs, after rendering. A Jinja template renders a list only if the Dag sets
-``render_template_as_native_obj=True``; a string value fails the task.
+task runs, after rendering. A Jinja template renders a list only with
+``render_template_as_native_obj=True``, set on the Dag, or on the task from Airflow 3.2; a
+string value fails the task. So does ``data_sources`` or ``db_conn_ids`` rendering to
+``None``: an upstream task with no sources to add must return ``[]``. A mapped task is
+different: a ``None`` passed through ``.expand()`` counts as omitting the argument, so the
+task does not fail for it and compares only the remaining sources.
 
 Basic context strategy
 ----------------------

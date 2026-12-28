@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -99,6 +99,8 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     ``data_sources``, ``db_conn_ids`` and ``table_names`` are template fields and also accept
     an upstream task's output. Their contents are validated when the task runs, after rendering.
+    ``data_sources`` or ``db_conn_ids`` rendering to ``None`` fails the task; use ``[]`` for no
+    sources.
 
     :param prompt: Instructions for the LLM on what to compare and flag.
     :param llm_conn_id: Connection ID for the LLM provider.
@@ -169,8 +171,8 @@ class LLMSchemaCompareOperator(LLMOperator):
         # execute() always returns a dict, so the approval resume path must too
         kwargs["serialize_output"] = True
         super().__init__(**kwargs)
-        self.data_sources = data_sources or []
-        self.db_conn_ids = db_conn_ids or []
+        self.data_sources = [] if data_sources is None else data_sources
+        self.db_conn_ids = [] if db_conn_ids is None else db_conn_ids
         self.table_names = table_names or []
         self.context_strategy = context_strategy
         self.system_prompt = system_prompt
@@ -184,21 +186,38 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     def _validate_sources(self) -> None:
         """Validate the data source arguments, which are only final once templates are rendered."""
-        # A template or XCom can render to None.
-        self.data_sources = self.data_sources or []
-        self.db_conn_ids = self.db_conn_ids or []
+        # __init__ turns None into [], including a None that .expand() passes to a mapped task, so
+        # None here was rendered from a template or XCom. Treating it as empty would compare without
+        # that source and could report the schemas as compatible.
+        for name in ("data_sources", "db_conn_ids"):
+            if getattr(self, name) is None:
+                raise ValueError(f"'{name}' rendered to None. Use [] when there are no sources.")
         self.table_names = self.table_names or []
 
-        # A string would be iterated, and counted, one character at a time.
         names = ["data_sources", "db_conn_ids"]
         if self.db_conn_ids:
             names.append("table_names")
         for name in names:
-            if isinstance(getattr(self, name), str):
-                raise ValueError(
-                    f"'{name}' must be a list, got a string. A Jinja template renders a list only "
-                    "with render_template_as_native_obj=True on the Dag."
+            value = getattr(self, name)
+            # A string or a mapping is a collection too, but of characters or keys.
+            if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Collection):
+                hint = (
+                    " A Jinja template renders a list only with render_template_as_native_obj=True "
+                    "on the Dag, or on the task from Airflow 3.2."
+                    if isinstance(value, str)
+                    else ""
                 )
+                raise ValueError(f"'{name}' must be a list, got {type(value).__name__}.{hint}")
+
+        if self.data_sources:
+            # common.sql is an optional dependency of this provider.
+            from airflow.providers.common.sql.config import DataSourceConfig
+
+            for index, source in enumerate(self.data_sources):
+                if not isinstance(source, DataSourceConfig):
+                    raise ValueError(
+                        f"'data_sources[{index}]' must be a DataSourceConfig, got {type(source).__name__}."
+                    )
 
         if not self.data_sources and not self.db_conn_ids:
             raise ValueError("Provide at least one of 'data_sources' or 'db_conn_ids'.")
