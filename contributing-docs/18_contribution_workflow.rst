@@ -190,7 +190,7 @@ What your pull request shows
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 When fork CI applies to your pull request, it is labelled ``fork ci required``. The fork CI monitor
-checks it after each push, and about every 5 minutes for the result of the run in your fork, and
+checks it after each push, and every 10 to 15 minutes for the result of the run in your fork, and
 keeps one comment on the pull request up to date. Its first line says whose turn it is and the one
 thing to do, for example **Author's turn: rebase and push**, **Maintainers' turn: review** or
 **No action needed: CI is running in the fork**. A line for you, with the exact command when there
