@@ -1909,15 +1909,23 @@ def audit(fix: bool):
         return results
 
     failed = [result for result in report() if result.status == CheckStatus.FAIL]
+    # A fix whose command failed can leave nothing for the second report to fail on, such as an empty
+    # commit whose push was rejected: the commit is then only "not pushed".
+    fix_failed = False
     if fix and any(result.fix for result in failed):
         for result in failed:
             if result.fix and user_confirm(f"Run the fix for '{result.name}': {'; '.join(result.fix)}?") == (
                 Answer.YES
             ):
                 for command in result.fix:
-                    run_command(shlex.split(command), check=False)
+                    if run_command(shlex.split(command), check=False).returncode != 0:
+                        get_console().print(
+                            f"[error]`{command}` failed; the fix for '{result.name}' stopped[/]"
+                        )
+                        fix_failed = True
+                        break
         failed = [result for result in report() if result.status == CheckStatus.FAIL]
-    sys.exit(1 if failed else 0)
+    sys.exit(1 if failed or fix_failed else 0)
 
 
 @ci_group.command(

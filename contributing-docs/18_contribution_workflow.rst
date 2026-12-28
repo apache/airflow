@@ -175,11 +175,19 @@ Set up your checkout and fork once:
    after another workflow. Fork CI does not need them.
 
 3. Check everything at once. ``breeze ci audit`` prints one row per check and the command that fixes
-   anything missing; ``--fix`` runs those commands after asking:
+   anything missing; ``--fix`` runs those commands after asking. It also checks that your fork has a
+   ``Tests (AMD)`` run for the latest commit of your branch, and offers to push an empty commit when
+   it does not:
 
    .. code-block:: bash
 
       breeze ci audit
+
+   Without Breeze installed, run it with ``uv`` from the root of your checkout:
+
+   .. code-block:: bash
+
+      uv run --project dev/breeze --locked breeze ci audit
 
 GitHub reports a committer whose membership of the ``apache`` GitHub organisation is private as an
 external contributor, so once fork CI is switched on for everyone, their pull requests use it. Make
