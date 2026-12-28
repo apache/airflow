@@ -185,7 +185,9 @@ def test_deferral_timeout_defaults_to_operator_timeout(operator):
 
 
 def test_sync_timeout_cancels(operator):
-    with patch("airflow.providers.openai.operators.agent.time.monotonic", side_effect=[0, 3601]):
+    with patch(
+        "airflow.providers.openai.operators.agent.time.monotonic", side_effect=[0, 3601], autospec=True
+    ):
         with pytest.raises(AirflowException, match="timed out"):
             operator.execute({})
     operator.hook.cancel_agent_session.assert_called_once_with("session")

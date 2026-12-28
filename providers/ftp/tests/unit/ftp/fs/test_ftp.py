@@ -264,6 +264,49 @@ class TestFtpFilesystem:
         mock_makedirs.assert_called_once_with(fs, "/data/dir", exist_ok=True)
 
     @pytest.mark.parametrize(
+        ("chunks", "sent"),
+        [
+            pytest.param([], [b""], id="nothing-written"),
+            pytest.param([b"new"], [b"new"], id="one-block"),
+            pytest.param([b"1234", b"5678", b"9"], [b"1234", b"5678", b"9"], id="several-blocks"),
+        ],
+    )
+    def test_append_keeps_the_existing_content(self, mock_connect, chunks, sent):
+        """Append sends ``APPE`` for every block; ``STOR`` would replace the file."""
+        fs = _LongLivedFTPFileSystem(host="testhost", auto_mkdir=False)
+        commands = []
+
+        def storbinary(cmd, fp, blocksize=8192, callback=None, rest=None):
+            commands.append((cmd, fp.read(), rest))
+
+        fs.ftp.storbinary.side_effect = storbinary
+
+        with fs.open("/data/a.csv", "ab", block_size=4) as f:
+            for chunk in chunks:
+                f.write(chunk)
+
+        assert commands == [("APPE /data/a.csv", data, None) for data in sent]
+
+    def test_failed_append_is_not_sent_again(self, mock_connect):
+        """The server may have added a part of the block already, so sending it again would repeat that part."""
+        fs = _LongLivedFTPFileSystem(host="testhost", auto_mkdir=False)
+        fs.ftp.storbinary.side_effect = ftplib.error_temp("426 Connection closed")
+
+        with pytest.raises(ftplib.error_temp, match="426"):
+            with fs.open("/data/a.csv", "ab", block_size=4) as f:
+                f.write(b"1234")
+
+        fs.ftp.storbinary.assert_called_once()
+
+    def test_append_inside_a_transaction_raises(self, mock_connect):
+        fs = _LongLivedFTPFileSystem(host="testhost", auto_mkdir=False)
+
+        with pytest.raises(NotImplementedError, match="inside a transaction"):
+            fs.open("/data/a.csv", "ab", autocommit=False)
+
+        fs.ftp.storbinary.assert_not_called()
+
+    @pytest.mark.parametrize(
         ("method", "args"),
         [
             pytest.param("_open", ("/data/day/a.csv", "wb"), id="open"),

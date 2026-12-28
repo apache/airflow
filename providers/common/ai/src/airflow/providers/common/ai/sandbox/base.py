@@ -31,6 +31,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard
 
+from airflow.providers.common.ai.exceptions import AttemptFailingError
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from typing import BinaryIO
@@ -75,13 +77,14 @@ class SandboxError(Exception):
     """
 
 
-class SandboxTerminalError(SandboxError):
+class SandboxTerminalError(SandboxError, AttemptFailingError):
     """
     The sandbox is unusable and retrying the same call cannot succeed.
 
     Credentials were rejected, the daemon is unreachable, the sandbox is gone.
     The toolset lets this propagate and fail the task, so Airflow's own retry
-    handles it rather than the model burning its retry budget.
+    handles it rather than the model burning its retry budget. Called from a ``CodeMode``
+    ``run_code`` snippet it fails the task too.
     """
 
 

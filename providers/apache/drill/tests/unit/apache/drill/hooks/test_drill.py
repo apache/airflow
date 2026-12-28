@@ -17,27 +17,32 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy_drill.drilldbapi import Connection as DrillConnection, Cursor
 
+from airflow.models import Connection
 from airflow.providers.apache.drill.hooks.drill import DrillHook
 
 
 @pytest.mark.parametrize(("host", "expect_error"), [("host_with?", True), ("good_host", False)])
 def test_get_host(host, expect_error):
     with (
-        patch("airflow.providers.apache.drill.hooks.drill.DrillHook.get_connection") as mock_get_connection,
-        patch("sqlalchemy.engine.base.Engine.raw_connection") as raw_connection,
+        patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True
+        ) as mock_get_connection,
+        patch("sqlalchemy.engine.base.Engine.raw_connection", autospec=True),
     ):
-        raw_connection.return_value = MagicMock()
-        mock_get_connection.return_value = MagicMock(
-            host=host, port=80, login="drill_user", password="secret"
+        mock_get_connection.return_value = Connection(
+            conn_type="drill",
+            host=host,
+            port=80,
+            login="drill_user",
+            password="secret",
+            extra=json.dumps({"dialect_driver": "drill+sadrill", "storage_plugin": "dfs"}),
         )
-        mock_get_connection.return_value.extra_dejson = {
-            "dialect_driver": "drill+sadrill",
-            "storage_plugin": "dfs",
-        }
         if expect_error:
             with pytest.raises(ValueError, match=r"Drill database_url should not contain a '\?'"):
                 DrillHook().get_conn()
@@ -47,8 +52,8 @@ def test_get_host(host, expect_error):
 
 class TestDrillHook:
     def setup_method(self):
-        self.cur = MagicMock(rowcount=0)
-        self.conn = conn = MagicMock()
+        self.cur = MagicMock(spec=Cursor, rowcount=0, description=[("col",)])
+        self.conn = conn = MagicMock(spec=DrillConnection)
         self.conn.login = "drill_user"
         self.conn.password = "secret"
         self.conn.host = "host"
@@ -168,7 +173,7 @@ class TestDrillHook:
         statement = "SQL"
         column = "col"
         result_sets = [("row1",), ("row2",)]
-        mock_execute = MagicMock()
+        mock_execute = MagicMock(spec=Cursor)
         mock_execute.description = [(column, None, None, None, None, None, None)]
         mock_execute.fetchall.return_value = result_sets
         self.cur.execute.return_value = mock_execute
@@ -192,7 +197,7 @@ class TestDrillHook:
         with pytest.raises(NotImplementedError, match=r"There is no INSERT statement in Drill."):
             db_hook.insert_rows(table="my_table", rows=[("a",)])
 
-    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         sql = "SELECT 1"
         self.db_hook().run(sql)
@@ -204,8 +209,8 @@ class TestDrillHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         sql = "SELECT 1"
         self.db_hook().get_df(sql, df_type="pandas")
@@ -216,8 +221,8 @@ class TestDrillHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] is None
 
-    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)

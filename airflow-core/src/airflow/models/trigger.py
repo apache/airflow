@@ -44,7 +44,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selecti
 from sqlalchemy.sql.functions import coalesce
 
 from airflow._shared.timezones import timezone
-from airflow.assets.manager import AssetManager
+from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
 from airflow.models.asset import AssetWatcherModel
 from airflow.models.base import Base, StringID
@@ -507,7 +507,7 @@ class Trigger(Base):
             return True
         active_watchers = [watcher for watcher in trigger.asset_watchers if not watcher.is_paused]
         for asset_watcher in active_watchers:
-            AssetManager.register_asset_change(
+            asset_manager.register_asset_change(
                 asset=asset_watcher.asset.to_serialized(),
                 extra={"from_trigger": True, "payload": event.payload},
                 partition_key=event.partition_key if isinstance(event, AssetTriggerEvent) else None,

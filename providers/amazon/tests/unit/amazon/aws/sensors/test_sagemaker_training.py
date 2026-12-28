@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -48,9 +49,9 @@ DESCRIBE_TRAINING_STOPPING_RESPONSE.update({"TrainingJobStatus": "Stopping"})
 
 
 class TestSageMakerTrainingSensor:
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "__init__")
-    @mock.patch.object(SageMakerHook, "describe_training_job")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "__init__", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_training_job", autospec=True)
     def test_sensor_with_failure(self, mock_describe_job, hook_init, mock_client):
         hook_init.return_value = None
 
@@ -64,11 +65,11 @@ class TestSageMakerTrainingSensor:
         )
         with pytest.raises(AirflowException):
             sensor.execute(None)
-        mock_describe_job.assert_called_once_with("test_job_name")
+        mock_describe_job.assert_called_once_with(ANY, "test_job_name")
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "__init__")
-    @mock.patch.object(SageMakerHook, "describe_training_job")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "__init__", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_training_job", autospec=True)
     def test_sensor(self, mock_describe_job, hook_init, mock_client):
         hook_init.return_value = None
 
@@ -91,14 +92,14 @@ class TestSageMakerTrainingSensor:
         assert mock_describe_job.call_count == 3
 
         # make sure the hook was initialized with the specific params
-        calls = [mock.call(aws_conn_id="aws_test", config=None, verify=None, region_name=None)]
+        calls = [mock.call(ANY, aws_conn_id="aws_test", config=None, verify=None, region_name=None)]
         hook_init.assert_has_calls(calls)
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(AwsLogsHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "__init__")
-    @mock.patch.object(SageMakerHook, "describe_training_job_with_log")
-    @mock.patch.object(SageMakerHook, "describe_training_job")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(AwsLogsHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "__init__", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_training_job_with_log", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_training_job", autospec=True)
     def test_sensor_with_log(
         self, mock_describe_job, mock_describe_job_with_log, hook_init, mock_log_client, mock_client
     ):
@@ -123,5 +124,5 @@ class TestSageMakerTrainingSensor:
         assert mock_describe_job_with_log.call_count == 3
         assert mock_describe_job.call_count == 1
 
-        calls = [mock.call(aws_conn_id="aws_test", config=None, verify=None, region_name=None)]
+        calls = [mock.call(ANY, aws_conn_id="aws_test", config=None, verify=None, region_name=None)]
         hook_init.assert_has_calls(calls)

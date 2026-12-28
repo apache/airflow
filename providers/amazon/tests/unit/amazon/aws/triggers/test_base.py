@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -39,7 +39,7 @@ class TestImplem(AwsBaseWaiterTrigger):
         super().__init__(**kwargs)
 
     def hook(self) -> AwsGenericHook:
-        return AsyncMock()
+        return MagicMock(spec=AwsGenericHook)
 
 
 class TestAwsBaseWaiterTrigger:
@@ -114,7 +114,7 @@ class TestAwsBaseWaiterTrigger:
         assert args["foz"] == "baz"
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.base.async_wait")
+    @mock.patch("airflow.providers.amazon.aws.triggers.base.async_wait", autospec=True)
     async def test_run(self, wait_mock: MagicMock):
         self.trigger.return_key = "hello"
         self.trigger.return_value = "world"
@@ -131,6 +131,7 @@ class TestAwsBaseWaiterTrigger:
     @mock.patch(
         "airflow.providers.amazon.aws.triggers.base.async_wait",
         side_effect=AirflowException("AWS Glue job failed.\nTerminal failure"),
+        autospec=True,
     )
     async def test_run_error_yields_event(self, wait_mock: MagicMock):
         self.trigger.return_key = "hello"
@@ -184,7 +185,7 @@ class TestAwsBaseWaiterTriggerSubclassValidation:
 
         class Intermediate(AwsBaseWaiterTrigger):
             def hook(self) -> AwsGenericHook:
-                return AsyncMock()
+                return MagicMock(spec=AwsGenericHook)
 
         class Leaf(Intermediate):
             pass

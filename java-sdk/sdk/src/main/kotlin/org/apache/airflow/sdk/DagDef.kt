@@ -22,6 +22,7 @@ package org.apache.airflow.sdk
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
 import org.apache.airflow.sdk.internal.SchemaFields
+import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import org.apache.airflow.sdk.internal.checkConfigValue
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
 import org.apache.airflow.sdk.internal.deriveTaskId
@@ -59,6 +60,7 @@ class DagDef(
 ) {
   internal val tasks = linkedMapOf<String, TaskDef>()
   internal val dagConfig = linkedMapOf<String, Any>()
+  internal val params = linkedMapOf<String, Param>()
 
   /** Task groups keyed by their full ID, parents before the groups nested in them. */
   internal val groups = linkedMapOf<String, TaskGroupRef>()
@@ -107,6 +109,37 @@ class DagDef(
   }
 
   /**
+   * Declares a param of this Dag: the Airflow UI builds the trigger form from it, and the server validates the
+   * conf of a triggered run against it.
+   *
+   * ```java
+   * dag.param("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))))
+   *    .param("owner", Param.required().schema(Map.of("type", "string")));
+   * ```
+   *
+   * The trigger form lists the params in the order they are declared.
+   *
+   * A Dag with a schedule cannot have a [Param.required] param, as in Python, because a scheduled run has no
+   * conf: the Dag fails with an import error when it is serialized. The SDK does not check a default against its
+   * schema. Airflow does when it creates a run, and the scheduler creates none for a default that fails. See [Param].
+   *
+   * @param name Param name, which is the key of the run's conf that it validates.
+   * @param param Default value, description and schema of the param.
+   * @return This Dag, for chaining.
+   * @throws IllegalArgumentException if [name] is empty, or the Dag already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): DagDef {
+    requireParamName("Dag '$id'", name)
+    require(params.putIfAbsent(name, param) == null) { "Dag '$id' already has a param named: $name" }
+    return this
+  }
+
+  /**
    * Registers a task from its ID and implementation class.
    *
    * @param id Task identifier, unique within this Dag.
@@ -143,6 +176,99 @@ class DagDef(
     definition: Class<out Task>,
   ): TaskRef<T> {
     val def = TaskDef(id, definition)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a setup task, which provisions what the tasks after it use: Python's `@setup`.
+   *
+   * ```java
+   * var createCluster = dag.setup("create_cluster", CreateCluster.class);
+   * ```
+   *
+   * A setup task runs like any other task. Airflow reads its role from the Dag, so the Dag run
+   * and clearing treat it as a setup.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param definition Class that implements [Task]. Must have a public no-arg
+   *    constructor.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
+   */
+  fun <T> setup(
+    id: String,
+    definition: Class<out Task>,
+  ): TaskRef<T> {
+    val def = TaskDef.setup(id, definition)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a setup task that starts a run of another Dag, as Python's `as_setup` makes a
+   * `TriggerDagRunOperator` one.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param trigger What to trigger, and how.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
+   */
+  fun setup(
+    id: String,
+    trigger: TriggerDagRun,
+  ): TaskRef<Void> {
+    val def = TaskDef.setup(id, trigger)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a teardown task, which cleans up what a setup task provisioned: Python's `@teardown`.
+   *
+   * A teardown pairs with the setup tasks upstream of it, whether the edge carries a value or only
+   * orders the two. It always gets the `all_done_setup_success` trigger rule, so `trigger_rule` cannot
+   * be configured on it. `on_failure_fail_dagrun` can be, and only on a teardown:
+   *
+   * ```java
+   * dag.teardown("delete_cluster", DeleteCluster.class)
+   *     .config("on_failure_fail_dagrun", true)
+   *     .after(createCluster, runQuery);
+   * ```
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param definition Class that implements [Task]. Must have a public no-arg
+   *    constructor.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
+   */
+  fun <T> teardown(
+    id: String,
+    definition: Class<out Task>,
+  ): TaskRef<T> {
+    val def = TaskDef.teardown(id, definition)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a teardown task that starts a run of another Dag, as Python's `as_teardown` makes a
+   * `TriggerDagRunOperator` one. It takes the same settings as [teardown] for a class.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param trigger What to trigger, and how.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
+   */
+  fun teardown(
+    id: String,
+    trigger: TriggerDagRun,
+  ): TaskRef<Void> {
+    val def = TaskDef.teardown(id, trigger)
     addTask(def)
     return TaskRef(def)
   }
@@ -391,11 +517,44 @@ class DagDef(
       return members.filter { task -> upstreamIds(task).none { it in ids } }
     }
 
+    // Python's TaskGroup.get_leaves: the tasks nothing else in the group runs after, except that a
+    // teardown is not a leaf. In its place stands the first task before it that is not a teardown, and
+    // that no other task of the group that is not a teardown runs after.
     fun leaves(group: TaskGroupRef): List<TaskDef> {
       val members = group.nodes()
       val ids = members.mapTo(mutableSetOf()) { it.id }
-      val fedInside = members.flatMapTo(mutableSetOf()) { task -> upstreamIds(task).filter { it in ids } }
-      return members.filter { it.id !in fedInside }
+      val byId = members.associateBy { it.id }
+      val upstreamInGroup = members.associate { task -> task.id to upstreamIds(task).filterTo(linkedSetOf()) { it in ids } }
+      // One pass over the edges, so the group is not scanned again for each task.
+      val downstreamInGroup = members.associate { it.id to mutableListOf<TaskDef>() }
+      members.forEach { task -> upstreamInGroup.getValue(task.id).forEach { downstreamInGroup.getValue(it) += task } }
+
+      fun hasNonTeardownDownstream(
+        task: TaskDef,
+        exclude: String,
+      ): Boolean = downstreamInGroup.getValue(task.id).any { it.id != exclude && !it.isTeardown }
+
+      // A teardown is expanded once. What it stands for depends on it alone, and a cycle among
+      // teardowns, which the cycle check reports after this, would otherwise recurse without end.
+      val expanded = mutableSetOf<String>()
+
+      fun firstNonTeardownBefore(task: TaskDef): List<TaskDef> {
+        if (!expanded.add(task.id)) return emptyList()
+        return upstreamInGroup.getValue(task.id).map { byId.getValue(it) }.flatMap { upstream ->
+          when {
+            upstream.isTeardown -> firstNonTeardownBefore(upstream)
+            // Not through the path from a setup to its teardown.
+            task.isTeardown && upstream.isSetup -> emptyList()
+            hasNonTeardownDownstream(upstream, task.id) -> emptyList()
+            else -> listOf(upstream)
+          }
+        }
+      }
+
+      return members
+        .filter { downstreamInGroup.getValue(it.id).isEmpty() }
+        .flatMap { if (it.isTeardown) firstNonTeardownBefore(it) else listOf(it) }
+        .distinct()
     }
 
     // Python's find_leaves: the group's own leaves, else whatever already runs
@@ -423,6 +582,24 @@ class DagDef(
     for ((upstream, downstream) in groupEdges) {
       val from = leavesOf(upstream).map { it.id }
       val roots = rootsOf(downstream)
+      // A group whose last tasks are all teardowns that follow only setups has no task to leave from.
+      // With none upstream of it, or of a group that holds it, either, Python leaves from the last
+      // tasks of the whole Dag as they stand when the edge is declared: that fails with a cycle error
+      // when the edge leads to one of them, and otherwise draws edges from unrelated tasks, or none.
+      // Either way the tasks after the group do not wait for it, so the edge is rejected whatever it
+      // leads to. A group that holds no task, or no setup or teardown, is left as it was: with tasks
+      // and no last task, it holds a cycle, which checkNoCycle reports.
+      require(
+        upstream !is TaskGroupRef ||
+          from.isNotEmpty() ||
+          upstream.nodes().none { it.isSetup || it.isTeardown },
+      ) {
+        val target = if (downstream is TaskGroupRef) "task group '${downstream.id}'" else "task '${(downstream as TaskDef).id}'"
+        "The edge from task group '${(upstream as TaskGroupRef).id}' to $target leaves from no task: each last " +
+          "task of the group is a teardown that follows only setups, and no task is found upstream of the group " +
+          "or in a group that holds it. Add a task after the setups that is not a teardown, or an upstream to " +
+          "the group, in Dag '$id'"
+      }
       roots.forEach { task -> upstreams.getOrPut(task.id) { linkedSetOf() } += from }
       // Python's `extract >> Label("x") >> group` also writes the label on
       // the edge from extract to each root of the group. The code below does
@@ -549,6 +726,9 @@ class TaskDef(
   }
 
   internal val configValues = linkedMapOf<String, Any>()
+
+  /** The task's own params, which override the Dag's for this task. */
+  internal val params = linkedMapOf<String, Param>()
   internal val inputs = mutableListOf<Arg<*>>()
 
   /** Name of the task parameter each of [inputs] feeds, in the same order. */
@@ -558,6 +738,17 @@ class TaskDef(
   /** The labels that [Label.on] put on edges from [upstreams], keyed by the upstream task. */
   internal val upstreamLabels = mutableMapOf<TaskDef, EdgeLabel>()
   internal var owner: DagDef? = null
+
+  /** Whether this task is a setup, as declared by [setup]; it never changes afterwards. */
+  var isSetup: Boolean = false
+    private set
+
+  /** Whether this task is a teardown, as declared by [teardown]; it never changes afterwards. */
+  var isTeardown: Boolean = false
+    private set
+
+  /** Whether a failure of this teardown fails the Dag run, as `on_failure_fail_dagrun` says. */
+  internal var onFailureFailDagrun: Boolean = false
 
   /** What this task decides to run, for a condition or a switch; null otherwise. */
   internal var decider: DeciderDef? = null
@@ -585,20 +776,99 @@ class TaskDef(
    * value types and a blank `"queue"` are rejected on the call, so mistakes
    * surface where the task is defined.
    *
+   * `"on_failure_fail_dagrun"` is a setting of a teardown alone, as in Python: `true` is rejected on any
+   * other task, and `false` is accepted and ignored. `"trigger_rule"` is not a setting of a teardown, which
+   * always gets `all_done_setup_success`.
+   *
    * @param key Airflow task setting name, e.g. `"retries"`.
    * @param value Value matching the key's schema type. Durations take
    *    [java.time.Duration], date-times [java.time.OffsetDateTime] or
    *    [java.time.Instant].
    * @return This task definition, for chaining.
    * @throws IllegalArgumentException if the key is unknown, the value type
-   *    does not match, or `"queue"` is blank.
+   *    does not match, or `"queue"` is blank. Also if the key is `"on_failure_fail_dagrun"`, the value
+   *    is `true` and this task is not a teardown, or if the key is `"trigger_rule"` and this task is a
+   *    teardown.
    */
   fun config(
     key: String,
     value: Any?,
   ): TaskDef {
-    configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+    when (key) {
+      "on_failure_fail_dagrun" -> {
+        val enabled = checkConfigValue("task", mapOf(key to SchemaFields.ON_FAILURE_FAIL_DAGRUN), key, value) as Boolean
+        // Python rejects only True on a task that is not a teardown, and keeps False.
+        require(!enabled || isTeardown) { "Cannot set task on_failure_fail_dagrun for '$id' because it is not a teardown task." }
+        if (isTeardown) onFailureFailDagrun = enabled
+      }
+      "trigger_rule" -> {
+        require(!isTeardown) { "Cannot set trigger_rule on teardown task '$id'; a teardown always gets $TEARDOWN_TRIGGER_RULE" }
+        configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+      }
+      else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+    }
     return this
+  }
+
+  /**
+   * Declares a param of this task, which overrides the Dag's param of the same name for this task.
+   *
+   * ```java
+   * dag.addTask(new TaskDef("report", Report.class).param("dry_run", Param.of(false)));
+   * ```
+   *
+   * @param name Param name.
+   * @param param Default value, description and schema of the param.
+   * @return This task definition, for chaining.
+   * @throws IllegalArgumentException if [name] is empty, or the task already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): TaskDef {
+    requireParamName("task '$id'", name)
+    require(params.putIfAbsent(name, param) == null) { "Task '$id' already has a param named: $name" }
+    return this
+  }
+
+  companion object {
+    /**
+     * Creates a setup task, as [DagDef.setup] does for a Dag.
+     *
+     * [DagDef.setup] is the spelling user code uses; this is what a generated builder calls.
+     */
+    @JvmStatic
+    fun setup(
+      id: String,
+      definition: Class<out Task>,
+    ): TaskDef = TaskDef(id, definition).also { it.isSetup = true }
+
+    /** Creates a setup task that starts a run of another Dag, as [DagDef.setup] does for a Dag. */
+    @JvmStatic
+    fun setup(
+      id: String,
+      trigger: TriggerDagRun,
+    ): TaskDef = TaskDef(id, trigger).also { it.isSetup = true }
+
+    /**
+     * Creates a teardown task, as [DagDef.teardown] does for a Dag.
+     *
+     * [DagDef.teardown] is the spelling user code uses; this is what a generated builder calls.
+     */
+    @JvmStatic
+    fun teardown(
+      id: String,
+      definition: Class<out Task>,
+    ): TaskDef = TaskDef(id, definition).also { it.isTeardown = true }
+
+    /** Creates a teardown task that starts a run of another Dag, as [DagDef.teardown] does for a Dag. */
+    @JvmStatic
+    fun teardown(
+      id: String,
+      trigger: TriggerDagRun,
+    ): TaskDef = TaskDef(id, trigger).also { it.isTeardown = true }
   }
 
   /** Records that this task runs after [upstreams], backing [Deps.Flow.before] and [Deps.Flow.after]. */
