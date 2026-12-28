@@ -147,9 +147,9 @@ def test_federated_invocation(http, token, federated_hook):
 @mock.patch("airflow.providers.databricks.hooks.databricks_base.aiohttp.ClientSession", autospec=True)
 @pytest.mark.asyncio
 async def test_async_federated_invocation(session, token, federated_hook):
-    response = mock.Mock(spec=aiohttp.ClientResponse)
+    response = mock.create_autospec(aiohttp.ClientResponse, instance=True)
     response.status = 200
-    response.json = mock.AsyncMock(spec=aiohttp.ClientResponse.json, return_value={"status": "completed"})
+    response.json.return_value = {"status": "completed"}
     session.return_value.get.return_value.__aenter__.return_value = response
 
     async with federated_hook:
@@ -286,9 +286,9 @@ def test_invalid_invocation_id(hook, method, kwargs):
 @mock.patch("airflow.providers.databricks.hooks.databricks_base.get_async_connection", autospec=True)
 @pytest.mark.asyncio
 async def test_async_get_cached_connection(get_connection, session, token, hook):
-    response = mock.Mock(spec=aiohttp.ClientResponse)
+    response = mock.create_autospec(aiohttp.ClientResponse, instance=True)
     response.status = 200
-    response.json = mock.AsyncMock(spec=aiohttp.ClientResponse.json, return_value={"status": "completed"})
+    response.json.return_value = {"status": "completed"}
     session.return_value.get.return_value.__aenter__.return_value = response
     async with hook:
         assert await hook.a_get_invocation(INVOCATION_ID, "conversation", app_url=APP_URL) == {
@@ -306,9 +306,9 @@ async def test_async_get_cached_connection(get_connection, session, token, hook)
 @pytest.mark.asyncio
 async def test_async_get_request_options(session, token, hook):
     hook.timeout_seconds = 37
-    response = mock.Mock(spec=aiohttp.ClientResponse)
+    response = mock.create_autospec(aiohttp.ClientResponse, instance=True)
     response.status = 200
-    response.json = mock.AsyncMock(spec=aiohttp.ClientResponse.json, return_value={"status": "completed"})
+    response.json.return_value = {"status": "completed"}
     session.return_value.get.return_value.__aenter__.return_value = response
 
     async with hook:
@@ -328,9 +328,9 @@ async def test_async_get_request_options(session, token, hook):
 async def test_async_get_loads_connection(get_connection, session, token, hook):
     get_connection.return_value = hook.databricks_conn
     del hook.databricks_conn
-    response = mock.Mock(spec=aiohttp.ClientResponse)
+    response = mock.create_autospec(aiohttp.ClientResponse, instance=True)
     response.status = 200
-    response.json = mock.AsyncMock(spec=aiohttp.ClientResponse.json, return_value={"status": "completed"})
+    response.json.return_value = {"status": "completed"}
     session.return_value.get.return_value.__aenter__.return_value = response
     async with hook:
         assert await hook.a_get_invocation(INVOCATION_ID, app_url=APP_URL) == {"status": "completed"}
@@ -912,9 +912,9 @@ def test_get_invocation_uses_app_url_per_call(token, request, hook):
 @mock.patch("airflow.providers.databricks.hooks.databricks_base.aiohttp.ClientSession", autospec=True)
 @pytest.mark.asyncio
 async def test_async_get_invocation_uses_app_url_per_call(session, token, hook):
-    response = mock.Mock(spec=aiohttp.ClientResponse)
+    response = mock.create_autospec(aiohttp.ClientResponse, instance=True)
     response.status = 200
-    response.json = mock.AsyncMock(spec=aiohttp.ClientResponse.json, return_value={"status": "completed"})
+    response.json.return_value = {"status": "completed"}
     session.return_value.get.return_value.__aenter__.return_value = response
     async with hook:
         for app_url in (APP_URL, "https://other.databricksapps.com"):
@@ -1077,9 +1077,9 @@ def test_retry_recomputes_request_budget(request, token, clock, hook, budget, re
 )
 @pytest.mark.asyncio
 async def test_async_retries_disconnect(session, token, hook, error):
-    response = mock.Mock(spec=aiohttp.ClientResponse)
+    response = mock.create_autospec(aiohttp.ClientResponse, instance=True)
     response.status = 200
-    response.json = mock.AsyncMock(spec=aiohttp.ClientResponse.json, return_value={"status": "completed"})
+    response.json.return_value = {"status": "completed"}
     session.return_value.get.return_value.__aenter__.side_effect = [error, response]
     async with hook:
         assert await hook.a_get_invocation(INVOCATION_ID, app_url=APP_URL) == {"status": "completed"}

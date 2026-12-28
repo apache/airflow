@@ -53,7 +53,7 @@ async def patch_pod_manager_methods():
     # Patch watch_pod_events
     patch_watch_pod_events = mock.patch(
         f"{POD_MANAGER_CLASS}.watch_pod_events",
-        new_callable=lambda **kwargs: mock.AsyncMock(spec=PodManager.watch_pod_events, **kwargs),
+        new_callable=lambda **kwargs: mock.create_autospec(PodManager.watch_pod_events, **kwargs),
     )
     mock_watch_pod_events = patch_watch_pod_events.start()
     mock_watch_pod_events.return_value = asyncio.Future()
@@ -62,7 +62,7 @@ async def patch_pod_manager_methods():
     # Patch await_pod_start
     patch_await_pod_start = mock.patch(
         f"{POD_MANAGER_CLASS}.await_pod_start",
-        new_callable=lambda **kwargs: mock.AsyncMock(spec=PodManager.await_pod_start, **kwargs),
+        new_callable=lambda **kwargs: mock.create_autospec(PodManager.await_pod_start, **kwargs),
     )
     mock_await_pod_start = patch_await_pod_start.start()
     mock_await_pod_start.return_value = asyncio.Future()
