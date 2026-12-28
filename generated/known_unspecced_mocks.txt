@@ -217,8 +217,6 @@ dev/registry/tests/test_extract_metadata.py::36
 dev/registry/tests/test_extract_parameters.py::35
 devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
-providers/ftp/tests/unit/ftp/hooks/test_ftp.py::18
-providers/ftp/tests/unit/ftp/operators/test_ftp.py::17
 providers/git/tests/unit/git/bundles/test_git.py::110
 providers/git/tests/unit/git/hooks/test_git.py::2
 providers/google/tests/integration/google/cloud/transfers/test_bigquery_to_mssql.py::4

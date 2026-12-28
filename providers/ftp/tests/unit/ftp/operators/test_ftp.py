@@ -18,11 +18,12 @@
 from __future__ import annotations
 
 import socket
+from ftplib import FTP
 from unittest import mock
 
 import pytest
 
-from airflow.models import DAG, Connection
+from airflow.models import DAG
 from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.ftp.operators.ftp import (
@@ -47,8 +48,8 @@ class TestFTPFileTransmitOperator:
         self.test_local_filepath_int_dir = f"{self.test_local_dir}/{self.test_local_filename}"
         self.test_remote_filepath_int_dir = f"{self.test_remote_dir_int}/{self.test_remote_filename}"
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.store_file")
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.create_directory")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.store_file", autospec=True)
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.create_directory", autospec=True)
     def test_file_transfer_put(self, mock_create_dir, mock_put):
         ftp_op = FTPFileTransmitOperator(
             task_id="test_ftp_put",
@@ -59,10 +60,10 @@ class TestFTPFileTransmitOperator:
         )
         ftp_op.execute(None)
         assert not mock_create_dir.called
-        mock_put.assert_called_once_with(self.test_remote_filepath, self.test_local_filepath)
+        mock_put.assert_called_once_with(ftp_op.hook, self.test_remote_filepath, self.test_local_filepath)
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.store_file")
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.create_directory")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.store_file", autospec=True)
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.create_directory", autospec=True)
     def test_file_transfer_with_intermediate_dir_put(self, mock_create_dir, mock_put):
         ftp_op = FTPFileTransmitOperator(
             task_id="test_ftp_put_imm_dirs",
@@ -73,10 +74,12 @@ class TestFTPFileTransmitOperator:
             create_intermediate_dirs=True,
         )
         ftp_op.execute(None)
-        mock_create_dir.assert_called_with(self.test_remote_dir_int)
-        mock_put.assert_called_once_with(self.test_remote_filepath_int_dir, self.test_local_filepath)
+        mock_create_dir.assert_called_with(ftp_op.hook, self.test_remote_dir_int)
+        mock_put.assert_called_once_with(
+            ftp_op.hook, self.test_remote_filepath_int_dir, self.test_local_filepath
+        )
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file", autospec=True)
     def test_file_transfer_get(self, mock_get):
         ftp_op = FTPFileTransmitOperator(
             task_id="test_ftp_get",
@@ -86,9 +89,9 @@ class TestFTPFileTransmitOperator:
             operation=FTPOperation.GET,
         )
         ftp_op.execute(None)
-        mock_get.assert_called_once_with(self.test_remote_filepath, self.test_local_filepath)
+        mock_get.assert_called_once_with(ftp_op.hook, self.test_remote_filepath, self.test_local_filepath)
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file", autospec=True)
     def test_file_transfer_with_intermediate_dir_get(self, mock_get, tmp_path):
         ftp_op = FTPFileTransmitOperator(
             task_id="test_ftp_get_imm_dirs",
@@ -101,10 +104,10 @@ class TestFTPFileTransmitOperator:
         ftp_op.execute(None)
         assert len(list(tmp_path.iterdir())) == 1
         mock_get.assert_called_once_with(
-            self.test_remote_filepath, str(tmp_path / self.test_local_filepath_int_dir)
+            ftp_op.hook, self.test_remote_filepath, str(tmp_path / self.test_local_filepath_int_dir)
         )
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file", autospec=True)
     def test_multiple_paths_get(self, mock_get):
         local_filepath = ["/tmp/ltest1", "/tmp/ltest2"]
         remote_filepath = ["/tmp/rtest1", "/tmp/rtest2"]
@@ -118,9 +121,9 @@ class TestFTPFileTransmitOperator:
         ftp_op.execute(None)
         assert mock_get.call_count == 2
         for count, (args, _) in enumerate(mock_get.call_args_list):
-            assert args == (remote_filepath[count], local_filepath[count])
+            assert args == (ftp_op.hook, remote_filepath[count], local_filepath[count])
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.store_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.store_file", autospec=True)
     def test_multiple_paths_put(self, mock_put):
         local_filepath = ["/tmp/ltest1", "/tmp/ltest2"]
         remote_filepath = ["/tmp/rtest1", "/tmp/rtest2"]
@@ -134,9 +137,9 @@ class TestFTPFileTransmitOperator:
         ftp_op.execute(None)
         assert mock_put.call_count == 2
         for count, (args, _) in enumerate(mock_put.call_args_list):
-            assert args == (remote_filepath[count], local_filepath[count])
+            assert args == (ftp_op.hook, remote_filepath[count], local_filepath[count])
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.store_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.store_file", autospec=True)
     def test_arg_checking(self, mock_put):
         dag = DAG(
             dag_id="unit_tests_ftp_op_arg_checking",
@@ -196,8 +199,8 @@ class TestFTPSFileTransmitOperator:
         self.test_local_filepath_int_dir = f"{self.test_local_dir}/{self.test_local_filename}"
         self.test_remote_filepath_int_dir = f"{self.test_remote_dir_int}/{self.test_remote_filename}"
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.store_file")
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.create_directory")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.store_file", autospec=True)
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.create_directory", autospec=True)
     def test_file_transfer_put(self, mock_create_dir, mock_put):
         ftps_op = FTPSFileTransmitOperator(
             task_id="test_ftps_put",
@@ -208,10 +211,10 @@ class TestFTPSFileTransmitOperator:
         )
         ftps_op.execute(None)
         assert not mock_create_dir.called
-        mock_put.assert_called_once_with(self.test_remote_filepath, self.test_local_filepath)
+        mock_put.assert_called_once_with(ftps_op.hook, self.test_remote_filepath, self.test_local_filepath)
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.store_file")
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.create_directory")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.store_file", autospec=True)
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.create_directory", autospec=True)
     def test_file_transfer_with_intermediate_dir_put(self, mock_create_dir, mock_put):
         ftps_op = FTPSFileTransmitOperator(
             task_id="test_ftps_put_imm_dirs",
@@ -222,10 +225,12 @@ class TestFTPSFileTransmitOperator:
             create_intermediate_dirs=True,
         )
         ftps_op.execute(None)
-        mock_create_dir.assert_called_with(self.test_remote_dir_int)
-        mock_put.assert_called_once_with(self.test_remote_filepath_int_dir, self.test_local_filepath)
+        mock_create_dir.assert_called_with(ftps_op.hook, self.test_remote_dir_int)
+        mock_put.assert_called_once_with(
+            ftps_op.hook, self.test_remote_filepath_int_dir, self.test_local_filepath
+        )
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.retrieve_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.retrieve_file", autospec=True)
     def test_file_transfer_get(self, mock_get):
         ftps_op = FTPSFileTransmitOperator(
             task_id="test_ftps_get",
@@ -235,9 +240,9 @@ class TestFTPSFileTransmitOperator:
             operation=FTPOperation.GET,
         )
         ftps_op.execute(None)
-        mock_get.assert_called_once_with(self.test_remote_filepath, self.test_local_filepath)
+        mock_get.assert_called_once_with(ftps_op.hook, self.test_remote_filepath, self.test_local_filepath)
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPHook.retrieve_file", autospec=True)
     def test_file_transfer_with_intermediate_dir_get(self, mock_get, tmp_path):
         ftp_op = FTPFileTransmitOperator(
             task_id="test_ftp_get_imm_dirs",
@@ -250,10 +255,10 @@ class TestFTPSFileTransmitOperator:
         ftp_op.execute(None)
         assert len(list(tmp_path.iterdir())) == 1
         mock_get.assert_called_once_with(
-            self.test_remote_filepath, str(tmp_path / self.test_local_filepath_int_dir)
+            ftp_op.hook, self.test_remote_filepath, str(tmp_path / self.test_local_filepath_int_dir)
         )
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.retrieve_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.retrieve_file", autospec=True)
     def test_multiple_paths_get(self, mock_get):
         local_filepath = ["/tmp/ltest1", "/tmp/ltest2"]
         remote_filepath = ["/tmp/rtest1", "/tmp/rtest2"]
@@ -267,9 +272,9 @@ class TestFTPSFileTransmitOperator:
         ftps_op.execute(None)
         assert mock_get.call_count == 2
         for count, (args, _) in enumerate(mock_get.call_args_list):
-            assert args == (remote_filepath[count], local_filepath[count])
+            assert args == (ftps_op.hook, remote_filepath[count], local_filepath[count])
 
-    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.store_file")
+    @mock.patch("airflow.providers.ftp.operators.ftp.FTPSHook.store_file", autospec=True)
     def test_multiple_paths_put(self, mock_put):
         local_filepath = ["/tmp/ltest1", "/tmp/ltest2"]
         remote_filepath = ["/tmp/rtest1", "/tmp/rtest2"]
@@ -283,16 +288,14 @@ class TestFTPSFileTransmitOperator:
         ftps_op.execute(None)
         assert mock_put.call_count == 2
         for count, (args, _) in enumerate(mock_put.call_args_list):
-            assert args == (remote_filepath[count], local_filepath[count])
+            assert args == (ftps_op.hook, remote_filepath[count], local_filepath[count])
 
-    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.get_conn", spec=Connection)
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.get_conn", autospec=True)
     def test_extract_get(self, get_conn):
-        get_conn.return_value = Connection(
-            conn_id="ftp_conn_id",
-            conn_type="ftp",
-            host="remotehost",
-            port=21,
-        )
+        conn = FTP()
+        conn.host = "remotehost"
+        conn.port = 21
+        get_conn.return_value = conn
 
         dag_id = "ftp_dag"
         task_id = "ftp_task"
@@ -315,14 +318,12 @@ class TestFTPSFileTransmitOperator:
             )
         ]
 
-    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.get_conn", spec=Connection)
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.get_conn", autospec=True)
     def test_extract_put(self, get_conn):
-        get_conn.return_value = Connection(
-            conn_id="ftp_conn_id",
-            conn_type="ftp",
-            host="remotehost",
-            port=21,
-        )
+        conn = FTP()
+        conn.host = "remotehost"
+        conn.port = 21
+        get_conn.return_value = conn
 
         dag_id = "ftp_dag"
         task_id = "ftp_task"
