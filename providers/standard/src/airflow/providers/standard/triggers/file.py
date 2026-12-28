@@ -126,12 +126,21 @@ class FileDeleteTrigger(BaseEventTrigger):
         """Loop until the relevant file is found."""
         while True:
             filepath = anyio.Path(self.filepath)
-            if await filepath.is_file():
-                mod_time_f = (await filepath.stat()).st_mtime
-                mod_time = datetime.datetime.fromtimestamp(mod_time_f).strftime("%Y%m%d%H%M%S")
-                self.log.info("Found file %s last modified: %s", self.filepath, mod_time)
-                await filepath.unlink()
-                self.log.info("File %s has been deleted", self.filepath)
+            deleted = False
+            try:
+                if await filepath.is_file():
+                    mod_time_f = (await filepath.stat()).st_mtime
+                    mod_time = datetime.datetime.fromtimestamp(mod_time_f).strftime("%Y%m%d%H%M%S")
+                    self.log.info("Found file %s last modified: %s", self.filepath, mod_time)
+                    await filepath.unlink()
+                    self.log.info("File %s has been deleted", self.filepath)
+                    deleted = True
+            except FileNotFoundError:
+                # Another consumer removed the file between the existence
+                # check and stat()/unlink(). Keep polling for the next one
+                # instead of terminating the trigger.
+                pass
+            if deleted:
                 yield TriggerEvent(True)
                 return
             await asyncio.sleep(self.poke_interval)
