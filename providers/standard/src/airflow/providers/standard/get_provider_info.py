@@ -44,6 +44,7 @@ def get_provider_info():
                     "/docs/apache-airflow-providers-standard/sensors/file.rst",
                     "/docs/apache-airflow-providers-standard/sensors/external_task_sensor.rst",
                     "/docs/apache-airflow-providers-standard/sensors/asset.rst",
+                    "/docs/apache-airflow-providers-standard/triggers/websocket.rst",
                 ],
             }
         ],
@@ -98,6 +99,7 @@ def get_provider_info():
                     "airflow.providers.standard.triggers.file",
                     "airflow.providers.standard.triggers.temporal",
                     "airflow.providers.standard.triggers.hitl",
+                    "airflow.providers.standard.triggers.websocket",
                 ],
             }
         ],

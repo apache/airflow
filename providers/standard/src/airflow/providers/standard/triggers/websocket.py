@@ -1,0 +1,157 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+import re
+from collections.abc import AsyncIterator
+from copy import copy
+from typing import Any
+from urllib.parse import urlsplit
+
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
+from airflow.triggers.base import BaseTrigger, TriggerEvent
+
+try:
+    from websockets.asyncio.client import connect
+    from websockets.datastructures import Headers
+    from websockets.exceptions import (
+        ConnectionClosed,
+        InvalidHeaderValue,
+        InvalidStatus,
+        InvalidURI,
+        WebSocketException,
+    )
+    from websockets.uri import parse_uri
+except ModuleNotFoundError as exc:
+    if exc.name not in {"websockets", "websockets.asyncio"}:
+        raise
+    raise AirflowOptionalProviderFeatureException(
+        "WebSocketTrigger requires the apache-airflow-providers-standard[websocket] extra."
+    ) from exc
+
+
+# HTTP field names are tokens (RFC 9110, sections 5.1 and 5.6.2).
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+class WebSocketTrigger(BaseTrigger):
+    """
+    Open a WebSocket, optionally send a text request, and fire on the first text reply.
+
+    The event payload is the unmodified reply. The resuming operator decides what it means.
+    A triggerer restart can repeat the request, so the server must handle replays safely.
+
+    :param url: WebSocket endpoint using ``ws://`` or ``wss://``.
+    :param message_to_send: Text to send after connecting. Omit to wait without sending.
+    :param headers: Additional HTTP headers for the opening handshake.
+    """
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        message_to_send: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__()
+        self.url = url
+        self.message_to_send = message_to_send
+        self.headers = copy(headers)
+        self._validate_types()
+
+    def _validate_types(self) -> None:
+        if not isinstance(self.url, str):
+            raise TypeError("WebSocket URL must be a string")
+        if self.message_to_send is not None and not isinstance(self.message_to_send, str):
+            raise TypeError("message_to_send must be text")
+        if self.headers is not None and (
+            not isinstance(self.headers, dict)
+            or any(not isinstance(k, str) or not isinstance(v, str) for k, v in self.headers.items())
+        ):
+            raise TypeError("headers must be a dictionary of strings")
+
+    def _validate_request(self) -> None:
+        # start_from_trigger can render these attributes in place after construction.
+        self._validate_types()
+        try:
+            # URL parsers can strip whitespace and treat port zero as the default port.
+            if re.search(r"[\s\x00-\x1f\x7f]", self.url) or urlsplit(self.url).port == 0:
+                raise ValueError
+            uri = parse_uri(self.url)
+        except (InvalidURI, ValueError):
+            raise ValueError("Invalid WebSocket URL. Provide a ws:// or wss:// endpoint.") from None
+
+        if self.message_to_send is not None:
+            try:
+                self.message_to_send.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError("message_to_send must be valid UTF-8 text") from None
+
+        headers = Headers()
+        for name, value in (self.headers or {}).items():
+            if not _HEADER_NAME.fullmatch(name):
+                raise ValueError("Invalid HTTP header name")
+            key = name.lower()
+            if key in {"host", "connection", "upgrade"} or key.startswith("sec-websocket-"):
+                raise ValueError("This header is reserved for the WebSocket handshake")
+            if key == "authorization" and uri.user_info is not None:
+                raise ValueError("Provide either URL credentials or an Authorization header")
+            if name in headers:
+                raise ValueError("Found duplicate HTTP header names")
+            try:
+                headers[name] = value
+            except InvalidHeaderValue:
+                raise ValueError("Invalid HTTP header value") from None
+
+    def __repr__(self) -> str:
+        # BaseTrigger includes all serialized arguments, which may contain credentials.
+        return f"<{type(self).__name__}>"
+
+    def serialize(self) -> tuple[str, dict[str, Any]]:
+        """Return the class path and arguments needed to reopen the connection."""
+        return (
+            "airflow.providers.standard.triggers.websocket.WebSocketTrigger",
+            {"url": self.url, "message_to_send": self.message_to_send, "headers": copy(self.headers)},
+        )
+
+    async def run(self) -> AsyncIterator[TriggerEvent]:
+        """Wait for one reply, releasing the connection before handing control back to Airflow."""
+        self._validate_request()
+        stage = "connect"
+        try:
+            async with connect(self.url, additional_headers=self.headers) as socket:
+                if self.message_to_send is not None:
+                    stage = "send"
+                    await socket.send(self.message_to_send)
+                stage = "receive"
+                reply = await socket.recv()
+                stage = "close"
+        except WebSocketException as exc:
+            # The peer can include sensitive data in handshake errors and close reasons.
+            detail = type(exc).__name__
+            if isinstance(exc, InvalidStatus):
+                detail = f"HTTP {exc.response.status_code}"
+            elif isinstance(exc, ConnectionClosed):
+                if exc.rcvd is not None:
+                    detail += f", received {exc.rcvd.code}"
+                if exc.sent is not None:
+                    detail += f", sent {exc.sent.code}"
+            raise ConnectionError(f"WebSocket {stage} failed ({detail})") from None
+
+        if not isinstance(reply, str):
+            raise TypeError("WebSocketTrigger requires a text reply")
+        yield TriggerEvent(reply)

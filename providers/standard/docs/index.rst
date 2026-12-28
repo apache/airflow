@@ -35,6 +35,7 @@
 
     Operators <operators/index>
     Sensors <sensors/index>
+    WebSocket trigger <triggers/websocket>
     Configuration <configurations-ref>
 
 .. toctree::
@@ -127,6 +128,7 @@ Install them when installing from PyPI. For example:
 Extra            Dependencies
 ===============  ========================================
 ``openlineage``  ``apache-airflow-providers-openlineage``
+``websocket``    ``websockets>=17.4``
 ===============  ========================================
 
 Downloading official packages
