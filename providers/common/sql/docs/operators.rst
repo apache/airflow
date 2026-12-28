@@ -208,6 +208,67 @@ The below example demonstrates how to instantiate the SQLThresholdCheckOperator 
 
 If the value returned by the query, is within the thresholds, the task passes. Otherwise, it fails.
 
+.. _howto/operator:check-metrics:
+
+Data quality check metrics
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The data quality check operators (``SQLColumnCheckOperator``, ``SQLTableCheckOperator``, ``SQLCheckOperator``,
+``SQLValueCheckOperator``, ``SQLIntervalCheckOperator`` and ``SQLThresholdCheckOperator``) send metrics for every
+check they run, so check results can be charted and alerted on next to Airflow's own metrics. They are sent once
+the task attempt has ended, when Airflow has decided whether the task is retried. Nothing is sent unless metrics
+are turned on (``[metrics] statsd_on`` or ``[metrics] otel_on``); to stop only these metrics, add ``common_sql``
+to ``[metrics] metrics_block_list``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 15 55
+
+   * - Metric
+     - Type
+     - Description
+   * - ``common_sql.check_results``
+     - Counter
+     - One per check per task attempt. ``outcome`` is ``passed`` or ``failed``; ``final_attempt`` is ``false``
+       when Airflow retries the task after this attempt (from its retries or its ``retry_policy``), ``true``
+       otherwise.
+   * - ``common_sql.check_status``
+     - Gauge
+     - Last result of the check: 1 when it passed, 0 when it failed.
+   * - ``common_sql.check_value``
+     - Gauge
+     - Last measured value of the check, such as a null count, a ratio or the value a threshold check compares.
+       Not sent when there is no number: for a boolean check (``SQLTableCheckOperator``, ``SQLCheckOperator``),
+       for ``SQLValueCheckOperator``, and for an interval check without a ratio (a current or reference value
+       of 0 or NULL).
+
+All three carry the tags ``dag_id``, ``task_id``, ``check_name``, ``check_type`` and ``severity``, plus ``table``
+and ``column`` when the check has them.
+
+A check that fails on every attempt of a task with ``retries=2`` is counted three times. To count it once, for
+example to alert only when the retries did not help, filter on ``final_attempt="true"``:
+``increase(airflow_common_sql_check_results{outcome="failed",final_attempt="true"}[5m]) > 0``.
+
+Limitations:
+
+* A failure on the very first run of a check is not counted by ``increase()`` in Prometheus, which does not
+  count the first sample of a new series; from the second run of a check on, every failure is.
+* StatsD only accepts letters, digits and ``_ . / -`` in a metric name, and tag values become part of it. In a
+  tag value, comparison operators and ``* + %`` become words and other characters ``_``: ``COUNT(*)`` of
+  ``SQLIntervalCheckOperator`` is sent as ``interval_COUNT_star`` and ``amount > 0`` as ``amount_gt_0``. If two
+  checks of a task still end up with the same name, a short hash of their name is added to keep them apart.
+* A templated ``table`` that changes on every run, such as ``orders_{{ ds_nodash }}``, starts new series on every
+  run. To check one partition of a table, keep ``table`` fixed and pass the partition in ``partition_clause``.
+* The map indexes of a mapped check task share their series: the counter adds up their results, the gauges
+  hold the result of whichever map index finished last.
+* ``SQLTableCheckOperator`` with ``accept_none=True`` sends nothing when the query returns no rows, and
+  ``BranchSQLOperator`` sends nothing: neither is a check result.
+* With plain StatsD, which drops tags, the metrics are also sent under names that carry the main tags, such as
+  ``common_sql.check_results.<dag_id>.<task_id>.<check_name>.<outcome>``. These names have no ``final_attempt``,
+  so every attempt of a retried task is counted. They are sent only with an Airflow core whose metrics registry
+  has these metrics, while ``[metrics] legacy_names_on`` is true (the default).
+* On Airflow 2, ``airflow tasks test`` does not send the metrics of a task that succeeds.
+
 .. _howto/operator:SQLInsertRowsOperator:
 
 Insert rows into Table
