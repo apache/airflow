@@ -44,6 +44,11 @@ from airflow.models.asset import (
     insert_asset_dag_run_queue_rows,
 )
 from airflow.models.log import Log
+from airflow.serialization.definitions.assets import (
+    SerializedAssetNameRef,
+    SerializedAssetUniqueKey,
+    SerializedAssetUriRef,
+)
 from airflow.timetables.base import compute_rollup_fingerprint
 from airflow.utils.helpers import is_container, prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
@@ -61,7 +66,7 @@ if TYPE_CHECKING:
     from airflow.serialization.definitions.assets import (
         SerializedAsset,
         SerializedAssetAlias,
-        SerializedAssetUniqueKey,
+        SerializedAssetBase,
     )
     from airflow.timetables.simple import PartitionedAssetTimetable
 
@@ -437,7 +442,8 @@ class AssetManager(LoggingMixin):
             consumer_dag, resolved_target = cls._select_scoped_consumer(
                 dags_to_queue=dags_to_queue,
                 consumer_dag_id=consumer_dag_id,
-                asset_id=asset_model.id,
+                asset_model=asset_model,
+                source_alias_names=source_alias_names,
                 partition_key=partition_key,
                 session=session,
             )
@@ -501,7 +507,8 @@ class AssetManager(LoggingMixin):
         *,
         dags_to_queue: set[DagModel],
         consumer_dag_id: str,
-        asset_id: int,
+        asset_model: AssetModel,
+        source_alias_names: Collection[str],
         partition_key: str | None,
         session: Session,
     ) -> tuple[DagModel, _PartitionTarget | None]:
@@ -510,12 +517,13 @@ class AssetManager(LoggingMixin):
 
         Raise ``AssetEventConsumerNotEligible`` if the event could not queue anything for that
         Dag. Its subclass ``AssetEventConsumerInactive`` means the Dag is paused, draining, or
-        stale. Its subclass ``AssetEventConsumerConflict`` means a partitioned Dag's serialized
-        definition does not yet schedule partitions on the asset, or the event would join a
-        pending partition of an earlier partition definition. For a partitioned consumer, also
-        return the resolved partition target so the partition mapper runs only once.
+        stale. Its subclass ``AssetEventConsumerConflict`` means the Dag's serialized definition
+        does not match its schedule on the asset yet, or the event would join a pending partition of an
+        earlier partition definition. For a partitioned consumer, also return the resolved
+        partition target so the partition mapper runs only once.
         """
         from airflow.models.dag import DagModel
+        from airflow.models.serialized_dag import SerializedDagModel
 
         consumer_dag = next((dag for dag in dags_to_queue if dag.dag_id == consumer_dag_id), None)
         if consumer_dag is None:
@@ -544,6 +552,22 @@ class AssetManager(LoggingMixin):
                 raise AssetEventConsumerNotEligible(
                     f"Non-partitioned Dag `{consumer_dag_id}` does not accept a partition key"
                 )
+            # The scheduler would let an older serialized definition use up the event. Without any
+            # serialized definition, it keeps the event queued until there is one.
+            serialized_dag = SerializedDagModel.get_dag(consumer_dag_id, session=session)
+            if serialized_dag is not None and (
+                serialized_dag.timetable.partitioned
+                or not cls._is_scheduled_on_asset(
+                    serialized_dag.timetable.asset_condition,
+                    asset_model,
+                    source_alias_names=source_alias_names,
+                )
+            ):
+                raise AssetEventConsumerConflict(
+                    f"The serialized definition of Dag `{consumer_dag_id}` does not match its current schedule "
+                    "on this asset yet. Wait until the latest definition is serialized, then send the event "
+                    "again."
+                )
             return consumer_dag, None
         if not partition_key:
             raise AssetEventConsumerNotEligible(
@@ -551,7 +575,7 @@ class AssetManager(LoggingMixin):
             )
         try:
             target = cls._resolve_partition_target(
-                asset_id=asset_id,
+                asset_id=asset_model.id,
                 target_dag=consumer_dag,
                 partition_key=partition_key,
                 global_cap=conf.getint("scheduler", "partition_mapper_max_downstream_keys"),
@@ -565,19 +589,38 @@ class AssetManager(LoggingMixin):
                 f"The partition mapper of Dag `{consumer_dag_id}` produced no partitions for "
                 f"partition key `{partition_key}`"
             )
-        if target.timetable.batch_asset_events and (
-            outdated_key := cls._find_outdated_pending_key(
+        if target.timetable.batch_asset_events:
+            outdated_key = cls._find_outdated_pending_key(
                 target=target, target_dag_id=consumer_dag_id, session=session
             )
-        ):
-            raise AssetEventConsumerConflict(
-                f"Dag `{consumer_dag_id}` still has pending inputs for partition `{outdated_key}` from an "
-                "earlier partition definition, and the scheduler will discard them. Clear every queued asset "
-                "event that feeds that partition, passing the key each event was sent with as "
-                "`partition_key`, or wait until the scheduler has discarded them, then send every input of "
-                "the partition again."
-            )
+            # A mapper can produce an empty key.
+            if outdated_key is not None:
+                raise AssetEventConsumerConflict(
+                    f"Dag `{consumer_dag_id}` still has pending inputs for partition `{outdated_key}` from an "
+                    "earlier partition definition, and the scheduler will discard them. Clear every queued "
+                    "asset event that feeds that partition, passing the key each event was sent with as "
+                    "`partition_key`, or wait until the scheduler has discarded them, then send every input "
+                    "of the partition again."
+                )
         return consumer_dag, target
+
+    @staticmethod
+    def _is_scheduled_on_asset(
+        condition: SerializedAssetBase, asset_model: AssetModel, *, source_alias_names: Collection[str] = ()
+    ) -> bool:
+        """
+        Whether a serialized asset condition makes its Dag a consumer of an event for the asset.
+
+        The condition can name the asset itself, refer to it by name or URI, or contain an alias
+        that the event was emitted through.
+        """
+        asset_key = SerializedAssetUniqueKey.from_asset(asset_model)
+        asset_refs = (SerializedAssetNameRef(asset_model.name), SerializedAssetUriRef(asset_model.uri))
+        return (
+            any(key == asset_key for key, _ in condition.iter_assets())
+            or any(ref in asset_refs for ref in condition.iter_asset_refs())
+            or any(name in source_alias_names for name, _ in condition.iter_asset_aliases())
+        )
 
     @staticmethod
     def notify_asset_created(asset: SerializedAsset):
@@ -801,24 +844,21 @@ class AssetManager(LoggingMixin):
         if (asset_model := session.scalar(select(AssetModel).where(AssetModel.id == asset_id))) is None:
             raise RuntimeError(f"Could not find asset for asset_id={asset_id}")
 
-        if require_declared_asset:
-            # The asset references can be newer than the serialized Dag, which is what the scheduler
-            # evaluates. The keys cover the asset itself and references to it by name or URI.
-            asset_keys = {
-                f"{asset_model.name}|{asset_model.uri}",
-                f"{asset_model.name}|",
-                f"|{asset_model.uri}",
-            }
-            if asset_keys.isdisjoint(fingerprint):
-                raise AssetEventConsumerConflict(
-                    f"The serialized definition of Dag `{target_dag.dag_id}` does not yet schedule partitions "
-                    "on this asset. Wait until the latest definition is serialized, then send the event again."
-                )
+        # The asset references can be newer than the serialized Dag, which is what the scheduler evaluates.
+        if require_declared_asset and not (
+            timetable.partitioned and cls._is_scheduled_on_asset(timetable.asset_condition, asset_model)
+        ):
+            raise AssetEventConsumerConflict(
+                f"The serialized definition of Dag `{target_dag.dag_id}` does not yet schedule partitions "
+                "on this asset. Wait until the latest definition is serialized, then send the event again."
+            )
 
         mapper = timetable.get_partition_mapper(name=asset_model.name, uri=asset_model.uri)
         try:
             # We'll need to catch every possible exception happen when mapping partition_key.
             target_key = mapper.to_downstream(partition_key)
+            # A lazy iterable runs the mapper's code only when it is consumed.
+            target_keys: list[str] = list(target_key) if is_container(target_key) else [target_key]
         except Exception as err:
             log.exception(
                 "Could not map partition key for asset in target Dag. "
@@ -841,12 +881,6 @@ class AssetManager(LoggingMixin):
                 log_event="failed to map partition_key",
                 log_extra=log_extra,
             ) from err
-
-        if is_container(target_key):
-            target_keys: list[str] = list(target_key)
-        else:
-            target_keys = [target_key]
-        del target_key
 
         mapper_cap = mapper.max_downstream_keys
         if mapper_cap is not None:

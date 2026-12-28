@@ -3102,6 +3102,13 @@ class TestPostAssetEvents(TestAssets):
                 assert asset["last_asset_event"]["timestamp"] is None
 
 
+_map_allowed_key = CoreAllowedKeyMapper.to_downstream
+
+
+def _map_allowed_key_lazily(mapper: CoreAllowedKeyMapper, key: str) -> Generator[str]:
+    yield _map_allowed_key(mapper, key)
+
+
 @pytest.mark.need_serialized_dag
 class TestPostAssetEventsForConsumer(TestAssets):
     TARGET = "scoped-event-consumer"
@@ -3389,20 +3396,28 @@ class TestPostAssetEventsForConsumer(TestAssets):
 
     @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "2"})
     @pytest.mark.parametrize(
-        ("mapper", "partition_key", "maps_to_nothing", "detail"),
+        ("mapper", "partition_key", "to_downstream", "detail"),
         [
             pytest.param(
                 AllowedKeyMapper(["ok-key"]),
                 "not-allowed",
-                False,
+                None,
                 "The partition mapper of Dag `scoped-event-consumer` could not process partition key "
                 "`not-allowed`. See the API server log for details.",
                 id="mapper_error",
             ),
             pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "not-allowed",
+                _map_allowed_key_lazily,
+                "The partition mapper of Dag `scoped-event-consumer` could not process partition key "
+                "`not-allowed`. See the API server log for details.",
+                id="lazy_mapper_error",
+            ),
+            pytest.param(
                 FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow()),
                 "2024-06-03T00:00:00",
-                False,
+                None,
                 "Partition key `2024-06-03T00:00:00` maps to 7 partitions in Dag `scoped-event-consumer`, "
                 "exceeding [scheduler] partition_mapper_max_downstream_keys=2",
                 id="fan_out_exceeded",
@@ -3410,7 +3425,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
             pytest.param(
                 AllowedKeyMapper(["ok-key"]),
                 "ok-key",
-                True,
+                lambda mapper, key: [],
                 "The partition mapper of Dag `scoped-event-consumer` produced no partitions for "
                 "partition key `ok-key`",
                 id="no_partitions",
@@ -3418,14 +3433,14 @@ class TestPostAssetEventsForConsumer(TestAssets):
         ],
     )
     def test_rejects_partition_key_the_mapper_cannot_route(
-        self, test_client, session, dag_maker, mapper, partition_key, maps_to_nothing, detail
+        self, test_client, session, dag_maker, mapper, partition_key, to_downstream, detail
     ):
         asset = Asset(name="scoped-event-a")
         self._sync_consumer(dag_maker, session, self.TARGET, asset, mapper=mapper)
         asset_id = session.scalar(select(AssetModel.id).where(AssetModel.name == asset.name))
         patch_mapping = (
-            mock.patch.object(CoreAllowedKeyMapper, "to_downstream", autospec=True, return_value=[])
-            if maps_to_nothing
+            mock.patch.object(CoreAllowedKeyMapper, "to_downstream", new=to_downstream)
+            if to_downstream
             else contextlib.nullcontext()
         )
 
@@ -3479,6 +3494,33 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
         assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+
+    def test_rejects_asset_missing_from_serialized_unpartitioned_definition(
+        self, test_client, session, dag_maker
+    ):
+        (added_asset,) = self.create_assets(num=1, session=session)
+        with dag_maker(
+            dag_id=self.TARGET,
+            schedule=[Asset(name="scoped-event-a")],
+            is_paused_upon_creation=False,
+            session=session,
+        ):
+            EmptyOperator(task_id="consume")
+        # Put the Dag's database rows ahead of its serialized definition.
+        session.add(DagScheduleAssetReference(dag_id=self.TARGET, asset_id=added_asset.id))
+        session.commit()
+
+        response = test_client.post(
+            "/assets/events", json={"asset_id": added_asset.id, "consumer_dag_id": self.TARGET}
+        )
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == (
+            "The serialized definition of Dag `scoped-event-consumer` does not match its current schedule "
+            "on this asset yet. Wait until the latest definition is serialized, then send the event again."
+        )
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
 
     @pytest.mark.parametrize(
         ("consumer_dag_id", "error_type"),

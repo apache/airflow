@@ -356,14 +356,16 @@ or when the Dag's current state does not allow it:
   mapper cannot process the key, exceeds its fan-out limit, or produces no partitions.
 * ``403``: the caller may not create events for the asset or runs for the Dag.
 * ``404``: the asset or the Dag does not exist.
-* ``409``: the Dag is a partitioned Dag whose serialized definition does not yet schedule
-  partitions on the asset, or its timetable batches asset events and a partition that the input
-  maps to still has pending inputs from an earlier partition definition (see
+* ``409``: the Dag's serialized definition does not match its current schedule on the asset yet,
+  or the Dag is a partitioned Dag whose timetable batches asset events and a partition that the
+  input maps to still has pending inputs from an earlier partition definition (see
   `Recovering progress from an old definition`_).
 
   * After changing a Dag's schedule, wait until the latest definition is serialized before
     sending the event again. :ref:`[core] min_serialized_dag_update_interval
     <config:core__min_serialized_dag_update_interval>` can delay this.
+  * If the old definition already schedules on the asset, the request is not rejected, and a
+    non-partitioned Dag can use the event for a run of the old definition.
 
 * ``422``: the request body is invalid, the asset is inactive, or the Dag is paused, draining,
   or stale.
