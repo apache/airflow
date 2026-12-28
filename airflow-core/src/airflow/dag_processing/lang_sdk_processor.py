@@ -492,16 +492,16 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
             bundle_config=self.bundle_config,
         )
         batch = collect_requests(msg.serialized_dags, PRE_VALIDATE_STEPS)
+        if not batch.requests:
+            self._finish_parse(msg, ctx, batch, [])
+            return None, {}
         timeout = self._import_timeout
         deadline = None if timeout is None else self.start_time + timeout
         if timeout is not None and deadline is not None and time.monotonic() >= deadline:
-            # Late for any file, whether or not ``is_ready`` has seen the timeout pass or the sidecar is needed.
+            # A result read late may have been sent in time, so only the sidecar work left is refused.
             self._time_out(timeout, _IMPORT_TIMEOUT_SETTING)
             return ResponseSent.ALREADY_SENT
-        if batch.requests:
-            self._start_exchange(msg, ctx, batch, deadline)
-        else:
-            self._finish_parse(msg, ctx, batch, [])
+        self._start_exchange(msg, ctx, batch, deadline)
         return None, {}
 
     def _finish_parse(

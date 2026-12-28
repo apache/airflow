@@ -476,17 +476,30 @@ class TestExchange:
         assert fake_sidecar[0].call_sent.timeout is None
         assert proc._parse_exchange.deadline is None
 
-    @pytest.mark.parametrize("uris", ["", "gs://b/k/"], ids=["no request", "a request"])
     @patch.object(LangSDKDagFileProcessorProcess, "send_msg", autospec=True)
-    def test_a_result_past_the_import_timeout_is_an_import_error_for_any_file(
-        self, mock_send_msg, fake_sidecar, uris
+    def test_a_result_read_past_the_import_timeout_is_kept_when_it_needs_no_sidecar(
+        self, mock_send_msg, fake_sidecar
+    ):
+        proc = _make_process()
+        proc._import_timeout = 5.0
+        proc.start_time = time.monotonic() - 10
+
+        _send_result(proc, _serialize_dag("north", ""))
+
+        assert fake_sidecar == []
+        assert [dag.data["dag"]["dag_id"] for dag in proc.parsing_result.serialized_dags] == ["north"]
+        assert proc.parsing_result.import_errors is None
+
+    @patch.object(LangSDKDagFileProcessorProcess, "send_msg", autospec=True)
+    def test_a_result_past_the_import_timeout_that_needs_the_sidecar_is_an_import_error(
+        self, mock_send_msg, fake_sidecar
     ):
         proc = _make_process()
         proc._import_timeout = 5.0
         proc.start_time = time.monotonic() - 10
 
         with patch.object(LangSDKDagFileProcessorProcess, "_kill_runtime", autospec=True) as mock_kill:
-            _send_result(proc, _serialize_dag("north", uris))
+            _send_result(proc, _serialize_dag("north", "gs://b/k/"))
 
         assert fake_sidecar == []
         assert proc.parsing_result.serialized_dags == []
