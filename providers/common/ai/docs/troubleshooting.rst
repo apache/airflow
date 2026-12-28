@@ -167,7 +167,8 @@ as a task failure.
     Remove the ``AirflowDurability`` capability, or move the sandbox work into its own task.
     For a capability that creates a sandbox, a ``message_history`` whose last response names
     an existing sandbox also works; a ``SandboxToolset`` is refused even when attached. A
-    templated ``agent_params`` or a ``message_history`` is only known when the task runs, so
+    templated ``agent_params`` or a ``message_history`` is only known when the task runs, and a
+    capability whose ``get_workspace()`` raises while the Dag loads is asked again then, so
     the error can also surface there. See :ref:`sandbox-harness`.
 
 ``... does not support decision_policy yet``

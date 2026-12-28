@@ -314,8 +314,10 @@ For durable execution, ``durable=True`` is refused with a capability that create
 for each run, and the default leaves durable execution off (:ref:`durable-not-journaled`).
 A capability is not refused when the last response in
 ``message_history`` names an existing sandbox, which the run continues in; a ``SandboxToolset``
-is refused whatever the history holds. With ``message_history`` set, ``durable=True`` refuses
-such a capability when the task runs rather than when the Dag loads. Tool metadata does not
+is refused whatever the history holds. ``durable=True`` refuses such a capability when the task
+runs rather than when the Dag loads if ``message_history`` is set, a templated
+``agent_params`` holds the capability, or its ``get_workspace()``, or that of a capability
+asked before it, raises while the Dag loads. Tool metadata does not
 change this: it holds even when every tool that uses the sandbox has ``{"airflow": False}``.
 The operator does not see a sandbox declared in an agent spec file, so durable execution stays
 on for it (:ref:`durable-not-journaled`).

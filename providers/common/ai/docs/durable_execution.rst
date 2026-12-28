@@ -166,13 +166,15 @@ reason, in these cases:
   recorded commands without running them, then carries on in a new, empty environment. Pass
   ``durable=False`` to such a task. If a capability's ``get_workspace()`` raises when the task
   runs, the default turns durable execution off, while ``durable=True`` logs a warning and
-  stays on, so pass ``durable=False`` if that capability creates a sandbox. Tool metadata
+  stays on. Pass ``durable=False`` if that capability creates a sandbox, or ``durable=True`` if
+  it does not. Tool metadata
   does not change either sandbox rule: durable execution stays off, and ``durable=True`` is
   refused, even when every tool that uses the sandbox has ``{"airflow": False}``.
   When the last response in ``message_history`` names an existing sandbox, the run continues
-  in it, so durable execution stays on. With ``message_history`` set, or when the capability's
-  ``get_workspace()`` needs the run id, ``durable=True`` refuses such a capability when the task
-  runs rather than when the Dag loads.
+  in it, so durable execution stays on. ``durable=True`` refuses such a capability when the task
+  runs rather than when the Dag loads in three cases: ``message_history`` is set, a templated
+  ``agent_params`` holds the capability, or its ``get_workspace()``, or that of a capability
+  asked before it, raises while the Dag loads, for example because it needs the run id.
 - A toolset durable replay has no name for (:ref:`durable-toolset-ids`): a pydantic-ai
   ``MCPToolset`` without an ``id``, a ``functools.partial`` or other callable without a
   ``__qualname__`` that builds a toolset per run, or two toolsets that share an id.
@@ -209,9 +211,11 @@ reason, in these cases:
   be refused the same way after the reviewer has answered. Pass ``durable=False`` to such a task.
 - A context with no task state store, such as one a unit test builds by hand.
 
-``durable=True`` refuses the first four with a ``ValueError`` when the Dag loads, except that a
-capability that creates a sandbox is checked when the task runs if ``message_history`` is set
-or its ``get_workspace()`` needs the run id.
+``durable=True`` refuses the first four with a ``ValueError`` when the Dag loads. What a
+templated ``agent_params`` holds is checked when the task runs instead, and fails the task. So
+is a capability that creates a sandbox if ``message_history`` is set, or if its
+``get_workspace()``, or that of a capability asked before it, raises while the Dag loads, for
+example because it needs the run id.
 
 The default decides this at the start of every attempt, for every case above except an agent
 pydantic-ai refuses once its run has started (that case has its own rule) and a missing task
@@ -837,10 +841,11 @@ Limitations
 
 - Durable execution cannot be combined with a ``SandboxToolset``: the default leaves it
   off for that task, and ``durable=True`` raises ``ValueError`` when the Dag is parsed. The
-  same goes for a capability that creates a sandbox for each run, except that the task fails
-  when it runs, not when the Dag is parsed, if ``message_history`` is set or its
-  ``get_workspace()`` needs the run id. Some are not seen, such as one declared in a spec file
-  (:ref:`durable-not-journaled`).
+  same goes for a capability that creates a sandbox for each run. For either one in a templated
+  ``agent_params``, the task fails when it runs instead. So it does for such a capability if
+  ``message_history`` is set, or if its ``get_workspace()``, or that of a capability asked
+  before it, raises while the Dag is parsed, for example because it needs the run id. Some are
+  not seen, such as one declared in a spec file (:ref:`durable-not-journaled`).
 - ``AgentOperator`` and ``@task.agent`` also refuse an ``AirflowDurability`` capability you
   pass yourself over either of these, ``durable=False`` included, since the capability
   journals there too. ``retries=0`` does not change this: clearing a failed task can keep

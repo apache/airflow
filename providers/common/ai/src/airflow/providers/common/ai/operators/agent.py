@@ -312,7 +312,7 @@ def _find_workspace_provider(
     if isinstance(capability, WrapperCapability):
         children: Sequence[AbstractCapability[Any]] = [capability.wrapped]
     elif isinstance(capability, CombinedCapability):
-        children = capability.capabilities
+        children = _sort_capabilities(capability.capabilities)
     else:
         return capability
     for child in children:
@@ -338,17 +338,27 @@ def _find_raising_capability(
     return raising
 
 
-def _sort_capabilities(capabilities: list[AbstractCapability[Any]]) -> Sequence[AbstractCapability[Any]]:
-    """
-    Return ``capabilities`` in the order pydantic-ai asks them for a workspace.
+def _flatten_combined(
+    capabilities: Iterable[AbstractCapability[Any]],
+) -> Iterator[AbstractCapability[Any]]:
+    """Yield ``capabilities`` with every ``CombinedCapability`` replaced by what it combines."""
+    for capability in capabilities:
+        if isinstance(capability, CombinedCapability):
+            yield from _flatten_combined(capability.capabilities)
+        else:
+            yield capability
 
-    Known limit: with a ``defer_loading`` group among them, pydantic-ai may ask in another order.
-    """
+
+def _sort_capabilities(capabilities: Iterable[AbstractCapability[Any]]) -> Sequence[AbstractCapability[Any]]:
+    """Return ``capabilities``, combined ones flattened, in the order pydantic-ai asks them for a workspace."""
+    # pydantic-ai orders the members of a ``defer_loading`` group one by one too, but leaves
+    # ``CombinedCapability.capabilities`` as listed when it still holds such a group.
+    flattened = list(_flatten_combined(capabilities))
     try:
-        return CombinedCapability(capabilities).capabilities
+        return CombinedCapability(flattened).capabilities
     except Exception:
         # An ordering these cannot satisfy on their own.
-        return capabilities
+        return flattened
 
 
 def _find_fresh_sandbox_capability(
@@ -367,7 +377,8 @@ def _find_fresh_sandbox_capability(
     ``None`` while the Dag loads.
 
     Return that capability or ``None``, and, when no such capability was found but a call raised, what
-    raised, since the answer is then unknown.
+    raised, since the answer is then unknown. Without a ``run_id``, the first call that raises ends the
+    search: with one it may return a workspace, and the capabilities after it are then never asked.
     """
     # pydantic-ai continues in the workspace ``ref`` names or fails the run; it never creates another.
     if ref is not None:
@@ -383,6 +394,8 @@ def _find_fresh_sandbox_capability(
                 f"get_workspace() of the {type(_find_raising_capability(capability, ctx)).__name__} "
                 f"capability raised {type(err).__name__}"
             )
+            if run_id is None:
+                break
             continue
         if workspace is not None:
             if workspace.ref is None:
@@ -792,10 +805,11 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         since its journal may hold steps, such as tool calls, that a live run would repeat; pass
         ``durable=False``, or delete the task instance's task state.
         ``True`` turns it on wherever the task runs. It refuses the first four when the Dag
-        loads; a capability pydantic-ai refuses fails the task when it runs. A capability does
+        loads, or when the task runs for what a templated ``agent_params`` holds; a capability
+        pydantic-ai refuses fails the task when it runs. A capability does
         not create a new sandbox when the last response in ``message_history`` names an existing
         one, so with ``message_history`` set that one check waits until the task runs, as it does
-        for a capability whose ``get_workspace()`` needs the run id;
+        when a ``get_workspace()`` raises while the Dag loads, such as one that needs the run id;
         ``False`` turns it off (:ref:`durable-opt-out`). When on, the operator attaches
         :class:`~airflow.providers.common.ai.durable.AirflowDurability`, which
         records each step the agent completes -- model responses, tool calls from
@@ -1054,7 +1068,6 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self._is_durable_run = durable is True
         # Set by _decide_durable: why the default turned durable execution off, or None.
         self._durable_off_reason: str | None = None
-        # The way out that only this reason has, for the error when the journal already holds steps.
 
         # The task instance's durable journal, set per run in ``execute`` when the run is durable.
         self._durable_journal: DurableJournal | None = None
@@ -1179,7 +1192,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 if self.durable is None:
                     return (
                         f"{unchecked}, so whether it creates a new sandbox for each run is unknown. Fix what "
-                        "makes it raise, or pass durable=False if it creates a sandbox."
+                        "makes it raise, pass durable=False if it creates a sandbox, or pass durable=True if "
+                        "it does not."
                     )
                 self._warn_unchecked_sandbox(
                     unchecked,

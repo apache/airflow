@@ -3575,6 +3575,17 @@ class _OutermostBoxSandbox(_BoxSandbox):
         return CapabilityOrdering(position="outermost")
 
 
+class _OutermostBrokenSandbox(_BrokenSandbox):
+    def get_ordering(self) -> CapabilityOrdering:
+        return CapabilityOrdering(position="outermost")
+
+
+# With one of these listed, CombinedCapability.capabilities is not in the order pydantic-ai asks.
+_DEFERRED_GROUP: CombinedCapability[Any] = CombinedCapability(
+    [Toolset(FunctionToolset(id="grouped"))], id="group", defer_loading=True
+)
+
+
 class _UnorderableBoxSandbox(_BoxSandbox):
     """Requires a capability that is not listed, so no order can be worked out."""
 
@@ -3748,22 +3759,55 @@ class TestAgentOperatorSandboxContinuityGuards:
                 capabilities=[_OwnBoxWrapper(wrapped=wrapped)],
             )
 
-    @pytest.mark.parametrize(
-        "undecided",
-        [
-            pytest.param(_BrokenSandbox(), id="after-broken"),
-            pytest.param(lambda ctx: None, id="after-function"),
-        ],
-    )
-    def test_durable_looks_past_a_capability_it_cannot_ask(self, undecided):
+    def test_durable_looks_past_a_capability_function(self):
         with pytest.raises(ValueError, match="OpenSandbox capability, which creates a new sandbox"):
             AgentOperator(
                 task_id="t",
                 prompt="p",
                 llm_conn_id="c",
                 durable=True,
-                capabilities=[undecided, OpenSandbox(image="python:3.12-slim")],
+                capabilities=[lambda ctx: None, OpenSandbox(image="python:3.12-slim")],
             )
+
+    @pytest.mark.parametrize(
+        "durability",
+        [
+            pytest.param({"durable": True}, id="durable-true"),
+            pytest.param({"durable": False}, id="own-durability"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("capabilities", "refused"),
+        [
+            pytest.param(
+                [_BrokenSandbox(), OpenSandbox(image="python:3.12-slim")], "OpenSandbox", id="after-broken"
+            ),
+            pytest.param(
+                [_OutermostBrokenSandbox(), LocalWorkspace("/"), _OutermostBoxSandbox({}), _DEFERRED_GROUP],
+                "_OutermostBoxSandbox",
+                id="after-broken-with-a-deferred-group",
+            ),
+            pytest.param(
+                [_RunNamedBox({}), OpenSandbox(image="python:3.12-slim")],
+                None,
+                id="unused-after-a-box-named-after-the-run-id",
+            ),
+        ],
+    )
+    def test_a_sandbox_after_a_capability_that_raises_at_load_is_judged_when_the_task_runs(
+        self, durability, capabilities, refused
+    ):
+        own = [] if durability["durable"] else [AirflowDurability()]
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", capabilities=[*own, *capabilities], **durability
+        )
+
+        with (
+            nullcontext()
+            if refused is None
+            else pytest.raises(AirflowFailException, match=f"the {refused} capability, which creates")
+        ):
+            op._decide_durable(_durable_context(None))
 
     @pytest.mark.parametrize(
         "capability",
@@ -3855,9 +3899,23 @@ class TestAgentOperatorSandboxContinuityGuards:
         assert output == "['report.md']"
         assert boxes == {"box-1": ["report.md"]}
 
-    def test_capabilities_are_asked_for_a_workspace_in_pydantic_ais_order(self):
+    @pytest.mark.parametrize(
+        "arrange",
+        [
+            pytest.param(lambda box: [LocalWorkspace("/"), box], id="no-group"),
+            pytest.param(lambda box: [LocalWorkspace("/"), box, _DEFERRED_GROUP], id="beside-a-group"),
+            pytest.param(
+                lambda box: [
+                    WrapperCapability(wrapped=CombinedCapability([LocalWorkspace("/"), box, _DEFERRED_GROUP]))
+                ],
+                id="wrapped-beside-a-group",
+            ),
+            pytest.param(lambda box: [_BoxSandbox({}), box, _DEFERRED_GROUP], id="ahead-of-another-sandbox"),
+        ],
+    )
+    def test_capabilities_are_asked_for_a_workspace_in_pydantic_ais_order(self, arrange):
         boxes: dict[str, list[str]] = {}
-        capabilities = [LocalWorkspace("/"), _OutermostBoxSandbox(boxes)]
+        capabilities = arrange(_OutermostBoxSandbox(boxes))
 
         def model_fn(messages, info):
             if len(messages) == 1:
@@ -4709,7 +4767,10 @@ class TestAgentOperatorDurableByDefault:
 
         with pytest.raises(
             DurableJournalError,
-            match="_AgentBoundSandbox capability raised.*Fix what makes it raise",
+            match=(
+                "_AgentBoundSandbox capability raised.*Fix what makes it raise, pass durable=False if it "
+                "creates a sandbox, or pass durable=True if it does not"
+            ),
         ):
             attempt(2)
         assert boxes == {"box-1": ["report.md"]}
