@@ -17,9 +17,9 @@
 """
 A run started on one vendor is continued by another when a fallback chain fails over.
 
-The primary and the target are both built by the hook from connections, and only the HTTP layer
-is faked: ``httpx2`` for OpenAI, Anthropic, Google and Azure, ``botocore`` for Bedrock. The
-assertions are on the request bodies the target vendor would receive.
+The hook builds the primary and the target from connections. Connection lookup and the HTTP layer
+are faked, the latter through ``httpx2`` for OpenAI, Anthropic, Google and Azure and ``botocore``
+for Bedrock. The assertions are on the request bodies the target vendor would receive.
 """
 
 from __future__ import annotations
@@ -85,6 +85,8 @@ class Origin:
     model: str
     host: str
     call_id_prefix: str
+    # Whether OpenAI returns a readable summary next to its encrypted reasoning.
+    has_reasoning_summary: bool = False
 
     def build_call_ids(self) -> list[list[str]]:
         return [
@@ -95,8 +97,14 @@ class Origin:
     def build_tool_response(self, turn: int) -> dict:
         calls = list(zip(self.build_call_ids()[turn], TOOL_TURNS[turn]))
         if self.sdk == "openai":
+            summary = [{"type": "summary_text", "text": THINKING}] if self.has_reasoning_summary else []
             preamble = [
-                {"type": "reasoning", "id": "rs_0", "summary": [], "encrypted_content": ENCRYPTED_REASONING},
+                {
+                    "type": "reasoning",
+                    "id": "rs_0",
+                    "summary": summary,
+                    "encrypted_content": ENCRYPTED_REASONING,
+                },
                 {
                     "type": "message",
                     "id": "msg_0",
@@ -148,6 +156,9 @@ class Origin:
 
 ORIGINS = {
     "from-openai": Origin("openai", "openai:gpt-5", PRIMARY_HOST, "call_"),
+    "from-openai-with-summary": Origin(
+        "openai", "openai:gpt-5", PRIMARY_HOST, "call_", has_reasoning_summary=True
+    ),
     "from-anthropic": Origin("anthropic", "anthropic:claude-sonnet-5-5", PRIMARY_HOST, "toolu_"),
 }
 
@@ -168,6 +179,7 @@ def parse_bedrock(body: dict) -> list[Turn]:
     turns = []
     # Converse wants every result of an assistant turn in the user message right after it.
     for assistant, user in zip(messages[1::2], messages[2::2]):
+        assert all("text" in block or "toolUse" in block for block in assistant["content"])
         is_call = ["toolUse" in block for block in assistant["content"]]
         assert is_call == sorted(is_call), "calls must follow the text"
         calls = [block["toolUse"] for block in assistant["content"] if "toolUse" in block]
@@ -197,6 +209,7 @@ def parse_anthropic(body: dict) -> list[Turn]:
 
     turns = []
     for assistant, user in zip(messages[1::2], messages[2::2]):
+        assert {block["type"] for block in assistant["content"]} <= {"text", "tool_use"}
         is_call = [block["type"] == "tool_use" for block in assistant["content"]]
         assert is_call == sorted(is_call), "calls must follow the text"
         calls = [block for block in assistant["content"] if block["type"] == "tool_use"]
@@ -230,6 +243,7 @@ def parse_gemini(body: dict) -> list[Turn]:
     turns = []
     # Gemini pairs by position and name: the responses follow their calls, in the same order.
     for model, user in zip(contents[1::2], contents[2::2]):
+        assert all("text" in part or "functionCall" in part for part in model["parts"])
         is_call = ["functionCall" in part for part in model["parts"]]
         assert is_call == sorted(is_call), "calls must follow the text"
         call_parts = [part for part in model["parts"] if "functionCall" in part]
@@ -243,7 +257,11 @@ def parse_gemini(body: dict) -> list[Turn]:
         assert signature == b"skip_thought_signature_validator"
         turns.append(
             (
-                [part["text"] for part in model["parts"] if "text" in part],
+                [
+                    build_thinking_text(part["text"]) if part.get("thought") else part["text"]
+                    for part in model["parts"]
+                    if "text" in part
+                ],
                 [(c["id"], c["name"], c["args"]) for c in calls],
                 [(r["id"], r["response"].get("return_value", r["response"])) for r in responses],
             )
@@ -252,7 +270,8 @@ def parse_gemini(body: dict) -> list[Turn]:
 
 
 def parse_azure_chat(body: dict) -> list[Turn]:
-    messages = [m for m in body["messages"] if m["role"] not in ("system", "developer")]
+    instructions, *messages = body["messages"]
+    assert instructions["role"] in ("system", "developer")
     assert messages[0]["role"] == "user"
     assert messages[0]["content"] == PROMPT
 
@@ -290,11 +309,10 @@ def parse_azure_responses(body: dict) -> list[Turn]:
     assert all("id" not in item for item in body["input"])
     assert [item["content"] for item in body["input"][:first_call] if item.get("role") == "user"] == [PROMPT]
     items = body["input"][first_call:]
-    texts = [
-        item["content"] if isinstance(item["content"], str) else item["content"][0]["text"]
-        for item in body["input"][:first_call]
-        if item.get("role") == "assistant"
-    ]
+    texts = []
+    for item in body["input"][1:first_call]:
+        content = item["content"]
+        texts += [content] if isinstance(content, str) else [block["text"] for block in content]
 
     turns: list[Turn] = []
     index = 0
@@ -324,10 +342,20 @@ def _maybe_json(text: str) -> object:
     return json.loads(text) if text.startswith(("{", "[")) else text
 
 
-def join_texts(texts: list[str]) -> str:
-    # Vendors differ in whether two pieces of text stay separate or are joined, and whether
-    # thinking passed on as text is wrapped in tags.
-    return "\n\n".join(texts).replace("<think>\n", "").replace("\n</think>", "")
+def build_thinking_text(thinking: str) -> str:
+    # How pydantic-ai marks thinking for a vendor that can only take it as text.
+    return f"<think>\n{thinking}\n</think>"
+
+
+def pop_bedrock_user_thinking(body: dict) -> str:
+    return body["messages"][0]["content"].pop(1)["text"]
+
+
+def pop_anthropic_user_thinking(body: dict) -> str:
+    message = body["messages"].pop(1)
+    assert message["role"] == "user"
+    (block,) = message["content"]
+    return block["text"]
 
 
 @dataclass
@@ -348,6 +376,8 @@ class Target:
     url_suffix: str = ""
     # Claude on Bedrock verifies the signatures the Anthropic API issues, so thinking goes back as is.
     keeps_anthropic_thinking: bool = False
+    # Claude gets another vendor's thinking as marked user text; this takes it out of the body.
+    pop_user_thinking: Callable[[dict], str] | None = None
     request_host: str | None = None
 
 
@@ -447,7 +477,7 @@ _BEDROCK_EXTRA = {
 }
 
 
-def _build_bedrock_target(model_id: str, *, keeps_anthropic_thinking: bool = False) -> Target:
+def _build_bedrock_target(model_id: str, *, is_claude: bool = False) -> Target:
     return Target(
         sdk="boto3",
         hook_class=PydanticAIBedrockHook,
@@ -459,7 +489,8 @@ def _build_bedrock_target(model_id: str, *, keeps_anthropic_thinking: bool = Fal
         response=BEDROCK_RESPONSE,
         extra=_BEDROCK_EXTRA,
         url_suffix="/converse",
-        keeps_anthropic_thinking=keeps_anthropic_thinking,
+        keeps_anthropic_thinking=is_claude,
+        pop_user_thinking=pop_bedrock_user_thinking if is_claude else None,
     )
 
 
@@ -489,7 +520,7 @@ def _build_azure_target(
 
 TARGETS = {
     "to-bedrock-claude": _build_bedrock_target(
-        "us.anthropic.claude-sonnet-4-5-20250929-v1:0", keeps_anthropic_thinking=True
+        "us.anthropic.claude-sonnet-4-5-20250929-v1:0", is_claude=True
     ),
     "to-bedrock-nova": _build_bedrock_target("us.amazon.nova-pro-v1:0"),
     "to-vertex-gemini": Target(
@@ -534,6 +565,7 @@ ANTHROPIC_TARGET = Target(
     password="test-key",
     host=f"https://{ANTHROPIC_HOST}",
     url_suffix="/v1/messages",
+    pop_user_thinking=pop_anthropic_user_thinking,
     request_host=ANTHROPIC_HOST,
 )
 
@@ -543,7 +575,10 @@ CASES = [
     for target_id, target in TARGETS.items()
 ]
 # Only a run from another vendor crosses vendors on its way to the Anthropic API.
-CASES.append(pytest.param(ORIGINS["from-openai"], ANTHROPIC_TARGET, id="from-openai-to-anthropic"))
+CASES += [
+    pytest.param(ORIGINS[origin_id], ANTHROPIC_TARGET, id=f"{origin_id}-to-anthropic")
+    for origin_id in ("from-openai", "from-openai-with-summary")
+]
 
 
 class FakeWire:
@@ -665,12 +700,18 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
     if target.request_host:
         assert httpx2.URL(url).host == target.request_host
     assert sorted(target.declared_tools(body)) == ["forecast", "locate"]
-    assert target.instructions(body) == [INSTRUCTIONS]
+    instructions = target.instructions(body)
     keeps_thinking = origin.sdk == "anthropic" and target.keeps_anthropic_thinking
     first_text = ASSISTANT_TEXT
-    if origin.sdk == "anthropic" and not keeps_thinking:
-        # Thinking another vendor cannot verify is passed on as text.
-        first_text = f"{THINKING}\n\n{ASSISTANT_TEXT}"
+    # Readable thinking that the target cannot verify is passed on as text.
+    if origin.has_reasoning_summary and target.pop_user_thinking:
+        # pydantic-ai first explains how it marks text in user turns.
+        _, *instructions = instructions
+        user_text = target.pop_user_thinking(body)
+        assert user_text == f"<assistant_thinking>\n{THINKING}\n</assistant_thinking>"
+    elif origin.has_reasoning_summary or (origin.sdk == "anthropic" and not keeps_thinking):
+        first_text = f"{build_thinking_text(THINKING)}\n\n{ASSISTANT_TEXT}"
+    assert instructions == [INSTRUCTIONS]
     expected_turns = [
         (
             text,
@@ -681,7 +722,12 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
             [first_text, ""], origin.build_call_ids(), TOOL_TURNS, EXPECTED_RESULTS
         )
     ]
-    turns = [(join_texts(texts), calls, results) for texts, calls, results in target.parse(body)]
+    if keeps_thinking:
+        assert body["messages"][1]["content"].pop(0) == {
+            "reasoningContent": {"reasoningText": {"text": THINKING, "signature": SIGNATURE}}
+        }
+    # Vendors differ in whether two pieces of text stay separate or are joined.
+    turns = [("\n\n".join(texts), calls, results) for texts, calls, results in target.parse(body)]
     assert turns == expected_turns
     # ``==`` takes ``True``, ``1`` and ``1.0`` for the same value; their JSON differs.
     assert json.dumps(turns, sort_keys=True) == json.dumps(expected_turns, sort_keys=True)
@@ -696,11 +742,7 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
         if isinstance(part, ThinkingPart)
     ]
     assert PROMPT in sent
-    if keeps_thinking:
-        assert body["messages"][1]["content"][0] == {
-            "reasoningContent": {"reasoningText": {"text": THINKING, "signature": SIGNATURE}}
-        }
-    else:
-        # A thinking signature or encrypted reasoning is only valid at the vendor that issued it.
-        assert opaque not in sent
-        assert base64.b64encode(opaque.encode()).decode() not in sent
+    # A thinking signature or encrypted reasoning is only valid at the vendor that issued it. The one
+    # block that may carry it is already taken out of ``body``.
+    assert opaque not in sent
+    assert base64.b64encode(opaque.encode()).decode() not in sent
