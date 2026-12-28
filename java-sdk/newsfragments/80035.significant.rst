@@ -1,0 +1,14 @@
+Java SDK literals are written in a fixed order, and ``mapIndexTemplate`` is deprecated
+
+These changes come with mapped tasks and affect Dags written for 1.0.0:
+
+- A map given to ``lit`` is written with its keys sorted, and a set as a list in the order Python's ``sorted()``
+  gives, so a ``Map.of``, a ``HashMap`` or a ``Set.of`` writes the same Dag in every JVM. A Dag that passes such a
+  literal gets a new Dag version the first time it is parsed after the upgrade.
+- ``lit`` refuses a set that has no such order: one that mixes types, holds ``null`` beside other elements, or holds
+  a list or a map. Pass a ``List`` instead.
+- A task method can no longer be named ``expand`` or ``expandEntries``, since the generated Dag view has methods of
+  those names. Rename such a method.
+- ``mapIndexTemplate`` on ``@Airflow.Task`` and ``config("map_index_template", ...)`` are deprecated. Nothing renders
+  their Jinja template, so the value is dropped with a warning. Label an instance of a mapped task from the task
+  itself with ``client.setRenderedMapIndex(label)``.
