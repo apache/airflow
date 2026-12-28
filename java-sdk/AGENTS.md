@@ -21,6 +21,6 @@ Review conventions for this SDK. The root `AGENTS.md` covers setup and commands.
 
 - Authoring types live in `sdk/src/main/kotlin/org/apache/airflow/sdk/` (`DagDef.kt`, `Bundle.kt`). Serialization lives in `execution/Serde.kt`.
 - A generated view name, such as a new factory method, goes into `RESERVED_VIEW_NAMES` in `processor/.../AirflowProcessor.kt`, so a task method with that name does not clash.
-- Generics are erased at run time. A read into `List<Row>` gets `LinkedHashMap` items, so say which class a value decodes into, or check it at the read.
+- A read through a `Class` token loses type arguments, so `getXCom(List.class, ...)` gets `LinkedHashMap` items. Read a parameterized type through `TypeRef`, as generated task arguments do, or check the element type at the read.
 - Code that changes the Dag and rolls back on failure catches every exception, not only `IllegalArgumentException`.
 - KDoc and docs state the guarantee in general terms. Name a library such as Scala or a Jackson module only in a note.

@@ -463,6 +463,8 @@ We have the following Groups of files for CI that determine which tests are run:
 * `All Providers Python files` - files that are checked by `mypy-providers` static checks
 * `All Dev Python files` - files that are checked by `mypy-dev` static checks
 * `All Scripts Python files` - files that are checked by `mypy-scripts` static checks
+* `Scripts files` - Python files under `scripts/ci`, `scripts/cov`, `scripts/tools` and `scripts/tests`,
+  and the Go, Java and TypeScript SDK `AGENTS.md` files. A change runs the scripts tests.
 * `Task SDK files` - files that are checked by `mypy-task-sdk` static checks
 * `All Airflow CTL Python files` - files that are checked by `mypy-airflow-ctl` static checks
 * `All Devel Common Python files` - files that are checked by `mypy-devel-common` static checks
