@@ -56,6 +56,14 @@ else:
     ApprovalPauseSignal = TaskDeferred  # type: ignore[assignment, misc]
 
 
+class StrTask(str, Enum):
+    A = "task_a"
+
+
+class PlainTask(Enum):
+    A = "task_a"
+
+
 class TestLLMBranchOperator:
     def test_inherits_from_skipmixin_is_true(self):
         assert LLMBranchOperator.inherits_from_skipmixin is True
@@ -100,9 +108,9 @@ class TestLLMBranchOperator:
     @pytest.mark.parametrize(
         ("output", "expected"),
         [
-            pytest.param(Enum("Tasks", {"A": "task_a"}, type=str).A, "task_a", id="str_enum"),
-            pytest.param(Enum("Tasks", {"A": "task_a"}).A, "task_a", id="enum"),
-            pytest.param([Enum("Tasks", {"A": "task_a"}).A], ["task_a"], id="enum_list"),
+            pytest.param(StrTask.A, "task_a", id="str_enum"),
+            pytest.param(PlainTask.A, "task_a", id="enum"),
+            pytest.param([PlainTask.A], ["task_a"], id="enum_list"),
         ],
     )
     @patch.object(LLMBranchOperator, "do_branch", autospec=True)
