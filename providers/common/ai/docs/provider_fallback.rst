@@ -142,8 +142,12 @@ connections after the one that answered. The next model is not shown the rejecte
   ``LowConfidenceError``.
 * ``require_approval=True`` still sends the final answer to a person.
 
-The ``decision`` XCom names the ``connection`` whose answer was kept and lists the
-``rejected`` ones.
+When the last call returns an answer, the ``decision`` XCom names its ``connection``
+and lists the ``rejected`` ones, even if the task then fails with
+``LowConfidenceError``. If a later call raises after an answer was rejected (for
+example with ``FallbackChainExhaustedError`` or ``UsageLimitExceeded``), ``decision``
+is still pushed, with ``connection`` ``null``, ``decided_by`` ``"error"`` and the
+rejected answers in ``rejected``.
 
 Costs to know:
 

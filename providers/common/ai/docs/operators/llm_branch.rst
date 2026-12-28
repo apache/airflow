@@ -266,7 +266,9 @@ the pick, after any per-branch override. ``review`` is ``null``,
 ``on_approval_timeout`` answered the review, ``"timeout"`` when it expired with
 no default and the task failed, ``"policy"`` when ``on_uncertain="fail"``
 failed the task, or ``"error"`` when the review did not open because a notifier
-failed to render after the model call or the review could not be written. ``model``
+failed to render after the model call or the review could not be written. With
+``on_uncertain="fallback"``, ``"error"`` also covers a later call that raised
+after an answer was rejected, and a pick of no branches. ``model``
 is the versioned name
 that answered, so a bar tuned against one release can be tied to it. ``policy``
 is the ``DecisionPolicy`` in force plus any per-branch bars, and
@@ -280,6 +282,9 @@ a list with one entry per unsure answer that was replaced (``connection``,
 ``model``, ``proposed``, ``reason``, ``confidence``, ``probabilities`` and
 ``min_confidence``), empty when the first answer was accepted. ``decided_by`` is
 ``"policy"`` when the last connection was still unsure and the task failed.
+When a later call raised, no answer was kept: ``connection``, ``model``,
+``proposed`` and ``min_confidence`` are ``null``, and ``confidence`` and
+``probabilities`` are empty.
 
 When a pick goes to review, the pending record is also checkpointed with the
 paused task, next to the proposed pick. The task finalizes the record from that
@@ -334,9 +339,10 @@ Parameters
   Default ``None``. See :ref:`Usage Limits <howto/operator:llm_usage_limits>`.
 - ``decision_policy``: A ``DecisionPolicy(min_confidence=..., on_uncertain=...)``.
   ``min_confidence`` is the confidence a pick needs for the operator to branch on it
-  without a person, from 0 to 1; no reported confidence counts as uncertain.
-  ``on_uncertain`` is ``"review"`` (default), ``"fail"`` or ``"fallback"``. A
-  ``BranchOption``'s own
+  without a person, from 0 to 1. ``on_uncertain`` is ``"review"`` (default), ``"fail"``
+  or ``"fallback"``. No reported confidence counts as uncertain with ``"review"`` or
+  ``"fail"``; with ``"fallback"``, a later connection that reports no confidence is
+  accepted. A ``BranchOption``'s own
   ``min_confidence`` overrides the policy's for that branch and requires the policy to
   set one. Default ``None``: no gate.
 - ``require_approval``: If ``True``, the task pauses after the LLM chooses the

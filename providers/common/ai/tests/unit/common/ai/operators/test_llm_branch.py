@@ -25,7 +25,7 @@ from uuid import uuid4
 import pytest
 from pydantic import TypeAdapter, ValidationError
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import ModelAPIError, UsageLimitExceeded
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UsageLimitExceeded
 from pydantic_ai.messages import BinaryContent, ModelResponse, ToolCallPart
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import FunctionModel
@@ -33,6 +33,7 @@ from pydantic_ai.usage import UsageLimits
 
 from airflow.providers.common.ai.durable.member_stamp import MemberStampingModel
 from airflow.providers.common.ai.exceptions import LowConfidenceError
+from airflow.providers.common.ai.fallback_exceptions import FallbackChainExhaustedError
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin
 from airflow.providers.common.ai.operators.llm import LLMOperator
@@ -1246,6 +1247,52 @@ class TestLLMBranchOperatorConfidenceFallback:
             self._op(allow_multiple_branches=True).execute(_make_context())
 
         assert second.calls == []
+        mock_do_branch.assert_not_called()
+
+    def test_failed_fallback_call_records_the_rejection(self, mock_hook_cls, mock_do_branch):
+        def unavailable(messages, info):
+            raise ModelHTTPError(503, "second-model")
+
+        self._use_chain(mock_hook_cls, _branch_member("rerun", 0.2), unavailable)
+        context = _make_context()
+        op = self._op(branches={"rerun": BranchOption(description="Run it again", min_confidence=0.9)})
+
+        with pytest.raises(FallbackChainExhaustedError):
+            op.execute(context)
+
+        (record,) = _decision_pushes(context)
+        assert record["decided_by"] == "error"
+        assert record["descriptions"] == {"rerun": "Run it again"}
+        assert record["policy"]["branches"] == {"rerun": 0.9}
+        assert record["rejected"][0]["proposed"] == "rerun"
+        mock_do_branch.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "second_confidence", [pytest.param(None, id="accepted"), pytest.param(0.2, id="exhausted")]
+    )
+    def test_empty_pick_after_a_fallback_is_recorded(self, mock_hook_cls, mock_do_branch, second_confidence):
+        self._use_chain(mock_hook_cls, _branch_member(["rerun"], 0.2), _branch_member([], second_confidence))
+        context = _make_context()
+
+        with pytest.raises(ValueError, match="selected no branches"):
+            self._op(allow_multiple_branches=True).execute(context)
+
+        (record,) = _decision_pushes(context)
+        assert record["action"] is None
+        assert record["decided_by"] == "error"
+        assert record["connection"] == "second"
+        assert record["proposed"] == []
+        mock_do_branch.assert_not_called()
+
+    def test_empty_pick_without_fallback_records_no_decision(self, mock_hook_cls, mock_do_branch):
+        self._use_chain(mock_hook_cls, _branch_member([], 0.9), _branch_member(["ignore"], None))
+        context = _make_context()
+        policy = DecisionPolicy(min_confidence=0.7, on_uncertain="fail")
+
+        with pytest.raises(ValueError, match="selected no branches"):
+            self._op(allow_multiple_branches=True, decision_policy=policy).execute(context)
+
+        assert _decision_pushes(context) == []
         mock_do_branch.assert_not_called()
 
     def test_no_chain_fails_before_a_model_call(self, mock_hook_cls, mock_do_branch):

@@ -311,7 +311,7 @@ def timed_out_record(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def failed_record(record: dict[str, Any]) -> dict[str, Any]:
-    """Copy a pending record for a task that failed before it could wait for the review."""
+    """Copy a record for a task that failed, not on the gate, before the answer was acted on or reviewed."""
     return {**record, "action": None, "decided_by": "error"}
 
 

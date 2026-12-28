@@ -33,6 +33,7 @@ from airflow.providers.common.ai.utils.decision import (
     decision_record,
     describe_confidence,
     described_choices,
+    failed_record,
     initial_decided_by,
     policy_record,
     threshold_for,
@@ -118,8 +119,9 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         (``min_confidence``) and what happens under it (``on_uncertain``: ``"review"``,
         ``"fail"``, or ``"fallback"`` to ask the next connection in ``fallback_conn_ids``).
         Confidence comes from models that report one, such as a decision model;
-        a text model reports none, which counts as uncertain, so swapping the connection does
-        not silently switch off a control the author set.
+        a text model reports none, which counts as uncertain. With ``"review"`` or ``"fail"``,
+        swapping the connection therefore does not silently switch off a control the author
+        set; with ``"fallback"``, a later connection that reports no confidence is accepted.
         A branch's own ``min_confidence`` overrides the policy's for that pick; with
         ``allow_multiple_branches`` the strictest bar among the picked branches applies.
         ``require_approval=True`` still sends every pick to a person regardless.
@@ -220,6 +222,13 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
                 "LLMBranchOperator requires at least one downstream task to branch into."
             )
 
+    def _build_unanswered_record(self, rejected: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            **super()._build_unanswered_record(rejected),
+            "policy": policy_record(self.decision_policy, self._branch_bars),
+            "descriptions": self._descriptions or None,
+        }
+
     def build_agent(self) -> Agent[object, Any]:
         """Build the agent this task runs, whose output type is one of the downstream task IDs."""
         self._check_has_downstream_tasks()
@@ -271,11 +280,6 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         judgement = self._judge(result)
         branches: str | list[str] = judgement.proposed
 
-        if not branches:
-            raise ValueError(
-                f"LLM selected no branches for {self.task_id!r}, which would skip every downstream task."
-            )
-
         model_confidence = judgement.model_confidence
         threshold = judgement.threshold
         confidence = judgement.confidence
@@ -296,6 +300,12 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         }
         if rejected is not None:
             record |= {"connection": judgement.connection, "rejected": rejected}
+        if not branches:
+            if rejected is not None:
+                self._push_decision(context, failed_record(record))
+            raise ValueError(
+                f"LLM selected no branches for {self.task_id!r}, which would skip every downstream task."
+            )
         self._push_decision(context, record)
         check_uncertain_action(
             review,

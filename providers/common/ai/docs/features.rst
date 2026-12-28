@@ -218,9 +218,11 @@ Put a Human in the loop
        or rejects the output, optionally editing it.
      - None
    * - :ref:`Confidence gate <approval-gates:uncertain>`
-     - Sends the answer to a person, or fails the task, when the model's confidence is
-       under a bar you set. Only decision models report a confidence; with a text model
-       every answer counts as uncertain. On ``@task.llm`` and ``@task.llm_branch``.
+     - Sends the answer to a person, fails the task, or asks the next connection in the
+       chain, when the model's confidence is under a bar you set. Only decision models
+       report a confidence; with a text model every answer counts as uncertain, except
+       that ``"fallback"`` accepts one from a later connection. On ``@task.llm`` and
+       ``@task.llm_branch``.
      - As for decision models
    * - :doc:`Review agent sessions <hitl_review>`
      - Lets a reviewer send a ``@task.agent`` answer back with feedback, round after

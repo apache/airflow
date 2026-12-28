@@ -57,8 +57,10 @@ class DecisionPolicy:
     :param min_confidence: The confidence, from 0 to 1, the answer needs for the operator to act
         without a person. ``None`` (default) is no gate: the operator behaves as it always has.
         Confidence comes from models that report one, such as a decision model, in
-        ``provider_details``. A model that reports none counts as under the bar, so swapping
-        the connection to a text model does not silently switch off a control the author set.
+        ``provider_details``. A model that reports none counts as under the bar. With
+        ``"review"`` or ``"fail"``, swapping the connection to a text model therefore does not
+        silently switch off a control the author set; with ``"fallback"``, a later connection
+        that reports no confidence is accepted.
     :param on_uncertain: What happens under the bar. ``"review"`` (default) sends the answer to
         human review through the same approval flow as ``require_approval``, which needs Airflow
         3.1+; ``"fail"`` fails the task with

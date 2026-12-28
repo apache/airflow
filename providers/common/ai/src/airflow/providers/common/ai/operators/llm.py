@@ -122,7 +122,8 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
     a function or ``@dag``-decorated body cannot be deserialized from XCom.
 
     No tool runs in the task: the operator accepts no function tools, toolsets or
-    capabilities, makes one model call (repeated only when the output fails validation)
+    capabilities, makes one model call (repeated only when the output fails validation, or,
+    with ``on_uncertain="fallback"``, on later connections when an answer is uncertain)
     and returns its output. For an agent that calls tools, use
     :class:`~airflow.providers.common.ai.operators.agent.AgentOperator`.
 
@@ -246,10 +247,12 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         confident field among the fields that reported one; a field whose type reports none (a
         bounded float, where the probability is the answer) is not gated, and the record's
         ``confidence`` map shows which fields were compared. When no field reports
-        any confidence, as with a text model, the output counts as uncertain, so swapping the
-        connection does not silently switch off a control the author set. Independent of
-        ``require_approval``, which always asks. ``on_uncertain="review"`` needs Airflow 3.1+,
-        like ``require_approval``. Default ``None``: no gate, behaviour unchanged.
+        any confidence, as with a text model, the output counts as uncertain. With ``"review"``
+        or ``"fail"``, swapping the connection therefore does not silently switch off a control
+        the author set; with ``"fallback"``, a later connection that reports no confidence is
+        accepted. Independent of ``require_approval``, which always asks.
+        ``on_uncertain="review"`` needs Airflow 3.1+, like ``require_approval``. Default
+        ``None``: no gate, behaviour unchanged.
     :param serialize_output: If ``True``, an output that is itself a Pydantic ``BaseModel`` is
         dumped with ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal``
         fields keep their types. Default ``False``: a model whose class the worker registers from
@@ -556,6 +559,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
 
         Passing a ``rejected`` list turns on ``on_uncertain="fallback"``: an unsure answer is
         appended to it and the prompt is run again on the connections after the one that answered.
+        If a later call raises, the ``decision`` XCom is pushed with those rejected answers.
         """
         # A template that cannot compile is a mistake in the Dag, so fail before paying for the model call.
         if self._may_review:
@@ -572,8 +576,18 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
 
         attempt_usage = RunUsage()
         try:
+            # Contexts built without a ``task_instance`` stay valid for runs that have no ``usage_limits``.
+            budget_ti = context["task_instance"] if usage_limits is not None else None
+            self._usage_budget = self._build_usage_budget(context, usage_limits, ti=budget_ti)
+            # Loaded once: a failed write must not let a later call start from the old total.
+            cumulative_usage = None if self._usage_budget is None else self._usage_budget.load()
             result = self._run_agent_within_budget(
-                context, agent, user_prompt, usage_limits=usage_limits, run_usage=attempt_usage, **run_kwargs
+                agent,
+                user_prompt,
+                usage_limits=usage_limits,
+                run_usage=attempt_usage,
+                cumulative_usage=cumulative_usage,
+                **run_kwargs,
             )
             while rejected is not None:
                 judgement = self._judge(result)
@@ -586,11 +600,11 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
                 rejected.append(judgement.as_rejected(reason))
                 self._log_rejected(judgement)
                 result = self._run_agent_within_budget(
-                    context,
                     agent,
                     user_prompt,
                     usage_limits=usage_limits,
                     run_usage=attempt_usage,
+                    cumulative_usage=cumulative_usage,
                     model=model,
                     **run_kwargs,
                 )
@@ -610,6 +624,11 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
                     self._push_xcom(context, "run_id", run_kwargs["run_id"])
                 except Exception:
                     self.log.warning("Failed to push run_id XCom for the failed run", exc_info=True)
+            if rejected:
+                try:
+                    self._push_decision(context, self._build_unanswered_record(rejected))
+                except Exception:
+                    self.log.warning("Failed to push decision XCom for the failed run", exc_info=True)
             raise
 
         self._push_xcom(context, "usage", format_usage_for_xcom(attempt_usage))
@@ -622,30 +641,28 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
 
     def _run_agent_within_budget(
         self,
-        context: Context,
         agent: Agent[Any, Any],
         user_prompt: Any,
         *,
         usage_limits: UsageLimits | None,
         run_usage: RunUsage,
+        cumulative_usage: RunUsage | None,
         **run_kwargs: Any,
     ) -> AgentRunResult[Any]:
         """
-        Run the agent, bounding ``usage_limits`` across task retries when the usage budget applies.
+        Run the agent once, bounding ``usage_limits`` across task retries when the usage budget applies.
 
         ``run_usage`` receives this attempt's own usage, also when the run raises
-        partway through. With the usage budget, pydantic-ai is handed the cross-attempt total
-        instead, so the attempt's share is credited to ``run_usage`` once the run ends.
+        partway through. ``cumulative_usage`` is the usage budget's cross-attempt total, or None
+        without a budget. When set, pydantic-ai is handed it instead and it is updated in place,
+        so this run's share is credited to ``run_usage`` once the run ends.
         """
-        # Contexts built without a ``task_instance`` stay valid for runs that have no ``usage_limits``.
-        ti = context["task_instance"] if usage_limits is not None else None
-        self._usage_budget = self._build_usage_budget(context, usage_limits, ti=ti)
-        if self._usage_budget is None:
+        if cumulative_usage is None:
             run_kwargs["usage"] = run_usage
+            before = copy_run_usage(run_usage)
             result = self.run_agent_sync(agent, user_prompt, usage_limits=usage_limits, **run_kwargs)
-            log_run_summary(self.log, result)
+            log_run_summary(self.log, result, usage=subtract_run_usage(run_usage, before))
             return result
-        cumulative_usage = self._usage_budget.load()
         base = copy_run_usage(cumulative_usage)
         try:
             result, attempt_usage = self._run_tracked(
@@ -656,6 +673,19 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         log_run_summary(self.log, result, usage=attempt_usage)
         self._log_cumulative_usage(cumulative_usage)
         return result
+
+    def _build_unanswered_record(self, rejected: list[dict[str, Any]]) -> dict[str, Any]:
+        """Return the ``decision`` record of a run that raised after answers had been rejected."""
+        record = decision_record(
+            model_confidence=ModelConfidence(),
+            proposed=None,
+            action=None,
+            threshold=None,
+            review=None,
+            decided_by="error",
+            policy=policy_record(self.decision_policy),
+        )
+        return {**record, "connection": None, "rejected": rejected}
 
     def _log_rejected(self, judgement: Judgement) -> None:
         confidence = "none reported" if judgement.confidence is None else f"{judgement.confidence:.2f}"

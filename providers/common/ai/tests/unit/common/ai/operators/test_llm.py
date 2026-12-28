@@ -1575,8 +1575,10 @@ class TestLLMOperatorConfidenceFallback:
 
         _fallback_operator().execute(context)
 
-        usage = _pushes(context)["usage"]
+        pushes = _pushes(context)
+        usage = pushes["usage"]
         assert (usage["requests"], usage["input_tokens"], usage["output_tokens"]) == (2, 20, 2)
+        assert pushes["run_id"] == str(context["task_instance"].id)
 
     def test_usage_is_reported_when_the_fallback_call_fails(self, mock_hook_cls):
         _use_chain(
@@ -1591,7 +1593,59 @@ class TestLLMOperatorConfidenceFallback:
 
         pushes = _pushes(context)
         assert (pushes["usage"]["requests"], pushes["usage"]["input_tokens"]) == (1, 10)
-        assert "decision" not in pushes
+        assert pushes["decision"] == {
+            "model": None,
+            "proposed": None,
+            "action": None,
+            "confidence": {},
+            "probabilities": {},
+            "min_confidence": None,
+            "review": None,
+            "decided_by": "error",
+            "policy": {"min_confidence": 0.7, "on_uncertain": "fallback", "branches": None},
+            "connection": None,
+            "rejected": [
+                {
+                    "connection": "first",
+                    "model": "first-model",
+                    "proposed": None,
+                    "reason": "below_threshold",
+                    "confidence": {"response": 0.1},
+                    "probabilities": {"response": {}},
+                    "min_confidence": 0.7,
+                }
+            ],
+        }
+
+    def test_failure_before_any_rejection_records_no_decision(self, mock_hook_cls):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(ModelHTTPError(503, "first-model"))),
+            ("second", _member(ModelHTTPError(503, "second-model"))),
+        )
+        context = _make_context()
+
+        with pytest.raises(FallbackChainExhaustedError):
+            _fallback_operator().execute(context)
+
+        assert "decision" not in _pushes(context)
+
+    def test_failed_decision_push_keeps_the_original_error(self, mock_hook_cls):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(("a", 0.1))),
+            ("second", _member(ModelHTTPError(503, "second-model"))),
+        )
+        context = _make_context()
+
+        def push(*, key, value):
+            if key == "decision":
+                raise RuntimeError("XCom backend is down")
+
+        context["task_instance"].xcom_push.side_effect = push
+
+        with pytest.raises(FallbackChainExhaustedError):
+            _fallback_operator().execute(context)
 
     def test_request_limit_stops_before_the_fallback_call(self, mock_hook_cls, usage_budget_context):
         second = _member(("b", None))
@@ -1601,6 +1655,44 @@ class TestLLMOperatorConfidenceFallback:
             _fallback_operator(usage_limits=UsageLimits(request_limit=1)).execute(usage_budget_context)
 
         assert second.calls == []
+
+    def test_request_limit_on_the_fallback_call_records_the_rejection(
+        self, mock_hook_cls, task_state_store_accessor
+    ):
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", _member(("b", None))))
+        context = _make_context()
+        context["task_instance"].max_tries = 0
+        context["task_state_store"] = task_state_store_accessor
+
+        with pytest.raises(UsageLimitExceeded, match="request_limit"):
+            _fallback_operator(usage_limits=UsageLimits(request_limit=1)).execute(context)
+
+        record = _pushes(context)["decision"]
+        assert record["decided_by"] == "error"
+        assert [entry["connection"] for entry in record["rejected"]] == ["first"]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
+    def test_failed_budget_write_does_not_reset_the_request_limit(
+        self, mock_hook_cls, usage_budget_context, task_state_store_accessor
+    ):
+        second = _member(("b", None))
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", second))
+        task_state_store_accessor.set.side_effect = RuntimeError("task state store is down")
+
+        with pytest.raises(UsageLimitExceeded, match="request_limit"):
+            _fallback_operator(usage_limits=UsageLimits(request_limit=1)).execute(usage_budget_context)
+
+        assert second.calls == []
+
+    @patch("airflow.providers.common.ai.operators.llm.log_run_summary", autospec=True)
+    def test_run_summary_reports_each_call_on_its_own(self, mock_log_summary, mock_hook_cls):
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", _member(("b", None))))
+
+        _fallback_operator().execute(_make_context())
+
+        usages = [c.kwargs["usage"] for c in mock_log_summary.call_args_list]
+        assert [usage.requests for usage in usages] == [1, 1]
+        assert [usage.input_tokens for usage in usages] == [10, 10]
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
     def test_budget_stores_both_requests(
