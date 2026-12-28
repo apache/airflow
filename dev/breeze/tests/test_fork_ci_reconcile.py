@@ -9305,8 +9305,13 @@ def test_run_reconcile_checks_that_pull_requests_tested_a_recent_main(
         assert "checking that pull requests tested a recent main failed" in output.read_text()
 
 
-def _review(association, submitted_at="2026-11-09T10:00:00Z", login="reviewer"):
-    return {"submittedAt": submitted_at, "author": {"login": login}, "authorAssociation": association}
+def _review(association, submitted_at="2026-11-09T10:00:00Z", login="reviewer", state="COMMENTED"):
+    return {
+        "submittedAt": submitted_at,
+        "state": state,
+        "author": {"login": login},
+        "authorAssociation": association,
+    }
 
 
 def test_parse_pull_request_reads_the_latest_maintainer_review():
@@ -9315,7 +9320,8 @@ def test_parse_pull_request_reads_the_latest_maintainer_review():
         turnReviews={
             "nodes": [
                 _review("MEMBER", "2026-11-08T10:00:00Z"),
-                _review("COLLABORATOR", "2026-11-09T10:00:00Z"),
+                _review("COLLABORATOR", "2026-11-09T10:00:00Z", state="APPROVED"),
+                _review("MEMBER", "2026-11-09T11:00:00Z", state="DISMISSED"),
                 _review("CONTRIBUTOR", "2026-11-10T10:00:00Z"),
                 _review("MEMBER", "2026-11-10T11:00:00Z", login="github-actions[bot]"),
                 _review("MEMBER", None),
@@ -9327,6 +9333,7 @@ def test_parse_pull_request_reads_the_latest_maintainer_review():
     pr = parse_pull_request(node)
 
     assert pr.last_maintainer_review_at == datetime(2026, 11, 9, 10, 0, tzinfo=UTC)
+    assert pr.last_maintainer_review_state == "APPROVED"
     assert pr.last_author_activity_at == datetime(2026, 11, 10, 9, 0, tzinfo=UTC)
 
 
@@ -9409,6 +9416,7 @@ def test_find_maintainer_turn_wait(marker, plan_marker, review_days_ago, close, 
         pytest.param({"review": 2, "author": 3}, None, id="review-the-author-has-not-answered"),
         pytest.param({"review": 2, "author": 1}, 2, id="review-the-author-answered"),
         pytest.param({"review": 2, "ready": 1}, 1, id="marked-ready-after-the-review"),
+        pytest.param({"review": 2, "author": 3, "approved": 0}, 2, id="approval-the-author-has-not-answered"),
     ],
 )
 def test_find_maintainer_turn_wait_follows_the_author(days_ago, expected_days_ago):
@@ -9418,6 +9426,7 @@ def test_find_maintainer_turn_wait_follows_the_author(days_ago, expected_days_ag
     pr = _pr(
         marker=_marker("needs_project_ci", days_ago=5),
         last_maintainer_review_at=ago("review"),
+        last_maintainer_review_state="APPROVED" if "approved" in days_ago else "CHANGES_REQUESTED",
         last_author_activity_at=ago("author"),
         last_ready_for_review_at=ago("ready"),
     )
@@ -9429,6 +9438,60 @@ def test_find_maintainer_turn_wait_follows_the_author(days_ago, expected_days_ag
     else:
         assert wait is not None
         assert wait.since == NOW - timedelta(days=expected_days_ago)
+
+
+@pytest.mark.parametrize(
+    ("ci_passed_state", "plan_ci_passed", "listed"),
+    [
+        pytest.param("success", None, True, id="success"),
+        pytest.param("pending", None, False, id="asks-to-rebase"),
+        pytest.param("pending", ("success", RUN_URL, "passed"), True, id="success-written-this-run"),
+        pytest.param("success", STALE_REBASE_NEEDED, False, id="rebase-asked-this-run"),
+    ],
+)
+def test_find_maintainer_turn_wait_lists_a_green_run_only_while_ci_passed_says_success(
+    ci_passed_state, plan_ci_passed, listed
+):
+    pr = _pr(
+        is_draft=False,
+        ci_passed_state=ci_passed_state,
+        marker=Marker("green", "abc123", NOW - timedelta(days=5), base=CURRENT_BASE),
+    )
+
+    wait = find_maintainer_turn_wait(pr, Plan(ci_passed=plan_ci_passed))
+
+    assert (wait is not None) is listed
+
+
+@pytest.mark.parametrize(
+    ("stale", "listed"),
+    [
+        pytest.param(STALE_BEHIND_REASON, False, id="main-moved-on"),
+        pytest.param(None, True, id="still-current"),
+    ],
+)
+def test_a_green_run_on_a_base_main_left_behind_is_not_in_the_digest(stale, listed):
+    state, _, description = CI_PASSED
+    pr = _pr(
+        is_draft=False,
+        ci_passed_state=state,
+        ci_passed_description=description,
+        current_status=GREEN_STATUS,
+        marker=Marker("green", "abc123", NOW - timedelta(days=5), base=CURRENT_BASE),
+    )
+    plan = classify(
+        pr,
+        GREEN,
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: False,
+        compare_base=lambda: pytest.fail("the base was compared again"),
+        find_stale_base=lambda sha: stale,
+    )
+
+    assert (find_maintainer_turn_wait(pr, plan) is not None) is listed
 
 
 def test_build_maintainer_turn_digest_lists_the_longest_waits_first():

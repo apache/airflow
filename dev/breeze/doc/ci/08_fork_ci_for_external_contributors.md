@@ -1580,8 +1580,11 @@ marking it ready or a review starts it again. A maintainer's review is one by so
 author with the author association the gate trusts (`TRUSTED_ASSOCIATIONS`: `OWNER`, `MEMBER` or
 `COLLABORATOR`); a committer whose `apache` membership is private is reported as `CONTRIBUTOR`, so
 their review does not count. While that review is newer than the author's last push, comment,
-review or ready for review, the pull request waits for the author and is not listed; a reply in a
-review thread is a review, so answering a comment counts. The longest waits come first, at most 25
+review or ready for review and is not an approval, the pull request waits for the author and is not
+listed; a reply in a review thread is a review, so answering a comment counts. An approval still
+starts the wait again, since a maintainer has the next step: merging, or adding `use project ci`.
+A green run is listed only while its `CI passed` says success: one whose base is too old to merge
+on has a pending `CI passed` asking the author to rebase. The longest waits come first, at most 25
 of them, with a count of the rest. Only a scheduled run posts the digest, the first one at or after
 08:00 UTC each day: the record carries the day of the last digest, and the workflow keeps it only
 once Slack accepted the message, so a failed post is retried by the next run. A run that could not

@@ -420,6 +420,8 @@ class PullRequestSnapshot:
     # TRUSTED_ASSOCIATIONS. A committer whose apache membership is private is reported as CONTRIBUTOR,
     # so their review does not count.
     last_maintainer_review_at: datetime | None = None
+    # The `state` of that review, such as APPROVED or CHANGES_REQUESTED.
+    last_maintainer_review_state: str | None = None
     # The author's latest comment or submitted review; a reply in a review thread is a review.
     last_author_activity_at: datetime | None = None
     last_ready_for_review_at: datetime | None = None
@@ -1355,7 +1357,7 @@ fragment PassTwoFields on PullRequest {
         }
       }
       turnReviews: reviews(last: %(turn_reviews)d) {
-        nodes { submittedAt author { login } authorAssociation }
+        nodes { submittedAt state author { login } authorAssociation }
       }
       commits(last: 1) { nodes { commit {
         oid
@@ -1439,6 +1441,7 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
     last_base_change = None
     last_comment_at = None
     last_maintainer_review_at = None
+    last_maintainer_review_state = None
     last_author_activity_at = None
     last_ready_for_review_at = None
     author = _login(node.get("author")).casefold()
@@ -1488,12 +1491,14 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
     for r in (node.get("turnReviews") or {}).get("nodes") or []:
         login = _login(r.get("author"))
         t = parse_github_datetime(r.get("submittedAt") or "")
-        if t is None or _is_bot(login):
+        if t is None or _is_bot(login) or r.get("state") == "DISMISSED":
             continue
         if login.casefold() == author:
             last_author_activity_at = max(filter(None, (last_author_activity_at, t)), default=t)
-        elif r.get("authorAssociation") in TRUSTED_ASSOCIATIONS:
-            last_maintainer_review_at = max(filter(None, (last_maintainer_review_at, t)), default=t)
+        elif r.get("authorAssociation") in TRUSTED_ASSOCIATIONS and (
+            last_maintainer_review_at is None or t >= last_maintainer_review_at
+        ):
+            last_maintainer_review_at, last_maintainer_review_state = t, r.get("state")
 
     current_status = None
     status_created_at = None
@@ -1552,6 +1557,7 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
         last_base_change_at=last_base_change,
         last_comment_at=last_comment_at,
         last_maintainer_review_at=last_maintainer_review_at,
+        last_maintainer_review_state=last_maintainer_review_state,
         last_author_activity_at=last_author_activity_at,
         last_ready_for_review_at=last_ready_for_review_at,
         base_changes=tuple(base_changes),
@@ -4037,8 +4043,8 @@ def find_maintainer_turn_wait(pr: PullRequestSnapshot, plan: Plan) -> Maintainer
 
     The turn starts when the state comment's state began for the head commit, so a push starts it
     again, and so do marking the pull request ready for review and a maintainer's review. None when it
-    is not the maintainers' turn, or while a maintainer's review is newer than the author's last
-    push, comment, review or ready for review: the author has yet to answer it.
+    is not the maintainers' turn, or while a maintainer's review other than an approval is newer than
+    the author's last push, comment, review or ready for review: the author has yet to answer it.
     """
     if plan.close:
         return None
@@ -4056,8 +4062,17 @@ def find_maintainer_turn_wait(pr: PullRequestSnapshot, plan: Plan) -> Maintainer
     turn = TURNS.get(case)
     if turn is None or turn.owner != Owner.MAINTAINERS:
         return None
+    # The marker does not keep a base judged too old since, so a green run is on the maintainers'
+    # turn only while `CI passed` says success; otherwise it asks the author to rebase.
+    ci_passed_state = plan.ci_passed[0] if plan.ci_passed is not None else pr.ci_passed_state
+    if marker.state == ForkState.GREEN.value and ci_passed_state != "success":
+        return None
     author_since = max(filter(None, (marker.since, pr.last_author_activity_at, pr.last_ready_for_review_at)))
-    if pr.last_maintainer_review_at is not None and pr.last_maintainer_review_at > author_since:
+    if (
+        pr.last_maintainer_review_at is not None
+        and pr.last_maintainer_review_state != "APPROVED"
+        and pr.last_maintainer_review_at > author_since
+    ):
         return None
     since = max(filter(None, (marker.since, pr.last_ready_for_review_at, pr.last_maintainer_review_at)))
     return MaintainerTurnWait(number=pr.number, since=since, action=turn.action)
