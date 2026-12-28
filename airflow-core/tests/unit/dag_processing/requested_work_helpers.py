@@ -43,7 +43,7 @@ def get_api_work_source(manager: DagFileProcessorManager) -> ExecutionAPIWorkSou
 
 
 def make_work(
-    bundle_name: str, relative_fileloc: str = "a.py", *, callback: CallbackRequest | None = None
+    bundle_name: str, relative_fileloc: str | None = "a.py", *, callback: CallbackRequest | None = None
 ) -> ProcessorWorkItem:
     return ProcessorWorkItem(
         id=str(uuid7()),

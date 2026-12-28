@@ -475,7 +475,7 @@ class _RequestedWork(Protocol[WorkT]):
 
     def build_query(self, *, replaying: bool) -> Select[WorkT]: ...
 
-    def get_payload(self, work: WorkT) -> tuple[str, CallbackRequest | None]: ...
+    def get_payload(self, work: WorkT) -> tuple[str | None, CallbackRequest | None]: ...
 
     def parse_key(self, work_id: str) -> UUID | str: ...
 
@@ -510,7 +510,7 @@ class _PriorityWork:
     def build_query(self, *, replaying: bool) -> Select[DagPriorityParsingRequest]:
         return select(self.model).order_by(self.model.id)
 
-    def get_payload(self, work: DagPriorityParsingRequest) -> tuple[str, None]:
+    def get_payload(self, work: DagPriorityParsingRequest) -> tuple[str | None, None]:
         return work.relative_fileloc, None
 
     def parse_key(self, work_id: str) -> str:

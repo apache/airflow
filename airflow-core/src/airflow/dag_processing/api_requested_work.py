@@ -77,6 +77,7 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
     _callback_attempts: dict[UUID, dict[int, ProcessorWorkItem]] = attrs.field(factory=dict, init=False)
     """Unsettled claims of each callback process, by their position in its batch."""
     _priority_claims: dict[tuple[str, UUID], PriorityParseClaim] = attrs.field(factory=dict, init=False)
+    _requested_bundle_refreshes: set[str] = attrs.field(factory=set, init=False)
     _pending_work_acks: list[tuple[Literal["callbacks", "priority"], ProcessorWorkItem]] = attrs.field(
         factory=list, init=False
     )
@@ -129,6 +130,9 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
             self._priority_claims[item.id, item.claim_id] = PriorityParseClaim(
                 work=item, inventory_sequence=inventory_sequence
             )
+            if item.relative_fileloc is None:
+                self._requested_bundle_refreshes.add(item.bundle_name)
+                continue
             bundle = bundles_by_name[item.bundle_name]
             try:
                 path = find_enclosing_file(bundle.path / item.relative_fileloc)
@@ -149,6 +153,10 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
                 )
             )
         return files
+
+    def take_bundle_refreshes(self) -> set[str]:
+        requested, self._requested_bundle_refreshes = self._requested_bundle_refreshes, set()
+        return requested
 
     def fetch_callbacks(self, bundles: Collection[BaseDagBundle], *, limit: int) -> list[CallbackRequest]:
         """Claim callbacks for ready bundles and include requests awaiting bundle preparation."""
@@ -317,6 +325,7 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
             claim
             for claim in self._priority_claims.values()
             if claim.work.bundle_name == file.bundle_name
+            and claim.work.relative_fileloc is not None
             and (
                 claim.work.relative_fileloc == str(file.rel_path)
                 or claim.work.relative_fileloc.startswith(str(file.rel_path) + "/")
@@ -405,15 +414,20 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
         failed_sources: Collection[str],
         parse_files: Collection[DagFileInfo] = (),
     ) -> list[DagFileInfo]:
-        """Acknowledge missing files only after an authoritative inventory newer than their claims."""
+        """Acknowledge bundle requests and missing files after an authoritative inventory newer than their claims."""
         failed = set(failed_sources)
         for key, claim in list(self._priority_claims.items()):
             item = claim.work
             if (
                 item.bundle_name == bundle_name
                 and sequence >= claim.inventory_sequence
-                and item.relative_fileloc not in files
-                and not is_source_discovery_failed(item.relative_fileloc, failed)
+                and (
+                    item.relative_fileloc is None
+                    or (
+                        item.relative_fileloc not in files
+                        and not is_source_discovery_failed(item.relative_fileloc, failed)
+                    )
+                )
             ):
                 self._pending_work_acks.append(("priority", item))
                 del self._priority_claims[key]
@@ -422,6 +436,7 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
             claim.work.relative_fileloc
             for claim in self._priority_claims.values()
             if claim.work.bundle_name == bundle_name
+            and claim.work.relative_fileloc is not None
             and claim.attempt_id is None
             and sequence >= claim.inventory_sequence
         }

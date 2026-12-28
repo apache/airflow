@@ -448,6 +448,28 @@ def test_inventory_reconciles_only_authoritative_missing_files(
         client.acknowledge_work.assert_not_called()
 
 
+def test_bundle_request_is_acknowledged_by_the_inventory_that_follows_its_refresh(api_source):
+    source, client, bundle = api_source
+    work = make_work(bundle.name, None)
+    file_work = make_work(bundle.name)
+    client.claim_work.return_value = [work, file_work]
+
+    files = _claim_priority(source, bundle)
+
+    assert [str(file.rel_path) for file in files] == ["a.py"]
+    assert source.has_priority_request(files[0])
+    assert source.take_bundle_refreshes() == {bundle.name}
+    assert source.take_bundle_refreshes() == set()
+
+    source.inventory_published(bundle.name, sequence=7, files=["a.py"], failed_sources=[])
+    source.flush()
+    client.acknowledge_work.assert_not_called()
+
+    source.inventory_published(bundle.name, sequence=8, files=["a.py"], failed_sources=[])
+    source.flush()
+    client.acknowledge_work.assert_called_once_with("priority", work)
+
+
 def test_unusable_bundle_keeps_active_claim_until_attempt_finishes(api_source):
     source, client, bundle = api_source
     work = [make_work(bundle.name, path) for path in ("a.py", "missing.py")]

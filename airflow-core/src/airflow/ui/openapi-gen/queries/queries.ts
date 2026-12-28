@@ -3110,6 +3110,19 @@ export const useBackfillServiceCancelBackfill = <TData = Common.BackfillServiceC
   backfillId: number;
 }, TContext>({ mutationFn: ({ backfillId }) => BackfillService.cancelBackfill({ backfillId }) as unknown as Promise<TData>, ...options });
 /**
+* Refresh Dag Bundle
+* Request an asynchronous Dag bundle refresh.
+* @param data The data for the request.
+* @param data.bundleName
+* @returns DagBundleRefreshResponse Successful Response
+* @throws ApiError
+*/
+export const useDagBundleServiceRefreshDagBundle = <TData = Common.DagBundleServiceRefreshDagBundleMutationResult, TError = unknown, TContext = unknown>(options?: Omit<UseMutationOptions<TData, TError, {
+  bundleName: string;
+}, TContext>, "mutationFn">) => useMutation<TData, TError, {
+  bundleName: string;
+}, TContext>({ mutationFn: ({ bundleName }) => DagBundleService.refreshDagBundle({ bundleName }) as unknown as Promise<TData>, ...options });
+/**
 * Set Asset State Store
 * Set an asset state store value. Creates or overwrites the key.
 * @param data The data for the request.
