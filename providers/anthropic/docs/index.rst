@@ -75,6 +75,7 @@ For example, running the Message Batches API directly:
     Quick start <quickstart>
     Connection types <connections>
     Operators <operators/anthropic>
+    Stable and experimental features <stability>
 
 
 .. toctree::
