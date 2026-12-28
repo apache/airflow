@@ -39,8 +39,6 @@ from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.serialized_objects import BaseSerialization
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from sqlalchemy.orm import Session
 
     from airflow.models.dagbag import DBDagBag
@@ -172,10 +170,15 @@ def get_task_assets(task: SerializedOperator) -> TaskAssets:
 _ENCODED_ASSET_TYPES = frozenset({DAT.ASSET, DAT.ASSET_ALIAS, DAT.ASSET_REF})
 
 
-def _to_asset_profiles(items: Iterable[Any] | None) -> list[AssetProfile]:
+def _to_asset_profiles(items: Any) -> list[AssetProfile]:
     profiles = []
-    # A stored Dag that a language SDK wrote can have null for a task without assets.
-    for item in items or ():
+    # A stored Dag that a language SDK wrote can have null for a task without assets, and a mapped task
+    # keeps a single inlet or outlet as the author wrote it, not in a list.
+    if items is None:
+        items = []
+    elif not isinstance(items, (list, tuple)):
+        items = [items]
+    for item in items:
         # A serialized mapped task keeps the assets of its partial arguments encoded. Any other dict is
         # the author's own, such as one a provider reads, and is not an asset.
         is_encoded_asset = isinstance(item, dict) and item.get(Encoding.TYPE) in _ENCODED_ASSET_TYPES
