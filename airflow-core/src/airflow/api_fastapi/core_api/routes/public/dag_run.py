@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import datetime
 import textwrap
-from typing import Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -93,6 +93,7 @@ from airflow.api_fastapi.core_api.datamodels.dag_run import (
     DAGRunResponse,
     DAGRunsBatchBody,
     TriggerDAGRunPostBody,
+    password_conf_keys,
 )
 from airflow.api_fastapi.core_api.datamodels.task_instances import (
     ClearTaskInstanceCollectionResponse,
@@ -126,14 +127,23 @@ from airflow.exceptions import DagVersionNotFound, ParamValidationError
 from airflow.models import DagModel, DagRun
 from airflow.models.asset import AssetEvent, association_table as dagrun_asset_event_table
 from airflow.models.dag_version import DagVersion
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
+
+    from sqlalchemy.orm import Session
+    from sqlalchemy.sql import Select
+
+    from airflow.serialization.definitions.dag import SerializedDAG
 
 dag_run_router = AirflowRouter(tags=["DagRun"], prefix="/dags/{dag_id}/dagRuns")
 dag_run_at_dag_router = AirflowRouter(tags=["DagRun"], prefix="/dags/{dag_id}")
 
 
-def _with_dags(dag_runs, dag_bag, session) -> list[Any]:
+def _with_dags(dag_runs, dag_bag, session, *, latest_dag: SerializedDAG | None = None) -> list[Any]:
     """
     Attach each run's own Dag so DAGRunResponse can redact password-format conf.
 
@@ -143,8 +153,59 @@ def _with_dags(dag_runs, dag_bag, session) -> list[Any]:
     runs = list(dag_runs)
     for dag_run in runs:
         if dag_run.conf:
-            dag_run.dag = get_dag_for_run(dag_bag, dag_run, session=session)
+            if latest_dag is not None and (not dag_run.bundle_version or not dag_run.created_dag_version_id):
+                dag_run.dag = latest_dag
+            else:
+                dag_run.dag = get_dag_for_run(dag_bag, dag_run, session=session)
     return runs
+
+
+def _is_sorting_by_conf(order_by_value: str | list[str] | None) -> bool:
+    if not order_by_value:
+        return False
+    values = [order_by_value] if isinstance(order_by_value, str) else order_by_value
+    return any(value.lstrip("-") == "conf" for value in values)
+
+
+def _has_password_params(serdag: SerializedDagModel) -> bool:
+    data = serdag.data
+    if isinstance(data, dict) and not data.get("dag", {}).get("params"):
+        return False
+    return bool(password_conf_keys(serdag.dag))
+
+
+def _get_dag_ids_with_password_params(dag_ids: Collection[str], *, session: Session) -> set[str]:
+    """Return the subset of ``dag_ids`` declaring any ``format="password"`` param in any stored Dag version."""
+    if not dag_ids:
+        return set()
+    protected: set[str] = set()
+    for serdag in session.scalars(select(SerializedDagModel).where(SerializedDagModel.dag_id.in_(dag_ids))):
+        if serdag.dag_id in protected:
+            continue
+        if _has_password_params(serdag):
+            protected.add(serdag.dag_id)
+    return protected
+
+
+def _apply_password_conf_guards(
+    query: Select,
+    dag_ids: Collection[str],
+    *,
+    sorting_by_conf: bool,
+    filtering_by_conf: bool,
+    session: Session,
+) -> Select:
+    if not (sorting_by_conf or filtering_by_conf):
+        return query
+    protected_dag_ids = _get_dag_ids_with_password_params(dag_ids, session=session)
+    if not protected_dag_ids:
+        return query
+    if sorting_by_conf:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Sorting by `conf` is not supported when matching Dags have password-format parameters",
+        )
+    return query.where(DagRun.dag_id.notin_(protected_dag_ids))
 
 
 @dag_run_router.get(
@@ -652,9 +713,19 @@ def get_dag_runs(
     on the first page.
     """
     use_cursor = cursor is not None
+    sorting_by_conf = _is_sorting_by_conf(order_by.value)
+    filtering_by_conf = bool(conf_contains.value)
+    if use_cursor and sorting_by_conf:
+        # Cursor tokens serialize the raw ORM sort column, which would expose unmasked conf.
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Sorting by `conf` is not supported with cursor pagination",
+        )
+
     query = select(DagRun).options(*eager_load_dag_run_for_list())
 
     has_partition_date_filter = partition_date_gte is not None or partition_date_lte is not None
+    latest_dag: SerializedDAG | None = None
 
     if dag_id == "~":
         if has_partition_date_filter:
@@ -662,14 +733,29 @@ def get_dag_runs(
                 status.HTTP_400_BAD_REQUEST,
                 "partition_date_gte and partition_date_lte require a specific dag_id.",
             )
+        query = _apply_password_conf_guards(
+            query,
+            readable_dag_runs_filter.value or set(),
+            sorting_by_conf=sorting_by_conf,
+            filtering_by_conf=filtering_by_conf,
+            session=session,
+        )
     else:
-        dag = get_latest_version_of_dag(dag_bag, dag_id, session)  # Check if the Dag exists.
+        latest_dag = get_latest_version_of_dag(dag_bag, dag_id, session)  # Check if the Dag exists.
+        if (sorting_by_conf or filtering_by_conf) and (
+            password_conf_keys(latest_dag)
+            or dag_id in _get_dag_ids_with_password_params({dag_id}, session=session)
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Filtering or sorting by `conf` is not supported for Dags with password-format parameters",
+            )
         query = query.filter(DagRun.dag_id == dag_id).options()
         if has_partition_date_filter:
             # Runs of a non-partitioned Dag never carry a partition_date (this includes
             # partitioned-at-runtime Dags, whose runs keep it NULL), so the filter would
             # silently match nothing; reject it instead.
-            if not dag.timetable.partitioned:
+            if not latest_dag.timetable.partitioned:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"Dag with dag_id: '{dag_id}' is not partitioned; "
@@ -679,7 +765,7 @@ def get_dag_runs(
             # window: widen it to the following local midnight and exclude that edge.
             query = DagRun.apply_partition_date_window(
                 query,
-                timetable=dag.timetable,
+                timetable=latest_dag.timetable,
                 start=(
                     datetime.datetime.combine(partition_date_gte, datetime.time.min)
                     if partition_date_gte is not None
@@ -761,7 +847,7 @@ def get_dag_runs(
             statement=query, filters=filters, session=session
         )
         return DAGRunCollectionResponse(
-            dag_runs=_with_dags(dag_runs, dag_bag, session),
+            dag_runs=_with_dags(dag_runs, dag_bag, session, latest_dag=latest_dag),
             total_entries=total_entries,
             total_entries_limit=total_entries_limit,
             next_cursor=(encode_cursor(dag_runs[-1], order_by) if has_next and dag_runs else None),
@@ -782,7 +868,7 @@ def get_dag_runs(
     attach_dag_versions_to_runs(dag_runs, session=session)
 
     return DAGRunCollectionResponse(
-        dag_runs=_with_dags(dag_runs, dag_bag, session),
+        dag_runs=_with_dags(dag_runs, dag_bag, session, latest_dag=latest_dag),
         total_entries=total_entries,
     )
 
@@ -977,7 +1063,12 @@ def wait_dag_run_until_finished(
 
 @dag_run_router.post(
     "/list",
-    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    responses=create_openapi_http_exception_doc(
+        [
+            status.HTTP_400_BAD_REQUEST,
+            status.HTTP_404_NOT_FOUND,
+        ]
+    ),
     dependencies=[Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.RUN))],
 )
 def get_list_dag_runs_batch(
@@ -1058,6 +1149,17 @@ def get_list_dag_runs_batch(
     ).set_value([body.order_by] if body.order_by else None)
 
     base_query = select(DagRun).options(*eager_load_dag_run_for_list())
+
+    readable_dag_ids = readable_dag_runs_filter.value or set()
+    # FilterParam ignores empty lists, so both None and [] match every readable Dag.
+    candidate_dag_ids = readable_dag_ids & set(body.dag_ids) if body.dag_ids else readable_dag_ids
+    base_query = _apply_password_conf_guards(
+        base_query,
+        candidate_dag_ids,
+        sorting_by_conf=_is_sorting_by_conf(body.order_by),
+        filtering_by_conf=bool(body.conf_contains),
+        session=session,
+    )
 
     dag_runs_select, total_entries = paginated_select(
         statement=base_query,
