@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import sys
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.sql.config import ConnectionConfig, StorageType
+from airflow.providers.common.sql.datafusion.base import ObjectStorageProvider
 from airflow.providers.common.sql.datafusion.exceptions import ObjectStoreCreationException
 from airflow.providers.common.sql.datafusion.object_storage_provider import (
     AzureObjectStorageProvider,
@@ -32,7 +34,7 @@ from airflow.providers.common.sql.datafusion.object_storage_provider import (
 
 
 class TestAzureObjectStorageProvider:
-    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure")
+    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure", autospec=True)
     def test_azure_provider_success(self, mock_azure):
         provider = AzureObjectStorageProvider()
         connection_config = ConnectionConfig(
@@ -58,7 +60,7 @@ class TestAzureObjectStorageProvider:
             "abfss://demo-container@myaccount.DFS.Core.Windows.Net/path",
         ],
     )
-    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure")
+    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure", autospec=True)
     def test_azure_provider_success_with_abfs_uri(self, mock_azure, uri, monkeypatch):
         # Without these, a public-cloud host check that is too strict would still pass.
         monkeypatch.delenv("AZURE_STORAGE_ENDPOINT", raising=False)
@@ -77,7 +79,7 @@ class TestAzureObjectStorageProvider:
         assert store == mock_azure.return_value
         assert provider.get_bucket(uri) == "demo-container"
 
-    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure")
+    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure", autospec=True)
     def test_azure_provider_abfs_uri_account_mismatch_raises(self, mock_azure):
         provider = AzureObjectStorageProvider()
         connection_config = ConnectionConfig(
@@ -99,7 +101,7 @@ class TestAzureObjectStorageProvider:
             "abfss://demo-container@/path",  # empty account
         ],
     )
-    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure")
+    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure", autospec=True)
     def test_azure_provider_malformed_abfs_uri_raises_clear_error(self, mock_azure, uri):
         provider = AzureObjectStorageProvider()
         connection_config = ConnectionConfig(
@@ -112,7 +114,7 @@ class TestAzureObjectStorageProvider:
 
         mock_azure.assert_not_called()
 
-    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure")
+    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure", autospec=True)
     def test_azure_provider_abfs_uri_account_used_when_connection_resolves_none(self, mock_azure):
         provider = AzureObjectStorageProvider()
         connection_config = ConnectionConfig(
@@ -129,7 +131,7 @@ class TestAzureObjectStorageProvider:
         )
 
     @pytest.mark.parametrize("account", [None, "usgovacct"])
-    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure")
+    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure", autospec=True)
     def test_azure_provider_abfs_uri_sovereign_host_without_endpoint_raises(
         self, mock_azure, account, monkeypatch
     ):
@@ -148,7 +150,7 @@ class TestAzureObjectStorageProvider:
         mock_azure.assert_not_called()
 
     @pytest.mark.parametrize("env_var", ["AZURE_STORAGE_ENDPOINT", "AZURE_ENDPOINT"])
-    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure")
+    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure", autospec=True)
     def test_azure_provider_abfs_uri_sovereign_host_with_endpoint_env_passes(
         self, mock_azure, env_var, monkeypatch
     ):
@@ -163,7 +165,7 @@ class TestAzureObjectStorageProvider:
             container_name="demo-container", account="usgovacct", access_key="fake_key"
         )
 
-    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure")
+    @patch("airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure", autospec=True)
     def test_azure_provider_abfs_uri_account_matches_case_insensitively(self, mock_azure):
         provider = AzureObjectStorageProvider()
         connection_config = ConnectionConfig(
@@ -186,6 +188,7 @@ class TestAzureObjectStorageProvider:
         with patch(
             "airflow.providers.common.sql.datafusion.object_storage_provider.MicrosoftAzure",
             side_effect=Exception("Error"),
+            autospec=True,
         ):
             with pytest.raises(ObjectStoreCreationException, match="Failed to create Azure object store"):
                 provider.create_object_store("az://demo-container/path", connection_config)
@@ -277,11 +280,11 @@ class TestGetObjectStorageProvider:
     def test_resolves_provider_owned_storage_via_registry(
         self, mock_pm_cls, mock_import_string, storage_type, provider_class_name
     ):
-        mock_provider_cls = MagicMock()
+        mock_provider_cls = create_autospec(ObjectStorageProvider)
         mock_import_string.return_value = mock_provider_cls
 
         mock_pm_cls.return_value.object_storage_providers = {
-            storage_type.value: MagicMock(provider_class_name=provider_class_name),
+            storage_type.value: SimpleNamespace(provider_class_name=provider_class_name),
         }
 
         provider = get_object_storage_provider(storage_type)
@@ -297,7 +300,7 @@ class TestGetObjectStorageProvider:
         """A registered provider whose module can't be imported yields the hinted ValueError."""
         mock_import_string.side_effect = ImportError("No module named 'datafusion'")
         mock_pm_cls.return_value.object_storage_providers = {
-            "s3": MagicMock(
+            "s3": SimpleNamespace(
                 provider_class_name="airflow.providers.amazon.aws.datafusion.object_storage.S3ObjectStorageProvider",
             ),
         }
@@ -331,7 +334,7 @@ class TestGetObjectStorageProvider:
         pytest.importorskip("airflow.providers.amazon")
         from airflow.providers.amazon.aws.datafusion.object_storage import S3ObjectStorageProvider
 
-        with patch("airflow.providers_manager.ProvidersManager") as mock_pm_cls:
+        with patch("airflow.providers_manager.ProvidersManager", autospec=True) as mock_pm_cls:
             mock_pm_cls.return_value = MagicMock(spec=[])
 
             provider = get_object_storage_provider(StorageType.S3)
@@ -340,7 +343,7 @@ class TestGetObjectStorageProvider:
 
     def test_legacy_core_s3_without_amazon_raises_install_hint(self):
         """On an older core without the registry and amazon missing, raise the hinted ValueError."""
-        with patch("airflow.providers_manager.ProvidersManager") as mock_pm_cls:
+        with patch("airflow.providers_manager.ProvidersManager", autospec=True) as mock_pm_cls:
             mock_pm_cls.return_value = MagicMock(spec=[])
 
             with patch.dict(
@@ -355,7 +358,7 @@ class TestGetObjectStorageProvider:
         pytest.importorskip("airflow.providers.google")
         from airflow.providers.google.cloud.datafusion.object_storage import GCSObjectStorageProvider
 
-        with patch("airflow.providers_manager.ProvidersManager") as mock_pm_cls:
+        with patch("airflow.providers_manager.ProvidersManager", autospec=True) as mock_pm_cls:
             mock_pm_cls.return_value = MagicMock(spec=[])
 
             provider = get_object_storage_provider(StorageType.GCS)
@@ -364,7 +367,7 @@ class TestGetObjectStorageProvider:
 
     def test_legacy_core_gcs_without_google_raises_install_hint(self):
         """On an older core without the registry and google missing, raise the hinted ValueError."""
-        with patch("airflow.providers_manager.ProvidersManager") as mock_pm_cls:
+        with patch("airflow.providers_manager.ProvidersManager", autospec=True) as mock_pm_cls:
             mock_pm_cls.return_value = MagicMock(spec=[])
 
             with patch.dict(

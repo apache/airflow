@@ -27,6 +27,15 @@
 Changelog
 ---------
 
+.. note::
+   With ``[celery] ssl_active = True`` and a Redis broker, the host name in the broker certificate
+   is now checked against the host in ``broker_url``, as it already is for RabbitMQ (AMQP) brokers.
+   If the certificate does not contain that host name or IP address, set ``[celery]
+   ssl_check_hostname`` to ``False``. ``ssl_*`` query parameters in the broker URL replace all
+   ``[celery]`` SSL options, ``ssl_check_hostname`` included, and a warning says so; set
+   ``ssl_check_hostname`` in the URL then. For Redis Sentinel (``sentinel://``), the certificate is
+   checked against the master address that Sentinel reports.
+
 4.1.0
 .....
 

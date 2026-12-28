@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Any, cast
+from typing import IO, Any, cast
 
 from azure.core import MatchConditions
 from azure.core.exceptions import AzureError, ResourceExistsError, ResourceNotFoundError
@@ -567,7 +567,7 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         **kwargs: Any,
     ) -> None:
         """
-        Write bytes to a file in the file system, as :meth:`upload_file` does with a local file.
+        Write bytes to a file in the file system, as :meth:`load_file` does with a local file.
 
         :param file_system_name: Name of the file system or instance of FileSystemProperties.
         :param file_name: Name of the file to be created, directories included.
@@ -579,7 +579,42 @@ class AzureDataLakeStorageV2Hook(BaseHook):
             apply to the file being replaced, so they need ``overwrite``.
         :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
         """
-        create_options, upload_options = self._split_upload_options(kwargs, overwrite=overwrite)
+        self._create_and_upload(file_system_name, file_name, data, overwrite=overwrite, options=kwargs)
+
+    def load_file(
+        self,
+        file_system_name: FileSystemProperties | str,
+        file_name: str,
+        file_path: str,
+        overwrite: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Write a local file to a file in the file system, reading it in chunks rather than all at once.
+
+        :param file_system_name: Name of the file system or instance of FileSystemProperties.
+        :param file_name: Name of the file to be created, directories included.
+        :param file_path: Path of the local file to write.
+        :param overwrite: Whether to replace an existing file. When False, the file is created only if
+            it does not exist yet, and an existing file is left as it is. If the upload then fails,
+            the created file is deleted, so that a retry can create it again.
+        :param kwargs: Options of ``DataLakeFileClient.upload_data``, such as ``chunk_size``. Access
+            conditions such as ``etag`` apply to the file being replaced, so they need ``overwrite``.
+        :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
+        """
+        with open(file_path, "rb") as data:
+            self._create_and_upload(file_system_name, file_name, data, overwrite=overwrite, options=kwargs)
+
+    def _create_and_upload(
+        self,
+        file_system_name: FileSystemProperties | str,
+        file_name: str,
+        data: bytes | IO[bytes],
+        *,
+        overwrite: bool,
+        options: dict[str, Any],
+    ) -> None:
+        create_options, upload_options = self._split_upload_options(options, overwrite=overwrite)
         file_client = self.get_file_system(file_system_name).get_file_client(file_name)
         # upload_data creates or empties the file only when it overwrites, and never for an empty buffer.
         created = file_client.create_file(**create_options)

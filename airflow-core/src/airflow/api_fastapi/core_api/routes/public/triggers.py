@@ -208,6 +208,8 @@ def _get_finished_asset_watchers(
                 asset_name=assets[asset_id].name,
                 asset_uri=assets[asset_id].uri,
                 watcher_name=watcher_name or "",
+                # The watcher row is gone with the trigger's last reference, so there is nothing paused.
+                is_paused=False,
                 scheduled_dag_ids=scheduled_dag_ids.get(asset_id, []),
             )
         ]
@@ -332,6 +334,7 @@ def _build_response(
             asset_name=watcher.asset.name,
             asset_uri=watcher.asset.uri,
             watcher_name=watcher.name,
+            is_paused=watcher.is_paused,
             scheduled_dag_ids=scheduled_dag_ids.get(watcher.asset_id, []),
         )
         for watcher in sorted(trigger.asset_watchers, key=lambda w: (w.asset_id, w.name))

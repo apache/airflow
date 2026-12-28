@@ -1200,6 +1200,33 @@ describe("coordinator runtime integration", () => {
       ]);
     });
 
+    it("gives two runs triggered in the same millisecond their own run id and logical date", async () => {
+      testDag.task(triggerDagRun({ dagId: "downstream" }), undefined, { taskId: "trigger" });
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01T00:00:00.500Z") });
+      const now = vi.spyOn(performance, "now");
+      const sent: Record<string, unknown>[] = [];
+      try {
+        for (const elapsed of [1000.125, 1000.375]) {
+          now.mockReturnValue(elapsed);
+          const result = await driveSupervisor(
+            makeStartupDetails("trigger"),
+            replies({ TriggerDagRun: [OK] }),
+          );
+          sent.push(...requestsOf(result, "TriggerDagRun"));
+        }
+      } finally {
+        now.mockRestore();
+        vi.useRealTimers();
+      }
+
+      expect(sent).toHaveLength(2);
+      expect(sent[0]!["run_id"]).not.toBe(sent[1]!["run_id"]);
+      expect(sent[0]!["logical_date"]).not.toBe(sent[1]!["logical_date"]);
+      expect(sent.map((msg) => `manual__${msg["logical_date"]}`)).toEqual(
+        sent.map((msg) => msg["run_id"]),
+      );
+    });
+
     it("builds the link on AIRFLOW__API__BASE_URL when the environment sets it", async () => {
       vi.stubEnv("AIRFLOW__API__BASE_URL", "https://airflow.example.com/sub/");
       testDag.task(triggerDagRun({ dagId: "downstream", runId: "given" }), undefined, {
@@ -1256,7 +1283,16 @@ describe("coordinator runtime integration", () => {
               body: {
                 type: "ErrorResponse",
                 error: "API_SERVER_ERROR",
-                detail: { status_code: 404 },
+                detail: {
+                  status_code: 404,
+                  message: "Server returned error",
+                  detail: {
+                    detail: {
+                      reason: "not_found",
+                      message: "Dag with dag_id: 'missing' not found",
+                    },
+                  },
+                },
               },
             },
           ],
@@ -1265,7 +1301,7 @@ describe("coordinator runtime integration", () => {
 
       expect(result.firstResponse!.body).toMatchObject({
         type: "RetryTask",
-        retry_reason: "TriggerDagRun failed: API_SERVER_ERROR",
+        retry_reason: expect.stringContaining("Dag with dag_id: 'missing' not found"),
       });
     });
 
@@ -1831,6 +1867,47 @@ describe("coordinator runtime integration", () => {
       expect(requestsOf(result, "SkipDownstreamTasks")[0]).toMatchObject({
         tasks: ["announce", "publish"],
       });
+    });
+
+    it.each([false, true])(
+      "on Reject with ignoreDownstreamTriggerRules %s skips no teardown, as Python does",
+      async (ignoreDownstreamTriggerRules) => {
+        const created = testDag.setup("create", async () => {});
+        const decide = testDag.task(
+          "decide",
+          approval({ subject: "Go?", ignoreDownstreamTriggerRules }),
+        );
+        const work = testDag.task("work", async () => {});
+        created.before(decide);
+        decide.before(work);
+        const cleanup = testDag.teardown("cleanup", async () => {});
+        cleanup.after(created, decide, work);
+        cleanup.before(testDag.task("report", async () => {}));
+
+        const result = await resumedWith("decide", answer(["Reject"]));
+
+        const skipped = ignoreDownstreamTriggerRules ? ["report", "work"] : ["work"];
+        expect(requestsOf(result, "SetXCom")[0]).toMatchObject({
+          key: "skipmixin_key",
+          value: { skipped },
+        });
+        expect(requestsOf(result, "SkipDownstreamTasks")[0]).toMatchObject({ tasks: skipped });
+      },
+    );
+
+    it("on Reject skips no teardown in a task group", async () => {
+      const decide = testDag.task("decide", approval({ subject: "Go?" }));
+      const tidy = testDag.taskGroup("tidy");
+      const created = tidy.setup("create", async () => {});
+      const work = tidy.task("work", async () => {});
+      const cleanup = tidy.teardown("cleanup", async () => {});
+      created.before(work);
+      cleanup.after(created, work);
+      decide.before(work, cleanup);
+
+      const result = await resumedWith("decide", answer(["Reject"]));
+
+      expect(requestsOf(result, "SkipDownstreamTasks")[0]).toMatchObject({ tasks: ["tidy.work"] });
     });
 
     it("on Reject with nothing downstream pushes the response", async () => {

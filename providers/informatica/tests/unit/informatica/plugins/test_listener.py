@@ -66,7 +66,7 @@ def listener():
 # ---------------------------------------------------------------------------
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id")
+@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id", autospec=True)
 def test_running_then_success_creates_link_str(mock_resolve, listener):
     """String URIs: running resolves, success creates links."""
     mock_resolve.side_effect = lambda hook, uri: uri
@@ -83,7 +83,7 @@ def test_running_then_success_creates_link_str(mock_resolve, listener):
     listener.hook.create_lineage_link.assert_called_once_with("in1", "out1")
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id")
+@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id", autospec=True)
 def test_running_then_success_creates_link_dict(mock_resolve, listener):
     """dict(dataset_uri=…) inlets/outlets: running resolves, success creates links."""
     mock_resolve.side_effect = lambda hook, uri: uri
@@ -99,7 +99,7 @@ def test_running_then_success_creates_link_dict(mock_resolve, listener):
     listener.hook.create_lineage_link.assert_called_once_with("in1", "out1")
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id")
+@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id", autospec=True)
 def test_running_logs_warning_when_uri_not_found(mock_resolve, listener):
     """If any URI cannot be resolved, running hook logs a warning and does NOT raise."""
     mock_resolve.side_effect = InformaticaLineageResolutionError("not found")
@@ -169,7 +169,7 @@ def test_manual_uri_resolution_raises_when_get_object_returns_no_id(listener):
         resolve_uri_to_object_id(listener.hook, "TEST_PSTGRS://mydb/public/customers")
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id")
+@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id", autospec=True)
 def test_link_creation_error_is_logged_not_raised(mock_resolve, listener):
     """Errors during link creation are logged but do not propagate."""
     mock_resolve.side_effect = lambda hook, uri: uri
@@ -184,7 +184,7 @@ def test_link_creation_error_is_logged_not_raised(mock_resolve, listener):
     assert any("Failed to create lineage link from" in str(call) for call, *_ in calls)
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id")
+@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id", autospec=True)
 def test_cache_consumed_exactly_once(mock_resolve, listener):
     """Cache entry is popped by success; a second success call is a no-op."""
     mock_resolve.side_effect = lambda hook, uri: uri
@@ -200,7 +200,7 @@ def test_cache_consumed_exactly_once(mock_resolve, listener):
     listener.hook.create_lineage_link.assert_not_called()
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id")
+@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id", autospec=True)
 def test_cache_key_includes_dag_id_and_try_number(mock_resolve, listener):
     """Cache key should keep entries distinct across DAGs and retries."""
     mock_resolve.side_effect = lambda hook, uri: uri
@@ -282,19 +282,25 @@ def auto_listener():
     return lsnr
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True)
-@patch("airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.get_resolver")
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled",
+    return_value=False,
+    autospec=True,
+)
+@patch("airflow.providers.informatica.lineage.validation.get_resolver", autospec=True)
 def test_auto_lineage_fires_when_no_manual_inlets(
     mock_get_resolver, mock_task_disabled, mock_auto_enabled, mock_op_disabled, auto_listener
 ):
-    mock_resolver = MagicMock()
-    mock_resolver.resolve.return_value = (
+    mock_get_resolver.return_value.resolve.return_value = (
         [TableRef(table="src")],
         [TableRef(table="dst")],
     )
-    mock_get_resolver.return_value = mock_resolver
     auto_listener.hook.find_object_id.side_effect = lambda cat, schema, tbl: f"DB://schema/{tbl}"
     auto_listener.hook.create_lineage_link.return_value = {}
 
@@ -308,9 +314,13 @@ def test_auto_lineage_fires_when_no_manual_inlets(
     auto_listener.hook.create_lineage_link.assert_called_once_with("DB://schema/src", "DB://schema/dst")
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True)
-@patch("airflow.providers.informatica.lineage.validation.get_resolver")
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True, autospec=True
+)
+@patch("airflow.providers.informatica.lineage.validation.get_resolver", autospec=True)
 def test_manual_inlets_take_priority_over_auto_lineage(
     mock_get_resolver, mock_auto_enabled, mock_op_disabled, auto_listener
 ):
@@ -319,6 +329,7 @@ def test_manual_inlets_take_priority_over_auto_lineage(
     with patch(
         "airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id",
         side_effect=lambda hook, uri: uri,
+        autospec=True,
     ):
         task = DummyTask(inlets=["edc://manual_in"], outlets=["edc://manual_out"])
         ti = DummyTaskInstance(task)
@@ -329,7 +340,9 @@ def test_manual_inlets_take_priority_over_auto_lineage(
     auto_listener.hook.create_lineage_link.assert_called_once_with("edc://manual_in", "edc://manual_out")
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=True)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=True, autospec=True
+)
 def test_disabled_operator_skips_all_lineage(mock_op_disabled, auto_listener):
     task = DummyTask(inlets=["edc://in"], outlets=["edc://out"])
     ti = DummyTaskInstance(task)
@@ -341,9 +354,13 @@ def test_disabled_operator_skips_all_lineage(mock_op_disabled, auto_listener):
     auto_listener.hook.create_lineage_link.assert_not_called()
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.get_resolver")
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=False, autospec=True
+)
+@patch("airflow.providers.informatica.lineage.validation.get_resolver", autospec=True)
 def test_auto_lineage_disabled_globally_skips_resolver(
     mock_get_resolver, mock_auto_enabled, mock_op_disabled, auto_listener
 ):
@@ -355,10 +372,18 @@ def test_auto_lineage_disabled_globally_skips_resolver(
     mock_get_resolver.assert_not_called()
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True)
-@patch("airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled", return_value=True)
-@patch("airflow.providers.informatica.lineage.validation.get_resolver")
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled",
+    return_value=True,
+    autospec=True,
+)
+@patch("airflow.providers.informatica.lineage.validation.get_resolver", autospec=True)
 def test_per_task_disable_skips_resolver(
     mock_get_resolver, mock_task_disabled, mock_auto_enabled, mock_op_disabled, auto_listener
 ):
@@ -370,16 +395,22 @@ def test_per_task_disable_skips_resolver(
     mock_get_resolver.assert_not_called()
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True)
-@patch("airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.get_resolver")
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled",
+    return_value=False,
+    autospec=True,
+)
+@patch("airflow.providers.informatica.lineage.validation.get_resolver", autospec=True)
 def test_auto_lineage_no_lineage_when_resolver_returns_none(
     mock_get_resolver, mock_task_disabled, mock_auto_enabled, mock_op_disabled, auto_listener
 ):
-    mock_resolver = MagicMock()
-    mock_resolver.resolve.return_value = None
-    mock_get_resolver.return_value = mock_resolver
+    mock_get_resolver.return_value.resolve.return_value = None
 
     task = _SQLTask(sql="SELECT 1")
     ti = _SQLTaskInstance(task)
@@ -390,17 +421,26 @@ def test_auto_lineage_no_lineage_when_resolver_returns_none(
     auto_listener.hook.create_lineage_link.assert_not_called()
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True)
-@patch("airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.get_resolver")
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled",
+    return_value=False,
+    autospec=True,
+)
+@patch("airflow.providers.informatica.lineage.validation.get_resolver", autospec=True)
 def test_auto_lineage_logs_warning_when_table_not_found(
     mock_get_resolver, mock_task_disabled, mock_auto_enabled, mock_op_disabled, auto_listener
 ):
     """If auto-resolved table is not in EDC, running hook logs a warning; does NOT raise."""
-    mock_resolver = MagicMock()
-    mock_resolver.resolve.return_value = ([TableRef(table="missing")], [TableRef(table="dst")])
-    mock_get_resolver.return_value = mock_resolver
+    mock_get_resolver.return_value.resolve.return_value = (
+        [TableRef(table="missing")],
+        [TableRef(table="dst")],
+    )
     auto_listener.hook.find_object_id.return_value = None  # not found
 
     task = _SQLTask(sql="INSERT INTO dst SELECT * FROM missing")
@@ -413,17 +453,23 @@ def test_auto_lineage_logs_warning_when_table_not_found(
     auto_listener.hook.create_lineage_link.assert_not_called()
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True)
-@patch("airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.get_resolver")
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled",
+    return_value=False,
+    autospec=True,
+)
+@patch("airflow.providers.informatica.lineage.validation.get_resolver", autospec=True)
 def test_auto_lineage_logs_warning_when_edc_error(
     mock_get_resolver, mock_task_disabled, mock_auto_enabled, mock_op_disabled, auto_listener
 ):
     """EDC errors during auto-lineage resolution are logged as warnings; listener does NOT raise."""
-    mock_resolver = MagicMock()
-    mock_resolver.resolve.return_value = ([TableRef(table="src")], [TableRef(table="dst")])
-    mock_get_resolver.return_value = mock_resolver
+    mock_get_resolver.return_value.resolve.return_value = ([TableRef(table="src")], [TableRef(table="dst")])
     auto_listener.hook.find_object_id.side_effect = InformaticaEDCError("connection refused")
 
     task = _SQLTask(sql="INSERT INTO dst SELECT * FROM src")

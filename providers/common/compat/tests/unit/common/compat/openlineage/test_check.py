@@ -67,7 +67,7 @@ def test_no_arguments_provided():
 
 
 @pytest.mark.parametrize("provider_min_version", ("1.0.0", "0.9", "0", "0.9.9", "1.0.0.dev0", "1.0.0rc1"))
-@patch("importlib.metadata.version", side_effect=_mock_version)
+@patch("importlib.metadata.version", side_effect=_mock_version, autospec=True)
 def test_provider_version_sufficient(mock_version, provider_min_version):
     @require_openlineage_version(provider_min_version=provider_min_version)
     def dummy():
@@ -78,7 +78,7 @@ def test_provider_version_sufficient(mock_version, provider_min_version):
 
 
 @pytest.mark.parametrize("provider_min_version", ("1.1.0", "1.0.1.dev0", "1.0.1rc1", "2", "1.1"))
-@patch("importlib.metadata.version", side_effect=_mock_version)
+@patch("importlib.metadata.version", side_effect=_mock_version, autospec=True)
 def test_provider_version_insufficient(mock_version, provider_min_version):
     @require_openlineage_version(provider_min_version=provider_min_version)
     def dummy():
@@ -99,7 +99,7 @@ def test_provider_not_found():
             raise metadata.PackageNotFoundError
         raise Exception("Unexpected package")
 
-    with patch("importlib.metadata.version", side_effect=fake_version):
+    with patch("importlib.metadata.version", side_effect=fake_version, autospec=True):
         # Simulate that the fallback import returns a module without __version__
         dummy_module = types.ModuleType("airflow.providers.openlineage")
         with patch.dict(sys.modules, {"airflow.providers.openlineage": dummy_module}):
@@ -122,7 +122,7 @@ def test_provider_fallback_import():
             raise metadata.PackageNotFoundError
         raise Exception("Unexpected package")
 
-    with patch("importlib.metadata.version", side_effect=fake_version):
+    with patch("importlib.metadata.version", side_effect=fake_version, autospec=True):
         # Simulate a module with a sufficient __version__
         dummy_module = types.ModuleType("airflow.providers.openlineage")
         dummy_module.__version__ = "1.2.0"
@@ -137,7 +137,7 @@ def test_provider_fallback_import():
 
 
 @pytest.mark.parametrize("client_min_version", ("1.0.0", "0.9", "0", "0.9.9", "1.0.0.dev0", "1.0.0rc1"))
-@patch("importlib.metadata.version", side_effect=_mock_version)
+@patch("importlib.metadata.version", side_effect=_mock_version, autospec=True)
 def test_client_version_sufficient(mock_version, client_min_version):
     @require_openlineage_version(client_min_version=client_min_version)
     def dummy():
@@ -148,7 +148,7 @@ def test_client_version_sufficient(mock_version, client_min_version):
 
 
 @pytest.mark.parametrize("client_min_version", ("1.1.0", "1.0.1.dev0", "1.0.1rc1", "2", "1.1"))
-@patch("importlib.metadata.version", side_effect=_mock_version)
+@patch("importlib.metadata.version", side_effect=_mock_version, autospec=True)
 def test_client_version_insufficient(mock_version, client_min_version):
     @require_openlineage_version(client_min_version=client_min_version)
     def dummy():
@@ -169,7 +169,7 @@ def test_client_version_not_found():
             raise metadata.PackageNotFoundError
         raise Exception("Unexpected package")
 
-    with patch("importlib.metadata.version", side_effect=fake_version):
+    with patch("importlib.metadata.version", side_effect=fake_version, autospec=True):
 
         @require_openlineage_version(client_min_version="1.0.0")
         def dummy():
@@ -181,7 +181,7 @@ def test_client_version_not_found():
 
 
 @pytest.mark.parametrize("client_min_version", ("1.1.0", "1.0.1.dev0", "1.0.1rc1", "2", "1.1"))
-@patch("importlib.metadata.version", side_effect=_mock_version)
+@patch("importlib.metadata.version", side_effect=_mock_version, autospec=True)
 def test_client_version_insufficient_when_both_passed(mock_version, client_min_version):
     @require_openlineage_version(provider_min_version="1.0.0", client_min_version=client_min_version)
     def dummy():
@@ -196,7 +196,7 @@ def test_client_version_insufficient_when_both_passed(mock_version, client_min_v
 
 
 @pytest.mark.parametrize("provider_min_version", ("1.1.0", "1.0.1.dev0", "1.0.1rc1", "2", "1.1"))
-@patch("importlib.metadata.version", side_effect=_mock_version)
+@patch("importlib.metadata.version", side_effect=_mock_version, autospec=True)
 def test_provider_version_insufficient_when_both_passed(mock_version, provider_min_version):
     @require_openlineage_version(provider_min_version=provider_min_version, client_min_version="1.0.0")
     def dummy():
@@ -212,7 +212,7 @@ def test_provider_version_insufficient_when_both_passed(mock_version, provider_m
 
 @pytest.mark.parametrize("client_min_version", ("1.0.0", "0.9", "0", "0.9.9", "1.0.0.dev0", "1.0.0rc1"))
 @pytest.mark.parametrize("provider_min_version", ("1.0.0", "0.9", "0", "0.9.9", "1.0.0.dev0", "1.0.0rc1"))
-@patch("importlib.metadata.version", side_effect=_mock_version)
+@patch("importlib.metadata.version", side_effect=_mock_version, autospec=True)
 def test_both_versions_sufficient(mock_version, provider_min_version, client_min_version):
     @require_openlineage_version(
         provider_min_version=provider_min_version, client_min_version=client_min_version
@@ -226,7 +226,7 @@ def test_both_versions_sufficient(mock_version, provider_min_version, client_min
 
 @pytest.mark.parametrize("client_min_version", ("1.1.0", "1.0.1.dev0", "1.0.1rc1", "2", "1.1"))
 @pytest.mark.parametrize("provider_min_version", ("1.1.0", "1.0.1.dev0", "1.0.1rc1", "2", "1.1"))
-@patch("importlib.metadata.version", side_effect=_mock_version)
+@patch("importlib.metadata.version", side_effect=_mock_version, autospec=True)
 def test_both_versions_insufficient(mock_version, provider_min_version, client_min_version):
     @require_openlineage_version(
         provider_min_version=provider_min_version, client_min_version=client_min_version
