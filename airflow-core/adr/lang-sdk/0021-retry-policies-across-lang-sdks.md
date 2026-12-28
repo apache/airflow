@@ -238,6 +238,9 @@ class SidecarEvaluateRetryPolicy(BaseModel):  # supervisor to sidecar; only erro
     max_tries: int  # ti_context.max_tries
     ti: TaskInstance  # execution API models, for the context of decision 8
     dag_run: DagRun
+    multi_team: bool = False  # ti_context.multi_team, for the context's macros
+    start_date: AwareDatetime  # when the task first started
+    timeout_seconds: float  # [sdk] retry_policy_timeout
     type: Literal["SidecarEvaluateRetryPolicy"] = "SidecarEvaluateRetryPolicy"
 
 

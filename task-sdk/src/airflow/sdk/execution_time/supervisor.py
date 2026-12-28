@@ -1915,7 +1915,7 @@ class ActivitySubprocess(WatchedSubprocess):
                     state=msg.state,
                     when=msg.end_date or datetime.now(tz=UTC),
                     rendered_map_index=self._rendered_map_index,
-                    retry_reason=msg.retry_reason,
+                    retry_reason=_redact_retry_reason(msg.retry_reason),
                     loop_decision=_redact_loop_decision(msg.loop_decision, self.process_log),
                 )
             elif isinstance(msg, SucceedTask):
@@ -1934,7 +1934,7 @@ class ActivitySubprocess(WatchedSubprocess):
                     end_date=msg.end_date,
                     rendered_map_index=self._rendered_map_index,
                     retry_delay_seconds=getattr(msg, "retry_delay_seconds", None),
-                    retry_reason=getattr(msg, "retry_reason", None),
+                    retry_reason=_redact_retry_reason(msg.retry_reason),
                 )
             elif isinstance(msg, DeferTask):
                 self.client.task_instances.defer(self.id, msg)
@@ -3203,6 +3203,21 @@ def _redact_loop_decision(
     if reason == decision.reason:
         return decision
     return decision.model_copy(update={"reason": reason})
+
+
+_RETRY_REASON_MAX_LENGTH = 500
+"""The characters of a retry reason that the API server stores."""
+
+
+def _redact_retry_reason(reason: str | None) -> str | None:
+    """
+    Mask a retry reason, then cut it to ``_RETRY_REASON_MAX_LENGTH``, before it is stored and shown in the UI.
+
+    A language SDK runtime evaluates its own retry policies and does not mask their reasons, so the supervisor
+    does, with every value the task registered with ``MaskSecret``. Masking runs first, so a secret that crosses
+    the limit is masked whole.
+    """
+    return None if reason is None else str(redact(reason))[:_RETRY_REASON_MAX_LENGTH]
 
 
 def _fail_task_before_runtime(

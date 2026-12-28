@@ -5304,6 +5304,67 @@ class TestHandleRequest:
         sent = watched_subprocess.client.task_instances.succeed.call_args.kwargs["loop_decision"]
         assert sent == LoopDecisionPayload(stop=True, reason="x" * 500 + "***" + "y" * 9)
 
+    @staticmethod
+    def _report_retry_reason(watched_subprocess, state: type[TaskState | RetryTask], reason: str | None):
+        """Hand the supervisor a final message with *reason*, let the task exit, and return what it sent."""
+        end_date = timezone.parse("2024-10-31T12:00:00Z")
+        msg: TaskState | RetryTask
+        if state is TaskState:
+            msg = TaskState(state=TaskInstanceState.FAILED, end_date=end_date, retry_reason=reason)
+        else:
+            msg = RetryTask(end_date=end_date, retry_delay_seconds=37, retry_reason=reason)
+        watched_subprocess._handle_request(msg, watched_subprocess.process_log, req_id=1)
+        watched_subprocess._exit_code = 0
+        watched_subprocess.update_task_state_if_needed()
+        method = "finish" if state is TaskState else "retry"
+        return getattr(watched_subprocess.client.task_instances, method).call_args.kwargs
+
+    @pytest.mark.enable_redact
+    @pytest.mark.parametrize("state", [TaskState, RetryTask])
+    def test_retry_reason_is_masked_when_the_runtime_reports_it(self, watched_subprocess, state):
+        watched_subprocess, _ = watched_subprocess
+        mask_secret("s3cr3t-API-key-value")
+
+        sent = self._report_retry_reason(
+            watched_subprocess, state, "rejected key s3cr3t-API-key-value, do not retry"
+        )
+
+        assert sent["retry_reason"] == "rejected key ***, do not retry"
+
+    @pytest.mark.enable_redact
+    def test_retry_reason_is_masked_before_it_is_cut(self, watched_subprocess):
+        """A secret that crosses the limit is masked whole, not cut into an unmasked fragment."""
+        watched_subprocess, _ = watched_subprocess
+        mask_secret("s3cr3t-API-key-value")
+
+        sent = self._report_retry_reason(
+            watched_subprocess, TaskState, "x" * 495 + "s3cr3t-API-key-value" + "y" * 20
+        )
+
+        assert sent["retry_reason"] == "x" * 495 + "***" + "y" * 2
+
+    @pytest.mark.parametrize("state", [TaskState, RetryTask])
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            pytest.param("a" * 600, "a" * 500, id="over-limit"),
+            pytest.param("a" * 500, "a" * 500, id="at-limit"),
+            pytest.param(
+                "a" * 499 + "\U0001f600" + "b" * 10, "a" * 499 + "\U0001f600", id="emoji-at-the-limit"
+            ),
+            pytest.param("a" * 500 + "\U0001f600", "a" * 500, id="emoji-past-the-limit"),
+            pytest.param(None, None, id="no-reason"),
+        ],
+    )
+    def test_retry_reason_is_cut_to_500_code_points(self, watched_subprocess, state, reason, expected):
+        watched_subprocess, _ = watched_subprocess
+
+        sent = self._report_retry_reason(watched_subprocess, state, reason)
+
+        assert sent["retry_reason"] == expected
+        if state is RetryTask:
+            assert sent["retry_delay_seconds"] == 37
+
 
 @pytest.mark.parametrize(
     ("test_method", "excluded_message_types"),

@@ -3786,7 +3786,7 @@ class TestPopenActivitySubprocessRetryPolicy:
 
 
 # This script acts as a language SDK runtime whose task fails: it has the supervisor evaluate the policy named in
-# its first argument, then reports the retry that the decision asks for.
+# its first argument, then reports the retry that the decision asks for, with a secret added to the reason.
 _RUNTIME_WITH_A_RETRY_POLICY = """
 import socket
 import sys
@@ -3811,14 +3811,16 @@ def send(req_id, body):
 
 receive()
 error = {"language": "go", "error_types": ["*net.OpError"], "message": "refused"}
-send(1, {"type": "EvaluateRetryPolicy", "error": error, "ref": {"path": sys.argv[1]}})
+send(1, {"type": "MaskSecret", "value": "hunter2-hunter2"})
+receive()
+send(2, {"type": "EvaluateRetryPolicy", "error": error, "ref": {"path": sys.argv[1]}})
 decision = receive()[1]
-send(2, {
+send(3, {
     "type": "RetryTask",
     "state": "up_for_retry",
     "end_date": "2026-01-02T03:04:05Z",
     "retry_delay_seconds": decision["retry_delay_seconds"],
-    "retry_reason": decision["reason"],
+    "retry_reason": decision["reason"] + " hunter2-hunter2",
 })
 receive()
 """
@@ -3854,7 +3856,7 @@ def test_a_runtime_retries_as_its_python_retry_policy_decides(_, make_ti_context
     assert exit_code == 0
     [report] = reports
     assert (report["state"], report["retry_delay_seconds"]) == ("up_for_retry", 2.0)
-    assert report["retry_reason"] == "slow down"
+    assert report["retry_reason"] == "slow down ***"
 
 
 class TestPopenActivitySubprocessRetryPolicyCap:
