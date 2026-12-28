@@ -274,6 +274,13 @@ of scope for each:
 - **Closing after inactivity.** The reconciler closes a pull request whose fork CI has not run for
   `close_after_days`.
 
+The pull requests whose fork CI is waiting on a maintainer, oldest update first:
+[`ready for maintainer review` or `needs project ci`, gated to fork CI](https://github.com/apache/airflow/pulls?q=is%3Apr+is%3Aopen+label%3A%22fork+ci+required%22+label%3A%22ready+for+maintainer+review%22%2C%22needs+project+ci%22+sort%3Aupdated-asc).
+The fork CI monitor also posts the ones that have waited more than three days to
+`#internal-airflow-ci-cd` once a day. The search can also return pull requests on the author's turn:
+a green run on a base that is too old keeps `ready for maintainer review`, but its state comment
+asks the author to rebase and push, so the digest leaves it out.
+
 Everything else the skill does (quality criteria, pings, suspicious-change flags) applies as
 usual. To move a single pull request to project CI:
 

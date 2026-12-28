@@ -1571,6 +1571,31 @@ Attention items are expected outcomes that a maintainer should still see: a pull
 closed for gate tampering, and a pull request carrying both override labels. They are listed
 in their own section of the message so they are not mistaken for reconciler failures.
 
+Once a day the message also lists the pull requests that have waited on the maintainers' turn for
+more than three days (`MAINTAINER_TURN_DIGEST_AFTER`): those whose state comment says
+"Maintainers' turn", such as a green run ready for review or `needs project ci`. The wait starts
+when the state comment's state began for the head commit, when the pull request was last marked
+ready for review, or at the latest submitted review by a maintainer, whichever is latest, so a push,
+marking it ready or a review starts it again. A maintainer's review is one by someone other than the
+author with the author association the gate trusts (`TRUSTED_ASSOCIATIONS`: `OWNER`, `MEMBER` or
+`COLLABORATOR`); a committer whose `apache` membership is private is reported as `CONTRIBUTOR`, so
+their review does not count. While that review is newer than the author's last push, comment,
+review or ready for review and is not an approval, the pull request waits for the author and is not
+listed; a reply in a review thread is a review, so answering a comment counts. An approval still
+starts the wait again, since a maintainer has the next step: merging, or adding `use project ci`.
+A green run is listed only while its `CI passed` says success: one whose base is too old to merge
+on has a pending `CI passed` asking the author to rebase. The longest waits come first, at most 25
+of them, with a count of the rest. Only a scheduled run posts the digest, the first one at or after
+08:00 UTC each day: the record carries the day of the last digest, and the workflow keeps it only
+once Slack accepted the message, so a failed post is retried by the next run. A run that could not
+read some pull requests leaves the digest to the next run as well; from 12:00 UTC
+(`MAINTAINER_TURN_DIGEST_LATEST_HOUR`) it posts it anyway, with how many it could not read, so one
+pull request that always fails does not hold it back. The digest is not left out as already
+reported, as the other items are: it repeats every day while the pull requests wait. Beyond what the
+run already reads, it reads the ready-for-review events in the timeline and the last 30 reviews of
+each pull request (`TURN_REVIEWS_READ`), without their comments, since an author's replies can
+outnumber the maintainer's review before them.
+
 Unknown means any of:
 
 - GraphQL or REST error that is not a rate limit or a GitHub server error, or one of those
