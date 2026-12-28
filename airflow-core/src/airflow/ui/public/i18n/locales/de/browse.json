@@ -102,7 +102,7 @@
     },
     "statusHint": {
       "finished": "Die Benachrichtigung ist fehlgeschlagen und wird nicht mehr benutzt. Sie wird noch eine Zeit lang aufbewahrt und dann gelöscht.",
-      "orphaned": "Der Sender dieser Benachrichtigung wurde gestoppt. Die Benachrichtigung wartet auf einen neuen Benachrichtiger-Prozess um fortgesetzt zu werden.",
+      "orphaned": "Der Triggerer-Prozess, auf dem diese Benachrichtigung lief, wurde gestoppt. Die Benachrichtigung wartet auf einen neuen Triggerer-Prozess, um fortgesetzt zu werden.",
       "paused": "Alle Beobachter von dem Trigger sind pausiert. Der Trigger wird nicht ausgeführt o lange kein Beobachter gestartet wird."
     }
   },
