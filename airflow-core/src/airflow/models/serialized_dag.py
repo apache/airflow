@@ -720,9 +720,7 @@ class SerializedDagModel(Base):
                 dag.data["dag"]["deadline"] = cls._resolve_deadline_references(
                     dag.data["dag"]["deadline"], dag.dag_id, session
                 )
-            existing_serialized_dag = session.scalar(
-                select(cls).where(cls.dag_id == dag.dag_id).order_by(cls.created_at.desc()).limit(1)
-            )
+            existing_serialized_dag = session.scalar(cls.latest_item_select_object(dag.dag_id))
 
             if (
                 existing_serialized_dag

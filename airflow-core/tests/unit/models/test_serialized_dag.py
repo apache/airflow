@@ -1373,6 +1373,70 @@ class TestSerializedDagModel:
         assert alert is not None
         assert alert.id == orig_alert.id
 
+    def test_deadline_reuse_compares_against_highest_version_number(self, testing_dag_bundle, session):
+        """Deadline UUIDs are reused from the max version_number, not the max created_at."""
+        dag_id = "test_deadline_reuse_latest_version"
+
+        dag = DAG(
+            dag_id=dag_id,
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(minutes=5),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        )
+        EmptyOperator(task_id="task1", dag=dag)
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        # Give version 1 a task instance so the deadline change creates version 2.
+        scheduler_dag.create_dagrun(
+            run_id="test1",
+            run_after=DEFAULT_DATE,
+            state=DagRunState.QUEUED,
+            logical_date=DEFAULT_DATE,
+            data_interval=(DEFAULT_DATE, DEFAULT_DATE),
+            triggered_by=DagRunTriggeredByType.TEST,
+            run_type=DagRunType.MANUAL,
+        )
+        session.commit()
+
+        dag.deadline = DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_QUEUED_AT,
+            interval=timedelta(minutes=10),
+            callback=AsyncCallback(empty_callback_for_deadline),
+        )
+        SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session)
+        session.commit()
+
+        v1 = DagVersion.get_version(dag_id, 1, session=session)
+        v2 = DagVersion.get_version(dag_id, 2, session=session)
+        assert v2 is not None
+        v2_serdag = session.scalar(select(SDM).where(SDM.dag_version_id == v2.id))
+        v2_hash = v2_serdag.dag_hash
+        v2_deadline_uuids = list(v2_serdag.data["dag"]["deadline"])
+
+        # Invert created_at: version 1's serdag looks "newer" than version 2's.
+        session.execute(
+            update(SDM)
+            .where(SDM.dag_version_id == v1.id)
+            .values(created_at=v2_serdag.created_at + timedelta(days=1))
+        )
+        session.commit()
+        session.expunge_all()
+
+        # Re-serialize the exact same Dag — nothing changed since version 2.
+        did_write = SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session)
+        session.commit()
+        session.expunge_all()
+
+        assert did_write is False
+        assert (
+            session.scalar(select(func.count()).select_from(DagVersion).where(DagVersion.dag_id == dag_id))
+            == 2
+        )
+        v2_serdag = session.scalar(select(SDM).where(SDM.dag_version_id == v2.id))
+        assert v2_serdag.dag_hash == v2_hash
+        assert v2_serdag.data["dag"]["deadline"] == v2_deadline_uuids
+
     def test_write_dag_with_deadline_passes_schema_validation(self, testing_dag_bundle, session):
         """The persisted serialized Dag for a deadline-bearing Dag must satisfy the JSON schema.
 
