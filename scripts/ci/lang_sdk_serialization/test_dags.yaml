@@ -655,6 +655,37 @@ dags:
         retry_policy: null
         upstream: [inherits]
 
+  # A Dag-level policy reaches a setup and a task in a group. A teardown with `retry_policy: null`
+  # opts out of it.
+  - dag_id: conformance_retry_policy_setup_teardown
+    requires: [retry_policy, setup_teardown]
+    retry_policy: true
+    groups: [job]
+    tasks:
+      - task_id: create_cluster
+        is_setup: true
+      - task_id: run_query
+        group: job
+        upstream: [create_cluster]
+      - task_id: delete_cluster
+        is_teardown: true
+        retry_policy: null
+        upstream: [create_cluster, job.run_query]
+
+  # A Dag-level policy reaches a task that triggers another Dag, and such a task with `retry_policy:
+  # null` opts out of it.
+  - dag_id: conformance_retry_policy_trigger_dag_run
+    requires: [retry_policy, trigger_dag_run]
+    retry_policy: true
+    tasks:
+      - task_id: inherits
+        trigger_dag_run:
+          trigger_dag_id: conformance_minimal
+      - task_id: opts_out
+        retry_policy: null
+        trigger_dag_run:
+          trigger_dag_id: conformance_once
+
   # The gate of a loop is a task, so a Dag-level policy reaches it as well, whether or not the body
   # task has the policy.
   - dag_id: conformance_retry_policy_loop_gate

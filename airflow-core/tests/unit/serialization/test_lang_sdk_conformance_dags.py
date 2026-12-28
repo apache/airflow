@@ -77,6 +77,25 @@ def test_a_dag_level_policy_reaches_a_task_that_sets_none_and_a_task_can_opt_out
     assert dag["default_args"]["__var"] == {"has_retry_policy": True}
 
 
+@pytest.mark.parametrize(
+    ("dag_id", "expected"),
+    [
+        pytest.param(
+            "conformance_retry_policy_setup_teardown",
+            {"create_cluster": True, "job.run_query": True, "delete_cluster": False},
+            id="setup-and-grouped-task",
+        ),
+        pytest.param(
+            "conformance_retry_policy_trigger_dag_run",
+            {"inherits": True, "opts_out": False},
+            id="trigger-dag-run",
+        ),
+    ],
+)
+def test_a_dag_level_policy_reaches_every_kind_of_task_that_sets_none(dag_id, expected):
+    assert get_retry_policy_flags(serialize(dag_id)) == expected
+
+
 def test_a_dag_level_policy_reaches_the_gate_of_a_loop():
     dag = serialize("conformance_retry_policy_loop_gate")
 
