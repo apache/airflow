@@ -20,7 +20,7 @@ from __future__ import annotations
 import datetime
 import random
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Event, Thread
 from unittest import mock
 
 import pytest
@@ -2690,6 +2690,91 @@ def test_selected_state_patch_and_clear_take_locks_in_the_same_order(completed_l
         futures = [pool.submit(patch_state), pool.submit(clear)]
         for future in futures:
             future.result(timeout=30)
+
+
+@pytest.fixture
+def running_task(dag_maker, session):
+    with dag_maker("clear_running"):
+        EmptyOperator(task_id="selected", retries=3)
+    dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
+    for ti in dr.task_instances:
+        ti.state = TaskInstanceState.RUNNING
+        ti.try_number = 1
+    session.commit()
+    return {ti.task_id: ti.id for ti in dr.task_instances}
+
+
+def _finish_attempt(ti_id, state):
+    """Do what a worker's report does: lock the attempt and store its state, on another connection."""
+
+    def report():
+        with create_session() as worker_session:
+            ti = worker_session.scalar(select(TI).where(TI.id == ti_id).with_for_update(of=TI))
+            ti.state = state
+            if state == TaskInstanceState.UP_FOR_RETRY:
+                ti.prepare_db_for_next_try(worker_session)
+
+    # Sessions are per thread.
+    thread = Thread(target=report)
+    thread.start()
+    thread.join(timeout=10)
+    return not thread.is_alive()
+
+
+@pytest.mark.backend("mysql", "postgres")
+@pytest.mark.parametrize("state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
+def test_clear_reruns_task_that_finished_after_it_was_selected(running_task, session, state):
+    selected = session.get(TI, running_task["selected"])
+    assert selected.state == TaskInstanceState.RUNNING
+    assert _finish_attempt(selected.id, state)
+
+    (cleared,) = clear_task_instances([selected], session)
+    session.commit()
+
+    assert (cleared.try_number, cleared.state, cleared.working_set) == (2, None, True)
+    archived = session.get(TI, running_task["selected"])
+    assert (archived.state, archived.working_set) == (state, None)
+
+
+@pytest.mark.backend("mysql", "postgres")
+def test_clear_takes_next_try_when_attempt_was_replaced_after_it_was_selected(running_task, session):
+    selected = session.get(TI, running_task["selected"])
+    assert _finish_attempt(selected.id, TaskInstanceState.UP_FOR_RETRY)
+
+    (cleared,) = clear_task_instances([selected], session)
+    session.commit()
+
+    assert cleared.id != running_task["selected"]
+    assert (cleared.try_number, cleared.state, cleared.max_tries) == (2, None, 4)
+    archived = session.get(TI, running_task["selected"])
+    assert (archived.state, archived.working_set) == (TaskInstanceState.FAILED, None)
+
+
+@pytest.mark.backend("mysql", "postgres")
+def test_clear_waits_for_report_that_is_not_committed(running_task, session):
+    selected_id = running_task["selected"]
+
+    def clear():
+        with create_session() as clear_session:
+            clear_task_instances([clear_session.get(TI, selected_id)], clear_session)
+
+    session.get(TI, selected_id, with_for_update={"of": TI}).state = TaskInstanceState.SUCCESS
+    session.flush()
+    clear_thread = Thread(target=clear)
+    clear_thread.start()
+    clear_thread.join(timeout=1)
+    waited = clear_thread.is_alive()
+    session.commit()
+    clear_thread.join(timeout=30)
+
+    assert waited
+    attempts = session.execute(
+        select(TI.try_number, TI.state, TI.working_set)
+        .where(TI.task_id == "selected")
+        .order_by(TI.try_number)
+        .execution_options(include_all_attempts=True)
+    ).all()
+    assert attempts == [(1, TaskInstanceState.SUCCESS, None), (2, None, True)]
 
 
 def test_ordinary_loop_task_clear_does_not_allocate_fork(completed_loop, session):

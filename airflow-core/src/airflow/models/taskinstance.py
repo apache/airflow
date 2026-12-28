@@ -179,6 +179,8 @@ _PER_ATTEMPT_COLUMNS = (
 # Task instances per batch of ``_reset_orphaned_attempts``: its archive UPDATE binds up to 3 parameters
 # per task instance, and SQLite before 3.32 allows 999 per statement.
 _RESET_BATCH_SIZE = 250
+# Task instances locked per statement by ``_lock_attempts_to_clear``, one parameter each.
+_CLEAR_LOCK_BATCH_SIZE = 500
 tracer = trace.get_tracer(__name__)
 
 if TYPE_CHECKING:
@@ -509,6 +511,47 @@ def _pin_versionless_tis_to_run_version(dag_run: DagRun, dag_version_id: UUID, s
     )
 
 
+def _lock_attempts_to_clear(tis: Iterable[TaskInstance], *, session: Session) -> dict[UUID, TaskInstance]:
+    """
+    Lock and reload the attempts to clear, by the ID of the attempt that was selected.
+
+    A worker reports the state of a plain task without locking its Dag run. So since the selection, even
+    under the run's lock, the attempt may have finished or have been replaced by the next try. The next
+    try is then cleared in its place.
+    """
+    selected = {ti.id: ti.working_set is True for ti in tis}
+    # Reloading would drop changes that were not flushed.
+    session.flush()
+    query = select(TaskInstance).with_for_update(of=TaskInstance).execution_options(populate_existing=True)
+    locked: dict[UUID, TaskInstance] = {}
+    for ids in chunks(sorted(selected), _CLEAR_LOCK_BATCH_SIZE):
+        rows = session.scalars(
+            query.where(TaskInstance.id.in_(ids))
+            .order_by(TaskInstance.id)
+            .execution_options(include_all_attempts=True)
+        )
+        locked.update((ti.id, ti) for ti in rows)
+
+    to_clear: dict[UUID, TaskInstance] = {}
+    for ti_id, was_current in selected.items():
+        ti = locked.get(ti_id)
+        if ti is not None and ti.working_set is not True and was_current:
+            ti = session.scalar(
+                query.where(
+                    TaskInstance.dag_id == ti.dag_id,
+                    TaskInstance.run_id == ti.run_id,
+                    TaskInstance.task_id == ti.task_id,
+                    TaskInstance.region_id == ti.region_id,
+                    TaskInstance.region_index == ti.region_index,
+                    TaskInstance.working_set.is_(True),
+                )
+            )
+        if ti is None or ti.working_set is not True:
+            raise ValueError("An archived task instance cannot be cleared")
+        to_clear[ti_id] = ti
+    return to_clear
+
+
 def clear_task_instances(
     tis: list[TaskInstance],
     session: Session,
@@ -586,10 +629,8 @@ def clear_task_instances(
         return latest_dag_versions[dag_id]
 
     cleared = []
-    for original in tis:
-        ti = original if original in session else session.get(TaskInstance, original.id)
-        if ti is None or ti.working_set is not True:
-            raise ValueError("An archived task instance cannot be cleared")
+    for selected_id, attempt in _lock_attempts_to_clear(tis, session=session).items():
+        ti = attempt
         if ti.state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING):
             if prevent_running_task:
                 raise AirflowClearRunningTaskException(
@@ -601,7 +642,7 @@ def clear_task_instances(
         # If a task is cleared when running and the prevent_running_task is false,
         # set its state to RESTARTING so that
         # the task is terminated and becomes eligible for retry.
-        elif ti.id in superseded_ti_ids or (
+        elif selected_id in superseded_ti_ids or (
             ti.region_id == SENTINEL_REGION_ID and (ti.dag_id, ti.run_id, ti.task_id) in legacy_keys
         ):
             ti.archive(reason="superseded", session=session)
