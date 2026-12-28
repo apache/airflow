@@ -2389,6 +2389,50 @@ def search_discovery_candidates(
         )
 
 
+# The search index lists a pull request some minutes after it is opened or pushed to, while the pull
+# request list has it at once. A push lands near the top of the list sorted by update.
+UNINDEXED_PULL_REQUESTS_READ = 30
+
+
+def find_unindexed_pull_requests(
+    client: GitHubClient, repo: str, *, since: datetime, listed: set[int]
+) -> list[int]:
+    """The open pull requests without `fork ci required` updated since then that the search did not list."""
+    pulls = client.rest_get(
+        f"repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page={UNINDEXED_PULL_REQUESTS_READ}"
+    )
+    return [
+        pull["number"]
+        for pull in pulls
+        if pull["number"] not in listed
+        and (updated := parse_github_datetime(pull["updated_at"])) is not None
+        and updated >= since
+        and LABEL_FORK_CI_REQUIRED not in {label["name"] for label in pull["labels"]}
+    ]
+
+
+def convert_to_discovery_node(node: dict[str, Any]) -> dict[str, Any]:
+    """
+    Give a pull request read with ``PassTwoFields`` the commit status names ``DISCOVERY_QUERY`` uses.
+
+    There ``context`` is `CI passed` and ``forkStatus`` the fork CI status, which ``discover`` reads
+    to recognise a release to project CI.
+    """
+    commits = []
+    for commit_node in (node.get("commits") or {}).get("nodes") or []:
+        commit = commit_node.get("commit") or {}
+        status = commit.get("status") or {}
+        commits.append(
+            {
+                "commit": {
+                    **commit,
+                    "status": {"context": status.get("ciPassed"), "forkStatus": status.get("context")},
+                }
+            }
+        )
+    return {**node, "commits": {"nodes": commits}}
+
+
 class Discovery(NamedTuple):
     labelled: list[int]
     ungated: list[dict[str, Any]]
@@ -2538,9 +2582,21 @@ def discover_by_search(
     Return the numbers labelled, and those whose `CI passed` got project CI's `success`, see
     ``report_orphaned_ci_passed``.
     """
-    discovery = discover(
-        client, configs, search_discovery_candidates(client, repo=repo, now=now), repo=repo, unknown=unknown
-    )
+    candidates = list(search_discovery_candidates(client, repo=repo, now=now))
+    try:
+        unindexed = find_unindexed_pull_requests(
+            client, repo, since=now - DISCOVERY_WINDOW, listed={node["number"] for node in candidates}
+        )
+        candidates.extend(
+            convert_to_discovery_node(node)
+            for node in fetch_open_pull_requests(client, unindexed, repo=repo)
+            if LABEL_FORK_CI_REQUIRED not in _labels(node)
+        )
+    except GitHubError as e:
+        console_print(
+            f"[warning]Pull requests the search does not list yet are left for the next run: {e}[/]"
+        )
+    discovery = discover(client, configs, candidates, repo=repo, unknown=unknown)
     ci_passed_written: list[int] = []
     for node in discovery.ungated:
         if LABEL_USE_PROJECT_CI in _labels(node):
