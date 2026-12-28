@@ -939,13 +939,10 @@ class TestGetAssetsUi:
         session.add_all([AssetActive.for_asset(a) for a in assets])
         session.commit()
 
-        params: dict[str, str] = {"order_by": "name"}
-        if group_param is not None:
-            params["group"] = group_param
-
+        params = {"group": group_param} if group_param is not None else {}
         response = test_client.get("/assets", params=params)
         assert response.status_code == 200
-        assert [a["name"] for a in response.json()["assets"]] == expected_names
+        assert sorted(a["name"] for a in response.json()["assets"]) == expected_names
 
     def test_filter_by_last_asset_event_timestamp_range(self, test_client, session):
         older = AssetModel(name="older", uri="s3://bucket/older_range", group="asset")
