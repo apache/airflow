@@ -117,3 +117,7 @@ class DatabricksUnityMCPTransportError(DatabricksUnityMCPError):
     When this interrupts a tool call, the tool may or may not have run, so the call is not
     retried automatically.
     """
+
+
+class DatabricksKnowledgeError(AirflowException):
+    """Raised when a Databricks Knowledge API operation fails or returns an invalid or ambiguous response."""
