@@ -90,6 +90,9 @@ from airflow.utils.session import create_session_async
 
 log = logging.getLogger(__name__)
 
+# Also matched by ui/src/main.tsx and raised by the Keycloak auth manager middleware, which can't import it.
+INVALID_JWT_TOKEN_DETAIL = "Invalid JWT token"
+
 if TYPE_CHECKING:
     from sqlalchemy.sql import Select
 
@@ -141,7 +144,7 @@ async def resolve_user_from_token(token_str: str | None) -> BaseUser:
     except ExpiredSignatureError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token Expired")
     except InvalidTokenError:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid JWT token")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=INVALID_JWT_TOKEN_DETAIL)
 
 
 # Sentinel marker that designates a `request.state.user` value as having come from a
@@ -206,37 +209,26 @@ async def get_user(
 
 
 def _is_unauthenticated(error: HTTPException) -> bool:
-    # The UI's own login redirect rule (ui/src/main.tsx): a missing or expired token is a 401, and
-    # an invalid one is a 403 with this detail. Any other 403 is a signed-in user without access.
+    # Same rule as the UI's login redirect in ui/src/main.tsx, so a page load and the UI's API calls agree.
     return error.status_code == status.HTTP_401_UNAUTHORIZED or (
-        error.status_code == status.HTTP_403_FORBIDDEN and error.detail == "Invalid JWT token"
+        error.status_code == status.HTTP_403_FORBIDDEN and error.detail == INVALID_JWT_TOKEN_DETAIL
     )
-
-
-async def get_optional_user(
-    request: Request,
-    bearer_credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-) -> BaseUser | None:
-    """Return the authenticated user, or ``None`` when the request is unauthenticated."""
-    try:
-        return await get_user(request, _oauth_token=None, bearer_credentials=bearer_credentials)
-    except HTTPException as error:
-        if not _is_unauthenticated(error):
-            raise
-        return None
 
 
 async def page_requires_login(
     request: Request,
     bearer_credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> bool:
-    """Whether a UI page load should be sent to login; any other failure serves the UI, as before."""
+    """Whether a UI page load should be sent to login; any other failure serves the UI."""
     try:
-        return await get_optional_user(request, bearer_credentials) is None
-    except Exception:
+        # A None user is not signed out: Keycloak returns None for a valid browser token it could not refresh.
+        await get_user(request, _oauth_token=None, bearer_credentials=bearer_credentials)
+    except Exception as error:
+        if isinstance(error, HTTPException) and _is_unauthenticated(error):
+            return True
         # The UI's own API calls report the real error; a page load is no stricter than they are.
         log.warning("Could not resolve the user of a UI page load, serving the UI", exc_info=True)
-        return False
+    return False
 
 
 def collect_request_tokens(

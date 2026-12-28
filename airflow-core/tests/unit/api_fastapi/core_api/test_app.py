@@ -462,7 +462,7 @@ class TestWebappAuthentication:
         side_effect=RuntimeError("auth backend unavailable"),
     )
     def test_page_serves_ui_when_user_cannot_be_resolved(
-        self, mock_get_user, mock_template_response, unauthenticated_test_client
+        self, mock_get_user, mock_template_response, unauthenticated_test_client, caplog
     ):
         response = unauthenticated_test_client.get(
             "/dags/example", headers={"Accept": "text/html"}, follow_redirects=False
@@ -470,6 +470,7 @@ class TestWebappAuthentication:
 
         assert response.status_code == 200
         mock_template_response.assert_called_once()
+        assert "Could not resolve the user of a UI page load, serving the UI" in caplog
 
     def test_redirect_preserves_root_path_once(self):
         app = FastAPI(root_path="/airflow")
