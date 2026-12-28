@@ -56,10 +56,12 @@ What this demonstrates
   years; otherwise it is held back and listed for the reviewer with the reason. A finding that
   quotes "rose 14%" but says 18% is held back, and so is a rounded or converted figure, which is
   why the synthesis prompt asks for figures exactly as the passages write them. "$96 billion"
-  doesn't match "$96 million", and 18% doesn't match "18 countries", but a figure from a table can
-  only be matched by its number, since a table gives its unit once, in a heading. The check
-  compares figures and quotes, not meaning, so the reviewer still reads each finding against its
-  quote.
+  doesn't match "$96 million", and 18% doesn't match "18 countries". An amount from a table can only
+  be matched by its number, since a table gives its unit once, in a heading; a percentage needs its
+  percent sign beside it, so one from a column that has the sign only in its heading is held back. A
+  number written as part of a word or a range, such as "2.5x" or the 10 in "10-14%", or in words, such
+  as "doubled", isn't checked. The check compares figures and quotes, not meaning, so the reviewer
+  still reads each finding against its quote.
   ``MIN_SOURCES_PER_FINDING`` sets how many passages each needs, and ``MIN_QUOTE_WORDS`` how long its quote must be. The executive summary and the
   recommendations are not checked, and the report says so.
 * :doc:`apache-airflow:authoring-and-scheduling/dynamic-task-mapping` -- the model decides

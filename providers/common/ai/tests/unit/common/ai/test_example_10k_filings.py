@@ -812,18 +812,38 @@ def test_figures_match_however_they_are_written():
 @pytest.mark.parametrize(
     ("finding", "passage", "missing"),
     [
-        pytest.param("Sales were $96 billion.", "Sales were $96 million.", "96 billion", id="other-scale"),
+        pytest.param("Sales were $96 billion.", "Sales were $96 million.", "$96 billion", id="other-scale"),
         pytest.param("Sales rose 18%.", "We sell in 18 countries.", "18%", id="percent-against-a-count"),
         pytest.param("Sales rose 18 percent.", "Sales rose 18%.", None, id="percent-spelled-out"),
         pytest.param("Sales fell 2%.", "| Sales | (2 | )% |", None, id="percent-in-table-cells"),
         pytest.param("Sales were $96,169 million.", "| $ | 96,169 |", None, id="table-without-its-unit"),
         pytest.param("Sales were $1.2bn.", "Sales were $1.2 billion.", None, id="suffix"),
-        pytest.param("Sales were $1.2bn.", "Sales were $1 billion.", "1.2bn", id="suffix-keeps-decimals"),
+        pytest.param("Sales were $1.2bn.", "Sales were $1 billion.", "$1.2bn", id="suffix-keeps-decimals"),
         pytest.param("As Item 7 says, sales rose 5%.", "Sales rose 5%.", None, id="item-number"),
         pytest.param(
             "COVID-19 cut 401(k), Rule 12b-2 and 10-K costs 5%.", "Costs fell 5%.", None, id="names"
         ),
         pytest.param("Item 7 shows 14 stores.", "Item 14 lists 7 stores.", "14", id="item-is-no-figure"),
+        pytest.param("It closed 7 stores.", "ITEM 7. MD&A", "7", id="item-in-capitals"),
+        pytest.param("As ITEM 7 says, sales rose 5%.", "Sales rose 5%.", None, id="states-item-in-capitals"),
+        pytest.param(
+            "Net sales were $391,035 million.",
+            "| Net sales | $ | 391,035 |\n| % of total | 100 |",
+            None,
+            id="percent-sign-in-the-next-row",
+        ),
+        pytest.param("An 18-percent increase.", "Sales rose 14%.", "18-percent", id="hyphen-percent"),
+        pytest.param("A 14-percent increase.", "Sales rose 14%.", None, id="hyphen-percent-matches"),
+        pytest.param(
+            "A 2-percentage-point rise.", "A rise of 2 percentage points.", None, id="hyphen-percentage-point"
+        ),
+        pytest.param("A $110-billion buyback.", "Sales of $96 billion.", "$110-billion", id="hyphen-word"),
+        pytest.param("Sales were $1.2 bn.", "Sales were $1.2 million.", "$1.2 bn", id="space-before-suffix"),
+        pytest.param("Sales were $1.2 B.", "Sales were $1.2 million.", "$1.2 B", id="space-before-letter"),
+        pytest.param("Sales were $1.2 bn.", "Sales were $1.2 billion.", None, id="spaced-suffix-matches"),
+        pytest.param("It did 14 M&A deals.", "It closed 14 deals.", None, id="letter-that-is-no-unit"),
+        pytest.param("It opened 14 stores.", "Sales rose 14%.", "14", id="count-against-a-percent"),
+        pytest.param("Sales rose 74%.", "| Growth, % | 74 |", "74%", id="percent-sign-only-in-a-heading"),
     ],
 )
 def test_a_figure_matches_by_its_number_and_unit(finding, passage, missing):

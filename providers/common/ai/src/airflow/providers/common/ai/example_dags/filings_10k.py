@@ -118,19 +118,22 @@ def _normalize_text(text: str) -> str:
 
 
 # An item's number names a part of the filing, not a figure: every passage's heading has one.
-_ITEM_NUMBER = re.compile(r"\bItem\s+\d{1,2}[A-C]?\b(?!\s*%|[.,]\d)")
+# Some filings write it in capitals.
+_ITEM_NUMBER = re.compile(r"\bItem\s+\d{1,2}[A-C]?\b(?!\s*%|[.,]\d)", re.IGNORECASE)
 
 # A figure in a statement or a passage, with its unit when one follows it: "14%", "96.2 billion",
-# "$1.2bn", or a percentage laid out in table cells, "| (2 | )% |". Not a number inside a word or a
-# name, such as the 3 in "S3", the 10 in "10-K", the 19 in "COVID-19", the 401 in "401(k)" or the
-# 12 in "Rule 12b-2".
+# "$1.2bn", "18-percent", or a percentage laid out in the cells of one table row, "| (2 | )% |". A
+# single letter after a space is a unit only for an amount in dollars: "$1.2 B", but not "5 K runs".
+# Not a number inside a word or a name, such as the 3 in "S3", the 10 in "10-K", the 19 in
+# "COVID-19", the 401 in "401(k)" or the 12 in "Rule 12b-2". Nor a number joined to a word or a
+# range by other text, such as "2.5x" or the 10 in "10-14%": those are not checked.
 _FIGURE = re.compile(
-    r"""(?<![\w.])(?<![a-z]-)
+    r"""(?P<dollars>\$\s?)?(?<![\w.])(?<![a-z]-)
     (?P<number>\d[\d,]*(?:\.\d+)?)
     (?:
-        [\s|)]*(?P<percent>%|percent(?:age\s+points?)?\b)
-        | \s*(?P<word>thousand|million|billion|trillion)\b
-        | (?P<suffix>bn|mn|tn|[kmbt])(?![\w-])
+        (?:-|(?:[^\S\n]|[|)])*)(?P<percent>%|percent(?:age[\s-]+points?)?\b)
+        | (?:-|\s*)(?P<word>thousand|million|billion|trillion)\b
+        | (?P<suffix>\s?(?:bn|mn|tn)|(?(dollars)\s?)[kmbt])(?![\w&-])
         | (?![\w-]|[.,]\d|\([a-z]\))
     )""",
     re.IGNORECASE | re.VERBOSE,
@@ -171,7 +174,7 @@ def _extract_figures(text: str) -> list[_Figure]:
         elif match["word"]:
             unit = match["word"].lower()
         elif match["suffix"]:
-            unit = _SUFFIXES[match["suffix"].lower()]
+            unit = _SUFFIXES[match["suffix"].strip().lower()]
         elif number == number.to_integral_value() and 1900 <= number <= 2100 and "," not in digits:
             continue
         figures.append(_Figure(number, unit, " ".join(match.group().split()).rstrip(",")))
@@ -182,14 +185,17 @@ def _is_same_figure(stated: _Figure, in_passage: _Figure) -> bool:
     """
     Whether a passage's figure is the one a statement gives.
 
-    A percentage matches only a percentage. "96 billion" doesn't match "96 million", but matches a
-    96 with no unit: a table gives its unit once, in a heading the passage may not hold.
+    A percentage matches only a percentage, and a number that isn't one never does. "96 billion"
+    doesn't match "96 million", but matches a 96 with no unit: a table gives its unit once, in a
+    heading the passage may not hold.
     """
     if stated.number != in_passage.number:
         return False
-    if stated.unit is None or stated.unit == in_passage.unit:
+    if stated.unit == in_passage.unit:
         return True
-    return stated.unit != "%" and in_passage.unit is None
+    if "%" in (stated.unit, in_passage.unit):
+        return False
+    return stated.unit is None or in_passage.unit is None
 
 
 def _get_cited_labels(statement: dict) -> list[str]:
