@@ -5003,6 +5003,34 @@ class TestDataprocCreateBatchOperatorDurable:
             name=operation_name
         )
 
+    def test_on_kill_after_resource_not_ready_retry_attaches_cancels_attached_batch(self, mock_hook):
+        operation_name = f"projects/{GCP_PROJECT}/regions/{GCP_REGION}/operations/op-2"
+        first_operation = MagicMock(
+            spec_set=["metadata", "cancel"],
+            metadata=MagicMock(spec_set=["batch"], batch=f"prefix/{BATCH_ID}"),
+        )
+        mock_hook.return_value.create_batch.side_effect = [first_operation, AlreadyExists("exists")]
+        mock_hook.return_value.check_error_for_resource_is_not_ready_msg.side_effect = [True, False]
+        mock_hook.return_value.get_batch.return_value = Batch(
+            state=Batch.State.RUNNING, operation=operation_name
+        )
+        op = self._make_operator(batch_id=BATCH_ID, num_retries_if_resource_is_not_ready=1)
+
+        def kill_during_retry_wait():
+            yield Batch(state=Batch.State.FAILED, state_message="resource not ready")
+            op.on_kill()
+            yield Batch(state=Batch.State.SUCCEEDED)
+
+        waits = kill_during_retry_wait()
+        mock_hook.return_value.wait_for_batch.side_effect = lambda **kwargs: next(waits)
+
+        op.execute(self._context(None))
+
+        first_operation.cancel.assert_not_called()
+        mock_hook.return_value.get_operations_client.return_value.cancel_operation.assert_called_once_with(
+            name=operation_name
+        )
+
 
 class TestDataprocDeleteBatchOperator:
     @mock.patch(DATAPROC_PATH.format("DataprocHook"))

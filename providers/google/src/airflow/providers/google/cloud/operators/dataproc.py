@@ -2808,6 +2808,9 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
             # A repeated request_id returns the deleted batch's operation.
             self.operation = self._create_batch(requested_batch_id, request_id=None)
         except AlreadyExists:
+            self.operation = None
+            self._batch = None
+            self._attached_batch_id = batch_id
             self.log.info("Batch with given id already exists.")
             self.log.info("Attaching to the job %s if it is still running.", requested_batch_id)
         else:
