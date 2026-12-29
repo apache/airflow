@@ -23,13 +23,14 @@ import pytest
 from airflow.exceptions import TaskDeferred
 from airflow.providers.anthropic.exceptions import (
     AnthropicBatchJobError,
-    AnthropicBatchTimeout,
     AnthropicTriggerEventError,
 )
 from airflow.providers.anthropic.hooks.anthropic import AnthropicHook
 from airflow.providers.anthropic.sensors.batch import AnthropicBatchSensor
 from airflow.providers.anthropic.triggers.batch import AnthropicBatchTrigger
-from airflow.providers.common.compat.sdk import AirflowSkipException
+from airflow.providers.common.compat.sdk import AirflowSensorTimeout, AirflowSkipException
+
+from tests_common.test_utils.version_compat import get_base_airflow_version_tuple
 
 pytest.importorskip("anthropic")
 
@@ -85,10 +86,55 @@ class TestAnthropicBatchSensorDeferrable:
         with pytest.raises(AnthropicBatchJobError, match="boom"):
             sensor.execute_complete({}, {"status": "error", "batch_id": "b1", "message": "boom"})
 
-    def test_execute_complete_timeout_raises(self):
+    def test_execute_complete_timeout_raises_sensor_timeout(self):
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1")
-        with pytest.raises(AnthropicBatchTimeout):
+        with pytest.raises(AirflowSensorTimeout, match="slow"):
             sensor.execute_complete({}, {"status": "timeout", "batch_id": "b1", "message": "slow"})
+
+    @pytest.mark.parametrize(
+        "flag",
+        [
+            "soft_fail",
+            pytest.param(
+                "never_fail",
+                marks=pytest.mark.skipif(
+                    (3, 0, 0) <= get_base_airflow_version_tuple() < (3, 1, 8),
+                    reason="BaseSensorOperator.resume_execution ignores never_fail on Airflow 3.0.0-3.1.7",
+                ),
+            ),
+        ],
+    )
+    def test_resume_on_timeout_skips_when_flag_set(self, flag):
+        sensor = AnthropicBatchSensor(task_id="s", batch_id="b1", deferrable=True, **{flag: True})
+        event = {"status": "timeout", "batch_id": "b1", "message": "slow"}
+        with pytest.raises(AirflowSkipException):
+            sensor.resume_execution("execute_complete", {"event": event}, {})
+
+    @pytest.mark.parametrize(
+        ("flags", "expected"),
+        [
+            pytest.param({"never_fail": True}, AirflowSkipException, id="never_fail"),
+            # Same as poke mode: soft_fail covers timeouts, not batch errors.
+            pytest.param({"soft_fail": True}, AnthropicBatchJobError, id="soft_fail"),
+            pytest.param({}, AnthropicBatchJobError, id="no-flag"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "event",
+        [
+            pytest.param({"status": "error", "batch_id": "b1", "message": "boom"}, id="error-event"),
+            pytest.param(
+                {"status": "success", "batch_id": "b1", "request_counts": {"succeeded": 4, "errored": 1}},
+                id="partial-error",
+            ),
+        ],
+    )
+    def test_resume_on_batch_error(self, event, flags, expected):
+        sensor = AnthropicBatchSensor(
+            task_id="s", batch_id="b1", deferrable=True, fail_on_partial_error=True, **flags
+        )
+        with pytest.raises(expected):
+            sensor.resume_execution("execute_complete", {"event": event}, {})
 
     def test_execute_complete_success(self):
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1")

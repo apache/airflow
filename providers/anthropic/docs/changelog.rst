@@ -20,6 +20,13 @@
 Changelog
 ---------
 
+.. note::
+    ``AnthropicBatchSensor`` in deferrable mode now raises ``AirflowSensorTimeout`` instead of
+    ``AnthropicBatchTimeout`` when the batch does not finish in time, as it already did in poke and
+    reschedule mode. Airflow does not retry a task that fails with ``AirflowSensorTimeout``, so ``retries``
+    no longer applies to these timeouts; raise the sensor's ``timeout`` if you relied on it. Update any
+    callback that checks for ``AnthropicBatchTimeout`` from this sensor.
+
 1.2.1
 .....
 
