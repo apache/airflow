@@ -158,16 +158,20 @@ reason, in these cases:
   durable execution on. That is safe only when the retry sees the same directory. A retry
   that runs in a new Kubernetes pod or on another Celery worker, where the path exists but is
   empty, replays the first attempt's commands and carries on without the files they wrote.
-  A sandbox capability built per run by a function cannot be seen here either. Nor can one
-  declared in an agent spec file (``agent_params={"spec_file": ...}``), nor
-  ``LocalStack(manage_container=True)`` from ``pydantic-ai-harness``, which starts an empty
-  container for each run without going through ``get_workspace()``. For these, durable
-  execution stays on, under the default and with ``durable=True``, and a retry replays the
-  recorded commands without running them, then carries on in a new, empty environment. Pass
-  ``durable=False`` to such a task. If a capability's ``get_workspace()`` raises when the task
-  runs, the default turns durable execution off, while ``durable=True`` logs a warning and
-  stays on. Pass ``durable=False`` if that capability creates a sandbox, or ``durable=True`` if
-  it does not. Tool metadata
+  When a function builds the sandbox capability for each run, pydantic-ai refuses to run the
+  agent durably: the default then runs it without durable execution, and ``durable=True`` fails
+  the task.
+  The operator cannot see a sandbox declared in an agent spec file
+  (``agent_params={"spec_file": ...}``), nor ``LocalStack(manage_container=True)`` from
+  ``pydantic-ai-harness``, which starts an empty container for each run without going through
+  ``get_workspace()``. For these two, durable execution stays on, under the default and with
+  ``durable=True``, and a retry replays the recorded commands without running them, then carries
+  on in a new, empty environment. Pass ``durable=False`` to such a task, and remove an
+  ``AirflowDurability`` capability you passed yourself, which ``durable=False`` does not turn off.
+  If a capability's ``get_workspace()`` raises when the task runs, the default turns durable
+  execution off, while ``durable=True``, or an ``AirflowDurability`` capability of your own,
+  stays on and only logs a warning. Turn it off in the same way if that capability creates a
+  sandbox, or pass ``durable=True`` if it does not. Tool metadata
   does not change either sandbox rule: durable execution stays off, and ``durable=True`` is
   refused, even when every tool that uses the sandbox has ``{"airflow": False}``.
   When the last response in ``message_history`` names an existing sandbox, the run continues
@@ -228,7 +232,9 @@ model request counts too: adding a ``ModelFallback`` after a provider outage fai
 and a ``fallback_conn_ids`` chain does not. The message names the reason and the ways out: pass
 ``durable=False`` to run the agent without durable execution, undo the change to the Dag, or
 delete the task instance's task state (``DELETE .../state-store``, :ref:`durable-journal-storage`;
-a clear does so from Airflow 3.4, :ref:`durable-clear`). A HITL review's regeneration after the
+a clear does so from Airflow 3.4, :ref:`durable-clear`). On Airflow 3.3, delete the task state
+if the task already asked for tool approval, since with ``durable=False`` it fails when it asks
+again (:doc:`tool_approval`). A HITL review's regeneration after the
 first round still runs without durable execution, since it continues from the conversation and
 repeats none of the first run's steps, and approving the review deletes the journal.
 
@@ -848,7 +854,8 @@ Limitations
   not seen, such as one declared in a spec file (:ref:`durable-not-journaled`).
 - ``AgentOperator`` and ``@task.agent`` also refuse an ``AirflowDurability`` capability you
   pass yourself over either of these, ``durable=False`` included, since the capability
-  journals there too. ``retries=0`` does not change this: clearing a failed task can keep
+  journals there too. A sandbox named after the run id counts as well, since under your own
+  capability each retry has a new run id. ``retries=0`` does not change this: clearing a failed task can keep
   its journal (:ref:`durable-clear`), and the rerun replays it.
 - Only ``AgentOperator`` and ``@task.agent`` make these checks. In a plain ``@task``, or any
   other code that builds the agent itself, do not add ``AirflowDurability`` to an agent that

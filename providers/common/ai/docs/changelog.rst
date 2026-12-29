@@ -47,6 +47,9 @@ Changelog
     it resumes. To run a failing one, pass ``durable=False`` or delete the task instance's task state
     (:ref:`durable-clear` lists which clears do that); either way the
     agent starts over, repeating the tool calls it had made (:ref:`durable-not-journaled`).
+    On Airflow 3.3, a task that already asked for tool approval, such as one waiting for it at
+    the upgrade, needs its task state deleted (:ref:`durable-journal-storage`): with
+    ``durable=False`` the agent asks again, which fails with ``ToolApprovalAlreadyRequestedError``.
 
   ``AgentOperator`` and ``@task.agent`` now also refuse an ``AirflowDurability`` capability
   you pass in ``capabilities`` when the agent has a ``SandboxToolset`` or a capability that

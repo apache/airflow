@@ -349,15 +349,25 @@ def _flatten_combined(
             yield capability
 
 
+def _combine_same_id(capabilities: Iterable[AbstractCapability[Any]]) -> list[AbstractCapability[Any]]:
+    """Combine capabilities that share an ``id`` into one, listed where the last of them is, as pydantic-ai does."""
+    groups: dict[int | str, list[AbstractCapability[Any]]] = {}
+    for position, capability in enumerate(capabilities):
+        key = position if capability.id is None else capability.id
+        # Popped first, so the group moves to the place of its latest member.
+        groups[key] = [*groups.pop(key, []), capability]
+    return [group[-1].combine(group) if len(group) > 1 else group[0] for group in groups.values()]
+
+
 def _sort_capabilities(capabilities: Iterable[AbstractCapability[Any]]) -> Sequence[AbstractCapability[Any]]:
     """Return ``capabilities``, combined ones flattened, in the order pydantic-ai asks them for a workspace."""
     # pydantic-ai orders the members of a ``defer_loading`` group one by one too, but leaves
     # ``CombinedCapability.capabilities`` as listed when it still holds such a group.
     flattened = list(_flatten_combined(capabilities))
     try:
-        return CombinedCapability(flattened).capabilities
+        return CombinedCapability(_combine_same_id(flattened)).capabilities
     except Exception:
-        # An ordering these cannot satisfy on their own.
+        # An ordering these cannot satisfy on their own, or an id pydantic-ai refuses to share.
         return flattened
 
 
@@ -366,6 +376,7 @@ def _find_fresh_sandbox_capability(
     *,
     ref: WorkspaceRef | None = None,
     run_id: str | None = None,
+    retry_run_id: str | None = None,
 ) -> tuple[AbstractCapability[Any] | None, str | None]:
     """
     Find the capability that would create a new sandbox for the run, such as a harness ``DockerContainer``.
@@ -374,7 +385,8 @@ def _find_fresh_sandbox_capability(
     By that contract the call does no I/O, and the backend's ``ref`` is ``None`` only when its first use
     creates a new environment: a fixed directory, or a sandbox attached to by id, has its ``ref`` already.
     ``ref`` is the workspace ref the message history carries, and ``run_id`` is the agent run's id,
-    ``None`` while the Dag loads.
+    ``None`` while the Dag loads. Pass ``retry_run_id`` when a retry gets a run id of its own: a
+    capability whose ``ref`` is a different one under that id creates a new sandbox too.
 
     Return that capability or ``None``, and, when no such capability was found but a call raised, what
     raised, since the answer is then unknown. Without a ``run_id``, the first call that raises ends the
@@ -387,7 +399,9 @@ def _find_fresh_sandbox_capability(
     unchecked = None
     for capability in _sort_capabilities([c for c in capabilities if isinstance(c, AbstractCapability)]):
         try:
-            workspace = capability.get_workspace(ctx, ref=None)
+            workspace = on_retry = capability.get_workspace(ctx, ref=None)
+            if workspace is not None and retry_run_id is not None:
+                on_retry = capability.get_workspace(replace(ctx, run_id=retry_run_id), ref=None)
         except Exception as err:
             # Only the type is reported, since the message may carry a credential.
             unchecked = unchecked or (
@@ -398,7 +412,7 @@ def _find_fresh_sandbox_capability(
                 break
             continue
         if workspace is not None:
-            if workspace.ref is None:
+            if workspace.ref is None or on_retry is None or on_retry.ref != workspace.ref:
                 return _find_workspace_provider(capability, ctx), None
             break
     return None, unchecked
@@ -1214,7 +1228,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         journal, replays the sandbox tool calls without running them. ``retries=0`` does not prevent
         that, since such a task can still be cleared. The sandboxes counted are the ones
         ``_durable_problem`` refuses: every ``SandboxToolset``, and a capability that creates a
-        sandbox for each run.
+        sandbox for each run. One named after the run id counts too: only the operator's own
+        journal keeps the first attempt's run id on a retry.
         """
         if not _contains_capability(self._declared_capabilities, AirflowDurability):
             return
@@ -1226,6 +1241,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 self._declared_capabilities,
                 ref=_get_history_workspace_ref(self._resolve_message_history()),
                 run_id=run_id,
+                retry_run_id=str(uuid.uuid4()),
             )
             if sandbox is None:
                 if unchecked is not None:
@@ -1882,8 +1898,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         reason in the task log, everywhere else.
         """
         # A templated agent_params and a message_history were not known when the Dag loaded, nor was
-        # the run id. A durable retry keeps the first attempt's id, but a capability only sees another
-        # string of the same shape here.
+        # the run id. A retry the operator journals keeps the first attempt's id, but a capability only
+        # sees another string of the same shape here.
         run_id = make_task_instance_run_key(context["task_instance"])
         try:
             self._reject_own_durability_over_sandbox(run_id=run_id)
