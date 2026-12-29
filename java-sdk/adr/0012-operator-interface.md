@@ -34,7 +34,8 @@ value with `client.setXCom`.
 
 1. An operator implements `Operator<R>`. `execute` is abstract. `preExecute` and `postExecute` are default methods
    that do nothing. An operator with an `onKill` implements `StoppableOperator<R>`, as a task with one implements
-   `StoppableTask`. An operator without a result implements `Operator<Void>`, and pushes no `return_value`.
+   `StoppableTask`. An operator without a result implements `Operator<Void>`, and pushes no `return_value`. The runner
+   reads this from the return type of the class's `execute` method.
 2. Arguments are `@Param` fields, filled before `preExecute`. `@Param(templated = true)` marks a template field.
 3. `onKill` keeps the `StoppableTask` contract. `Context.isCancelled` returns true first, then `onKill` runs once
    on its own thread, while `execute` may still run. The runner waits for it before it reports the final state, as it

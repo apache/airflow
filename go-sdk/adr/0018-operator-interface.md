@@ -47,7 +47,8 @@ is a Go function given to `DagRef.Task` or `airflow.TaskHandler`.
    The runner waits for `OnKill` before it reports the final state (ADR-0027).
 5. Scheduling arguments are the `airflow.TaskSpec` given to `DagRef.Task`.
 6. An operator without a result uses `airflow.NoResult` as `R`, and pushes no `return_value`. Every other `R` is pushed,
-   `""` and a nil pointer included, as a task function's `(T, error)` result is today.
+   `""` and a nil pointer included, as a task function's `(T, error)` result is today. Task functions never return
+   `airflow.NoResult`. `TaskOperator` returns it for one that returns only an `error`.
 
 ## Signature
 
@@ -265,7 +266,17 @@ func NewDag() *airflow.DagRef {
 
 - A method whose signature does not match its optional interface is ignored. An assertion such as
   `var _ airflow.Killer = (*SubmitJob)(nil)` catches that at compile time.
+- `PostExecute` takes a result even when there is none: `PostExecute(actx, args, _ airflow.NoResult) error`.
 - `Execute` has to pass `actx` to what it waits on. Otherwise it runs until the process is ended.
 - `OnKill` can run before `Execute` has stored the job ID, so `Execute` cancels the job when its wait is cancelled. The
   job may be cancelled twice, which has to be harmless.
 - A task function needs no change. It runs as a `TaskOperator`.
+
+## Alternatives
+
+Rejected for an operator without a result:
+
+- **`struct{}` as `R`.** The value of a task function that returns `(struct{}, error)` is pushed today, so the runner
+  could not tell it from no result.
+- **A `VoidOperator` whose `Execute` returns only an `error`.** It also needs its own `Define` and `PostExecuter`.
+- **One `Define` that accepts both.** Go cannot infer `A`, and a wrong `Execute` fails at startup, not at compile time.
