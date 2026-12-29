@@ -63,6 +63,7 @@ Adding a new Execution API feature touches multiple packages. All of these must 
    - `task-sdk/tests/task_sdk/execution_time/test_supervisor.py` — add a `RequestTestCase` entry to `REQUEST_TEST_CASES` list
    - `task-sdk/tests/task_sdk/execution_time/test_task_runner.py` — task runner integration tests
    - `airflow-core/tests/unit/api_fastapi/execution_api/test_task_sdk_client_contract.py` — if the client method interprets the response (see below)
+   - `airflow-core/tests/unit/api_fastapi/execution_api/test_in_memory_execution_api_contract.py` — if you add or change a route that a task calls. It compares the server with `task-sdk/src/airflow/sdk/api/_in_memory.py`, which answers the same requests without a database. Update that module in the same PR if the comparison breaks
 
 ### Client/server contract tests
 

@@ -221,19 +221,20 @@ def test_own_task_instance_must_be_in_map_indexes(own_task, map_index):
 
 
 @pytest.mark.parametrize(
-    "run_context",
+    ("run_context", "reschedule_count"),
     [
-        pytest.param({}, id="left-out"),
-        pytest.param({"task_reschedule_count": None, "should_retry": None}, id="null-from-the-caller"),
+        pytest.param({}, 0, id="left-out"),
+        pytest.param({"task_reschedule_count": None, "should_retry": None}, 0, id="null-from-the-caller"),
+        pytest.param({"task_reschedule_count": 2}, 2, id="rescheduled-before"),
     ],
 )
-def test_start_sends_the_fields_that_are_set_and_those_the_server_always_sends(run_context):
+def test_start_sends_the_fields_that_are_set_and_those_the_server_always_sends(run_context, reschedule_count):
     api = build_api("single", **run_context)
     body = {"hostname": "h", "unixname": "u", "pid": 1, "start_date": "2026-03-05T00:00:00Z"}
 
     started = send(api, "PATCH", "/task-instances/ti/run", json=body).json()
 
-    assert started["task_reschedule_count"] == 0
+    assert started["task_reschedule_count"] == reschedule_count
     assert started["should_retry"] is False
     assert started.keys() == {
         "dag_run",

@@ -90,6 +90,7 @@ from airflow.sdk import (
     task_group,
 )
 from airflow.sdk.api._in_memory import REFUSED_ROUTES, ROUTES, InMemoryExecutionAPI
+from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
     TaskInstance as TIModel,
@@ -111,7 +112,12 @@ from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.api_fastapi import iter_api_routes
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.db import clear_db_assets, clear_db_connections, clear_db_variables
+from tests_common.test_utils.db import (
+    clear_db_assets,
+    clear_db_connections,
+    clear_db_triggers,
+    clear_db_variables,
+)
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -1101,6 +1107,7 @@ def _isolate_scenarios(session, monkeypatch):
 
     def clean():
         clear_db_assets()
+        clear_db_triggers()
         clear_db_variables()
         clear_db_connections(add_default_connections_back=False)
         session.execute(delete(TaskStateStoreModel))
@@ -1196,6 +1203,56 @@ def test_start_response_matches_server(
 
     assert in_memory_start == server_start
     assert server_start.keys() & STUB_FIELDS == stub_fields
+
+
+def get_client_answer(send: Callable[[Client, TaskInstance], Any], client: Client, ti: TaskInstance) -> Any:
+    """Return what the client method returns, or the status code of the error it raises."""
+    try:
+        return send(client, ti)
+    except ServerResponseError as error:
+        return error.response.status_code
+
+
+@pytest.mark.parametrize(
+    "send",
+    [
+        pytest.param(lambda client, ti: client.variables.get("nope"), id="get-variable"),
+        pytest.param(lambda client, ti: client.variables.delete("nope"), id="delete-variable"),
+        pytest.param(lambda client, ti: client.connections.get("nope"), id="get-connection"),
+        pytest.param(
+            lambda client, ti: client.xcoms.get(ti.dag_id, ti.run_id, ti.task_id, "nope"), id="get-xcom"
+        ),
+        pytest.param(
+            lambda client, ti: client.xcoms.get(ti.dag_id, ti.run_id, ti.task_id, "nope", -1),
+            id="get-xcom-of-one-map-index",
+        ),
+        pytest.param(
+            lambda client, ti: client.xcoms.get_sequence_item(ti.dag_id, ti.run_id, ti.task_id, "nope", 0),
+            id="get-xcom-item",
+        ),
+        pytest.param(
+            lambda client, ti: client.xcoms.delete(ti.dag_id, ti.run_id, ti.task_id, "nope"),
+            id="delete-xcom",
+        ),
+        pytest.param(lambda client, ti: client.task_state_store.get(ti.id, "nope"), id="get-task-state"),
+        pytest.param(
+            lambda client, ti: client.task_state_store.delete(ti.id, "nope"), id="delete-task-state"
+        ),
+    ],
+)
+def test_client_gets_the_same_answer_for_a_missing_key(send, dag_maker, session, tmp_path, task_sdk_client):
+    dag_file = write_dag_file(tmp_path, read_own_dag_run)
+    dag_run, ti = create_server_run(Scenario(read_own_dag_run), dag_maker, session, dag_file, task_sdk_client)
+    api = build_api(dag_run, ti, session, task_sdk_client)
+    task_sdk_client.headers["X-Airflow-In-Process-Attempt-Id"] = str(ti.id)
+    session.commit()
+
+    in_memory_answer, server_answer = (
+        get_client_answer(send, client, ti) for client in (api.build_client(), task_sdk_client)
+    )
+
+    assert in_memory_answer == server_answer
+    assert api.refusals == []
 
 
 @pytest.mark.parametrize(
