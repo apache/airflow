@@ -28,39 +28,39 @@ Changelog
 .. warning::
   **Durable execution is refused or turned off for an agent with a sandbox a retry would find empty**
 
-  A capability such as ``DockerContainer`` or ``E2BSandbox`` from ``pydantic-ai-harness``
-  gives every attempt a new sandbox, so replaying the failed attempt's tool calls would leave
-  out the files they wrote. For ``AgentOperator`` and ``@task.agent``, unless the last
-  response in ``message_history`` names an existing sandbox:
+  A per-run sandbox capability, such as ``DockerContainer`` or ``E2BSandbox`` from
+  ``pydantic-ai-harness``, gives each attempt a new sandbox, so replayed tool calls leave it
+  without their files. It does not count when the last response in ``message_history`` names
+  an existing sandbox. On ``AgentOperator`` and ``@task.agent``, the default now turns durable
+  execution off for one, and for a capability whose ``get_workspace()`` raises at run time.
 
-  * ``durable=True`` with such a capability loaded in 1.3.0; now the Dag fails to import. When
-    ``message_history`` is set, a templated ``agent_params`` carries the capability, or its
-    ``get_workspace()``, or that of a capability asked before it, raises while the Dag loads
-    (for example because it needs the run id), the task fails when it runs instead, including
-    when it resumes from a HITL review it was waiting for at the upgrade.
-  * The default now leaves durable execution off for the task, and also for a task where a
-    capability's ``get_workspace()`` raises when it runs. A task instance that started
-    an agent run under durable execution before the upgrade and has not succeeded since, such
-    as one waiting to retry or waiting for tool approval, fails with ``DurableJournalError``
-    when its agent next runs from the start or resumes from tool approval, even after the
-    reviewer approves. Under the default, a task waiting for a HITL review is not affected when
-    it resumes. To run a failing one, pass ``durable=False`` or delete the task instance's task state
-    (:ref:`durable-clear` lists which clears do that); either way the
-    agent starts over, repeating the tool calls it had made (:ref:`durable-not-journaled`).
-    On Airflow 3.3, a task that already asked for tool approval, such as one waiting for it at
-    the upgrade, needs its task state deleted (:ref:`durable-journal-storage`): with
-    ``durable=False`` the agent asks again, which fails with ``ToolApprovalAlreadyRequestedError``.
+  What now fails:
 
-  ``AgentOperator`` and ``@task.agent`` now also refuse an ``AirflowDurability`` capability
-  you pass in ``capabilities`` when the agent has a ``SandboxToolset`` or a capability that
-  creates a sandbox for each run, whatever ``durable``, ``retries`` and ``retry_policy`` are.
-  The capability journals in all of those cases, so a retry, or a clear that keeps the
-  journal, would replay the recorded tool calls without running them. Such a Dag loaded in
-  1.3.0; now it fails to import, or the task fails when it runs if a templated
-  ``agent_params``, ``message_history`` or a ``get_workspace()`` that raises while the Dag
-  loads delays the check. Remove the ``AirflowDurability``
-  capability or move the sandbox work into its own task. For a capability that creates a
-  sandbox, a ``message_history`` whose last response names an existing sandbox also works.
+  * ``durable=True`` with a per-run sandbox capability fails the Dag import (1.3.0 accepted it).
+  * ``AirflowDurability`` in ``capabilities`` with a ``SandboxToolset`` or per-run sandbox,
+    including one named after the run id, fails the Dag import whatever ``durable`` or
+    ``retries`` is (1.3.0 accepted it unless ``durable=True``).
+  * If ``message_history``, templated ``agent_params`` or a ``get_workspace()`` that raises while
+    the Dag loads delays either check, the task fails when it runs, HITL review resumes included
+    (1.3.0 made neither check).
+  * Under the default, a task with a per-run sandbox capability, or whose ``get_workspace()``
+    raises at run time, fails with ``DurableJournalError`` if it started an agent run under
+    durable execution before the upgrade and has not succeeded since (1.3.0 accepted it). This
+    happens when it starts over or resumes from tool approval, not from a HITL review.
+
+  How to fix it:
+
+  * For ``durable=True``, drop it or move the sandbox work into its own task.
+  * For ``AirflowDurability``, remove the capability or move the sandbox work into its own task.
+  * For a per-run sandbox capability, a ``message_history`` naming an existing sandbox also works.
+  * For ``DurableJournalError``, pass ``durable=False`` or delete the task instance's task state
+    (:ref:`durable-clear`); the agent starts over and repeats tool calls
+    (:ref:`durable-not-journaled`).
+  * If a raising ``get_workspace()`` caused it, fix that, or pass ``durable=True`` if the
+    capability creates no sandbox.
+  * On Airflow 3.3, if a task failing with ``DurableJournalError`` already asked for tool
+    approval, delete its task state (:ref:`durable-journal-storage`) instead of passing
+    ``durable=False``, which can raise ``ToolApprovalAlreadyRequestedError``.
 
 .. warning::
   **More tool output is now masked before other capabilities see it**
