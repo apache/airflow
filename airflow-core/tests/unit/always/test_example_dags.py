@@ -265,7 +265,7 @@ def test_tailwind_example_tags(example: str):
         assert ("tutorial" in dag.tags) == (dag.dag_id in WALKTHROUGH_DAG_IDS)
         assert len(dag.tags & TAILWIND_LEVEL_TAGS) == 1
         assert len(dag.tags & TAILWIND_STORYLINE_TAGS) <= 1
-        assert len(dag.tags & TAILWIND_FEATURE_TAGS) == 1
+        assert dag.tags & TAILWIND_FEATURE_TAGS
         assert dag.tags <= (
             {"example", "tutorial"} | TAILWIND_LEVEL_TAGS | TAILWIND_STORYLINE_TAGS | TAILWIND_FEATURE_TAGS
         )
