@@ -202,6 +202,41 @@ class TestAzureFileShareToGCSOperator:
         )
         assert sorted(expected_files) == sorted(uploaded_files)
 
+    @pytest.mark.parametrize(
+        ("directory_path", "expected_file_path"),
+        [
+            pytest.param("path/to/dir", "path/to/dir/new.csv", id="directory"),
+            pytest.param("/path/to/dir/", "path/to/dir/new.csv", id="outer-slashes"),
+            # Already worked before the fix: guards against asking for "/new.csv".
+            pytest.param("/", "new.csv", id="root"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.google.cloud.transfers.azure_fileshare_to_gcs.AzureFileShareHook", autospec=True
+    )
+    @mock.patch("airflow.providers.google.cloud.transfers.azure_fileshare_to_gcs.GCSHook", autospec=True)
+    def test_execute_reads_files_from_directory(
+        self, gcs_mock_hook, azure_fileshare_mock_hook, directory_path, expected_file_path
+    ):
+        """Files are read from the listed directory, while object names and the result keep the bare names."""
+        azure_fileshare_mock_hook.return_value.list_files.return_value = ["new.csv", "existing.csv"]
+        gcs_mock_hook.return_value.list.return_value = ["data/existing.csv"]
+        operator = AzureFileShareToGCSOperator(
+            task_id=TASK_ID,
+            share_name=AZURE_FILESHARE_SHARE,
+            directory_path=directory_path,
+            dest_gcs=GCS_PATH_PREFIX,
+        )
+
+        result = operator.execute(None)
+
+        file_paths = [call.kwargs.get("file_path") for call in azure_fileshare_mock_hook.call_args_list]
+        assert file_paths == [None, expected_file_path]
+        gcs_mock_hook.return_value.upload.assert_called_once_with(
+            "gcs-bucket", "data/new.csv", mock.ANY, gzip=False
+        )
+        assert result == ["new.csv"]
+
     @mock.patch("airflow.providers.google.cloud.transfers.azure_fileshare_to_gcs.AzureFileShareHook")
     @mock.patch("airflow.providers.google.cloud.transfers.azure_fileshare_to_gcs.GCSHook")
     def test_execute_with_gzip(self, gcs_mock_hook, azure_fileshare_mock_hook):
