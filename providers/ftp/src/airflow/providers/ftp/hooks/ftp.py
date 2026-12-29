@@ -127,7 +127,7 @@ class FTPHook(BaseHook):
         Create a directory on the remote system.
 
         :param path: full path to the remote directory to create
-        :param parents: also create any missing parent directories of ``path``
+        :param parents: create missing parent directories of ``path``
         :param exist_ok: do not fail when ``path`` is already a directory
         """
         conn = self.get_conn()
@@ -141,9 +141,8 @@ class FTPHook(BaseHook):
         except ftplib.error_perm:
             if not (parents or exist_ok):
                 raise
-            # MKD answers 550 for a directory that already exists as for one it cannot create,
-            # so only CWD tells them apart. ftplib's pwd() returns "" for a reply it cannot parse,
-            # and cwd("") sends "CWD .", which would leave the session in ``path``.
+            # MKD returns 550 for both existing and inaccessible directories, so use CWD
+            # to distinguish them. Do not call CWD with ftplib's empty PWD reply.
             working_directory = conn.pwd()
             if not working_directory:
                 raise
