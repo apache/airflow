@@ -86,6 +86,7 @@ apache-airflow-providers-common-compat = false
 apache-airflow-providers-common-dataquality = false
 apache-airflow-providers-common-io = false
 apache-airflow-providers-common-messaging = false
+apache-airflow-providers-common-search = false
 apache-airflow-providers-common-sql = false
 apache-airflow-providers-databricks = false
 apache-airflow-providers-datadog = false
@@ -235,6 +236,7 @@ members = [
     "apache-airflow-providers-common-dataquality",
     "apache-airflow-providers-common-io",
     "apache-airflow-providers-common-messaging",
+    "apache-airflow-providers-common-search",
     "apache-airflow-providers-common-sql",
     "apache-airflow-providers-databricks",
     "apache-airflow-providers-datadog",
@@ -5199,6 +5201,45 @@ dev = [
     { name = "apache-airflow-devel-common", editable = "devel-common" },
     { name = "apache-airflow-providers-amazon", editable = "providers/amazon" },
     { name = "apache-airflow-providers-apache-kafka", editable = "providers/apache/kafka" },
+    { name = "apache-airflow-task-sdk", editable = "task-sdk" },
+]
+docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
+
+[[package]]
+name = "apache-airflow-providers-common-search"
+version = "1.0.0"
+source = { editable = "providers/common/search" }
+dependencies = [
+    { name = "apache-airflow" },
+    { name = "apache-airflow-providers-common-compat" },
+    { name = "httpx2" },
+    { name = "tenacity" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "apache-airflow" },
+    { name = "apache-airflow-devel-common" },
+    { name = "apache-airflow-providers-common-compat" },
+    { name = "apache-airflow-task-sdk" },
+]
+docs = [
+    { name = "apache-airflow-devel-common", extra = ["docs"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "httpx2", specifier = ">=2.0.0" },
+    { name = "tenacity", specifier = ">=8.3.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-devel-common", editable = "devel-common" },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-task-sdk", editable = "task-sdk" },
 ]
 docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]

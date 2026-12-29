@@ -1215,6 +1215,8 @@ mypy_path = [
     "$MYPY_CONFIG_FILE_DIR/providers/common/io/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/common/messaging/src",
     "$MYPY_CONFIG_FILE_DIR/providers/common/messaging/tests",
+    "$MYPY_CONFIG_FILE_DIR/providers/common/search/src",
+    "$MYPY_CONFIG_FILE_DIR/providers/common/search/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/common/sql/src",
     "$MYPY_CONFIG_FILE_DIR/providers/common/sql/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/databricks/src",
@@ -1539,6 +1541,7 @@ apache-airflow-providers-common-compat = false
 apache-airflow-providers-common-dataquality = false
 apache-airflow-providers-common-io = false
 apache-airflow-providers-common-messaging = false
+apache-airflow-providers-common-search = false
 apache-airflow-providers-common-sql = false
 apache-airflow-providers-databricks = false
 apache-airflow-providers-datadog = false
@@ -1734,6 +1737,7 @@ apache-airflow-providers-common-compat = false
 apache-airflow-providers-common-dataquality = false
 apache-airflow-providers-common-io = false
 apache-airflow-providers-common-messaging = false
+apache-airflow-providers-common-search = false
 apache-airflow-providers-common-sql = false
 apache-airflow-providers-databricks = false
 apache-airflow-providers-datadog = false
@@ -1910,6 +1914,7 @@ apache-airflow-providers-common-compat = { workspace = true }
 apache-airflow-providers-common-dataquality = { workspace = true }
 apache-airflow-providers-common-io = { workspace = true }
 apache-airflow-providers-common-messaging = { workspace = true }
+apache-airflow-providers-common-search = { workspace = true }
 apache-airflow-providers-common-sql = { workspace = true }
 apache-airflow-providers-databricks = { workspace = true }
 apache-airflow-providers-datadog = { workspace = true }
@@ -2060,6 +2065,7 @@ members = [
     "providers/common/dataquality",
     "providers/common/io",
     "providers/common/messaging",
+    "providers/common/search",
     "providers/common/sql",
     "providers/databricks",
     "providers/datadog",
