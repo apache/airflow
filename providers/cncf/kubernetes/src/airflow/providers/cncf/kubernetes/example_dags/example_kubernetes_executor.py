@@ -26,8 +26,8 @@ import os
 
 import pendulum
 
-from airflow.configuration import conf
 from airflow.example_dags.libs.helper import print_stuff
+from airflow.providers.common.compat.sdk import conf
 from airflow.sdk import DAG, task
 
 log = logging.getLogger(__name__)
