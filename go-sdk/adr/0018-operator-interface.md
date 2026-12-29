@@ -41,10 +41,13 @@ is a Go function given to `DagRef.Task` or `airflow.TaskHandler`.
 3. A provider declares an operator with `provider.Define(meta, newOperator)` (Go ADR 17). `newOperator` runs once
    per task run, so `OnKill` sees only that run's state. The call returns a function from arguments to an
    `airflow.OperatorTask`, which `DagRef.Task` adds like a task function.
-4. `actx` is cancelled first, then `OnKill` runs with a fresh context. Its deadline is the shorter of the SDK's grace
+4. On SIGTERM `OnKill` runs first, while `Execute` is still running, and `actx` is cancelled when `OnKill` returns. On
+   a timeout `actx` is cancelled first. `OnKill` gets a context of its own. Its deadline is the shorter of the SDK's grace
    period and `killed_task_cleanup_time`, which the coordinator passes as `AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME`.
    The runner waits for `OnKill` before it reports the final state (ADR-0027).
 5. Scheduling arguments are the `airflow.TaskSpec` given to `DagRef.Task`.
+6. An operator without a result uses `airflow.NoResult` as `R`, and pushes no `return_value`. Every other `R` is pushed,
+   `""` and a nil pointer included, as a task function's `(T, error)` result is today.
 
 ## Signature
 
@@ -54,6 +57,9 @@ package airflow
 type Operator[A, R any] interface {
     Execute(actx Context, args A) (R, error)
 }
+
+// NoResult is the R of an operator that pushes no return_value.
+type NoResult struct{}
 
 // PreExecuter is optional. The runtime calls PreExecute after rendering and before Execute.
 type PreExecuter[A any] interface {
@@ -65,7 +71,9 @@ type PostExecuter[A, R any] interface {
     PostExecute(actx Context, args A, result R) error
 }
 
-// Killer is optional. OnKill runs after actx is cancelled, with a context that has a deadline.
+// Killer is optional. OnKill runs once when the task is killed or times out, with a context that has a deadline.
+// On a kill, Execute is still running and actx is cancelled after OnKill returns.
+// On a timeout, actx is already cancelled.
 type Killer interface {
     OnKill(ctx context.Context)
 }
@@ -96,7 +104,8 @@ type OperatorTask interface {
 package execution
 
 // TaskOperator runs a task function, from DagRef.Task or airflow.TaskHandler, as an Operator.
-// args are the bound arguments after the Context, in order.
+// args are the bound arguments after the Context, in order. The result is airflow.NoResult for a function that
+// returns only an error.
 type TaskOperator struct {
     // contains filtered or unexported fields
 }
@@ -209,14 +218,13 @@ func (o *SubmitJob) Execute(actx airflow.Context, args SubmitJobArgs) (string, e
         return "", err
     }
     o.jobID.Store(&submitted.ID)
-    // OnKill may have run before the ID was stored, so cancel here too. actx is done, so use a context of its own.
-    if err := actx.Err(); err != nil {
+    ended, err := o.send(actx, http.MethodGet, "/jobs/"+submitted.ID+"?wait=true", nil)
+    if err != nil && actx.Err() != nil {
+        // OnKill may have run before the ID was stored, so cancel here too. actx is done, so use a new context.
         ctx, stop := context.WithTimeout(context.WithoutCancel(actx), 10*time.Second)
         defer stop()
         o.cancelJob(ctx)
-        return "", err
     }
-    ended, err := o.send(actx, http.MethodGet, "/jobs/"+submitted.ID+"?wait=true", nil)
     return ended.State, err
 }
 
@@ -257,4 +265,7 @@ func NewDag() *airflow.DagRef {
 
 - A method whose signature does not match its optional interface is ignored. An assertion such as
   `var _ airflow.Killer = (*SubmitJob)(nil)` catches that at compile time.
+- `Execute` has to pass `actx` to what it waits on. Otherwise it runs until the process is ended.
+- `OnKill` can run before `Execute` has stored the job ID, so `Execute` cancels the job when its wait is cancelled. The
+  job may be cancelled twice, which has to be harmless.
 - A task function needs no change. It runs as a `TaskOperator`.

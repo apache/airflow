@@ -55,12 +55,15 @@ has only `execute`, and there is no interface for a provider operator.
    postExecute?  (args, result)
    report        push return_value (rules below), then SucceedTask, RetryTask or TaskState
 
-   onKill?       on SIGTERM or timeout, after the SDK's cancel signal fires (decision 5)
+   onKill?       on SIGTERM, while execute is still running, or after a timeout (decision 5)
    ```
 
    An error in `preExecute`, `execute` or `postExecute` fails the task, or retries it, and pushes no XCom.
-   `report` pushes `return_value` unless `do_xcom_push` is false or the result is the SDK's "no value": `undefined` in
-   TypeScript, nil in Go and null in Java. TypeScript still pushes `null`.
+   `report` pushes `return_value` unless `do_xcom_push` is false or the task has no result. As
+   [#77281](https://github.com/apache/airflow/pull/77281) decided for task functions, the signature says whether there
+   is one. An operator without a result returns `undefined` in TypeScript and `airflow.NoResult` in Go, and is an
+   `Operator<Void>` in Java. Any other result is pushed, `""` and null included, and a nil Go slice or map is pushed as
+   an empty one. Python pushes nothing for `None`, because it cannot tell `return None` from no result.
    The runtime learns `do_xcom_push` from the run context. `TIRunContext` gains a new field,
    `do_xcom_push: bool = True`, read from the deserialized task inside the `ti.is_stub` gate, in a new Execution API
    version, as ADR-0024 does for `returns_dag_result`. A mapped stub keeps it in `partial_kwargs`, which the
@@ -104,10 +107,10 @@ has only `execute`, and there is no interface for a provider operator.
    `outlets` are not available, because the sidecar has no Dag or task object. The macros are the built-in ones.
    The sidecar has no `user_defined_macros` or `user_defined_filters`, no `template_searchpath` and no
    `render_template_as_native_obj`, so a template renders to a string.
-   `ti.xcom_pull` works in a template. Today the sidecar asks the supervisor only for connections and variables
-   ([process.py#L86](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/process.py#L86)).
+   `ti.xcom_pull` works in a template. The sidecar can already send the supervisor the two requests it needs
+   ([process.py#L106-L120](https://github.com/apache/airflow/blob/fce468b0b91d9116da756525df09d70c185e9757/task-sdk/src/airflow/sdk/coordinators/_sidecar/process.py#L106-L120)),
    `GetXCom` ([comms.py#L1099](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1099)) and
-   `GetXComSequenceSlice` ([comms.py#L1145](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1145)) join them,
+   `GetXComSequenceSlice` ([comms.py#L1145](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1145)),
    and the supervisor answers them as it does for a task process. The usual `ti.xcom_pull(task_ids="extract")`
    sends the second one, because it reads every map index
    ([task_runner.py#L635](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L635)).
@@ -129,11 +132,21 @@ has only `execute`, and there is no interface for a provider operator.
    task does.
    `SidecarCall` ([comms.py#L49](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/comms.py#L49)) and `SetRenderedFields` ([comms.py#L1290](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1290)) exist on main.
    `RenderTemplateFields`, `RenderedFields` and `RenderedTemplateFields` are new.
-5. **The runner waits for `onKill` before it reports the final state and exits.** On SIGTERM the SDK fires its cancel
-   signal, then calls `onKill`. Java waits for `onKill` today. In TypeScript and Go the signal usually ends `execute`
-   first, so without the wait the process could exit while a remote cancel is still running. `onKill` has to finish
-   within the SDK's grace period and `killed_task_cleanup_time`, whichever is shorter. A runtime cannot read Airflow's
-   config, so the coordinator passes `killed_task_cleanup_time`, in seconds, to the runtime process as
+5. **On SIGTERM `onKill` runs while `execute` is still running, as in Python.** `onKill` runs at most once.
+
+   ```
+   SIGTERM              onKill -> cancel signal fires -> execute ends -> report
+   execution_timeout    cancel signal fires -> onKill -> report
+   no onKill            cancel signal fires at once, as today
+   ```
+
+   The cancel signal is `getContext().signal` in TypeScript and the task's context in Go. Java has no signal that
+   interrupts `execute`. Its `isCancelled` is a flag, which the SDK sets before it calls `onKill`, as it does for a
+   `StoppableTask` today.
+
+   The runner waits for `onKill` before it reports the final state and exits, so the process does not exit while a
+   remote cancel is still running. `onKill` and the rest of `execute` have to finish within the SDK's grace period and
+   `killed_task_cleanup_time`, whichever is shorter. A runtime cannot read Airflow's config, so the coordinator passes `killed_task_cleanup_time`, in seconds, to the runtime process as
    `AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME`, as it does for `[operators] default_deferrable`
    ([_subprocess.py#L277-L298](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_subprocess.py#L277-L298)).
    The variable is new. TypeScript's limit today is `ABORT_GRACE_PERIOD_MS`, 30 s ([runtime.ts#L89](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L89)).
@@ -151,11 +164,30 @@ has only `execute`, and there is no interface for a provider operator.
 |---|---|---|---|
 | TypeScript | abstract class `BaseOperator<TArgs, TResult>` | `templateFields` of the operator's meta | `TaskOperator` |
 | Go | `airflow.Operator[A, R]` plus optional interfaces | fields of type `airflow.Templated[T]` | `execution.TaskOperator` |
-| Java | `Operator<R>` with default methods | `@Param(templated = true)` | `TaskOperator` |
+| Java | `Operator<R>` with default methods, and `StoppableOperator<R>` for `onKill` | `@Param(templated = true)` | `TaskOperator` |
+
+## Rejected alternatives
+
+**Render template fields before the runtime starts.** The supervisor would have the sidecar render the literals in
+`TIRunContext.arg_bindings`, as the sidecar already resolves a mapped task's arguments for a Python Dag, and send the
+runtime the rendered values. That saves a round trip and the `RenderTemplateFields` and `RenderedTemplateFields`
+messages. It is rejected because some fields are known only once the runtime has built the operator:
+
+- `useOperator` (ADR-0025) writes a class path and arguments. Only the operator class says which are template fields.
+- The runtime reads a field bound to another task's result, so the Rendered Template tab would miss its value.
+- A default set in the operator's code is not in the serialized Dag, so a template in it would not render.
+
+These fields would still need the runtime to ask, so there would be two ways to render.
 
 ## Consequences
 
-- Cancellation, retries and the `return_value` XCom behave the same for every kind of task.
+- Cancellation, retries and the `return_value` XCom follow the same rules for every kind of task in every Lang SDK.
+  Python differs in one case, where a task that returns `None` pushes no XCom.
 - Python operator authors find the same hooks in the same order.
+- An operator author has to make `execute` stop. The SDK only calls `onKill` and signals the cancel. An `execute` that
+  ignores both runs until the supervisor sends SIGKILL.
+- An operator author has to handle a kill that arrives before `execute` has stored what `onKill` needs, such as a job
+  ID. `onKill` then finds nothing to cancel, as in Python, so `execute` has to cancel the job itself.
+- A cancel has to be safe to repeat, because `onKill` and `execute` may both send it.
 - A Lang SDK operator's template fields show in the Rendered Template tab, with secrets masked as Python masks them.
 - A Java task method's return value is pushed by the runner, not by generated `client.setXCom` code.

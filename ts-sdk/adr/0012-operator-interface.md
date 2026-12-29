@@ -38,8 +38,9 @@ task is a function, and `Operator` in `ts-sdk/src/sdk/operator.ts` is the intern
 2. Every method takes only the rendered arguments, the same shape as a task function, and reads the context with
    `getContext()` and the client with `getClient()`. Go and Java pass the context as an argument because their
    task functions do.
-3. `getContext().signal` aborts first, then `onKill` runs. `onKill` is for cleanup that the signal cannot reach,
-   such as cancelling a remote job. The runner waits for it before it reports the final state (ADR-0027). It has to
+3. On SIGTERM `onKill` runs first, while `execute` is still running, and `getContext().signal` aborts when `onKill`
+   returns. On a timeout the signal aborts first. `onKill` is for cleanup that the signal cannot reach, such as
+   cancelling a remote job. The runner waits for it before it reports the final state (ADR-0027). It has to
    finish within the shorter of the runtime's grace period and `killed_task_cleanup_time`, which the coordinator
    passes as `AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME`. For now the limit is `ABORT_GRACE_PERIOD_MS`, 30 s ([runtime.ts#L89](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L89)), which ends the process before the default 60 s SIGKILL.
 4. A provider operator is an `Operator<TArgs, TResult>` value, as `triggerDagRun(spec)` is. Its inputs and the
@@ -54,7 +55,10 @@ export abstract class BaseOperator<TArgs = void, TResult = unknown> {
   abstract execute(args: TArgs): TResult | Promise<TResult>;
   preExecute?(args: TArgs): void | Promise<void>;
   postExecute?(args: TArgs, result: TResult): void | Promise<void>;
-  /** Runs after `getContext().signal` aborts, when the task is killed or times out. */
+  /**
+   * Runs once when the task is killed or times out. On a kill, `execute` is still running and
+   * `getContext().signal` aborts after this returns. On a timeout, the signal has already aborted.
+   */
   onKill?(): void | Promise<void>;
 }
 ```
@@ -145,14 +149,15 @@ class SubmitJob extends BaseOperator<SubmitJobArgs, string> {
     const submitted = await fetch(`${this.baseUrl}/jobs`, { method: "POST", body: JSON.stringify({ job }) });
     if (!submitted.ok) throw new Error(`Job submit failed with status ${submitted.status}`);
     this.jobId = ((await submitted.json()) as { id: string }).id;
-    // onKill may have run before jobId was stored, so cancel here too.
-    if (signal.aborted) {
-      await this.cancelJob();
-      signal.throwIfAborted();
+    try {
+      const ended = await fetch(`${this.baseUrl}/jobs/${this.jobId}?wait=true`, { signal });
+      if (!ended.ok) throw new Error(`Job wait failed with status ${ended.status}`);
+      return ((await ended.json()) as { state: string }).state;
+    } catch (err) {
+      // onKill may have run before jobId was stored, so cancel here too.
+      if (signal.aborted) await this.cancelJob();
+      throw err;
     }
-    const ended = await fetch(`${this.baseUrl}/jobs/${this.jobId}?wait=true`, { signal });
-    if (!ended.ok) throw new Error(`Job wait failed with status ${ended.status}`);
-    return ((await ended.json()) as { state: string }).state;
   }
 
   async onKill(): Promise<void> {
@@ -182,4 +187,7 @@ dag.task("submit", SubmitJobOperator, { job: hello });
 ## Consequences
 
 - An operator keeps run state in fields, so `onKill` reaches what `execute` started without module-level variables.
+- `execute` has to pass `getContext().signal` to what it waits on. Otherwise it runs until the process is ended.
+- `onKill` can run before `execute` has stored the job ID, so `execute` cancels the job when its wait is aborted. The
+  job may be cancelled twice, which has to be harmless.
 - A task function needs no change. It runs as a `TaskOperator`.

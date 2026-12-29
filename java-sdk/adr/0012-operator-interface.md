@@ -32,25 +32,28 @@ value with `client.setXCom`.
 
 ## Decision
 
-1. An operator implements `Operator<R>`. `execute` is abstract. `preExecute`, `postExecute` and `onKill` are
-   default methods that do nothing.
+1. An operator implements `Operator<R>`. `execute` is abstract. `preExecute` and `postExecute` are default methods
+   that do nothing. An operator with an `onKill` implements `StoppableOperator<R>`, as a task with one implements
+   `StoppableTask`. An operator without a result implements `Operator<Void>`, and pushes no `return_value`.
 2. Arguments are `@Param` fields, filled before `preExecute`. `@Param(templated = true)` marks a template field.
 3. `onKill` keeps the `StoppableTask` contract. `Context.isCancelled` returns true first, then `onKill` runs once
    on its own thread, while `execute` may still run. The runner waits for it before it reports the final state, as it
-   does today. Only a task that has an `onKill` catches SIGTERM: an `Operator` that overrides it, a `StoppableTask`,
-   and a `@Airflow.Task` or `@Airflow.TaskHandler` method with an `@Airflow.OnKill` method. The JVM of any other task,
-   a plain `Task` or an `Operator` without `onKill`, still exits on SIGTERM, and `Context.isCancelled` throws for it.
+   does today. The runner catches SIGTERM only for a `StoppableOperator`. A `StoppableTask`, and a `@Airflow.Task` or
+   `@Airflow.TaskHandler` method with an `@Airflow.OnKill` method, are wrapped in one (decision 7). The JVM of any
+   other task still exits on SIGTERM, and `Context.isCancelled` throws for it.
 4. Scheduling arguments are set where the task is added: `@Airflow.Task(retries = 2)` in the annotation style,
    `.config("retries", 2)` in the interface style.
 5. In the annotation style, a `@Airflow.Task` method that returns `OperatorTask<R>` adds a provider operator
    task. It runs when the Dag is built, as a method that returns `TriggerDagRun` does.
 6. Methods take the `Context` and `Client` that `Task.execute` takes. A class implements `Operator` or `Task`, never
    both, because the two `execute` methods differ only in their return type.
-7. `TaskOperator` runs every normal task and is an `Operator<Object>`. For a `@Airflow.Task` or
-   `@Airflow.TaskHandler` method, the processor generates a `ValueTask` whose `call` returns the method's value.
-   `execute` returns it and the runner pushes it as `return_value`, so the generated code no longer calls
-   `client.setXCom`. A hand-written `Task` returns nothing, so `execute` returns null and no XCom is pushed,
-   as Python pushes nothing for `None`. Such a task can still call `client.setXCom`.
+7. `TaskOperator` runs every normal task and is an `Operator<Object>`. `TaskOperator.wrap` picks the adapter once,
+   when it wraps the task, so the runner never checks the task's type. A `StoppableTask` becomes a
+   `StoppableTaskOperator`, and any other task a plain `TaskOperator`.
+8. For a `@Airflow.Task` or `@Airflow.TaskHandler` method that returns a value, the processor generates a `ValueTask`
+   whose `call` returns it. The runner pushes that value as `return_value`, null included, so the generated code no
+   longer calls `client.setXCom`. A `void` method and a hand-written `Task` have no result, so nothing is pushed. A
+   hand-written `Task` can still call `client.setXCom`.
 
 ## Signature
 
@@ -63,8 +66,10 @@ public interface Operator<R> {
   default void preExecute(Context context, Client client) throws Exception {}
 
   default void postExecute(Context context, Client client, R result) throws Exception {}
+}
 
-  default void onKill(Context context, Client client) throws Exception {}
+public interface StoppableOperator<R> extends Operator<R> {
+  void onKill(Context context, Client client) throws Exception;
 }
 
 @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE)
@@ -94,7 +99,7 @@ import org.apache.airflow.sdk.Client;
 import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.Task;
 
-// Generated for an @Airflow.Task or @Airflow.TaskHandler method. call returns the method's value.
+// Generated for an @Airflow.Task or @Airflow.TaskHandler method that returns a value, which call returns.
 public interface ValueTask extends Task {
   Object call(Context context, Client client) throws Exception;
 
@@ -114,34 +119,63 @@ import org.apache.airflow.sdk.StoppableTask;
 import org.apache.airflow.sdk.Task;
 import org.apache.airflow.sdk.internal.ValueTask;
 import org.apache.airflow.sdk.provider.Operator;
+import org.apache.airflow.sdk.provider.StoppableOperator;
 
 // Runs a normal task as an Operator.
-final class TaskOperator implements Operator<Object> {
-  private final Task task;
+class TaskOperator implements Operator<Object> {
+  // What execute returns for a task without a result. The runner does not push it.
+  static final Object NO_RESULT = new Object();
 
-  TaskOperator(Task task) {
-    this.task = task;
+  interface Body {
+    Object run(Context context, Client client) throws Exception;
+  }
+
+  private final Body body;
+
+  TaskOperator(Body body) {
+    this.body = body;
+  }
+
+  static Operator<Object> wrap(Task task) {
+    Body body =
+        task instanceof ValueTask
+            ? ((ValueTask) task)::call
+            : (context, client) -> {
+              task.execute(context, client);
+              return NO_RESULT;
+            };
+    return task instanceof StoppableTask
+        ? new StoppableTaskOperator(body, (StoppableTask) task)
+        : new TaskOperator(body);
   }
 
   @Override
   public Object execute(Context context, Client client) throws Exception {
-    if (task instanceof ValueTask) return ((ValueTask) task).call(context, client);
-    task.execute(context, client);
-    return null;
+    return body.run(context, client);
+  }
+}
+
+final class StoppableTaskOperator extends TaskOperator implements StoppableOperator<Object> {
+  private final StoppableTask task;
+
+  StoppableTaskOperator(Body body, StoppableTask task) {
+    super(body);
+    this.task = task;
   }
 
   @Override
   public void onKill(Context context, Client client) throws Exception {
-    if (task instanceof StoppableTask) ((StoppableTask) task).onKill(context);
+    task.onKill(context);
   }
 }
 ```
 
 | Task | Becomes |
 |---|---|
-| `Task` / `StoppableTask` (interface style) | `new TaskOperator(task)`, which returns null |
-| `@Airflow.Task` or `@Airflow.TaskHandler`, with `@Airflow.OnKill` | the generated `ValueTask`, also a `StoppableTask`, then `TaskOperator` |
-| `@Airflow.TaskHandler`, without `@Airflow.OnKill` | the generated `ValueTask`, then `TaskOperator` |
+| `Task` (interface style) | `TaskOperator`, without a result |
+| `StoppableTask` (interface style) | `StoppableTaskOperator`, without a result |
+| `@Airflow.Task` or `@Airflow.TaskHandler`, without `@Airflow.OnKill` | the generated `ValueTask`, or `Task` for a `void` method, then `TaskOperator` |
+| `@Airflow.Task` or `@Airflow.TaskHandler`, with `@Airflow.OnKill` | the same, also a `StoppableTask`, then `StoppableTaskOperator` |
 | `@ProviderOperator` class | the class itself |
 
 `runTask` in `execution/Task.kt` becomes the one runner of the ADR-0027 steps.
@@ -157,12 +191,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import org.apache.airflow.sdk.Client;
 import org.apache.airflow.sdk.Context;
-import org.apache.airflow.sdk.provider.Operator;
 import org.apache.airflow.sdk.provider.Param;
 import org.apache.airflow.sdk.provider.ProviderOperator;
+import org.apache.airflow.sdk.provider.StoppableOperator;
 
 @ProviderOperator(module = "airflow.providers.java.example.operators", name = "BashOperator")
-public class Bash implements Operator<String> {
+public class Bash implements StoppableOperator<String> {
   @Param(required = true, templated = true)
   public String bashCommand;
 
@@ -207,12 +241,12 @@ import java.net.http.HttpResponse;
 import org.apache.airflow.sdk.Client;
 import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.Connection;
-import org.apache.airflow.sdk.provider.Operator;
 import org.apache.airflow.sdk.provider.Param;
 import org.apache.airflow.sdk.provider.ProviderOperator;
+import org.apache.airflow.sdk.provider.StoppableOperator;
 
 @ProviderOperator(module = "airflow.providers.java.example.operators", name = "SubmitJobOperator")
-public class SubmitJob implements Operator<String> {
+public class SubmitJob implements StoppableOperator<String> {
   @Param public String connId = "job_default";
 
   @Param(required = true, templated = true)
@@ -335,4 +369,8 @@ public class ReferenceAnnotationDag {
 
 - An operator implements only `execute`, since every other method has a default.
 - A task method's value is pushed by the runner. A hand-written `Task` keeps pushing its own XComs.
+- `onKill` does not interrupt `execute`. It has to end what `execute` waits on, such as the process or the remote job, or
+  `execute` has to check `Context.isCancelled`. Otherwise `execute` runs until the supervisor sends SIGKILL.
+- `onKill` can run before `execute` has stored the job ID, so `execute` checks `Context.isCancelled` right after it
+  stores the ID and cancels the job itself. The job may be cancelled twice, which has to be harmless.
 - Fields shared by `execute` and `onKill` must be safe across threads, as for `StoppableTask`.
