@@ -21,6 +21,7 @@ import functools
 import importlib.util
 import sys
 import textwrap
+import tokenize
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ from airflow.sdk.bases.decorator import (
     KNOWN_CONTEXT_KEYS,
     DecoratedOperator,
     Task,
+    _strip_comment_lines_and_dedent,
     _TaskDecorator,
     is_async_callable,
 )
@@ -53,6 +55,34 @@ class DummyK8sDecoratedOperator(DecoratedOperator):
 
 
 class TestBaseDecorator:
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_dedent_with_bracketed_continuation_left_of_def(self, newline):
+        source = (
+            "    def render(topic):\n"
+            "        return (\n"
+            '  f"""Header\n'
+            "    {f'## {topic}'}\n"
+            '    # preserved"""\n'
+            "        )\n"
+        )
+        cleaned = _strip_comment_lines_and_dedent(source.replace("\n", newline))
+
+        assert "\r" not in cleaned
+        namespace: dict = {}
+        exec(compile(cleaned, "<extracted>", "exec"), namespace)
+        assert namespace["render"]("Airflow") == "Header\n    ## Airflow\n    # preserved"
+
+    @pytest.mark.parametrize(
+        ("source", "error"),
+        [
+            ('def render():\n    return """unterminated\n# preserved', tokenize.TokenError),
+            ("def render():\n    x = 1\n  return x\n", IndentationError),
+        ],
+    )
+    def test_dedent_propagates_tokenization_errors(self, source, error):
+        with pytest.raises(error):
+            _strip_comment_lines_and_dedent(source)
+
     def test_get_python_source_strips_decorator_and_comment(self, tmp_path: Path):
         module_path = tmp_path / "tmp_mod.py"
         module_path.write_text(textwrap.dedent(RAW_CODE))

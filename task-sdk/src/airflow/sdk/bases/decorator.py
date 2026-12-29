@@ -514,11 +514,8 @@ class DecoratedOperator(BaseOperator):
 
 def _strip_comment_lines_and_dedent(source: str) -> str:
     """Remove standalone comment lines and dedent without touching multiline string contents."""
-    # Python 3.12+ (PEP 701) tokenizes f-strings into FSTRING_START / FSTRING_MIDDLE /
-    # expression tokens / FSTRING_END rather than a single STRING token, and Python 3.14+
-    # (PEP 750) does the same for t-strings with TSTRING_*. Tracking the active
-    # interpolation stack lets us mark all continuation lines inside multiline or nested
-    # f-strings/t-strings so they are neither dedented nor allowed to block dedenting.
+    # Python 3.12+ splits f-strings into tokens, as does 3.14+ for t-strings.
+    # The outermost string's range also covers all nested strings.
     raw_lines = io.StringIO(source).readlines()
     lines = [
         line[:-1].removesuffix("\r") if line.endswith("\n") else line.removesuffix("\r") for line in raw_lines
@@ -534,63 +531,34 @@ def _strip_comment_lines_and_dedent(source: str) -> str:
     interp_ends = {
         tok for name in ("FSTRING_END", "TSTRING_END") if (tok := getattr(tokenize, name, None)) is not None
     }
-    interp_start_lines: list[int] = []
+    interp_depth = 0
+    outer_start = 0
 
-    try:
-        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-            tok_type = tok.type
-            start_line, start_col = tok.start
-            end_line = tok.end[0]
-
-            if tok_type == tokenize.COMMENT:
-                if 1 <= start_line <= len(lines) and lines[start_line - 1][:start_col].strip() == "":
-                    comment_only_lines.add(start_line)
-            elif tok_type == tokenize.STRING:
-                string_continuation_lines.update(range(start_line + 1, end_line + 1))
-            elif tok_type in interp_starts:
-                if interp_start_lines:
-                    outer_start = interp_start_lines[0]
-                    string_continuation_lines.update(range(max(outer_start + 1, start_line), end_line + 1))
-                interp_start_lines.append(start_line)
-            elif tok_type in interp_ends:
-                if interp_start_lines:
-                    outer_start = interp_start_lines[0]
-                    string_continuation_lines.update(range(max(outer_start + 1, start_line), end_line + 1))
-                    interp_start_lines.pop()
-            elif interp_start_lines:
-                outer_start = interp_start_lines[0]
-                string_continuation_lines.update(range(max(outer_start + 1, start_line), end_line + 1))
-    except (tokenize.TokenError, IndentationError):
-        raw_source_lines = [line for line in source.splitlines() if not line.strip().startswith("#")]
-        return textwrap.dedent("\n".join(raw_source_lines)) + "\n"
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        start_line, start_col = tok.start
+        if tok.type == tokenize.COMMENT:
+            if not lines[start_line - 1][:start_col].strip():
+                comment_only_lines.add(start_line)
+        elif tok.type == tokenize.STRING and not interp_depth:
+            string_continuation_lines.update(range(start_line + 1, tok.end[0] + 1))
+        elif tok.type in interp_starts:
+            if not interp_depth:
+                outer_start = start_line
+            interp_depth += 1
+        elif tok.type in interp_ends:
+            interp_depth -= 1
+            if not interp_depth:
+                string_continuation_lines.update(range(outer_start + 1, tok.end[0] + 1))
 
     kept_lines = [
         (lineno, line) for lineno, line in enumerate(lines, start=1) if lineno not in comment_only_lines
     ]
 
-    indents = [
-        line[: len(line) - len(line.lstrip(" \t"))]
-        for lineno, line in kept_lines
-        if lineno not in string_continuation_lines and line.strip()
-    ]
-    common_indent = ""
-    if indents:
-        common_indent = indents[0]
-        for indent in indents[1:]:
-            if not indent.startswith(common_indent):
-                prefix_len = 0
-                for ch_a, ch_b in zip(common_indent, indent, strict=False):
-                    if ch_a != ch_b:
-                        break
-                    prefix_len += 1
-                common_indent = common_indent[:prefix_len]
-                if not common_indent:
-                    break
-
+    # inspect.getsource starts at the decorator or def. Bracketed expressions can extend left of it.
+    first_line = kept_lines[0][1] if kept_lines else ""
+    indent = first_line[: len(first_line) - len(first_line.lstrip(" \t"))]
     result_lines = [
-        line[len(common_indent) :]
-        if common_indent and lineno not in string_continuation_lines and line.startswith(common_indent)
-        else line
+        line if lineno in string_continuation_lines else line.removeprefix(indent)
         for lineno, line in kept_lines
     ]
     return "\n".join(result_lines) + "\n"
