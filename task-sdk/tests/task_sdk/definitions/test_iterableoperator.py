@@ -4169,6 +4169,12 @@ class TestIndexedTaskUnmapper:
                 id="from-upstream",
             ),
             pytest.param(DictOfListsExpandInput({"arg1": ["{{ 7*7 }}"]}), "49", id="literal"),
+            pytest.param(
+                ListOfDictsExpandInput(make_xcom_arg([{"arg1": "{{ 7*7 }}"}])),
+                "{{ 7*7 }}",
+                id="kwargs-from-upstream",
+            ),
+            pytest.param(ListOfDictsExpandInput([{"arg1": "{{ 7*7 }}"}]), "49", id="kwargs-literal"),
         ],
     )
     def test_a_value_an_upstream_returned_is_not_rendered(self, expand_input, expected):
@@ -4198,6 +4204,35 @@ class TestIndexedTaskUnmapper:
             with mock_context(task=iterable_op) as context:
                 task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
         assert task.task.arg1 == "{{ 7*7 }}"
+
+    @pytest.mark.parametrize(
+        ("index", "expected"),
+        [
+            pytest.param(0, "49", id="literal-dict"),
+            pytest.param(1, "{{ 7*7 }}", id="upstream-dict"),
+        ],
+    )
+    def test_iterate_kwargs_renders_only_literal_dicts(self, index, expected):
+        with DAG("test_dag") as dag:
+            expand_input = ListOfDictsExpandInput(
+                [{"arg1": "{{ 7*7 }}"}, make_xcom_arg({"arg1": "{{ 7*7 }}"})]
+            )
+            iterable_op = create_iterable_operator(dag, expand_input)
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(index, _items(expand_input)[index])
+        assert task.task.arg1 == expected
+
+    def test_a_decorated_iterate_kwargs_upstream_dict_is_not_rendered(self):
+        with DAG("test_dag"):
+
+            @task_decorator
+            def work(x):
+                pass
+
+            iterable_op = work.iterate_kwargs(make_xcom_arg([{"x": "{{ 7*7 }}"}])).operator
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(0, {"op_kwargs": {"x": "{{ 7*7 }}"}})
+        assert task.task.op_kwargs == {"x": "{{ 7*7 }}"}
 
     def test_an_upstream_output_in_a_literal_iterate_kwargs_row_is_resolved(self):
         with DAG("test_dag") as dag:

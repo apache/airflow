@@ -305,13 +305,16 @@ class ExpandInput(ABC, ResolveMixin):
     def resolve(self, context: Mapping[str, Any]) -> Any:
         raise NotImplementedError()
 
-    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def unwrap_item_kwargs(
+        self, kwargs: Mapping[str, Any], *, index: int
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
         Unwrap ``literal()`` values in one item's ``kwargs``.
 
         Both ``.expand()`` and ``.iterate()`` build an operator from the unwrapped kwargs, and
         render it without the returned values, which are already resolved.
 
+        :param index: The position of the item, its map index under ``.expand()``.
         :return: The unwrapped kwargs, and the items among them whose values must not render.
         """
         raise NotImplementedError()
@@ -343,8 +346,10 @@ class DecoratedExpandInput(ExpandInput):
     def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         return self.delegate.resolve(context)
 
-    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        op_kwargs, resolved_kwargs = self.delegate.unwrap_item_kwargs(kwargs["op_kwargs"])
+    def unwrap_item_kwargs(
+        self, kwargs: Mapping[str, Any], *, index: int
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        op_kwargs, resolved_kwargs = self.delegate.unwrap_item_kwargs(kwargs["op_kwargs"], index=index)
         return {"op_kwargs": op_kwargs}, resolved_kwargs
 
 
@@ -459,9 +464,11 @@ class DictOfListsExpandInput(ExpandInput):
         all_lengths = self._get_map_lengths(sized_resolved)
 
         data = {k: self._expand_mapped_field(k, v, map_index, all_lengths) for k, v in resolved.items()}
-        return self.unwrap_item_kwargs(data)
+        return self.unwrap_item_kwargs(data, index=map_index)
 
-    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def unwrap_item_kwargs(
+        self, kwargs: Mapping[str, Any], *, index: int
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         parse_time_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
         return _unwrap_literal_values(kwargs, (k for k in kwargs if k not in parse_time_keys))
 
@@ -559,10 +566,21 @@ class ListOfDictsExpandInput(ExpandInput):
             mapping = mappings[map_index]
 
         mapping = _validate_kwargs_mapping(mapping, "expand_kwargs")
-        return self.unwrap_item_kwargs(mapping)
+        return self.unwrap_item_kwargs(mapping, index=map_index)
 
-    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        return _unwrap_literal_values(kwargs, ())
+    def unwrap_item_kwargs(
+        self, kwargs: Mapping[str, Any], *, index: int
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """
+        Unwrap ``literal()`` values in one item's ``kwargs``.
+
+        A dict written in the Dag file renders like any argument written there. A dict
+        returned by an upstream task is passed as it is, the same as a value returned by an
+        upstream task under ``.expand()``.
+        """
+        if isinstance(self.value, Sized) and isinstance(self.value[index], Mapping):
+            return _unwrap_literal_values(kwargs, ())
+        return _unwrap_literal_values(kwargs, kwargs)
 
 
 EXPAND_INPUT_EMPTY = DictOfListsExpandInput({})  # Sentinel value.

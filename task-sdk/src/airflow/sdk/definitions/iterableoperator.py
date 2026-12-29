@@ -1673,7 +1673,7 @@ class IndexedTaskUnmapper:
     def unmap(self, index: int, mapped_kwargs: Mapping[str, Any]) -> IndexedTaskInstance:
         """Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted."""
         context = self._context
-        mapped_kwargs, resolved_kwargs = self._expand_input.unwrap_item_kwargs(mapped_kwargs)
+        mapped_kwargs, resolved_kwargs = self._expand_input.unwrap_item_kwargs(mapped_kwargs, index=index)
         unmapped_task = self._mapped_operator.unmap(self._with_own_params(mapped_kwargs))
         self._partial_object_copies.copy_into(unmapped_task, mapped_kwargs)
         self.do_xcom_push = unmapped_task.do_xcom_push
