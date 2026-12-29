@@ -30,16 +30,11 @@ Changelog
 23.3.0
 ......
 
-.. TODO before merge — Confirm 23.3.0 without a major bump for #79957.
-   Check existing Oracle imports after installing the Google oracle extra.
-   After https://github.com/apache/airflow/pull/80152 merges, regenerate the extras
-   table and include the compatibility fix in the release entry.
-
-.. warning::
-    The ``oracle`` extra is deprecated. Use ``oracle.oracledb`` and import ``OracleHook``
-    from ``airflow.providers.oracle.oracledb.hooks.oracle``. Dags that still import
-    ``airflow.providers.oracle.hooks.oracle`` need ``apache-airflow-providers-oracle>=4.8.0``.
-    Earlier versions register a second hook for the same ``oracle`` connection type.
+.. note::
+    The deprecated ``oracle`` extra installs ``apache-airflow-providers-oracle>=4.8.0``,
+    so existing imports from ``airflow.providers.oracle.hooks.oracle`` continue to work
+    with a deprecation warning. To migrate, use the ``oracle.oracledb`` extra and import
+    ``OracleHook`` from ``airflow.providers.oracle.oracledb.hooks.oracle``.
 
 .. note::
     When a ``CloudRunExecuteJobOperator`` task is killed, Airflow now requests cancellation
@@ -70,6 +65,7 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
+* ``Keep legacy Oracle imports working with the deprecated 'oracle' extra (#80152)``
 * ``Keep # and ? in object names when parsing gs:// URLs (#79809)``
 * ``Fix GCSToBigQueryOperator max_id_key query table reference (#79282)``
 * ``Use regional Vertex AI endpoints on the configured universe domain (#79044)``

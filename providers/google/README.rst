@@ -193,7 +193,7 @@ Extra                                             Dependencies
 ``cncf.kubernetes``                               ``apache-airflow-providers-cncf-kubernetes>=11.1.0``
 ``fab``                                           ``apache-airflow-providers-fab>=2.0.0``
 ``leveldb``                                       ``plyvel>=1.5.1; python_version < '3.13'``
-``oracle`` (deprecated, use ``oracle.oracledb``)  ``apache-airflow-providers-oracle-oracledb>=4.8.0``
+``oracle`` (deprecated, use ``oracle.oracledb``)  ``apache-airflow-providers-oracle>=4.8.0``
 ``facebook``                                      ``apache-airflow-providers-facebook>=2.2.0``
 ``amazon``                                        ``apache-airflow-providers-amazon>=2.6.0``
 ``apache.cassandra``                              ``apache-airflow-providers-apache-cassandra``
