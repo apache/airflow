@@ -70,8 +70,8 @@ class AnthropicBatchTrigger(BaseTrigger):
             "poll_interval": self.poll_interval,
             "end_time": self.end_time,
         }
-        # Written only when not the default, so a triggerer still on an older provider version
-        # (rolling upgrade, rollback) can rebuild a default trigger instead of failing on an unknown kwarg.
+        # Left out when True, so a triggerer on an older provider can still rebuild the operator's trigger.
+        # The sensor's trigger needs this version.
         if not self.cancel_on_kill:
             kwargs["cancel_on_kill"] = False
         return "airflow.providers.anthropic.triggers.batch.AnthropicBatchTrigger", kwargs
