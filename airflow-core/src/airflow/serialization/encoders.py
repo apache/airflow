@@ -250,31 +250,35 @@ def encode_asset_like(a: BaseAsset | SerializedAssetBase) -> dict[str, Any]:
     raise ValueError(f"serialization not implemented for {type(a).__name__!r}")
 
 
+def _serialize_deadline_value(value: Any) -> Any:
+    from airflow.sdk.serde import serialize
+
+    return serialize(value)
+
+
 def encode_asset_deadline(d: AssetDeadline | SerializedAssetDeadline) -> dict[str, Any]:
     """
     Encode an asset deadline.
 
     :meta private:
     """
-    from airflow.sdk.serde import serialize
-
     on_resolve_encoded = None
     if d.on_resolve is not None:
         on_resolve_encoded = (
             _encode_decoded_deadline_callback(d.on_resolve)
             if isinstance(d, SerializedAssetDeadline)
-            else serialize(d.on_resolve)
+            else _serialize_deadline_value(d.on_resolve)
         )
 
     return {
         "name": d.name,
         "reference": d.reference_dict,
         "cron": d.cron,
-        "interval": serialize(d.interval) if d.interval is not None else None,
+        "interval": _serialize_deadline_value(d.interval) if d.interval is not None else None,
         "callback": (
             _encode_decoded_deadline_callback(d.callback)
             if isinstance(d, SerializedAssetDeadline)
-            else serialize(d.callback)
+            else _serialize_deadline_value(d.callback)
         ),
         "on_resolve": on_resolve_encoded,
     }
@@ -286,16 +290,14 @@ def encode_deadline_alert(d: DeadlineAlert | SerializedDeadlineAlert) -> dict[st
 
     :meta private:
     """
-    from airflow.sdk.serde import serialize
-
     return {
         "name": d.name,
         "reference": encode_deadline_reference(d.reference),
-        "interval": serialize(d.interval),
+        "interval": _serialize_deadline_value(d.interval),
         "callback": (
             _encode_decoded_deadline_callback(d.callback)
             if isinstance(d, SerializedDeadlineAlert)
-            else serialize(d.callback)
+            else _serialize_deadline_value(d.callback)
         ),
     }
 
