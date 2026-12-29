@@ -124,12 +124,10 @@ def _is_async_or_generator(func: object) -> bool:
     )
 
 
-def _check_filter_wrapper(wrapper: object) -> bool:
+def _check_filter_wrapper(wrapper: object, *, args: tuple[object, ...]) -> bool:
     """Stop unwrapping at an async or generator wrapper, even if it wraps a sync function."""
-    # Python wrappers can hide an incompatible signature. Native wrappers may only expose
-    # the public signature checked by the loader.
     if inspect.isfunction(wrapper):
-        inspect.signature(wrapper, follow_wrapped=False).bind("")
+        inspect.signature(wrapper, follow_wrapped=False).bind(*args)
     return _is_async_or_generator(wrapper)
 
 
@@ -144,8 +142,19 @@ def _load_message_filter(path: str) -> Callable[[str], object]:
 
     try:
         inspect.signature(callback).bind("")
-        target = inspect.unwrap(callback, stop=_check_filter_wrapper)
-        # The public signature already accounts for bound arguments and self.
+        try:
+            actual = inspect.signature(callback, follow_wrapped=False)
+        except ValueError as exc:
+            # Native wrappers may expose only the public signature. An invalid partial
+            # also raises ValueError, but chains the argument binding error.
+            if isinstance(exc.__cause__, TypeError):
+                raise
+        else:
+            actual.bind("")
+
+        # unwrap() exposes the inner functions of a bound method without their receiver.
+        args = (callback.__self__, "") if inspect.ismethod(callback) else ("",)
+        target = inspect.unwrap(callback, stop=partial(_check_filter_wrapper, args=args))
         if isinstance(target, partial):
             target = inspect.unwrap(target.func, stop=_is_async_or_generator)
         if not inspect.isroutine(target):

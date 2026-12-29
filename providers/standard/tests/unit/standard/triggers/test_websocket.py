@@ -88,6 +88,41 @@ class _SyncFilter:
         return message == "done"
 
 
+def _matches(expected: str, message: str) -> bool:
+    return message == expected
+
+
+@wraps(_matches)
+def _missing_argument(message):
+    return True
+
+
+class _InvalidCallable:
+    @wraps(_SyncFilter.__call__)
+    def __call__(self):
+        return True
+
+
+def _decorate_method(method):
+    @wraps(method)
+    def wrapper(self, message):
+        return method(self, message)
+
+    return wrapper
+
+
+class _MethodFilter:
+    @_decorate_method
+    @wraps(_SyncFilter.__call__)
+    def missing_argument(self, message, extra):
+        return True
+
+    @_decorate_method
+    @_decorate_method
+    def matches(self, message):
+        return message == "done"
+
+
 class _OpaqueFilter(_SyncFilter):
     @property
     def __signature__(self):
@@ -427,6 +462,10 @@ class TestWebSocketTrigger:
             _wrapped(lambda message, expected_id: True),
             wraps(_is_result)(lambda: True),
             partial(_AsyncFilter()),
+            partial(_missing_argument, "done"),
+            _InvalidCallable(),
+            _MethodFilter().missing_argument,
+            partial(wraps(_matches)(lambda: True), "done"),  # type: ignore[call-arg]  # Deliberately overbound.
             _OpaqueFilter(),
         ],
         ids=[
@@ -447,6 +486,10 @@ class TestWebSocketTrigger:
             "wrapped-two-args",
             "incompatible-wrapper",
             "partial-async-call",
+            "decorated-partial",
+            "decorated-callable",
+            "incompatible-inner-method",
+            "overbound-partial",
             "opaque",
         ],
     )
@@ -470,9 +513,10 @@ class TestWebSocketTrigger:
             _SyncFilter(),
             _wrapped(_is_result),
             lru_cache(maxsize=16)(_is_result),
-            partial(lambda expected, message: message == expected, "done"),
+            partial(_matches, "done"),
+            _MethodFilter().matches,
         ],
-        ids=["optional", "variadic", "callable", "wrapped", "cached", "partial"],
+        ids=["optional", "variadic", "callable", "wrapped", "cached", "partial", "decorated-bound-method"],
     )
     async def test_compatible_filter_signatures(self, callback, monkeypatch):
         monkeypatch.setattr(sys.modules[__name__], "_is_result", callback)
