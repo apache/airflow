@@ -72,6 +72,8 @@ from airflow.providers.common.compat.module_loading import import_string, qualna
 from airflow.providers.common.compat.sdk import AirflowNotFoundException, BaseHook
 from airflow.providers_manager import HookInfo
 
+from unit.common.ai.code_mode_snippets import AWAIT_SEQUENTIAL
+
 # Matches the `google...` provider key pydantic-ai expects before the `:model-name`
 # separator, e.g. "google-cloud" out of "google-cloud:gemini-2.5-flash".
 _GOOGLE_MODEL_PREFIX_RE = re.compile(r"google[\w-]*(?=:)")
@@ -1651,7 +1653,7 @@ class TestPydanticAIHookCreateAgent:
                 return ModelResponse(parts=[TextPart(content="done")])
             (run_code,) = (t.name for t in info.function_tools)
             assert run_code == ("py_run_code" if renamed else "run_code")
-            snippet = "try:\n    query()\nexcept Exception:\n    'ignored'"
+            snippet = f"try:\n    {AWAIT_SEQUENTIAL}query()\nexcept Exception:\n    'ignored'"
             return ModelResponse(parts=[ToolCallPart(tool_name=run_code, args={"code": snippet})])
 
         hook = PydanticAIHook(llm_conn_id="test_conn")
