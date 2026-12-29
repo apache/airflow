@@ -42,6 +42,7 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext, BundleVersionLock
 from airflow.dag_processing.dagbag import BundleDagBag, DagBag, LangSDKSerializedDAG
+from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
 from airflow.sdk.exceptions import TaskNotFound
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
@@ -291,7 +292,8 @@ def _parse_file(
     result = DagFileParsingResult(
         fileloc=msg.file,
         serialized_dags=serialized_dags,
-        import_errors=bag.import_errors,
+        # Redact here: only this process has registered every connection and variable the file read.
+        import_errors={path: str(redact(error)) for path, error in bag.import_errors.items()},
         warnings=[
             *stability_check_result.get_formatted_warnings(bag.dag_ids),
             *(

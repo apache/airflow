@@ -1968,6 +1968,7 @@ def test_sensitive_values():
         ("elasticsearch_configs", "http_auth"),
         ("opensearch", "username"),
         ("opensearch", "password"),
+        ("opensearch_configs", "http_auth"),
         ("webserver", "secret_key"),
     }
     all_keys = {(s, k) for s, v in conf.configuration_description.items() for k in v["options"]}

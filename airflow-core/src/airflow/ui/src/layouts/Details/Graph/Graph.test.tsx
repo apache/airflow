@@ -17,13 +17,15 @@
  * under the License.
  */
 import { render } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
 
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
+import { SHOW_ALL_DEPENDENCIES_KEY, showAllDependenciesKey } from "src/constants/localStorage";
 import { useGroups } from "src/context/groups";
+import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { Wrapper } from "src/utils/Wrapper";
@@ -117,6 +119,19 @@ const mockDagRun = {
 };
 
 describe("Graph", () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("uses the Dag's own dependencies choice over the default", () => {
+    localStorage.setItem(SHOW_ALL_DEPENDENCIES_KEY, "true");
+    localStorage.setItem(showAllDependenciesKey("test_dag"), "false");
+    mockParams = { dagId: "test_dag" };
+    render(<Graph />, { wrapper: Wrapper });
+
+    expect(vi.mocked(useDependencyGraph)).toHaveBeenLastCalledWith("dag:test_dag", { enabled: false });
+  });
+
   it("passes states to useGridTiSummariesStream when a runId is present", () => {
     mockParams = { dagId: "test_dag", runId: "run_1" };
     vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
