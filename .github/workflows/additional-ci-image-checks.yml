@@ -140,7 +140,17 @@ jobs:
         id: podman
         continue-on-error: true
         # The docker CLI talks to the Podman service, whose socket only root can access by default.
+        # Docker Compose before 5.1 rejects the start_interval of the health checks with Podman, and
+        # the runner has an older one.
+        env:
+          COMPOSE_VERSION: "v5.5.0"
+          COMPOSE_SHA256: "c57ab918abd5b05ca7e7d0f275875dd1330a695074f309dc9eab1b49efafcd4b"
         run: |
+          mkdir -p ~/.docker/cli-plugins
+          curl -fsSL --retry 5 -o ~/.docker/cli-plugins/docker-compose \
+            "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-x86_64"
+          echo "${COMPOSE_SHA256}  ${HOME}/.docker/cli-plugins/docker-compose" | sha256sum --check
+          chmod +x ~/.docker/cli-plugins/docker-compose
           sudo systemctl start podman.socket
           sudo chmod 755 /run/podman
           sudo chown "${USER}" /run/podman/podman.sock

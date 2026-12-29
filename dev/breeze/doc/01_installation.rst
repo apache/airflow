@@ -566,7 +566,8 @@ the ``docker`` CLI, so Podman must provide it (for example with the ``podman-doc
 Docker Compose v2 must be available. If you have the Docker CLI installed, you can instead start the
 Podman service and set ``DOCKER_HOST`` to its socket, for example
 ``unix:///run/podman/podman.sock``. Podman 3.4, which Ubuntu 22.04 ships, is too old to run Breeze
-containers; Podman 4.9 works. Not every Breeze command works with Podman yet - for example
+containers; Podman 4.9 works. Docker Compose has to be 5.1 or later, because older versions reject the
+health checks of the Breeze databases with Podman. Not every Breeze command works with Podman yet - for example
 building the images may fail, because the Dockerfiles need BuildKit. See
 `#54894 <https://github.com/apache/airflow/issues/54894>`_ for progress.
 The setting applies to every worktree of the checkout.
