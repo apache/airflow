@@ -37,19 +37,21 @@ Changelog
 
     **Significant change — Cloud Run job cancellation**
 
-    When a ``CloudRunExecuteJobOperator`` task is killed, it now requests cancellation of the
-    running execution. For deferred tasks, this requires Airflow 3.3 or later. Grant the
-    task's service account ``run.executions.cancel`` or set ``cancel_on_kill=False`` to let
-    the execution continue.
+    When a ``CloudRunExecuteJobOperator`` task is killed, Airflow now requests cancellation
+    if it can identify the running execution. For deferred tasks, this requires Airflow 3.3
+    or later. Grant the task's service account ``run.executions.cancel``. If the request
+    fails, Airflow logs the error and the execution may continue. Set ``cancel_on_kill=False``
+    to leave the execution running intentionally.
 
 .. note::
 
     **Significant change — Deferred Vertex AI custom jobs**
 
     On Airflow 3.3 and later, clearing a deferred ``CreateCustomJobOperator`` task or
-    manually marking it as successful or failed now cancels the running Vertex AI job.
-    Set ``cancel_on_kill=False`` to let the job continue. This also disables cancellation
-    when the operator runs without deferring.
+    manually marking it as successful or failed now requests cancellation of the Vertex AI
+    job if the trigger has its ID. If the request fails, the job may continue running.
+    Non-deferred tasks already requested cancellation when killed. Set ``cancel_on_kill=False``
+    to disable cancellation in both modes.
 
 .. note::
 
@@ -66,8 +68,8 @@ Changelog
     **Significant change — Cloud Storage object names**
 
     Cloud Storage URLs now preserve literal ``#`` and ``?`` characters in object names.
-    If you used a suffix such as ``#123`` and expected it to be ignored, remove it
-    to keep selecting the same object.
+    For example, ``gs://bucket/report#123`` now selects the object ``report#123``.
+    To keep reading ``report``, use ``gs://bucket/report``.
 
 Features
 ~~~~~~~~

@@ -33,28 +33,30 @@ Changelog
 
   **Significant change — CloudWatch stream names**
 
-  CloudWatch remote log stream names now percent-encode ``%``, ``:``, and ``*`` (for example, ``:`` becomes
-  ``%3A`` instead of ``_``) and hash paths over 460 characters so streams stay distinct and within CloudWatch's
-  512-character limit. Airflow falls back to reading pre-upgrade stream names, so existing logs remain readable
-  in the UI, but external CloudWatch Logs Insights queries and metric or subscription filters matching stream
-  names (such as ``manual__`` and ``scheduled__`` runs) will need to be updated.
+  CloudWatch log stream names now percent-encode ``%``, ``:`` and ``*``. For example, a colon
+  in a run ID now becomes ``%3A`` instead of ``_``. Airflow shortens encoded base names over
+  460 characters and appends a hash. Update external queries and filters that match stream names.
+
+  Airflow looks for the old name only when it cannot find the new stream or prefix. During
+  a rolling upgrade, check both names in CloudWatch if a task's logs appear incomplete.
 
 .. note::
 
     **Significant change — CloudWatch log delivery**
 
-    CloudWatch now sends buffered log messages every five seconds by default,
-    down from sixty seconds. Set ``send_interval`` to ``60`` in ``[logging] remote_task_handler_kwargs``
-    to restore the previous interval.
+    The CloudWatch handler now sends buffered logs every five seconds by default.
+    This can increase the number of requests. Set ``send_interval`` to ``60`` in
+    ``[logging] remote_task_handler_kwargs`` to restore the previous interval.
+    A flush timeout logs a warning and leaves the task result unchanged.
 
 .. note::
 
     **Significant change — SQS batch deletion**
 
     The SQS sensor and trigger now wait for all batches before deleting messages.
-    If the same message is received more than once, the result contains one entry
-    per ``MessageId``. Downstream tasks should use the returned messages to determine
-    the batch size.
+    If a later receive fails, earlier messages remain in the queue. The ``messages`` XCom
+    contains one message per ``MessageId`` with the latest receipt handle, even with
+    ``delete_message_on_reception=False``. Count the returned messages to determine the batch size.
 
 Features
 ~~~~~~~~

@@ -29,6 +29,14 @@ Changelog
 6.8.2
 .....
 
+.. note::
+
+    **Significant change — mysqlclient 2.3.1**
+
+    If you pinned ``mysqlclient==2.3.1``, update the pin before upgrading. That version
+    can store the name of a string enum member in place of its value. Version 2.3.2
+    fixes the issue. If you used 2.3.1 to write enum values, check the affected rows.
+
 Misc
 ~~~~
 

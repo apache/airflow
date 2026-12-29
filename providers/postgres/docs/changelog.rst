@@ -32,13 +32,24 @@ Changelog
 
 .. note::
 
-   **Significant change — Table names in bulk COPY operations**
+   **Significant change — Bulk COPY targets**
 
-   ``PostgresHook.bulk_load`` and ``PostgresHook.bulk_dump`` now quote the table name they put into
-   the ``COPY`` statement, as ``MySqlHook`` does. A plain or schema-qualified table name works as before,
-   as does a table name followed by a column list, such as ``my_table (a, b)``, and, for ``bulk_dump``,
-   a parenthesized query such as ``(SELECT a FROM my_table)``. Any other value is now used as one quoted
-   table name instead of being inserted into the statement as it is.
+   ``PostgresHook.bulk_load`` and ``PostgresHook.bulk_dump`` now quote table and column names
+   as needed. Plain names, schema-qualified names and column lists such as
+   ``public.orders (id, "Order Date")`` still work.
+
+   ``bulk_dump`` also accepts a single parenthesized query such as ``(SELECT id FROM orders)``.
+   Queries containing SQL comments, semicolons, dollar signs or backslashes can be treated
+   as table names or rejected, even when those characters occur inside a string literal.
+   For custom SQL, pass a complete, trusted ``COPY`` statement to ``PostgresHook.copy_expert``.
+
+.. note::
+
+   **Significant change — Minimum psycopg2-binary version**
+
+   This provider now requires ``psycopg2-binary>=2.9.13``, even if your tasks use psycopg 3.
+   If your requirements or constraints pin an older version, update the pin before upgrading
+   the provider or installation will fail.
 
 Bug Fixes
 ~~~~~~~~~
