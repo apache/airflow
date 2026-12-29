@@ -114,7 +114,7 @@ from airflow.models.connection_test import (
     ConnectionTestRequest,
     ConnectionTestState,
 )
-from airflow.models.dag import DagModel
+from airflow.models.dag import DagModel, InconsistentDataInterval
 from airflow.models.dag_version import DagVersion, _resolve_ti_callback_bundle_info
 from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
@@ -3962,7 +3962,15 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     (dm.dag_id, dm.next_dagrun) for dm in dag_models
                 )
             )
-            .options(load_only(DagRun.dag_id, DagRun.logical_date))
+            .options(
+                load_only(
+                    DagRun.dag_id,
+                    DagRun.logical_date,
+                    DagRun.run_id,
+                    DagRun.run_type,
+                    DagRun.data_interval_end,
+                )
+            )
         ).all()
         existing_dagruns = {(x.dag_id, x.logical_date): x for x in existing_dagrun_objects}
 
@@ -4023,8 +4031,36 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     "run already exists; skipping dagrun creation",
                     dag_id=dag_model.dag_id,
                     logical_date=dag_model.next_dagrun,
+                    run_id=dr.run_id,
+                    run_type=dr.run_type,
                 )
-                dag_model.calculate_dagrun_date_fields(dag=serdag, reference_run=dr)
+                try:
+                    skipped_slot = None
+                    # ValueError: no stored interval, and the timetable cannot infer one.
+                    with suppress(InconsistentDataInterval, ValueError):
+                        skipped_slot = serdag.timetable.next_run_info_from_dag_model(dag_model=dag_model)
+                    if skipped_slot is None or (
+                        dr.run_type in (DagRunType.SCHEDULED, DagRunType.BACKFILL_JOB)
+                        and dr.data_interval_end is not None
+                        and skipped_slot.data_interval is not None
+                        and dr.data_interval_end > skipped_slot.data_interval.end
+                    ):
+                        # A scheduled run or backfill can cover more than one slot of the current schedule
+                        # (for example after a change from monthly to daily), so advance from its interval.
+                        # The run is also the only basis left if the stored slot cannot be read.
+                        dag_model.calculate_dagrun_date_fields(dag=serdag, reference_run=dr)
+                    else:
+                        # Advance from the slot just skipped, not from the run holding it. A manual run's
+                        # interval ends at this logical date (also after a backfill reprocesses the run),
+                        # so computing from it could return this same slot again and stall the Dag.
+                        dag_model.calculate_dagrun_date_fields(
+                            dag=serdag, reference_run=None, reference_run_info=skipped_slot
+                        )
+                except DBAPIError:
+                    raise
+                except Exception:
+                    # As with a failed run creation below, log it and keep scheduling the other Dags.
+                    self.log.exception("Failed to advance Dag schedule", dag_id=dag_model.dag_id)
                 continue
 
             if (
