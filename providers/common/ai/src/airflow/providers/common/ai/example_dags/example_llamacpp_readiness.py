@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from airflow.providers.common.ai.hooks.llamacpp import LlamaCppBackend
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.sdk import dag, task
+from airflow.providers.common.compat.sdk import dag, task
 
 
 @dag(schedule=None, tags=["example", "common-ai", "self-hosted", "llama.cpp"])

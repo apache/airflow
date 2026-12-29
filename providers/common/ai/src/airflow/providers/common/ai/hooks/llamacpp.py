@@ -52,13 +52,19 @@ class LlamaCppBackend:
                         failure=f"could not check readiness for model '{self.model_name}'",
                         timeout_failure=f"did not become ready for model '{self.model_name}'",
                     ):
-                        response = client.get(
-                            f"{self.root}/health", params={"model": self.model_name}, timeout=remaining
-                        )
+                        response = client.get(f"{self.root}/v1/models", timeout=remaining)
                         if response.status_code == 200:
-                            return
+                            models = response.json().get("data", [])
+                            if any(
+                                model.get("id") == self.model_name
+                                and model.get("status", {}).get("value") == "loaded"
+                                for model in models
+                            ):
+                                if time.monotonic() < deadline:
+                                    return
                         if response.status_code != 503:
-                            response.raise_for_status()
+                            if response.status_code != 200:
+                                response.raise_for_status()
                 except httpx2.HTTPStatusError:
                     raise
                 time.sleep(min(0.25, max(0, deadline - time.monotonic())))

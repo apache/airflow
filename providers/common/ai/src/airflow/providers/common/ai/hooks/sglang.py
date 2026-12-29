@@ -55,7 +55,8 @@ class SGLangBackend:
                     ):
                         response = client.get(f"{self.root}/ready", timeout=remaining)
                         if response.status_code == 200:
-                            return
+                            if time.monotonic() < deadline:
+                                return
                         if response.status_code != 503:
                             response.raise_for_status()
                 except httpx2.HTTPStatusError:
