@@ -7092,7 +7092,7 @@ openlineage = [
     { name = "apache-airflow-providers-openlineage" },
 ]
 oracle = [
-    { name = "apache-airflow-providers-oracle-oracledb" },
+    { name = "apache-airflow-providers-oracle" },
 ]
 oracle-oracledb = [
     { name = "apache-airflow-providers-oracle-oracledb" },
@@ -7132,7 +7132,7 @@ requires-dist = [
     { name = "apache-airflow-providers-duckdb", marker = "extra == 'duckdb'", editable = "providers/duckdb" },
     { name = "apache-airflow-providers-google", marker = "extra == 'google'", editable = "providers/google" },
     { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
-    { name = "apache-airflow-providers-oracle-oracledb", marker = "extra == 'oracle'", editable = "providers/oracle/oracledb" },
+    { name = "apache-airflow-providers-oracle", marker = "extra == 'oracle'", editable = "deprecated-providers/oracle" },
     { name = "apache-airflow-providers-oracle-oracledb", marker = "extra == 'oracle-oracledb'", editable = "providers/oracle/oracledb" },
     { name = "apache-airflow-providers-sftp", marker = "extra == 'sftp'", editable = "providers/sftp" },
     { name = "azure-ai-projects", specifier = ">=2.2.0" },
@@ -7465,7 +7465,7 @@ requires-dist = [
     { name = "asyncmy", specifier = ">=0.2.16" },
     { name = "mysql-connector-python", marker = "python_full_version < '3.12'", specifier = ">=9.1.0" },
     { name = "mysql-connector-python", marker = "python_full_version >= '3.12'", specifier = ">=9.1.0,!=9.7.0" },
-    { name = "mysqlclient", marker = "sys_platform != 'darwin'", specifier = ">=2.2.5" },
+    { name = "mysqlclient", marker = "sys_platform != 'darwin'", specifier = ">=2.2.5,!=2.3.1" },
     { name = "pymysql", specifier = ">=1.2.2" },
 ]
 provides-extras = ["aiomysql", "mysql-connector-python", "amazon", "openlineage", "presto", "trino", "vertica"]

@@ -108,9 +108,9 @@ dependencies = [
 "amazon" = [
     "apache-airflow-providers-amazon"
 ]
-# Deprecated, use the "oracle.oracledb" extra instead.
+# Keep legacy imports available through the deprecated extra. New Dags should use "oracle.oracledb".
 "oracle" = [
-    "apache-airflow-providers-oracle-oracledb>=4.8.0"
+    "apache-airflow-providers-oracle>=4.8.0"
 ]
 "sftp" = [
     "apache-airflow-providers-sftp"

@@ -470,12 +470,12 @@ describe("serializeDag", () => {
       });
     });
 
-    it("writes returns_dag_result only for a task marked as the Dag result", () => {
-      expect(taskVar(serializeWith({}, { returnsDagResult: true }))).toMatchObject({
-        returns_dag_result: true,
-      });
-      for (const spec of [{}, { returnsDagResult: false }]) {
-        expect(taskVar(serializeWith({}, spec))).not.toHaveProperty("returns_dag_result");
+    it("writes returns_dag_result only when the task sets it", () => {
+      expect(taskVar(serializeWith({}, {}))).not.toHaveProperty("returns_dag_result");
+      for (const value of [true, false]) {
+        expect(taskVar(serializeWith({}, { returnsDagResult: value }))).toMatchObject({
+          returns_dag_result: value,
+        });
       }
     });
 
