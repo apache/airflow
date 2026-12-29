@@ -59,6 +59,8 @@ permissions:
 env:
   KEYS_URL: "https://dist.apache.org/repos/dist/release/airflow/KEYS"
   PUBLISH_WORKFLOW: ".github/workflows/publish-providers-to-pypi.yml"
+  # The publish workflow builds and checks the distributions with this action.
+  BUILD_ACTION: ".github/actions/build-provider-distributions/action.yml"
 
 jobs:
   check-and-start:
@@ -144,17 +146,19 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
           # A changed workflow on main after the wave was tagged does not stop the publish, or a fix
           # merged during the vote would block the final release, but the approver sees it.
-          if git diff --quiet "${commit}" HEAD -- "${PUBLISH_WORKFLOW}"; then
-            echo "* ${PUBLISH_WORKFLOW}: identical to main" >> "${GITHUB_STEP_SUMMARY}"
-          else
-            {
-              echo "* **${PUBLISH_WORKFLOW} differs from main**; the run uses the version at the tag:"
-              echo
-              echo '```diff'
-              git diff "${commit}" HEAD -- "${PUBLISH_WORKFLOW}"
-              echo '```'
-            } >> "${GITHUB_STEP_SUMMARY}"
-          fi
+          for file in "${PUBLISH_WORKFLOW}" "${BUILD_ACTION}"; do
+            if git diff --quiet "${commit}" HEAD -- "${file}"; then
+              echo "* ${file}: identical to main" >> "${GITHUB_STEP_SUMMARY}"
+            else
+              {
+                echo "* **${file} differs from main**; the run uses the version at the tag:"
+                echo
+                echo '```diff'
+                git diff "${commit}" HEAD -- "${file}"
+                echo '```'
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
+          done
           echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
       - name: Start the publish workflow on the wave tag
         env:

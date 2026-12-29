@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from subprocess import CompletedProcess
 from unittest import mock
 
 import pytest
@@ -142,3 +143,66 @@ def test_run_tests_does_not_relock(mock_get_k8s_env, mock_get_cluster_name, mock
     )
 
     assert mock_run_command.call_args.args[0][-1].startswith("uv run --frozen pytest ")
+
+
+def _failed_docker_pull(stderr):
+    return CompletedProcess(args=["docker", "pull"], returncode=1, stdout="", stderr=stderr)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        pytest.param("toomanyrequests: You have reached your pull rate limit.", id="rate-limit"),
+        pytest.param("received unexpected HTTP status: 500 Internal Server Error", id="500"),
+        pytest.param("received unexpected HTTP status: 502 Bad Gateway", id="502"),
+        pytest.param("received unexpected HTTP status: 503 Service Unavailable", id="503"),
+        pytest.param("received unexpected HTTP status: 504 Gateway Timeout", id="504"),
+        pytest.param("received unexpected HTTP status: 504 Gateway Time-out", id="504-hyphenated"),
+        pytest.param("net/http: TLS handshake timeout", id="tls-timeout"),
+        pytest.param("dial tcp 192.0.2.1:443: i/o timeout", id="io-timeout"),
+        pytest.param(
+            "request canceled (Client.Timeout exceeded while awaiting headers)", id="client-timeout"
+        ),
+    ],
+)
+@mock.patch.object(kubernetes_commands.time, "sleep", autospec=True)
+@mock.patch.object(kubernetes_commands, "run_command", autospec=True)
+def test_docker_pull_retries_transient_registry_errors(mock_run_command, mock_sleep, stderr):
+    mock_run_command.side_effect = [
+        _failed_docker_pull(stderr),
+        CompletedProcess(args=["docker", "pull"], returncode=0, stdout="", stderr=""),
+    ]
+
+    assert kubernetes_commands._docker_pull_with_retry("busybox:1.38.0", output=None) == 0
+
+    assert mock_run_command.call_count == 2
+    mock_sleep.assert_called_once_with(5)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        pytest.param("manifest for busybox:missing not found: manifest unknown", id="missing-image"),
+        pytest.param("no matching manifest: sha256:db502d87205de2a28503f7e610676e65", id="digits-in-digest"),
+    ],
+)
+@mock.patch.object(kubernetes_commands.time, "sleep", autospec=True)
+@mock.patch.object(kubernetes_commands, "run_command", autospec=True)
+def test_docker_pull_fails_fast_on_other_errors(mock_run_command, mock_sleep, stderr):
+    mock_run_command.return_value = _failed_docker_pull(stderr)
+
+    assert kubernetes_commands._docker_pull_with_retry("busybox:missing", output=None) == 1
+
+    mock_run_command.assert_called_once()
+    mock_sleep.assert_not_called()
+
+
+@mock.patch.object(kubernetes_commands.time, "sleep", autospec=True)
+@mock.patch.object(kubernetes_commands, "run_command", autospec=True)
+def test_docker_pull_gives_up_after_the_last_attempt(mock_run_command, mock_sleep):
+    mock_run_command.return_value = _failed_docker_pull("502 Bad Gateway")
+
+    assert kubernetes_commands._docker_pull_with_retry("busybox:1.38.0", output=None, max_attempts=3) == 1
+
+    assert mock_run_command.call_count == 3
+    assert mock_sleep.mock_calls == [mock.call(5), mock.call(10)]

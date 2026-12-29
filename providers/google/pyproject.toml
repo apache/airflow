@@ -178,8 +178,9 @@ dependencies = [
 "leveldb" = [
     "plyvel>=1.5.1; python_version < '3.13'",
 ]
+# Deprecated, use the "oracle.oracledb" extra instead.
 "oracle" = [
-    "apache-airflow-providers-oracle>=3.1.0",
+    "apache-airflow-providers-oracle-oracledb>=4.8.0",
 ]
 "facebook" = [
     "apache-airflow-providers-facebook>=2.2.0",
@@ -239,6 +240,9 @@ dependencies = [
     "datafusion>=50.0.0,<52.0.0",
     "apache-airflow-providers-common-sql>=1.33.0",
 ]
+"oracle.oracledb" = [
+    "apache-airflow-providers-oracle-oracledb"
+]
 
 [dependency-groups]
 dev = [
@@ -260,7 +264,7 @@ dev = [
     "apache-airflow-providers-mongo",
     "apache-airflow-providers-mysql",
     "apache-airflow-providers-openlineage",
-    "apache-airflow-providers-oracle",
+    "apache-airflow-providers-oracle-oracledb",
     "apache-airflow-providers-postgres",
     "apache-airflow-providers-presto",
     "apache-airflow-providers-salesforce",

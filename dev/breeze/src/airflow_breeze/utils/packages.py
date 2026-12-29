@@ -42,9 +42,11 @@ from airflow_breeze.global_constants import (
 from airflow_breeze.utils.console import console_print
 from airflow_breeze.utils.functools_cache import clearable_cache
 from airflow_breeze.utils.path_utils import (
+    AIRFLOW_DEPRECATED_PROVIDERS_ROOT_PATH,
     AIRFLOW_ORIGINAL_PROVIDERS_DIR,
     AIRFLOW_PROVIDERS_ROOT_PATH,
     AIRFLOW_PYPROJECT_TOML_FILE_PATH,
+    AIRFLOW_ROOT_PATH,
     BREEZE_SOURCES_PATH,
     DOCS_ROOT,
     PREVIOUS_AIRFLOW_PROVIDERS_NS_PACKAGE_PATH,
@@ -57,6 +59,9 @@ from airflow_breeze.utils.version_utils import remove_local_version_suffix
 from airflow_breeze.utils.versions import get_version_tag, strip_leading_zeros_from_version
 
 MIN_AIRFLOW_VERSION = "2.11.0"
+PROVIDER_YAML_FILE_NAME = "provider.yaml"
+# Provider extras kept for existing installations -> the extra to use instead
+DEPRECATED_EXTRAS = {"oracle": "oracle.oracledb"}
 HTTPS_REMOTE = "apache-https-for-providers"
 
 LONG_PROVIDERS_PREFIX = "apache-airflow-providers-"
@@ -177,6 +182,26 @@ def get_all_provider_yaml_paths() -> list[Path]:
     return sorted(list(AIRFLOW_PROVIDERS_ROOT_PATH.glob("**/provider.yaml")))
 
 
+@clearable_cache
+def get_deprecated_provider_yaml_paths() -> list[Path]:
+    """Returns list of provider.yaml files of the providers in ``deprecated-providers``"""
+    return sorted(AIRFLOW_DEPRECATED_PROVIDERS_ROOT_PATH.glob("**/provider.yaml"))
+
+
+@clearable_cache
+def get_deprecated_provider_ids() -> list[str]:
+    """
+    Return ids of the providers in ``deprecated-providers``.
+
+    They are in the metadata, so a command finds them when they are named, but not in the provider
+    dependencies, so they are not among the available distributions that a command uses by default.
+    """
+    return [
+        path.parent.relative_to(AIRFLOW_DEPRECATED_PROVIDERS_ROOT_PATH).as_posix().replace("/", ".")
+        for path in get_deprecated_provider_yaml_paths()
+    ]
+
+
 def get_provider_id_from_path(file_path: Path) -> str | None:
     """
     Get the provider id from the path of the file it belongs to.
@@ -186,9 +211,9 @@ def get_provider_id_from_path(file_path: Path) -> str | None:
         # the top-level of the provider and this code finding "providers"  will find the "providers" package
         # in old structure and "providers" directory in new structure - in both cases we can determine
         # the provider id from the relative folders
-        if (parent / "provider.yaml").exists():
+        if (parent / PROVIDER_YAML_FILE_NAME).exists():
             for providers_root_candidate in parent.parents:
-                if providers_root_candidate.name == "providers":
+                if providers_root_candidate.name in ("providers", "deprecated-providers"):
                     return parent.relative_to(providers_root_candidate).as_posix().replace("/", ".")
             return None
     return None
@@ -205,7 +230,7 @@ def get_provider_distributions_metadata() -> dict[str, dict[str, Any]]:
     if PROVIDER_METADATA:
         return PROVIDER_METADATA
 
-    for provider_yaml_path in get_all_provider_yaml_paths():
+    for provider_yaml_path in [*get_all_provider_yaml_paths(), *get_deprecated_provider_yaml_paths()]:
         refresh_provider_metadata_from_yaml_file(provider_yaml_path)
     return PROVIDER_METADATA
 
@@ -424,7 +449,15 @@ def find_matching_long_package_names(
     not_ready_packages: list[str] = [
         f"apache-airflow-providers-{provider.replace('.', '-')}" for provider in get_not_ready_provider_ids()
     ]
-    all_packages_including_removed: list[str] = available_doc_packages + removed_packages + not_ready_packages
+    # Only an exact name selects a deprecated provider, so that a glob for all providers leaves it out.
+    deprecated_packages = [
+        package
+        for package in get_long_package_names(get_deprecated_provider_ids())
+        if package in processed_package_filters
+    ]
+    all_packages_including_removed: list[str] = (
+        available_doc_packages + removed_packages + not_ready_packages + deprecated_packages
+    )
     invalid_filters = [
         f
         for f in processed_package_filters
@@ -445,6 +478,8 @@ def find_matching_long_package_names(
 
 
 def get_provider_root_path(provider_id: str) -> Path:
+    if provider_id in get_deprecated_provider_ids():
+        return AIRFLOW_DEPRECATED_PROVIDERS_ROOT_PATH / provider_id.replace(".", "/")
     return AIRFLOW_PROVIDERS_ROOT_PATH / provider_id.replace(".", "/")
 
 
@@ -457,11 +492,18 @@ def get_possible_old_provider_paths(provider_id: str) -> list[Path]:
     if provider_id == "edge3":
         paths.append(get_provider_root_path("edge"))
         paths.append(get_provider_root_path("edgeexecutor"))
+    if provider_id in get_deprecated_provider_ids():
+        # Listed one by one because other providers can be in subfolders of the old folder.
+        old_root_path = AIRFLOW_PROVIDERS_ROOT_PATH.joinpath(*provider_id.split("."))
+        paths.extend(
+            old_root_path / name
+            for name in ("docs", PROVIDER_YAML_FILE_NAME, "pyproject.toml", "src", "tests")
+        )
     return paths
 
 
 def get_documentation_package_path(provider_id: str) -> Path:
-    return AIRFLOW_PROVIDERS_ROOT_PATH.joinpath(*provider_id.split(".")) / "docs"
+    return get_provider_root_path(provider_id) / "docs"
 
 
 def get_pip_package_name(provider_id: str) -> str:
@@ -527,7 +569,7 @@ def apply_version_suffix(install_clause: str, version_suffix: str) -> str:
 
 
 def get_provider_yaml(provider_id: str) -> Path:
-    return AIRFLOW_PROVIDERS_ROOT_PATH / provider_id.replace(".", "/") / "provider.yaml"
+    return get_provider_root_path(provider_id) / PROVIDER_YAML_FILE_NAME
 
 
 def load_pyproject_toml(pyproject_toml_file_path: Path) -> dict[str, Any]:
@@ -665,7 +707,11 @@ def convert_optional_dependencies_to_table(
     for extra_name, dependencies in optional_dependencies.items():
         decoded_deps = [html.unescape(dep) for dep in dependencies]
         formatted_deps = ", ".join(f"`{dep}`" if markdown else f"``{dep}``" for dep in decoded_deps)
-        extra_col = f"`{extra_name}`" if markdown else f"``{extra_name}``"
+        quote = "`" if markdown else "``"
+        extra_col = f"{quote}{extra_name}{quote}"
+        replacement = DEPRECATED_EXTRAS.get(extra_name)
+        if replacement in optional_dependencies:
+            extra_col += f" (deprecated, use {quote}{replacement}{quote})"
         table_data.append((extra_col, formatted_deps))
     return tabulate(table_data, headers=headers, tablefmt="pipe" if markdown else "rst")
 
@@ -675,9 +721,9 @@ def get_cross_provider_dependent_packages(provider_id: str) -> list[str]:
         return []
 
     # Need lazy import to prevent circular dependencies
-    from airflow_breeze.utils.provider_dependencies import get_provider_dependencies
+    from airflow_breeze.utils.provider_dependencies import get_cross_provider_dependencies
 
-    return get_provider_dependencies()[provider_id]["cross-providers-deps"]
+    return get_cross_provider_dependencies(provider_id)
 
 
 def get_cross_provider_dependencies_for_extras(provider_id: str) -> list[str]:
@@ -714,6 +760,23 @@ def get_license_files(provider_id: str) -> str:
     return str(["LICENSE", "NOTICE"]).replace('"', "'")
 
 
+def get_deprecated_provider_sources(provider_id: str) -> dict[str, str]:
+    """Return paths, relative to the deprecated provider, of the workspace members it needs."""
+    from airflow_breeze.utils.provider_dependencies import get_cross_provider_dependencies
+
+    sources = {
+        "apache-airflow": AIRFLOW_ROOT_PATH,
+        "apache-airflow-devel-common": AIRFLOW_ROOT_PATH / "devel-common",
+        "apache-airflow-task-sdk": AIRFLOW_ROOT_PATH / "task-sdk",
+    }
+    for cross_provider_id in get_cross_provider_dependencies(provider_id):
+        sources[get_pip_package_name(cross_provider_id)] = get_provider_root_path(cross_provider_id)
+    provider_root_path = get_provider_root_path(provider_id)
+    return {
+        name: Path(os.path.relpath(path, provider_root_path)).as_posix() for name, path in sources.items()
+    }
+
+
 def get_provider_jinja_context(
     provider_id: str,
     current_release_version: str,
@@ -732,9 +795,14 @@ def get_provider_jinja_context(
     for excluded_python_version in provider_details.excluded_python_versions:
         requires_python_version += f",!={excluded_python_version}.*"
 
+    is_deprecated_provider = provider_id in get_deprecated_provider_ids()
     context: dict[str, Any] = {
         "PROVIDER_ID": provider_details.provider_id,
         "PROVIDER_PATH": provider_details.provider_path,
+        "IS_DEPRECATED_PROVIDER": is_deprecated_provider,
+        "DEPRECATED_PROVIDER_SOURCES": (
+            get_deprecated_provider_sources(provider_id) if is_deprecated_provider else {}
+        ),
         "PACKAGE_PIP_NAME": get_pip_package_name(provider_details.provider_id),
         "PACKAGE_DIST_PREFIX": get_dist_package_name_prefix(provider_details.provider_id),
         "FULL_PACKAGE_NAME": provider_details.full_package_name,
@@ -916,7 +984,7 @@ def regenerate_pyproject_toml(
     context: dict[str, Any], provider_details: ProviderPackageDetails, version_suffix: str | None
 ):
     # Need lazy import to prevent circular dependencies
-    from airflow_breeze.utils.provider_dependencies import get_provider_dependencies
+    from airflow_breeze.utils.provider_dependencies import get_cross_provider_dependencies
 
     get_pyproject_toml_path = provider_details.root_provider_path / "pyproject.toml"
     # we want to preserve comments in dependencies - both required and additional,
@@ -980,9 +1048,7 @@ def regenerate_pyproject_toml(
     context["AIRFLOW_DOC_URL"] = (
         "https://airflow.staged.apache.org" if version_suffix else "https://airflow.apache.org"
     )
-    cross_provider_ids = set(
-        get_provider_dependencies()[provider_details.provider_id]["cross-providers-deps"]
-    )
+    cross_provider_ids = set(get_cross_provider_dependencies(provider_details.provider_id))
     cross_provider_dependencies = []
     # Add cross-provider dependencies to the optional dependencies if they are missing
     for provider_id in sorted(cross_provider_ids):
