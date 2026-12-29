@@ -4193,6 +4193,86 @@ class TestSchedulerJob:
         assert counted_dags == expected_counted_dags
         session.rollback()
 
+    @pytest.mark.parametrize("run_count", [2, 20])
+    def test_select_task_instances_to_queue_reads_latest_dag_versions_once(
+        self, dag_maker, session, run_count
+    ):
+        # Two Dags with a task limit of 5 per Dag: the version lookups must not grow with the candidates,
+        # and the limit must still hold with the versions read in a batch.
+        for dag_id in ("limited_a", "limited_b"):
+            with dag_maker(dag_id=dag_id, session=session):
+                EmptyOperator(task_id="task", max_active_tis_per_dag=5)
+            dag_run = None
+            for _ in range(run_count // 2):
+                dag_run = (
+                    dag_maker.create_dagrun_after(dag_run, run_type=DagRunType.SCHEDULED, session=session)
+                    if dag_run
+                    else dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+                )
+                dag_run.get_task_instance("task", session=session).state = TaskInstanceState.SCHEDULED
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        with capture_orm_selects("dag_version") as statements:
+            queued_tis = self.job_runner._select_task_instances_to_queue(
+                32, make_pool_stats(), set(), session=session
+            )
+
+        assert len(queued_tis) == 2 * min(run_count // 2, 5)
+        assert len([statement for statement in statements if "dag_version.dag_id" in statement]) == 1
+        session.rollback()
+
+    def test_select_task_instances_to_queue_checks_limits_of_the_version_a_run_is_pinned_to(
+        self, dag_maker, session
+    ):
+        with dag_maker(dag_id="pinned", serialized=False, session=session) as dag:
+            task = EmptyOperator(task_id="task", max_active_tis_per_dag=1)
+        running_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        running_run.get_task_instance("task", session=session).state = TaskInstanceState.RUNNING
+        pinned_run = dag_maker.create_dagrun_after(
+            running_run, run_type=DagRunType.SCHEDULED, session=session
+        )
+        pinned_run.get_task_instance("task", session=session).state = TaskInstanceState.SCHEDULED
+        # The latest version has a higher limit than the one the run is pinned to.
+        task.max_active_tis_per_dag = 10
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG.from_dag(dag), bundle_name=dag_maker.bundle_name, session=session
+        )
+        pinned_run.bundle_version = "pinned-sha"
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        queued_tis = self.job_runner._select_task_instances_to_queue(
+            32, make_pool_stats(), set(), session=session
+        )
+
+        assert queued_tis == []
+        session.rollback()
+
+    def test_select_task_instances_to_queue_fails_task_instances_of_a_dag_without_version(
+        self, dag_maker, session
+    ):
+        with dag_maker(dag_id="unversioned", session=session):
+            EmptyOperator(task_id="task", max_active_tis_per_dag=1)
+        dag_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        ti = dag_run.get_task_instance("task", session=session)
+        ti.state = TaskInstanceState.SCHEDULED
+        ti.dag_version_id = None
+        dag_run.created_dag_version_id = None
+        session.flush()
+        session.execute(delete(DagVersion).where(DagVersion.dag_id == "unversioned"))
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        queued_tis = self.job_runner._select_task_instances_to_queue(
+            32, make_pool_stats(), set(), session=session
+        )
+        session.refresh(ti)
+
+        assert queued_tis == []
+        assert ti.state == TaskInstanceState.FAILED
+        session.rollback()
+
     def test_find_executable_task_instances_deferred_does_not_affect_max_active_tasks(
         self, dag_maker, session
     ):
@@ -4432,10 +4512,10 @@ class TestSchedulerJob:
         self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
         get_dag_for_run = self.job_runner.scheduler_dag_bag.get_dag_for_run
 
-        def fail_for_older_run(dag_run, session):
+        def fail_for_older_run(dag_run, session, **kwargs):
             if dag_run.run_id == older_run.run_id:
                 raise DeserializationError(dag_id) from RuntimeError("Variable not found")
-            return get_dag_for_run(dag_run=dag_run, session=session)
+            return get_dag_for_run(dag_run=dag_run, session=session, **kwargs)
 
         caplog.clear()
         with (
