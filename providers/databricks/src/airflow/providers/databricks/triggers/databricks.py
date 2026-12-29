@@ -329,6 +329,7 @@ class DatabricksSQLStatementExecutionTrigger(BaseTrigger):
             await sync_to_async(self.hook.cancel_sql_statement)(self.statement_id)
             # Read the state again: the statement may have finished since the last poll.
             statement_state = await self.hook.a_get_sql_statement_state(self.statement_id)
+            # ``state`` can be SUCCEEDED here despite the TIMEOUT error; consumers should check state first.
             yield TriggerEvent(
                 {
                     "statement_id": self.statement_id,
