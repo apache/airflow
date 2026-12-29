@@ -56,16 +56,20 @@ class LlamaCppBackend:
                         response = client.get(f"{self.root}/v1/models", timeout=remaining)
                         if response.status_code == 200:
                             models = response.json().get("data", [])
-                            if any(
-                                model.get("id") == self.model_name
-                                and model.get("status", {}).get("value") == "loaded"
-                                for model in models
-                            ):
-                                if time.monotonic() < deadline:
+                            model = next((m for m in models if m.get("id") == self.model_name), None)
+                            if model is not None:
+                                if len(models) == 1 and "status" not in model:
+                                    remaining = deadline - time.monotonic()
+                                    if remaining <= 0:
+                                        continue
+                                    response = client.get(f"{self.root}/health", timeout=remaining)
+                                    ready = response.status_code == 200
+                                else:
+                                    ready = model.get("status", {}).get("value") == "loaded"
+                                if ready and time.monotonic() < deadline:
                                     return
-                        if response.status_code != 503:
-                            if response.status_code != 200:
-                                response.raise_for_status()
+                        if response.status_code not in (200, 503):
+                            response.raise_for_status()
                 except httpx2.HTTPStatusError:
                     raise
                 time.sleep(min(0.25, max(0, deadline - time.monotonic())))
