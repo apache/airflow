@@ -2089,13 +2089,15 @@ class TestCloudSqlProxyRunner:
         assert not os.path.exists(runner.sql_proxy_path + ".tmp")
         assert list(tmp_path.glob("*.tmp")) == []
 
-    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.httpx2.get")
-    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.replace")
-    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.chmod")
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.httpx2.get", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.replace", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.chmod", autospec=True)
     def test_download_sql_proxy_chmods_unique_tmp_before_replace(
         self, mock_chmod, mock_replace, mock_get, tmp_path
     ):
-        mock_get.return_value = mock.Mock(status_code=200, content=b"binary")
+        from types import SimpleNamespace
+
+        mock_get.return_value = SimpleNamespace(status_code=200, content=b"binary")
         runner = CloudSqlProxyRunner(
             path_prefix=str(tmp_path / "12345678"),
             instance_specification="project:us-east-1:instance",
@@ -2117,10 +2119,12 @@ class TestCloudSqlProxyRunner:
         assert tmp_path_used.endswith(".tmp")
         assert runner.sql_proxy_was_downloaded is True
 
-    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.httpx2.get")
-    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.replace")
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.httpx2.get", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_sql.os.replace", autospec=True)
     def test_download_sql_proxy_cleans_up_tmp_on_replace_error(self, mock_replace, mock_get, tmp_path):
-        mock_get.return_value = mock.Mock(status_code=200, content=b"binary")
+        from types import SimpleNamespace
+
+        mock_get.return_value = SimpleNamespace(status_code=200, content=b"binary")
         mock_replace.side_effect = OSError("replace failed")
         runner = CloudSqlProxyRunner(
             path_prefix=str(tmp_path / "12345678"),
