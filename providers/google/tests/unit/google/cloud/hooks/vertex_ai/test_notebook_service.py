@@ -45,9 +45,10 @@ NAME = "projects/project/locations/us-central1/notebookExecutionJobs/test"
 @mock.patch.object(NotebookServiceHook, "get_credentials", autospec=True)
 def test_create_notebook_execution_job(credentials, client):
     hook = NotebookServiceHook()
+    client.return_value.__enter__.return_value = client.return_value
     client.return_value.common_location_path.return_value = "projects/project/locations/us-central1"
     config = {"display_name": "test", "gcs_notebook_source": {"uri": "gs://bucket/input.ipynb"}}
-    operation = hook.create_notebook_execution_job(
+    hook.create_notebook_execution_job(
         project_id="project",
         region="us-central1",
         notebook_execution_job_id="test",
@@ -63,7 +64,7 @@ def test_create_notebook_execution_job(credentials, client):
         notebook_execution_job_id="test",
         notebook_execution_job=NotebookExecutionJob(config),
     )
-    assert operation is client.return_value.create_notebook_execution_job.return_value
+    client.return_value.__exit__.assert_called_once_with(None, None, None)
 
 
 @pytest.fixture
@@ -73,6 +74,19 @@ def client_factory(monkeypatch):
     factory.return_value.__enter__.return_value = factory.return_value
     monkeypatch.setattr(NotebookServiceHook, "get_notebook_service_client", factory)
     return factory
+
+
+def test_create_notebook_execution_job_failure(client_factory):
+    client = client_factory.return_value
+    client.create_notebook_execution_job.side_effect = PermissionError("access denied")
+    with pytest.raises(PermissionError, match="access denied") as exc:
+        NotebookServiceHook().create_notebook_execution_job(
+            project_id="project",
+            region="us-central1",
+            notebook_execution_job_id="test",
+            notebook_execution_job={},
+        )
+    client.__exit__.assert_called_once_with(PermissionError, exc.value, mock.ANY)
 
 
 def test_get_notebook_execution_job(client_factory):

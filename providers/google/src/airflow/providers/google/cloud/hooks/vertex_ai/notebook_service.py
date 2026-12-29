@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
 
 from asgiref.sync import sync_to_async
 from google.api_core.retry import AsyncRetry, Retry
@@ -33,9 +32,6 @@ from google.cloud.aiplatform_v1 import (
 
 from airflow.providers.google.common.consts import CLIENT_INFO
 from airflow.providers.google.common.hooks.base_google import GoogleBaseAsyncHook, GoogleBaseHook
-
-if TYPE_CHECKING:
-    from google.api_core.operation import Operation
 
 
 def is_notebook_execution_complete(job: NotebookExecutionJob) -> bool:
@@ -74,14 +70,14 @@ class NotebookServiceHook(GoogleBaseHook):
         region: str,
         notebook_execution_job_id: str,
         notebook_execution_job: dict,
-    ) -> Operation:
-        """Submit a notebook execution and return its creation operation."""
-        client = self.get_notebook_service_client(region)
-        return client.create_notebook_execution_job(
-            parent=client.common_location_path(project_id, region),
-            notebook_execution_job_id=notebook_execution_job_id,
-            notebook_execution_job=NotebookExecutionJob(notebook_execution_job),
-        )
+    ) -> None:
+        """Submit a notebook execution without waiting for completion."""
+        with self.get_notebook_service_client(region) as client:
+            client.create_notebook_execution_job(
+                parent=client.common_location_path(project_id, region),
+                notebook_execution_job_id=notebook_execution_job_id,
+                notebook_execution_job=NotebookExecutionJob(notebook_execution_job),
+            )
 
     def get_notebook_execution_job(self, *, name: str, region: str) -> NotebookExecutionJob:
         """Fetch a notebook execution by its full resource name."""
