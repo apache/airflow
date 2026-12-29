@@ -968,6 +968,11 @@ class GCSHook(GoogleBaseHook):
         """
         List all objects from the bucket with the given string prefix that were updated in the time range.
 
+        .. note::
+            The Cloud Storage API cannot filter objects by update time. This method retrieves the metadata of
+            all objects matching the other parameters and applies the time range on the client side. For large
+            buckets, use a narrow ``prefix`` or ``match_glob`` to reduce the number of objects listed.
+
         :param bucket_name: bucket name
         :param timespan_start: will return objects that were updated at or after this datetime (UTC)
         :param timespan_end: will return objects that were updated before this datetime (UTC)
