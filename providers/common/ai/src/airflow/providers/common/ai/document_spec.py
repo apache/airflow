@@ -654,7 +654,7 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
 
         document_id = self._document_id(values, language, problems)
         sections, bodies = self._check_sections(text, values, problems)
-        related = self._related(text, bodies, values, problems)
+        related = self._related(text, values, problems)
         result = DocumentResult(
             document_id=document_id,
             file_name=first.get("file_name"),
@@ -858,7 +858,6 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
     def _related(
         self,
         text: str,
-        bodies: list[tuple[str, str]],
         values: dict[str, Any],
         problems: list[Problem],
     ) -> list[RelatedDocument]:
@@ -868,9 +867,6 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         One missing or too many is reported and never holds the document back: the other document
         is often not loaded yet, and this one can be searched without it.
         """
-        names = {
-            self.section_key(section): section.heading(self.section_headings) for section in self.sections
-        }
         related: list[RelatedDocument] = []
         for name, relation in self.related.items():
             matched = [_values(values.get(field)) for field in relation.match]
@@ -882,8 +878,8 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
             if relation.cited_as:
                 where = text
                 if relation.in_section is not None:
-                    heading = names[relation.in_section]
-                    where = "\n".join(body for title, body in bodies if title == heading)
+                    # Whatever its length: "Part of AIP-72." is too short to embed, but still a citation.
+                    where = "\n".join(self.find_sections(text)[relation.in_section])
                 candidates = [
                     (match[0], {**base, **self._cited_values(match)})
                     for match in relation.citations(where)

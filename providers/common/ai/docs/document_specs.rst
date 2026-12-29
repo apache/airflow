@@ -180,6 +180,7 @@ Declare a link from one side: a 10-Q names its 10-K, and the 10-K doesn't list i
        fields, as in ``AIP-(?P<aip_number>\d+)``. A space matches any spacing.
    * - ``in_section``
      - Look for citations only in this section, by its ``item``, or its ``title`` when it has none.
+       The section is searched even when it is too short to count.
    * - ``count``
      - How many documents it should name; ``"0+"`` by default. A wrong count is reported and never
        holds the document back.

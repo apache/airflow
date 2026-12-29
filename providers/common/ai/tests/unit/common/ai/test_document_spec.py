@@ -1184,6 +1184,15 @@ def test_the_aip_spec_keeps_an_aip_without_its_considerations():
     assert [(p.kind, p.about) for p in result.problems] == [("count", "Considerations")]
 
 
+def test_a_citation_is_found_in_a_section_too_short_to_count():
+    text = AIP_TEXT.replace(f"{_WORDS}It builds on AIP-72, and AIP-72 alone.", "Part of AIP-72.")
+
+    [result] = AIP_SPEC.check([{"text": text, "metadata": AIP_PAGE}]).results
+
+    assert result.sections["Relationship to Other AIPs"] == []
+    assert [r.values for r in result.related if r.relation == "related_aips"] == [{"aip_number": 72}]
+
+
 @pytest.mark.parametrize(
     ("line", "found"),
     [
