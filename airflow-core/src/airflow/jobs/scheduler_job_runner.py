@@ -896,6 +896,17 @@ class _CallbackTarget:
     dag_rel_path: Path
 
 
+@dataclass(frozen=True)
+class _CallbackLookups:
+    """What routing a window of waiting callbacks reads from the database, read for the window at once."""
+
+    requests: dict[UUID, CallbackRequest]
+    dag_runs_by_id: dict[int, DagRun]
+    dag_runs_by_key: dict[tuple[str, str], DagRun]
+    task_executor_settings: dict[UUID, tuple[str | None, str | None, dict | None]]
+    latest_versions: dict[str, UUID]
+
+
 class _UnroutableCallbackError(Exception):
     """A Dag processor callback no executor can run, whatever the free slots."""
 
@@ -2592,10 +2603,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         if budget > 0:
             # Oldest first, so callbacks are routed in the order they were requested.
             oldest = self._select_waiting_callbacks(session=session)
+            lookups = self._read_callback_lookups(
+                oldest, can_queue=True, executor_budgets=executor_budgets, session=session
+            )
             for callback in oldest:
                 examined.add(callback.id)
                 if executor := self._settle_waiting_callback(
                     callback,
+                    lookups,
                     now=now,
                     can_queue=budget > 0,
                     executor_budgets=executor_budgets,
@@ -2616,9 +2631,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         self._callback_sweep_cursor = (
             swept[-1].id if len(swept) == self._max_routed_callbacks_per_loop else None
         )
+        lookups = self._read_callback_lookups(
+            swept, can_queue=budget > 0, executor_budgets=executor_budgets, session=session
+        )
         for callback in swept:
             if executor := self._settle_waiting_callback(
                 callback,
+                lookups,
                 now=now,
                 can_queue=budget > 0,
                 executor_budgets=executor_budgets,
@@ -2646,9 +2665,83 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             query = query.where(ExecutorCallback.id.not_in(exclude))
         return session.scalars(with_row_locks(query, session, of=ExecutorCallback, skip_locked=True)).all()
 
+    def _read_callback_lookups(
+        self,
+        callbacks: Sequence[ExecutorCallback],
+        *,
+        can_queue: bool,
+        executor_budgets: dict[BaseExecutor, int],
+        session: Session,
+    ) -> _CallbackLookups:
+        """
+        Read what ``_get_callback_target`` needs for a window of callbacks, a query per lookup.
+
+        Callbacks waiting for a slot that their executor doesn't have are left out: budgets and free slots
+        only shrink while a window is settled, so they won't be looked up in it.
+        """
+        requests: dict[UUID, CallbackRequest] = {}
+        run_ids: set[int] = set()
+        run_keys: set[tuple[str, str]] = set()
+        started_ti_ids: set[UUID] = set()
+        dag_ids: set[str] = set()
+        for callback in callbacks:
+            waiting_on = self._waiting_callback_executors.get(callback.id)
+            if waiting_on is not None and not self._has_free_slot(
+                waiting_on, can_queue=can_queue, executor_budgets=executor_budgets
+            ):
+                continue
+            try:
+                request = callback.get_callback_request()
+            except Exception:
+                # ``_settle_waiting_callback`` reads it again and settles it.
+                continue
+            if request is None:
+                continue
+            requests[callback.id] = request
+            dag_id, run_id, started_ti_id = request.get_routing_info()
+            dag_ids.add(dag_id)
+            if not callback.has_dag_run_reference:
+                run_keys.add((dag_id, run_id))
+            elif callback.dag_run_id is not None:
+                run_ids.add(callback.dag_run_id)
+            if started_ti_id is not None:
+                started_ti_ids.add(started_ti_id)
+
+        run_filters = []
+        if run_ids:
+            run_filters.append(DagRun.id.in_(run_ids))
+        if run_keys:
+            run_filters.append(tuple_(DagRun.dag_id, DagRun.run_id).in_(run_keys))
+        dag_runs = session.scalars(select(DagRun).where(or_(*run_filters))).all() if run_filters else []
+        if self._multi_team:
+            # Cached for the rest of the loop, where each callback reads its own.
+            self._get_team_names_for_dag_ids(dag_ids, session)
+        return _CallbackLookups(
+            requests=requests,
+            dag_runs_by_id={dag_run.id: dag_run for dag_run in dag_runs},
+            dag_runs_by_key={(dag_run.dag_id, dag_run.run_id): dag_run for dag_run in dag_runs},
+            task_executor_settings=self._get_task_executor_settings(started_ti_ids, session=session),
+            # Runs without a version of their own resolve to their Dag's latest; see ``DBDagBag``.
+            latest_versions=self._get_latest_dag_versions(
+                {
+                    dag_run.dag_id
+                    for dag_run in dag_runs
+                    if not dag_run.bundle_version or not dag_run.created_dag_version_id
+                },
+                session=session,
+            ),
+        )
+
+    @staticmethod
+    def _has_free_slot(
+        executor: BaseExecutor, *, can_queue: bool, executor_budgets: dict[BaseExecutor, int]
+    ) -> bool:
+        return can_queue and executor_budgets[executor] > 0 and executor.slots_available > 0
+
     def _settle_waiting_callback(
         self,
         callback: ExecutorCallback,
+        lookups: _CallbackLookups,
         *,
         now: datetime,
         can_queue: bool,
@@ -2665,7 +2758,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """
 
         def has_free_slot(executor: BaseExecutor) -> bool:
-            return can_queue and executor_budgets[executor] > 0 and executor.slots_available > 0
+            return self._has_free_slot(executor, can_queue=can_queue, executor_budgets=executor_budgets)
 
         try:
             executor = self._waiting_callback_executors.pop(callback.id, None)
@@ -2673,7 +2766,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 self._waiting_callback_executors[callback.id] = executor
                 return None
             with session.begin_nested():
-                target = self._get_callback_target(callback, session=session)
+                target = self._get_callback_target(callback, lookups, session=session)
                 if has_free_slot(target.executor):
                     self._queue_routed_callback(callback, target, now=now, session=session)
                     return target.executor
@@ -2692,13 +2785,16 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 callback.output = f"Could not be routed in {try_number} tries: {e}"
         return None
 
-    def _get_callback_target(self, callback: ExecutorCallback, *, session: Session) -> _CallbackTarget:
+    def _get_callback_target(
+        self, callback: ExecutorCallback, lookups: _CallbackLookups, *, session: Session
+    ) -> _CallbackTarget:
         """
         Return where a waiting Dag processor callback runs.
 
+        :param lookups: What ``_read_callback_lookups`` read for the callback's window.
         :raises _UnroutableCallbackError: If no executor can run it.
         """
-        request = callback.get_callback_request()
+        request = lookups.requests.get(callback.id) or callback.get_callback_request()
         if request is None:
             raise _UnroutableCallbackError("It stores no callback request")
         executor_name: str | None = None
@@ -2706,19 +2802,24 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         executor_config: dict | None = None
         dag_id, run_id, started_ti_id = request.get_routing_info()
         if started_ti_id is not None:
-            executor_name, queue, executor_config = self._get_task_executor_settings(
-                started_ti_id, session=session
+            executor_name, queue, executor_config = lookups.task_executor_settings.get(
+                started_ti_id, (None, None, None)
             )
 
-        if callback.has_dag_run_reference:
-            dag_run = callback.get_dag_run(session=session)
+        if not callback.has_dag_run_reference:
+            dag_run = lookups.dag_runs_by_key.get((dag_id, run_id))
+        elif callback.dag_run_id is not None:
+            dag_run = lookups.dag_runs_by_id.get(callback.dag_run_id)
         else:
-            dag_run = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+            # The run it was stored for has since been deleted.
+            dag_run = None
         if dag_run is None:
             raise _UnroutableCallbackError(
                 f"The original Dag run could not be found (Dag {dag_id}, run {run_id})"
             )
-        serialized_dag = self.scheduler_dag_bag.get_dag_for_run(dag_run, session=session)
+        serialized_dag = self.scheduler_dag_bag.get_dag_for_run(
+            dag_run, session=session, latest_version_id=lookups.latest_versions.get(dag_run.dag_id)
+        )
         if serialized_dag is None or not serialized_dag.relative_fileloc:
             raise _UnroutableCallbackError(f"No serialized Dag found for Dag run {run_id} of {dag_id}")
         # Versioned bundles retain the original file. A live bundle only has its current path.
@@ -2870,15 +2971,19 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
     @staticmethod
     def _get_task_executor_settings(
-        ti_id: UUID, *, session: Session
-    ) -> tuple[str | None, str | None, dict | None]:
-        """Return executor settings of a task attempt, or ``None`` for the team's defaults."""
-        ti = session.execute(
-            select(TI.executor, TI.queue, TI.executor_config)
-            .where(TI.id == ti_id)
-            .execution_options(include_all_attempts=True)
-        ).one_or_none()
-        return (ti.executor, ti.queue, ti.executor_config) if ti is not None else (None, None, None)
+        ti_ids: Collection[UUID], *, session: Session
+    ) -> dict[UUID, tuple[str | None, str | None, dict | None]]:
+        """Return the executor settings of each task attempt found; one not found takes the team's defaults."""
+        if not ti_ids:
+            return {}
+        return {
+            ti.id: (ti.executor, ti.queue, ti.executor_config)
+            for ti in session.execute(
+                select(TI.id, TI.executor, TI.queue, TI.executor_config)
+                .where(TI.id.in_(ti_ids))
+                .execution_options(include_all_attempts=True)
+            )
+        }
 
     @staticmethod
     def _process_task_event_logs(log_records: deque[Log], session: Session):

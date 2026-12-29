@@ -79,7 +79,7 @@ from airflow.callbacks.callback_requests import (
     EmailRequest,
     TaskCallbackRequest,
 )
-from airflow.callbacks.database_callback_sink import DatabaseCallbackSink
+from airflow.callbacks.database_callback_sink import DatabaseCallbackSink, ExecutorCallbackSink
 from airflow.dag_processing.collection import AssetModelOperation, DagModelOperation
 from airflow.dag_processing.dagbag import DagBag, sync_bag_to_db
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
@@ -24241,6 +24241,51 @@ class TestRouteDagProcessorCallbacks:
         else:
             assert mock.call(mock.ANY, 77.0, hand_back, non_fatal=True) in schedule.mock_calls
             assert runner._waiting_callback_executors.clear not in scheduled_actions
+
+    def test_routing_a_backlog_reads_each_lookup_once_per_window(self, dag_maker, dag_run, session):
+        dag_runs = [dag_run]
+        for i in range(19):
+            dag_runs.append(dag_maker.create_dagrun_after(dag_runs[-1], run_id=f"backlog_{i}"))
+        for i, run in enumerate(dag_runs):
+            request = self._dag_request(run) if i % 2 else self._task_request(run, session)
+            if i % 4 < 2:
+                ExecutorCallbackSink().send(request, session=session)
+                session.commit()
+            else:
+                _add_waiting_callback(session, request)
+        executor = self._make_executor("default_exec")
+        executor.parallelism = 64
+        runner = self._make_runner(
+            [executor], **{"core.parallelism": "64", "callbacks.max_routed_callbacks_per_loop": "20"}
+        )
+        session.expunge_all()
+
+        # Two window reads; the window's Dag runs, task attempts and latest Dag versions; the Dag version
+        # read into the empty Dag bag; and each routed callback's savepoint, update and release.
+        with assert_queries_count(2 + 3 + 1 + 3 * 20):
+            runner._route_dag_processor_callbacks(session=session)
+            session.commit()
+
+        assert len(self._queued_callbacks(executor)) == 20
+
+    def test_callbacks_waiting_for_a_slot_cost_only_the_window_read(self, dag_maker, dag_run, session):
+        callback_ids = [_add_waiting_callback(session, self._task_request(dag_run, session))]
+        for i in range(2):
+            dag_run = dag_maker.create_dagrun_after(dag_run, run_id=f"waiting_{i}")
+            callback_ids.append(_add_waiting_callback(session, self._dag_request(dag_run)))
+        executor = self._make_executor("default_exec")
+        executor.parallelism = 1
+        executor.executor_queues[WorkloadType.EXECUTE_TASK][TaskInstanceUuid(uuid4())] = mock.sentinel.task
+        runner = self._make_runner([executor])
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+        assert runner._waiting_callback_executors == dict.fromkeys(callback_ids, executor)
+
+        with assert_queries_count(1):
+            runner._route_dag_processor_callbacks(session=session)
+            session.commit()
+
+        assert not self._queued_callbacks(executor)
 
 
 def _routed_request(dag_id: str = "test_dag", run_id: str = "test_run") -> DagCallbackRequest:
