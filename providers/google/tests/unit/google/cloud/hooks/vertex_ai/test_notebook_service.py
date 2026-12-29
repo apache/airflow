@@ -89,14 +89,6 @@ def test_create_notebook_execution_job_failure(client_factory):
     client.__exit__.assert_called_once_with(PermissionError, exc.value, mock.ANY)
 
 
-def test_get_notebook_execution_job(client_factory):
-    client = client_factory.return_value
-    job = NotebookServiceHook().get_notebook_execution_job(name=NAME, region="us-central1")
-    client.get_notebook_execution_job.assert_called_once_with(name=NAME, retry=mock.ANY)
-    assert job is client.get_notebook_execution_job.return_value
-    client.__exit__.assert_called_once_with(None, None, None)
-
-
 @pytest.mark.parametrize(
     "states",
     [
@@ -106,8 +98,8 @@ def test_get_notebook_execution_job(client_factory):
     ],
     ids=["queued", "updating", "cancelling"],
 )
-@mock.patch(f"{MODULE}.time.sleep", autospec=True)
-def test_wait_for_notebook_execution_job(sleep, client_factory, states):
+@mock.patch(f"{MODULE}.time", autospec=True)
+def test_wait_for_notebook_execution_job(mock_time, client_factory, states):
     get = client_factory.return_value.get_notebook_execution_job
     get.side_effect = [
         NotebookExecutionJob(job_state=state) for state in (*states, JobState.JOB_STATE_SUCCEEDED)
@@ -116,7 +108,7 @@ def test_wait_for_notebook_execution_job(sleep, client_factory, states):
     client_factory.assert_called_once_with(mock.ANY, "us-central1")
     client_factory.return_value.__exit__.assert_called_once_with(None, None, None)
     assert get.call_args_list == [mock.call(name=NAME, retry=mock.ANY)] * (len(states) + 1)
-    assert sleep.call_args_list == [mock.call(7)] * len(states)
+    assert mock_time.sleep.call_args_list == [mock.call(7)] * len(states)
 
 
 @pytest.mark.parametrize(
@@ -141,10 +133,10 @@ def test_unsuccessful_notebook_execution(client_factory, state):
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+@mock.patch(f"{MODULE}.asyncio", autospec=True)
 @mock.patch(f"{MODULE}.NotebookServiceAsyncClient", autospec=True)
 @mock.patch.object(NotebookServiceHook, "get_credentials", autospec=True)
-async def test_async_wait(credentials, client, sleep):
+async def test_async_wait(credentials, client, mock_asyncio):
     client.return_value.__aenter__.return_value = client.return_value
     get = client.return_value.get_notebook_execution_job
     get.side_effect = [
@@ -156,5 +148,5 @@ async def test_async_wait(credentials, client, sleep):
     )
     assert client.call_args.kwargs["credentials"] == credentials.return_value
     assert get.await_args_list == [mock.call(name=NAME, retry=mock.ANY)] * 2
-    sleep.assert_awaited_once_with(7)
+    mock_asyncio.sleep.assert_awaited_once_with(7)
     client.return_value.__aexit__.assert_awaited_once()

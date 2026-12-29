@@ -22,7 +22,7 @@ import pytest
 
 pytest.importorskip("google.cloud.aiplatform_v1")
 
-from airflow.providers.common.compat.sdk import TaskDeferred
+from airflow.providers.common.compat.sdk import TaskDeferred, conf
 from airflow.providers.google.cloud.operators.vertex_ai.notebook_service import (
     CreateNotebookExecutionJobOperator,
 )
@@ -44,15 +44,10 @@ def build_operator(**kwargs):
     )
 
 
-@pytest.mark.parametrize("deferrable", [False, True])
 @mock.patch(f"{MODULE}.NotebookServiceHook", autospec=True)
-def test_execute(hook, deferrable):
-    operator = build_operator(deferrable=deferrable, poll_interval=5)
-    if deferrable:
-        with pytest.raises(TaskDeferred) as exc:
-            operator.execute(context={})
-    else:
-        result = operator.execute(context={})
+def test_execute_sync(hook):
+    operator = build_operator(deferrable=False, poll_interval=5)
+    result = operator.execute(context={})
 
     hook.assert_called_once_with(gcp_conn_id="other", impersonation_chain=["account"])
     create = hook.return_value.create_notebook_execution_job
@@ -64,27 +59,39 @@ def test_execute(hook, deferrable):
         notebook_execution_job=CONFIG,
     )
     name = f"projects/project/locations/us-central1/notebookExecutionJobs/{job_id}"
-    if deferrable:
-        hook.return_value.wait_for_notebook_execution_job.assert_not_called()
-        assert exc.value.method_name == "execute_complete"
-        assert exc.value.timeout == operator.execution_timeout
-        assert isinstance(exc.value.trigger, CreateNotebookExecutionJobTrigger)
-        assert exc.value.trigger.serialize() == (
-            "airflow.providers.google.cloud.triggers.vertex_ai.CreateNotebookExecutionJobTrigger",
-            dict(
-                name=name,
-                region="us-central1",
-                gcp_conn_id="other",
-                impersonation_chain=["account"],
-                poll_interval=5,
-            ),
-        )
-        result = operator.execute_complete(context={}, event={"status": "success", "name": name})
-    else:
-        hook.return_value.wait_for_notebook_execution_job.assert_called_once_with(
-            name=name, region="us-central1", poll_interval=5
-        )
+    hook.return_value.wait_for_notebook_execution_job.assert_called_once_with(
+        name=name, region="us-central1", poll_interval=5
+    )
     assert result == name
+
+
+@mock.patch(f"{MODULE}.NotebookServiceHook", autospec=True)
+def test_execute_deferrable(hook):
+    operator = build_operator(deferrable=True, poll_interval=5)
+    with pytest.raises(TaskDeferred) as exc:
+        operator.execute(context={})
+
+    job_id = hook.return_value.create_notebook_execution_job.call_args.kwargs["notebook_execution_job_id"]
+    name = f"projects/project/locations/us-central1/notebookExecutionJobs/{job_id}"
+    hook.return_value.wait_for_notebook_execution_job.assert_not_called()
+    assert exc.value.method_name == "execute_complete"
+    assert exc.value.timeout == conf.gettimedelta("core", "default_task_execution_timeout")
+    assert isinstance(exc.value.trigger, CreateNotebookExecutionJobTrigger)
+    assert exc.value.trigger.serialize() == (
+        "airflow.providers.google.cloud.triggers.vertex_ai.CreateNotebookExecutionJobTrigger",
+        dict(
+            name=name,
+            region="us-central1",
+            gcp_conn_id="other",
+            impersonation_chain=["account"],
+            poll_interval=5,
+        ),
+    )
+
+
+def test_execute_complete_success():
+    name = "projects/project/locations/us-central1/notebookExecutionJobs/test"
+    assert build_operator().execute_complete(context={}, event={"status": "success", "name": name}) == name
 
 
 def test_execute_complete_failure():

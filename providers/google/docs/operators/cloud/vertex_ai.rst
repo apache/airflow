@@ -634,7 +634,7 @@ through XCom only when the job reaches ``JOB_STATE_SUCCEEDED``. Colab Enterprise
 executed notebook to Cloud Storage.
 
 Upload an ``.ipynb`` file to ``NOTEBOOK_URI`` and choose a Cloud Storage folder for ``OUTPUT_URI``.
-Set ``PROJECT_ID``, ``REGION`` and ``SERVICE_ACCOUNT`` for your environment. The Airflow identity
+Choose a ``DISPLAY_NAME`` and set ``PROJECT_ID``, ``REGION`` and ``SERVICE_ACCOUNT``. The Airflow identity
 needs permission to create and get notebook execution jobs and to act as the service account.
 The service account needs to read the notebook and write the output. See Google's
 `Colab Enterprise prerequisites <https://docs.cloud.google.com/colab/docs/schedule-notebook-run>`__
@@ -649,10 +649,11 @@ a network with access to the Google APIs and any services the notebook uses.
     :start-after: [START how_to_cloud_vertex_ai_create_notebook_execution_job]
     :end-before: [END how_to_cloud_vertex_ai_create_notebook_execution_job]
 
-With ``deferrable=True``, the triggerer monitors the job while the worker slot is free.
-The nested ``execution_timeout`` limits the notebook run. The operator's ``execution_timeout``
-limits the Airflow task. Stopping the task does not cancel the remote job, and each task
-retry submits a new execution.
+Set ``deferrable=True`` to let the triggerer monitor the job while the worker slot is free.
+The example allows 600 seconds for the notebook run and 20 minutes for the entire Airflow task,
+including time in the queue at Vertex AI. If you omit the task's ``execution_timeout``, Airflow
+uses its configured task timeout. Stopping the task does not cancel the remote job, and each
+task retry submits a new execution.
 
 Running a Pipeline Jobs
 ^^^^^^^^^^^^^^^^^^^^^^^

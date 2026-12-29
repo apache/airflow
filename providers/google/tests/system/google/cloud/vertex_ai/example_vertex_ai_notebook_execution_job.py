@@ -20,19 +20,60 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
 
+from airflow.providers.google.cloud.hooks.gcs import GCSHook
+from airflow.providers.google.cloud.hooks.vertex_ai.notebook_service import NotebookServiceHook
 from airflow.providers.google.cloud.operators.vertex_ai.notebook_service import (
     CreateNotebookExecutionJobOperator,
 )
-from airflow.sdk import DAG
+from airflow.sdk import DAG, TriggerRule, task
 
 PROJECT_ID = os.environ.get("SYSTEM_TESTS_GCP_PROJECT", "example-project")
 REGION = "us-central1"
-NOTEBOOK_URI = os.environ.get("SYSTEM_TESTS_GCP_NOTEBOOK_URI", "gs://example-bucket/input.ipynb")
-OUTPUT_URI = os.environ.get("SYSTEM_TESTS_GCP_NOTEBOOK_OUTPUT_URI", "gs://example-bucket/output/")
-SERVICE_ACCOUNT = os.environ.get(
-    "SYSTEM_TESTS_GCP_NOTEBOOK_SERVICE_ACCOUNT", f"notebook@{PROJECT_ID}.iam.gserviceaccount.com"
-)
+ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID", "default")
+NOTEBOOK = Path(__file__).parent / "resources" / "notebook.ipynb"
+
+
+@task
+def create_bucket() -> str:
+    name = f"airflow-colab-{ENV_ID}-{uuid4().hex[:12]}".lower().replace("_", "-")
+    return GCSHook().create_bucket(
+        bucket_name=name, project_id=PROJECT_ID, location=REGION, storage_class="STANDARD"
+    )
+
+
+@task
+def upload_notebook(bucket_name: str) -> str:
+    with GCSHook().get_conn() as client:
+        bucket = client.get_bucket(bucket_name)
+        bucket.blob(NOTEBOOK.name).upload_from_filename(str(NOTEBOOK))
+        return os.environ.get(
+            "SYSTEM_TESTS_GCP_NOTEBOOK_SERVICE_ACCOUNT",
+            f"{bucket.project_number}-compute@developer.gserviceaccount.com",
+        )
+
+
+@task(trigger_rule=TriggerRule.ALL_DONE)
+def clean_up(bucket_name: str | None) -> None:
+    if not bucket_name:
+        return
+    try:
+        # Failed executions have no return XCom. The unique bucket name identifies this run's jobs.
+        with NotebookServiceHook().get_notebook_service_client(REGION) as client:
+            jobs = client.list_notebook_execution_jobs(
+                request={
+                    "parent": client.common_location_path(PROJECT_ID, REGION),
+                    "filter": f'displayName="{bucket_name}"',
+                }
+            )
+            for job in jobs:
+                if job.gcs_notebook_source.uri == f"gs://{bucket_name}/{NOTEBOOK.name}":
+                    client.delete_notebook_execution_job(name=job.name).result(timeout=300)
+    finally:
+        GCSHook().delete_bucket(bucket_name=bucket_name, force=True)
+
 
 with DAG(
     dag_id="vertex_ai_notebook_execution_job",
@@ -41,13 +82,19 @@ with DAG(
     catchup=False,
     tags=["example", "google", "vertex_ai"],
 ) as dag:
+    bucket_name = create_bucket()
+    SERVICE_ACCOUNT = upload_notebook(bucket_name)
+    NOTEBOOK_URI = f"gs://{bucket_name}/{NOTEBOOK.name}"
+    OUTPUT_URI = f"gs://{bucket_name}/output/"
+    DISPLAY_NAME = bucket_name
+
     # [START how_to_cloud_vertex_ai_create_notebook_execution_job]
     run_notebook = CreateNotebookExecutionJobOperator(
         task_id="run_notebook",
         project_id=PROJECT_ID,
         region=REGION,
         notebook_execution_job={
-            "display_name": "airflow-notebook-{{ ts_nodash }}",
+            "display_name": DISPLAY_NAME,
             "gcs_notebook_source": {"uri": NOTEBOOK_URI},
             "gcs_output_uri": OUTPUT_URI,
             "service_account": SERVICE_ACCOUNT,
@@ -58,10 +105,15 @@ with DAG(
             },
             "execution_timeout": "600s",
         },
-        deferrable=True,
         execution_timeout=timedelta(minutes=20),
     )
     # [END how_to_cloud_vertex_ai_create_notebook_execution_job]
+
+    run_notebook >> clean_up(bucket_name)
+
+    from tests_common.test_utils.watcher import watcher
+
+    list(dag.tasks) >> watcher()
 
 from tests_common.test_utils.system_tests import get_test_run  # noqa: E402
 

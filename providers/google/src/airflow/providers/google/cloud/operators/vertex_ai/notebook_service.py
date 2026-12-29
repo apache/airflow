@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -47,8 +46,6 @@ class CreateNotebookExecutionJobOperator(GoogleCloudBaseOperator):
     :param poll_interval: Seconds between state checks. Defaults to 30.
     :param deferrable: Wait in the triggerer. Defaults to ``[operators] default_deferrable``
         with a fallback of False.
-    :param execution_timeout: Airflow task timeout. Defaults to one day. Timing out
-        does not cancel the remote execution.
     :return: Full resource name of the successful notebook execution.
     """
 
@@ -70,10 +67,9 @@ class CreateNotebookExecutionJobOperator(GoogleCloudBaseOperator):
         impersonation_chain: str | Sequence[str] | None = None,
         poll_interval: int = 30,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
-        execution_timeout: timedelta = timedelta(days=1),
         **kwargs,
     ) -> None:
-        super().__init__(execution_timeout=execution_timeout, **kwargs)
+        super().__init__(**kwargs)
         if poll_interval <= 0:
             raise ValueError("poll_interval must be positive")
         self.project_id = project_id
