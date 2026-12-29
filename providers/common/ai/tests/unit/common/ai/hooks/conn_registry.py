@@ -83,10 +83,7 @@ class ConnRegistry:
             raise AirflowNotFoundException(f"The conn_id `{conn_id}` isn't defined") from None
 
     def get_hook(self, conn: Connection, *, hook_params: dict | None = None):
-        """Side effect for the patched ``Connection.get_hook`` -- ``conn`` is bound as ``self``
-        (via ``autospec=True`` on the patch), so the connection to dispatch from is this
-        argument's ``conn_id``, not a value the caller passes in.
-        """
+        """Side effect for the patched Connection.get_hook; conn is the connection it was called on."""
         if conn.conn_id not in self.conns:
             raise AirflowNotFoundException(f"The conn_id `{conn.conn_id}` isn't defined")
         hook_class = self.hook_classes[conn.conn_id]

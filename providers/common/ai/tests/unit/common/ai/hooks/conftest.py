@@ -32,10 +32,7 @@ def registry():
     reg = ConnRegistry()
     with (
         patch.object(BaseHook, "get_connection", side_effect=reg.get_connection, autospec=True),
-        # autospec=True is required here: it's what makes the mock bind `self` (the
-        # Connection instance `.get_hook()` was called on) as the side effect's first
-        # argument -- without it, `conn.get_hook()` calls the mock with zero arguments and
-        # `reg.get_hook` would have no way to know which connection dispatched it.
+        # autospec binds the Connection as self, so get_hook knows which conn_id called it.
         patch.object(Connection, "get_hook", side_effect=reg.get_hook, autospec=True),
         patch(
             "airflow.providers.common.ai.hooks.pydantic_ai._get_registered_hooks",
