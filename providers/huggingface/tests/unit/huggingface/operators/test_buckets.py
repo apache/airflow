@@ -83,6 +83,44 @@ def test_bucket_operator_passes_filters_dry_run_and_delete():
     )
 
 
+def test_bucket_operator_rejects_delete_at_bucket_root():
+    operator = HuggingFaceBucketOperator(
+        task_id="sync",
+        source="/tmp/local",
+        destination="hf://buckets/org/bucket/",
+        delete=True,
+    )
+
+    with patch("airflow.providers.huggingface.operators.buckets.HuggingFaceHook", autospec=True) as hook:
+        with pytest.raises(ValueError, match="delete=True requires a bucket destination prefix"):
+            operator.execute({})
+
+    hook.assert_not_called()
+
+
+def test_bucket_operator_allows_delete_at_explicit_bucket_root():
+    with patch("airflow.providers.huggingface.operators.buckets.HuggingFaceHook", autospec=True) as hook:
+        operator = HuggingFaceBucketOperator(
+            task_id="sync",
+            source="/tmp/local",
+            destination="hf://buckets/org/bucket",
+            delete=True,
+        )
+
+        result = operator.execute({})
+
+    assert result == "hf://buckets/org/bucket"
+    hook.return_value.sync_bucket.assert_called_once_with(
+        "/tmp/local",
+        "hf://buckets/org/bucket",
+        include=None,
+        exclude=None,
+        delete=True,
+        dry_run=False,
+        quiet=True,
+    )
+
+
 @pytest.mark.parametrize(
     ("source", "destination", "message"),
     [
@@ -105,9 +143,8 @@ def test_bucket_operator_rejects_invalid_source_destination(source, destination,
         operator = HuggingFaceBucketOperator(task_id="sync", source=source, destination=destination)
         operator.render_template_fields({})
 
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=message):
         operator.execute({})
-    assert str(error.value) == message
 
 
 def test_bucket_operator_validates_and_returns_rendered_bucket_uri():

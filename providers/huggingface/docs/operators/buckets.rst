@@ -24,12 +24,15 @@ HuggingFaceBucketOperator
 Hugging Face Bucket. Set exactly one of ``source`` and ``destination`` to an
 ``hf://buckets/<namespace>/<bucket>[/<prefix>]`` URI to upload or download.
 The other argument must be a local directory on the task worker. The operator
-accepts ``include`` and ``exclude`` filename patterns, ``delete`` (default
+accepts ``include`` and ``exclude`` fnmatch patterns matched against paths
+relative to the sync root, ``delete`` (default
 ``False``), ``dry_run`` (default ``False``), and ``huggingface_conn_id``. When
 ``delete=True``, destination files missing from the source are removed; this is
 opt-in. Delete candidates are limited to paths that pass ``include`` and
 ``exclude``. A destination file filtered out by these patterns is left untouched,
-so use the patterns to protect files during a delete sync. It returns the Bucket
+so use patterns such as ``logs/*`` to protect files under a directory during a
+delete sync. For example, ``keep.txt`` matches only that path at the sync root,
+not ``sub/keep.txt``. It returns the Bucket
 URI, not file data or sync metadata, through XCom. The Bucket must already exist;
 creation, deletion, and settings changes are outside this operator's scope.
 
