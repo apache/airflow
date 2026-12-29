@@ -101,13 +101,13 @@ func TestLookupTaskReturnsATaskWithItsRetrySettings(t *testing.T) {
 	dag := Dag("native_etl", DagSpec{RetryPolicy: dagPolicy})
 	delay := time.Minute
 	dag.Task(extract, TaskSpec{
-		TaskID: "own", RetryPolicy: taskPolicy, Retries: 3, RetryDelay: &delay,
+		TaskID: "own", RetryPolicy: taskPolicy, Retries: ptr(3), RetryDelay: &delay,
 	})
 	dag.Task(extract, TaskSpec{TaskID: "inherits"})
-	dag.Task(extract, TaskSpec{TaskID: "opts_out", RetryPolicy: RetryNone(), Retries: 1})
+	dag.Task(extract, TaskSpec{TaskID: "opts_out", RetryPolicy: RetryNone(), Retries: ptr(1)})
 	dag.Task(
 		TriggerDagRun(TriggerDagRunSpec{DagID: "downstream"}),
-		TaskSpec{TaskID: "trigger", Retries: 2},
+		TaskSpec{TaskID: "trigger", Retries: ptr(2)},
 	)
 	group := dag.TaskGroup("improve")
 	group.Task(refine)
@@ -124,13 +124,13 @@ func TestLookupTaskReturnsATaskWithItsRetrySettings(t *testing.T) {
 	own := settingsOf("native_etl", "own")
 	require.NotNil(t, own)
 	assert.Equal(t, "own", own.Policy.(RetryPolicyFunc)(RetryContext{}, nil).Reason)
-	assert.Equal(t, 3, own.Retries)
+	assert.Equal(t, ptr(3), own.Retries)
 	assert.Equal(t, &delay, own.RetryDelay)
 
 	assert.Same(t, dagPolicy, settingsOf("native_etl", "inherits").Policy)
-	assert.Equal(t, &retry.Settings{Retries: 1}, settingsOf("native_etl", "opts_out"))
+	assert.Equal(t, &retry.Settings{Retries: ptr(1)}, settingsOf("native_etl", "opts_out"))
 	assert.Equal(t,
-		&retry.Settings{Policy: dagPolicy, Retries: 2}, settingsOf("native_etl", "trigger"),
+		&retry.Settings{Policy: dagPolicy, Retries: ptr(2)}, settingsOf("native_etl", "trigger"),
 		"a task from TriggerDagRun carries them too",
 	)
 	assert.Same(t, dagPolicy, settingsOf("native_etl", "improve.__loop_gate").Policy)
@@ -143,13 +143,13 @@ func TestARetryPolicyReachesAConditionAndASwitch(t *testing.T) {
 	dag := Dag("branching")
 	then := dag.Task(extract, TaskSpec{TaskID: "then"})
 	chosen := dag.Task(extract, TaskSpec{TaskID: "chosen"})
-	dag.If(isReady, TaskSpec{TaskID: "gate", RetryPolicy: policy, Retries: 2}).Then(then)
+	dag.If(isReady, TaskSpec{TaskID: "gate", RetryPolicy: policy, Retries: ptr(2)}).Then(then)
 	dag.Switch(pickPath, TaskSpec{TaskID: "pick", RetryPolicy: policy}).Case(chosen)
 	b := Bundle()
 	b.Register(dag)
 	source := coordinatorSource{&b.taskHandlers, &b.dags}
 
-	for taskID, retries := range map[string]int{"gate": 2, "pick": 0} {
+	for taskID, retries := range map[string]*int{"gate": ptr(2), "pick": nil} {
 		task, ok := source.LookupTask("branching", taskID)
 		require.True(t, ok, taskID)
 		settings := bundle.RetrySettingsOf(task)

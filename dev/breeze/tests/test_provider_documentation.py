@@ -578,6 +578,18 @@ def test_format_message_for_classification_links_every_reference_to_its_own_numb
             "other",
             id="dev_tooling_and_real_code",
         ),
+        pytest.param(
+            "oracle",
+            ["deprecated-providers/oracle/docs/index.rst"],
+            "documentation",
+            id="deprecated_provider_docs",
+        ),
+        pytest.param(
+            "oracle",
+            ["deprecated-providers/oracle/tests/unit/oracle/hooks/test_oracle.py"],
+            "test_or_example_only",
+            id="deprecated_provider_tests",
+        ),
     ],
 )
 def test_classify_provider_pr_files_logic(provider_id, changed_files, expected):

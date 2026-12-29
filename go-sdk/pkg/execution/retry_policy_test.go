@@ -407,14 +407,14 @@ func TestRescheduleTimeoutAsksTheSupervisorForAServerThatSendsNoDate(t *testing.
 		wantLimit bool
 	}{
 		"the task's retries": {
-			settings: retry.Settings{Retries: 2}, startDate: "2026-03-01T10:00:00Z",
+			settings: retry.Settings{Retries: ptr(2)}, startDate: "2026-03-01T10:00:00Z",
 			wantTry: 2, wantLimit: true,
 		},
 		"the retries Airflow gives a task without them": {
 			startDate: "2026-03-01T10:00:00Z", wantTry: 4, wantLimit: true,
 		},
 		"a try that was never rescheduled": {
-			settings: retry.Settings{Retries: 2}, startDate: nil, wantTry: 2,
+			settings: retry.Settings{Retries: ptr(2)}, startDate: nil, wantTry: 2,
 		},
 	}
 	for name, tt := range tests {

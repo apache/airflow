@@ -44,13 +44,14 @@ func newRetryPolicyDag() *airflow.DagRef {
 	})
 	noDelay := time.Duration(0)
 	hourDelay := time.Hour
+	one, two, three := 1, 2, 3
 
 	// The Dag's policy fails it on its first try, whatever its Retries.
-	dag.Task(login, airflow.TaskSpec{Retries: 3})
+	dag.Task(login, airflow.TaskSpec{Retries: &three})
 	// Its own policy retries it at once, instead of after its RetryDelay, and it succeeds on its
 	// second try.
 	dag.Task(fetchQuotes, airflow.TaskSpec{
-		Retries:    2,
+		Retries:    &two,
 		RetryDelay: &hourDelay,
 		RetryPolicy: airflow.RetryPolicyFunc(
 			func(airflow.RetryContext, error) airflow.RetryDecision {
@@ -68,10 +69,10 @@ func newRetryPolicyDag() *airflow.DagRef {
 	})
 	// Opted out of the Dag's policy, so its Retries apply to the same error.
 	dag.Task(loginWithoutPolicy, airflow.TaskSpec{
-		Retries: 1, RetryDelay: &noDelay, RetryPolicy: airflow.RetryNone(),
+		Retries: &one, RetryDelay: &noDelay, RetryPolicy: airflow.RetryNone(),
 	})
 	// FailTask fails it without asking the Dag's policy and without using its Retries.
-	dag.Task(checkRegion, airflow.TaskSpec{Retries: 3})
+	dag.Task(checkRegion, airflow.TaskSpec{Retries: &three})
 
 	return dag
 }

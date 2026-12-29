@@ -195,8 +195,8 @@ type Policy interface{ policy() }
 type Settings struct {
 	// Policy is the task's retry policy, or else its Dag's. It is nil for a task without one.
 	Policy Policy
-	// Retries is the task's Retries, 0 when the TaskSpec sets none.
-	Retries int
+	// Retries is the task's Retries, nil when the TaskSpec sets none.
+	Retries *int
 	// RetryDelay is the task's RetryDelay, nil when the TaskSpec sets none.
 	RetryDelay *time.Duration
 }

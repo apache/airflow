@@ -192,10 +192,10 @@ func (f *failureHandler) policy() retry.Policy {
 // retries is the task's Retries. Airflow reads a Go task without one as 0, whatever [core]
 // default_task_retries says.
 func (f *failureHandler) retries() int {
-	if f.settings == nil {
+	if f.settings == nil || f.settings.Retries == nil {
 		return 0
 	}
-	return f.settings.Retries
+	return *f.settings.Retries
 }
 
 func (f *failureHandler) retryDelay() time.Duration {

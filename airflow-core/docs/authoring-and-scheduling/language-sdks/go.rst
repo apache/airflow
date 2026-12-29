@@ -185,7 +185,8 @@ Dag and task options
         Queue:    "golang",
     })
 
-    loaded := dag.Task(loadRows, airflow.Inputs(summarized), airflow.TaskSpec{Retries: 2})
+    retries := 2
+    loaded := dag.Task(loadRows, airflow.Inputs(summarized), airflow.TaskSpec{Retries: &retries})
 
 ``Schedule`` accepts ``@once``, ``@continuous``, a cron preset such as ``@daily``, or a cron expression. Leave it
 empty for a Dag that only runs when triggered. A cron schedule runs in UTC.
@@ -486,8 +487,9 @@ A retry policy looks at the error a task failed with and decides what happens ne
         ),
     })
 
+    fetchRetries, auditRetries := 5, 2
     dag.Task(fetchOrders, airflow.TaskSpec{
-        Retries: 5,
+        Retries: &fetchRetries,
         RetryPolicy: airflow.RetryPolicyFunc(func(ctx airflow.RetryContext, err error) airflow.RetryDecision {
             var limited *RateLimitError
             if !errors.As(err, &limited) {
@@ -497,7 +499,7 @@ A retry policy looks at the error a task failed with and decides what happens ne
                 airflow.WithRetryDelay(limited.RetryAfter), airflow.WithRetryReason("rate limited"))
         }),
     })
-    dag.Task(audit, airflow.TaskSpec{Retries: 2, RetryPolicy: airflow.RetryNone()})
+    dag.Task(audit, airflow.TaskSpec{Retries: &auditRetries, RetryPolicy: airflow.RetryNone()})
 
 A task's own policy replaces the Dag's, and ``airflow.RetryNone()`` opts a task out of it, as
 ``retry_policy=None`` does in Python. A policy decides one of four things:

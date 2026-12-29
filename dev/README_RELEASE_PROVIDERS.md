@@ -36,6 +36,7 @@
   - [Update versions of dependent providers to the next version](#update-versions-of-dependent-providers-to-the-next-version)
   - [Create a PR with the changes](#create-a-pr-with-the-changes)
   - [Apply incremental changes and merge the PR](#apply-incremental-changes-and-merge-the-pr)
+  - [Releasing a deprecated provider](#releasing-a-deprecated-provider)
   - [(Optional) Apply template updates](#optional-apply-template-updates)
   - [Build Provider distributions for SVN apache upload](#build-provider-distributions-for-svn-apache-upload)
   - [Build and sign the source and convenience packages](#build-and-sign-the-source-and-convenience-packages)
@@ -657,6 +658,23 @@ breeze release-management prepare-provider-documentation --include-removed-provi
  --base-branch provider-cncf-kubernetes/v4-4 cncf.kubernetes
 ```
 
+## Releasing a deprecated provider
+
+The providers in `deprecated-providers/` only keep old import paths working, so an ordinary wave leaves them
+out: `all-providers`, a glob such as `apache-airflow-providers-*` and a command without a list of providers
+do not include them. To release one, name it in every command that takes a list of providers, or add it to
+`DISTRIBUTIONS_LIST`. The commands then handle it like any other provider. When the wave has all the other
+providers too, run a command once for them and once for the deprecated provider, for example:
+
+```shell script
+breeze release-management prepare-provider-distributions --include-removed-providers \
+  --distribution-format both --version-suffix ""
+breeze release-management prepare-provider-distributions --distribution-format both --version-suffix "" oracle
+```
+
+`publish-providers-to-pypi.yml` builds the deprecated providers of a wave in a separate job and publishes
+them together with the others.
+
 ## (Optional) Apply template updates
 
 This step should only be executed if we want to change template files for the providers, i.e. change
@@ -922,8 +940,9 @@ what their summaries say, before you approve:
    or find it in the list of that workflow's runs. Its page shows that it ran on `main`, was
    triggered by someone other than you, and passed. That run's code comes from `main`, so its summary
    can be trusted: it must name the same wave tag and commit as the publish run page. If it says that
-   `publish-providers-to-pypi.yml` differs from `main`, read the diff.
-3. The build job's file list and SHA-256 sums contain exactly the distributions and versions of the
+   `publish-providers-to-pypi.yml` or the `build-provider-distributions` action differs from `main`, read
+   the diff.
+3. The file lists and SHA-256 sums of the build jobs contain exactly the distributions and versions of the
    wave. Once points 1 and 2 hold, the run is the reviewed workflow, so this list can be trusted.
 
 If any of these does not hold, do not approve: reject the deployment and tell the PMC on its private
@@ -950,6 +969,16 @@ rm -rf "${AIRFLOW_REPO_ROOT}/dist"
 gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
   --name "providers-${RELEASE_DATE}-rc" --dir "${AIRFLOW_REPO_ROOT}/dist"
 (cd "${AIRFLOW_REPO_ROOT}/dist" && shasum -a 256 -c SHA256SUMS)
+```
+
+If the wave has a [deprecated provider](#releasing-a-deprecated-provider), its files are in an artifact of
+their own. Add them to `dist/` too:
+
+```shell script
+gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
+  --name "providers-${RELEASE_DATE}-rc-deprecated" --dir "${AIRFLOW_REPO_ROOT}/dist/deprecated"
+(cd "${AIRFLOW_REPO_ROOT}/dist/deprecated" && shasum -a 256 -c SHA256SUMS && mv ./*.whl ./*.tar.gz ..)
+rm -r "${AIRFLOW_REPO_ROOT}/dist/deprecated"
 ```
 
 ### Publish with a PyPI token
