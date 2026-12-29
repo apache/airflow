@@ -32,29 +32,50 @@ ADR records the Java spelling.
 
 ## Decision
 
-1. A job implements `ResumableJob<I, R>`. `resumeFailedJob` is a default method that returns `null`, which submits a
-   new job.
-2. `ResumableJobs.execute(context, client, job, idType)` runs it and returns the job result. An overload takes
+1. A job implements `ResumableJob<I, R>`. The methods that call the external system take the task's `Context` and
+   `Client`, as `Task.execute` does. Resuming a failed job is the optional `FailedJobResumer<I>` interface, so the
+   helper can tell a job that cannot resume from one that returns `null` to submit a new job.
+2. `ResumableJobs.execute(context, client, job)` runs it and returns the job result. An overload takes
    `ResumableOptions` last. It is immutable, as `Param` is: it starts from `ResumableOptions.defaults()`, and
    each setter returns a copy.
-3. `I` must serialize to JSON. `idType` is its `Class<I>`, because `I` is erased at run time. The helper decodes the
-   stored ID into `idType`, as the typed `Client.getXCom` does ([code](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/java-sdk/sdk/src/main/kotlin/org/apache/airflow/sdk/Client.kt#L188-L215)). A `ResumableJob<Integer, R>` then gets an
+3. `I` must serialize to JSON. The job's `idType()` returns its `Class<I>`, because `I` is erased at run time. The
+   helper decodes the stored ID into that type, as the typed `Client.getXCom` does ([code](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/java-sdk/sdk/src/main/kotlin/org/apache/airflow/sdk/Client.kt#L188-L215)). A `ResumableJob<Integer, R>` then gets an
    `Integer` on a retry, not the `Long` the store returns.
+4. How `pollUntilComplete` stops depends on the task, because the SDK catches SIGTERM only for a `StoppableTask` or a
+   `StoppableOperator` (Java ADR-0012). In one of those, the poll waits with `context.awaitCancellation(interval)` and
+   throws when it returns true. In any other task the JVM exits on SIGTERM, which ends the poll. `awaitCancellation`
+   throws `IllegalStateException` there, and the task fails without a retry.
 
 ## Example
 
 A job, used by both authoring styles:
 
 ```java
+import org.apache.airflow.sdk.Client;
+import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.ResumableJob;
 
 class SparkJob implements ResumableJob<String, Void> {
-  public String submitJob() { return spark.submit(appSpec); }
-  public String getJobStatus(String id) { return spark.status(id); }
+  @Override
+  public Class<String> idType() { return String.class; }
+
+  @Override
+  public String submitJob(Context context, Client client) { return spark.submit(appSpec); }
+
+  @Override
+  public String getJobStatus(Context context, Client client, String id) { return spark.status(id); }
+
+  @Override
   public boolean isJobActive(String status) { return status.equals("SUBMITTED") || status.equals("RUNNING"); }
+
+  @Override
   public boolean isJobSucceeded(String status) { return status.equals("FINISHED"); }
-  public void pollUntilComplete(String id) { spark.waitFor(id); }
-  public Void getJobResult(String id) { return null; }
+
+  @Override
+  public void pollUntilComplete(Context context, Client client, String id) { spark.waitFor(id); }
+
+  @Override
+  public Void getJobResult(Context context, Client client, String id) { return null; }
 }
 ```
 
@@ -68,7 +89,7 @@ public class SparkAnnotationDag {
   @Airflow.Task(id = "run_spark")
   public void runSpark(Context context, Client client) throws Exception {
     var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
-    ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
+    ResumableJobs.execute(context, client, new SparkJob(), options);
   }
 }
 ```
@@ -83,7 +104,7 @@ public class SparkInterfaceDag {
     @Override
     public void execute(Context context, Client client) throws Exception {
       var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
-      ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
+      ResumableJobs.execute(context, client, new SparkJob(), options);
     }
   }
 
@@ -110,8 +131,24 @@ public class SparkSubmitOperatorImpl implements Operator<Void> {
   @Override
   public Void execute(Context context, Client client) throws Exception {
     var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
-    return ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
+    return ResumableJobs.execute(context, client, new SparkJob(), options);
   }
+}
+```
+
+A job for a `StoppableTask` or a `StoppableOperator` checks for the stop request between status reads:
+
+```java
+@Override
+public void pollUntilComplete(Context context, Client client, String id) throws Exception {
+  var status = getJobStatus(context, client, id);
+  while (isJobActive(status)) {
+    if (context.awaitCancellation(Duration.ofSeconds(10))) {
+      throw new IllegalStateException("Airflow asked the task to stop");
+    }
+    status = getJobStatus(context, client, id);
+  }
+  if (!isJobSucceeded(status)) throw new IllegalStateException("Spark job ended as " + status);
 }
 ```
 
@@ -119,22 +156,27 @@ public class SparkSubmitOperatorImpl implements Operator<Void> {
 
 ```java
 public interface ResumableJob<I, R> {
-  I submitJob() throws Exception;
+  /** The class the stored ID is decoded into. */
+  Class<I> idType();
 
-  String getJobStatus(I id) throws Exception;
+  I submitJob(Context context, Client client) throws Exception;
+
+  String getJobStatus(Context context, Client client, I id) throws Exception;
 
   boolean isJobActive(String status);
 
   boolean isJobSucceeded(String status);
 
-  void pollUntilComplete(I id) throws Exception;
+  /** Throws if the job fails, or if the task is asked to stop. */
+  void pollUntilComplete(Context context, Client client, I id) throws Exception;
 
-  R getJobResult(I id) throws Exception;
+  R getJobResult(Context context, Client client, I id) throws Exception;
+}
 
+/** Optional. A ResumableJob that can resume a failed job also implements it. */
+public interface FailedJobResumer<I> {
   /** Returns the ID to poll, or {@code null} to submit a new job. */
-  default I resumeFailedJob(I id, String status) throws Exception {
-    return null;
-  }
+  I resumeFailedJob(Context context, Client client, I id, String status) throws Exception;
 }
 
 /** Every setter returns a copy. */
@@ -154,11 +196,10 @@ public final class ResumableOptions {
 
 public final class ResumableJobs {
   public static <I, R> R execute(
-      Context context, Client client, ResumableJob<I, R> job, Class<I> idType) throws Exception;
+      Context context, Client client, ResumableJob<I, R> job) throws Exception;
 
   public static <I, R> R execute(
-      Context context, Client client, ResumableJob<I, R> job, Class<I> idType, ResumableOptions options)
-      throws Exception;
+      Context context, Client client, ResumableJob<I, R> job, ResumableOptions options) throws Exception;
 }
 ```
 

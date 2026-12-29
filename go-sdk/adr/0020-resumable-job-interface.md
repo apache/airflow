@@ -34,9 +34,10 @@ ADR records the Go spelling.
 
 ## Decision
 
-1. A job implements `airflow.ResumableJob[ID]`. Resuming a failed job is the optional `airflow.FailedJobResumer[ID]`
-   interface, checked by the helper as the runtime checks other optional interfaces.
-2. `airflow.ExecuteResumable(actx, job, opts...)` runs it and returns the job result.
+1. A job implements `airflow.ResumableJob[ID, R]`, where `R` is its result. Resuming a failed job is the optional
+   `airflow.FailedJobResumer[ID]` interface, checked by the helper as the runtime checks other optional interfaces.
+2. `airflow.ExecuteResumable(actx, job, opts...)` runs it and returns the job's `R`. A job without a result uses
+   `airflow.NoResult` as `R`, as an operator does (Go ADR 18). A task function that runs one returns only an `error`.
 3. Options are functional: `airflow.ExternalIDKey(key)`, `airflow.NotDurable()`, `airflow.NoResumeOnRetry()`,
    `airflow.ResumeStatusChecks(n)` and `airflow.ResumeStatusCheckInterval(d)`.
 4. `ID` is any type that encodes to JSON. The helper decodes the stored ID into `ID` with
@@ -64,10 +65,13 @@ func (sparkJob) PollUntilComplete(actx airflow.Context, id string) error {
     return spark.Wait(actx, id)
 }
 
-func (sparkJob) JobResult(airflow.Context, string) (any, error) { return nil, nil }
+func (sparkJob) JobResult(airflow.Context, string) (airflow.NoResult, error) {
+    return airflow.NoResult{}, nil
+}
 
-func runSpark(actx airflow.Context) (any, error) {
-    return airflow.ExecuteResumable(actx, sparkJob{spec: appSpec}, airflow.ExternalIDKey("spark_app_id"))
+func runSpark(actx airflow.Context) error {
+    _, err := airflow.ExecuteResumable(actx, sparkJob{spec: appSpec}, airflow.ExternalIDKey("spark_app_id"))
+    return err
 }
 
 func newDag() *airflow.DagRef {
@@ -86,14 +90,14 @@ type SparkSubmitArgs struct {
 
 type sparkSubmit struct{}
 
-func (sparkSubmit) Execute(actx airflow.Context, args SparkSubmitArgs) (any, error) {
+func (sparkSubmit) Execute(actx airflow.Context, args SparkSubmitArgs) (airflow.NoResult, error) {
     job := sparkJob{spec: AppSpec{Name: args.Name.Value()}}
     return airflow.ExecuteResumable(actx, job, airflow.ExternalIDKey("spark_app_id"))
 }
 
 var SparkSubmitOperator = provider.Define(provider.Meta{
     Module: "airflow.providers.go.apache.spark.operators.spark", ClassName: "SparkSubmitOperator",
-}, func() airflow.Operator[SparkSubmitArgs, any] { return sparkSubmit{} })
+}, func() airflow.Operator[SparkSubmitArgs, airflow.NoResult] { return sparkSubmit{} })
 ```
 
 ## Signature
@@ -101,13 +105,13 @@ var SparkSubmitOperator = provider.Define(provider.Meta{
 ```go
 // package airflow
 
-type ResumableJob[ID any] interface {
+type ResumableJob[ID, R any] interface {
     SubmitJob(actx Context) (ID, error)
     JobStatus(actx Context, id ID) (string, error)
     IsJobActive(status string) bool
     IsJobSucceeded(status string) bool
     PollUntilComplete(actx Context, id ID) error
-    JobResult(actx Context, id ID) (any, error)
+    JobResult(actx Context, id ID) (R, error)
 }
 
 // FailedJobResumer is optional. It returns the ID to poll, or nil to submit a new job.
@@ -123,9 +127,12 @@ func NoResumeOnRetry() ResumableOption                          // skip ResumeFa
 func ResumeStatusChecks(n int) ResumableOption                  // default 3
 func ResumeStatusCheckInterval(d time.Duration) ResumableOption // default 10 * time.Second
 
-func ExecuteResumable[ID any](actx Context, job ResumableJob[ID], opts ...ResumableOption) (any, error)
+func ExecuteResumable[ID, R any](actx Context, job ResumableJob[ID, R], opts ...ResumableOption) (R, error)
 ```
 
 ## Consequences
 
-`PollUntilComplete` gets the task's context, so it stops when the task is cancelled.
+- `PollUntilComplete` gets the task's context. It has to pass that context to what it waits on, and return the error, to
+  stop when the task is killed or times out.
+- A `ResumeFailedJob` whose signature does not match is ignored. An assertion such as
+  `var _ airflow.FailedJobResumer[string] = sparkJob{}` catches that at compile time.

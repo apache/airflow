@@ -36,11 +36,13 @@ ADR records the TypeScript spelling.
 2. `executeResumable(job, options?)` runs it and returns the job result. A task handler or an operator's `execute`
    returns that value as usual.
 3. Methods take no context argument. They use `getContext()` and `getClient()` like any task code.
+4. `pollUntilComplete` stops through `getContext().signal`, which aborts when the task is killed or times out. The job
+   passes the signal to what it waits on, and the promise rejects.
 
 ## Example
 
 ```ts
-import { Dag, executeResumable, type ResumableJob } from "@apache-airflow/ts-sdk";
+import { Dag, executeResumable, getContext, type ResumableJob } from "@apache-airflow/ts-sdk";
 
 const dag = new Dag("spark_example");
 
@@ -49,7 +51,7 @@ const sparkJob: ResumableJob<string, void> = {
   getJobStatus: (id) => spark.status(id),
   isJobActive: (status) => status === "SUBMITTED" || status === "RUNNING",
   isJobSucceeded: (status) => status === "FINISHED",
-  pollUntilComplete: (id) => spark.waitFor(id),
+  pollUntilComplete: (id) => spark.waitFor(id, { signal: getContext().signal }),
   getJobResult: async () => undefined,
 };
 
@@ -76,6 +78,7 @@ export interface ResumableJob<TId extends NonNullable<JsonValue>, TResult> {
   getJobStatus(id: TId): Promise<string>;
   isJobActive(status: string): boolean;
   isJobSucceeded(status: string): boolean;
+  /** Rejects if the job fails, or when `getContext().signal` aborts. */
   pollUntilComplete(id: TId): Promise<void>;
   getJobResult(id: TId): Promise<TResult>;
   /** Return the ID to poll, or `null` to submit a new job. */
@@ -103,4 +106,5 @@ export function executeResumable<TId extends NonNullable<JsonValue>, TResult>(
 
 ## Consequences
 
-The helper uses `getClient().taskStateStore`, so it only runs inside a task.
+- The helper uses `getClient().taskStateStore`, so it only runs inside a task.
+- A poll that ignores the signal runs until the runtime ends the process.

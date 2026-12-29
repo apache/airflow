@@ -35,8 +35,9 @@ behavior with no new Execution API endpoint or supervisor message.
 
 ## Decision
 
-1. Each SDK ships a resumable job helper. An operator's `execute` (ADR-0027) or a task handler calls it, so the
-   operator lifecycle does not change.
+1. Each SDK ships a resumable job helper. An operator's `execute`
+   ([ADR-0027](0027-operator-interface-and-lifecycle-across-lang-sdks.md)) or a task handler calls it, so the operator
+   lifecycle does not change.
 2. A job implements the Python contract. `submitJob`, `getJobStatus`, `isJobActive`, `isJobSucceeded`,
    `pollUntilComplete` and `getJobResult` are required. `resumeFailedJob` is optional: it returns the ID to poll, or
    nothing to submit a new job. Statuses are the external system's raw strings.
@@ -44,12 +45,12 @@ behavior with no new Execution API endpoint or supervisor message.
    (true), `resumeStatusChecks` (3) and `resumeStatusCheckInterval` (10 seconds). With `durable` off, the helper stores
    no ID and writes no record, so a retry always submits a new job. `resumeOnRetry` only decides whether
    `resumeFailedJob` is called. An active job is reconnected either way.
-4. Each try takes the same path as in Python:
+4. Each try takes the same path as in Python, except that a reconnect also calls `getJobResult`:
 
    ```
    get externalIdKey from the task state store
      missing                     -> submit, store ID, poll, result
-     active                      -> poll the stored ID, result         (reconnect)
+     active                      -> poll the stored ID, result         (reconnect; Python skips result)
      succeeded                   -> result                             (no poll)
      failed, resumeFailedJob set -> poll the returned ID, result       (store it if new)
      failed, otherwise           -> submit, store ID, poll, result
@@ -65,13 +66,47 @@ behavior with no new Execution API endpoint or supervisor message.
    It keeps the job if a read shows it active or succeeded, and submits a new one only if every read shows it failed.
    If it cannot read the status, the try fails, because a guess could start a second job.
 5. The helper writes the same `__airflow_durable__` record as Python, so the durable execution banner on the task logs
-   page shows Lang SDK tasks too. A failed write is logged and never fails the task.
+   page shows Lang SDK tasks too. A failed write is logged and never fails the task. The record is one JSON value in
+   the task state store, with one entry per try:
+
+   ```json
+   {"tries": [
+     {"try_number": 1, "decision": "submitted", "external_id": "job-1", "status": null,
+      "submitted_at": "2026-01-01T00:00:00+00:00", "saved_seconds": null},
+     {"try_number": 2, "decision": "reconnected", "external_id": "job-1", "status": "success",
+      "submitted_at": "2026-01-01T00:00:00+00:00", "saved_seconds": 123.0}
+   ]}
+   ```
+
+   | Field | Value |
+   |---|---|
+   | `try_number` | The try's number. A write replaces the entry of the same try and keeps the others |
+   | `decision` | `submitted`, `resubmitted`, `reconnected`, `already_succeeded` or `resumed` |
+   | `external_id` | The ID of the job this try used, as stored under `externalIdKey` |
+   | `status` | An Airflow state, never the external system's raw status. See below |
+   | `submitted_at` | ISO 8601 time with an offset. A submit writes the current time. Any other decision copies it from the latest earlier entry with the same `external_id`, or writes null |
+   | `saved_seconds` | Seconds since `submitted_at`, only for `reconnected` with status `success`. Null otherwise |
+   | `previous_external_id` | Left out unless this try replaced a job: the failed job's ID, for `resubmitted` and for `resumed` under a new ID |
+
+   `status` is null for `submitted` and `resubmitted`, and `success` for `already_succeeded`. A `reconnected` or
+   `resumed` entry is written as `running` before the poll. After the poll the helper reads the job status again. It
+   writes `success` if the poll returned and the job is no longer active, and `failed` if the poll threw and the job
+   ended without success. Otherwise the entry stays `running`.
+
+   The API server reads the record with `DurableTryResponse`
+   ([code](https://github.com/apache/airflow/blob/fce468b0b91d9116da756525df09d70c185e9757/airflow-core/src/airflow/api_fastapi/core_api/datamodels/ui/durable_execution.py#L28-L37)),
+   and leaves out any try that does not match it.
 6. The job ID is a JSON value. An SDK with a typed ID decodes the stored value into that type, so the ID has the same
    type on a retry as on the first try.
+7. `pollUntilComplete` stops on the SDK's cancel signal, which fires when the task is killed or times out, and throws.
+   If it returned, the helper would report success for a job that has not finished. After a cancel the helper stops its
+   own waits and never submits a job. It does not cancel the external job either. An operator that wants that does it
+   in `onKill` (ADR-0027).
 
 Out of scope:
 
-- Operators that defer after `get_resume_decision`. Lang SDKs do not defer (ADR-0029).
+- Operators that defer after `get_resume_decision`. Lang SDKs do not defer
+  ([ADR-0029](0029-lang-sdk-tasks-cannot-defer-yet.md)).
 - The metrics and traces the Python mixin emits.
 - Python provider operators in a Lang SDK Dag ([ADR-0009](0009-provider-operators-as-generated-dsl.md)). They run in
   Python and keep the Python mixin.
