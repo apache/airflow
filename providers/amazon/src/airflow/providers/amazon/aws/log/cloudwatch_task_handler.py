@@ -196,6 +196,21 @@ def _unregister_handler_from_stdlib(handler: logging.Handler) -> None:
             remove_ref(wr)
 
 
+@contextlib.contextmanager
+def _handler_lock(handler: Any) -> Generator[None, None, None]:
+    """Acquire ``handler``'s lock when present so queue mutation serializes with ``emit()``."""
+    acquire = getattr(handler, "acquire", None)
+    release = getattr(handler, "release", None)
+    if callable(acquire) and callable(release):
+        acquire()
+        try:
+            yield
+        finally:
+            release()
+    else:
+        yield
+
+
 @attrs.define(kw_only=True)
 class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     base_log_folder: Path = attrs.field(converter=Path)
@@ -219,6 +234,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     )
     _stream_names_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
     _stream_dirs: dict[Path, str] = attrs.field(init=False, factory=dict, repr=False)
+    _draining_queues: dict[int, tuple[str, Any]] = attrs.field(init=False, factory=dict, repr=False)
+    _draining_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
     _warned_flush_fallback: bool = attrs.field(init=False, default=False, repr=False)
 
     @log_group.default
@@ -377,8 +394,27 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         if handler is None or handler.shutting_down:
             return
 
+        # Barrier with _flush_stream(): let any in-flight pop() finish before handler.flush()
+        # iterates handler.queues.values(), and stop subsequent uploads from popping.
+        with _handler_lock(handler):
+            pass
+
         handler.flush()
+        with self._draining_lock:
+            draining = list(self._draining_queues.values())
         with contextlib.suppress(AttributeError, TypeError):
+            if draining:
+                flush_timeout = handler.FLUSH_TIMEOUT
+                for stream, q in draining:
+                    with q.all_tasks_done:
+                        drained = q.all_tasks_done.wait_for(
+                            lambda q=q: q.unfinished_tasks == 0, timeout=flush_timeout
+                        )
+                    if not drained:
+                        self.log.warning(
+                            "Timed out waiting to flush CloudWatch log stream %s; queued items remain",
+                            stream,
+                        )
             for stream, q in list(handler.queues.items()):
                 if q.unfinished_tasks > 0:
                     self.log.warning(
@@ -402,19 +438,56 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         dir_stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
 
         try:
-            queues = handler.queues
+            flush_timeout = handler.FLUSH_TIMEOUT
+            flush_sentinel = handler.FLUSH
+            end_sentinel = getattr(handler, "END", None)
+
             target_stream = direct
-            q = queues.get(direct)
-            if q is None and dir_stream is not None:
-                # Rotated and held watcher files share the live file's stream under its producer dir.
-                target_stream = dir_stream
-                q = queues.get(dir_stream)
+            q = None
+            stopping = False
+            with _handler_lock(handler):
+                queues = handler.queues
+                q = queues.get(direct)
+                if q is not None:
+                    # Detach the finished stream's queue under handler.lock (held by emit())
+                    # before sending END so a late record starts a new queue/thread instead of
+                    # being appended after END and dropped.
+                    if (
+                        end_sentinel is not None
+                        and not self._closed
+                        and callable(getattr(q, "put", None))
+                        and hasattr(q, "all_tasks_done")
+                        and hasattr(q, "unfinished_tasks")
+                    ):
+                        queues.pop(direct)
+                        for stream_dir in [k for k, v in self._stream_dirs.items() if v == direct]:
+                            self._stream_dirs.pop(stream_dir, None)
+                        with self._draining_lock:
+                            self._draining_queues[id(q)] = (direct, q)
+                        stopping = True
+                elif dir_stream is not None:
+                    # Rotated and held watcher files share the live file's stream under its producer dir.
+                    target_stream = dir_stream
+                    q = queues.get(dir_stream)
+
             if q is not None:
-                q.put(handler.FLUSH)
-                with q.all_tasks_done:
-                    drained = q.all_tasks_done.wait_for(
-                        lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT
-                    )
+                sent = False
+                try:
+                    q.put(end_sentinel if stopping else flush_sentinel)
+                    sent = True
+                    with q.all_tasks_done:
+                        drained = q.all_tasks_done.wait_for(
+                            lambda: q.unfinished_tasks == 0, timeout=flush_timeout
+                        )
+                finally:
+                    if stopping:
+                        with self._draining_lock:
+                            self._draining_queues.pop(id(q), None)
+                        with _handler_lock(handler):
+                            if not sent and not self._closed:
+                                handler.queues.setdefault(target_stream, q)
+                            with contextlib.suppress(AttributeError, TypeError):
+                                handler.threads[:] = [t for t in handler.threads if t.is_alive()]
                 if not drained:
                     self.log.warning(
                         "Timed out waiting to flush CloudWatch log stream %s; queued items remain",

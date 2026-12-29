@@ -1171,6 +1171,135 @@ class TestCloudWatchPerStreamFlush:
             assert mock_submit.call_count == len(paths)
             mock_flush.assert_not_called()
 
+    def test_upload_stops_finished_stream_thread_and_cleans_up_queue(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        finished = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        active = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            self._emit(proc, tmp_path, finished, "done")
+            self._emit(proc, tmp_path, active, "still-running")
+
+            assert set(handler.queues) == {finished, active}
+            assert len(handler.threads) == 2
+            finished_thread = handler.threads[0]
+            active_thread = handler.threads[1]
+
+            subject.upload(finished, None)
+
+            finished_thread.join(timeout=2)
+            assert not finished_thread.is_alive()
+            assert active_thread.is_alive()
+            assert set(handler.queues) == {active}
+            assert Path(finished).parent not in subject._stream_dirs
+            assert Path(active).parent in subject._stream_dirs
+
+            # Subsequent upload prunes the exited thread from handler.threads too.
+            subject.upload(active, None)
+            active_thread.join(timeout=2)
+            assert not active_thread.is_alive()
+            assert handler.queues == {}
+            assert not any(t.is_alive() for t in handler.threads)
+            assert subject._stream_dirs == {}
+
+            _, finished_logs = subject.stream(finished, None)
+            _, active_logs = subject.stream(active, None)
+            assert _events(finished_logs) == ["done"]
+            assert _events(active_logs) == ["still-running"]
+
+    def test_emit_after_upload_starts_fresh_thread_without_dropping_events(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        rel = "triggers/trigger_id=5/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            self._emit(proc, tmp_path, rel, "first")
+            first_thread = handler.threads[0]
+
+            subject.upload(rel, None)
+            first_thread.join(timeout=2)
+            assert not first_thread.is_alive()
+            assert rel not in handler.queues
+
+            self._emit(proc, tmp_path, rel, "second")
+            assert rel in handler.queues
+            second_thread = handler.threads[-1]
+            assert second_thread is not first_thread
+
+            subject.upload(rel, None)
+            second_thread.join(timeout=2)
+            assert not second_thread.is_alive()
+
+            _, logs = subject.stream(rel, None)
+            assert _events(logs) == ["first", "second"]
+
+    def test_upload_of_rotated_watcher_file_keeps_live_stream_thread_running(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        rotated = "triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            self._emit(proc, tmp_path, TRIGGER_STREAM, "before-rotate")
+            live_thread = handler.threads[0]
+
+            subject.upload(rotated, None)
+
+            assert TRIGGER_STREAM in handler.queues
+            assert live_thread.is_alive()
+            assert Path(TRIGGER_STREAM).parent in subject._stream_dirs
+
+            self._emit(proc, tmp_path, TRIGGER_STREAM, "after-rotate")
+            subject.upload(TRIGGER_STREAM, None)
+            live_thread.join(timeout=2)
+            assert not live_thread.is_alive()
+
+            _, logs = subject.stream(TRIGGER_STREAM, None)
+            assert _events(logs) == ["before-rotate", "after-rotate"]
+
+    def test_close_waits_for_in_flight_draining_queue(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=11/triggerer_job_id=3/trigger.log"
+        entered_put = threading.Event()
+        release_put = threading.Event()
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            real_put = client.put_log_events
+
+            def blocking_put(**kwargs):
+                entered_put.set()
+                release_put.wait(timeout=5)
+                return real_put(**kwargs)
+
+            with mock.patch.object(client, "put_log_events", autospec=True, side_effect=blocking_put):
+                self._emit(proc, tmp_path, stream, "in-flight")
+                upload_thread = threading.Thread(target=subject.upload, args=(stream, None))
+                upload_thread.start()
+                assert entered_put.wait(timeout=2)
+
+                close_done = threading.Event()
+
+                def run_close():
+                    subject.close()
+                    close_done.set()
+
+                close_thread = threading.Thread(target=run_close)
+                close_thread.start()
+                assert not close_done.wait(timeout=0.1)
+
+                release_put.set()
+                upload_thread.join(timeout=2)
+                close_thread.join(timeout=2)
+                assert close_done.is_set()
+
+            _, logs = subject.stream(stream, None)
+            assert _events(logs) == ["in-flight"]
+
     def test_upload_flushes_exact_task_stream_among_siblings(self, tmp_path):
         subject = self._make_io(tmp_path)
         stream_a = "dag_id=a/run_id=r/task_id=t/attempt=1:0.log"
